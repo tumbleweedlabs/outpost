@@ -8,6 +8,18 @@ import (
 	"database/sql"
 )
 
+type AppPassword struct {
+	ID         string         `json:"id"`
+	UserID     string         `json:"user_id"`
+	Prefix     string         `json:"prefix"`
+	SecretMac  []byte         `json:"secret_mac"`
+	KeyID      string         `json:"key_id"`
+	Label      string         `json:"label"`
+	Access     string         `json:"access"`
+	CreatedAt  string         `json:"created_at"`
+	LastUsedAt sql.NullString `json:"last_used_at"`
+}
+
 type AuditLog struct {
 	ID           string         `json:"id"`
 	WorkspaceID  sql.NullString `json:"workspace_id"`
@@ -53,6 +65,16 @@ type InstanceSetting struct {
 	Key       string `json:"key"`
 	Value     string `json:"value"`
 	UpdatedAt string `json:"updated_at"`
+}
+
+type Invite struct {
+	ID        string         `json:"id"`
+	Email     string         `json:"email"`
+	TokenHash string         `json:"token_hash"`
+	CreatedAt string         `json:"created_at"`
+	ExpiresAt string         `json:"expires_at"`
+	UsedAt    sql.NullString `json:"used_at"`
+	RevokedAt sql.NullString `json:"revoked_at"`
 }
 
 type Job struct {
@@ -116,6 +138,14 @@ type User struct {
 	TotpLastUsedStep           sql.NullInt64  `json:"totp_last_used_step"`
 	CreatedAt                  string         `json:"created_at"`
 	UpdatedAt                  string         `json:"updated_at"`
+	AuthGeneration             int64          `json:"auth_generation"`
+}
+
+type UserPreference struct {
+	WorkspaceID string `json:"workspace_id"`
+	Document    string `json:"document"`
+	Revision    int64  `json:"revision"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 type UserRecoveryCode struct {
@@ -124,6 +154,14 @@ type UserRecoveryCode struct {
 	CodeHash  string         `json:"code_hash"`
 	UsedAt    sql.NullString `json:"used_at"`
 	CreatedAt string         `json:"created_at"`
+}
+
+type UserResetLink struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	Kind      string `json:"kind"`
+	TokenHash string `json:"token_hash"`
+	ExpiresAt string `json:"expires_at"`
 }
 
 type Workspace struct {

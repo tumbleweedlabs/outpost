@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -82,12 +81,13 @@ type latestSeqProvider interface {
 
 // HubOptions configures the per-User thin-signal SSE Hub.
 type HubOptions struct {
-	Clock        clock.Clock
-	Logger       *slog.Logger
-	Replayer     Replayer
-	PingInterval time.Duration
-	BufferSize   int
-	MaxReplay    int
+	Clock              clock.Clock
+	Logger             *slog.Logger
+	Replayer           Replayer
+	PingInterval       time.Duration
+	BufferSize         int
+	MaxReplay          int
+	SessionStillActive func(context.Context, *authctx.Principal) bool
 }
 
 type outboundMessage struct {
@@ -100,14 +100,12 @@ type subscriber struct {
 	tokenID     string
 	pillars     map[string]struct{} // empty => all pillars
 	send        chan outboundMessage
-	done        chan struct{}
-	closeOnce   sync.Once
+	done        <-chan struct{}
+	cancel      context.CancelFunc
 }
 
 func (s *subscriber) disconnect() {
-	s.closeOnce.Do(func() {
-		close(s.done)
-	})
+	s.cancel()
 }
 
 func (s *subscriber) matchesPillar(pillar string) bool {
@@ -122,12 +120,13 @@ func (s *subscriber) matchesPillar(pillar string) bool {
 // streams with bounded send buffers, clock-driven pings and token expiry,
 // Last-Event-ID replay, targeted disconnect, and clean shutdown.
 type Hub struct {
-	clock        clock.Clock
-	logger       *slog.Logger
-	replayer     Replayer
-	pingInterval time.Duration
-	bufferSize   int
-	maxReplay    int
+	clock              clock.Clock
+	logger             *slog.Logger
+	replayer           Replayer
+	pingInterval       time.Duration
+	bufferSize         int
+	maxReplay          int
+	sessionStillActive func(context.Context, *authctx.Principal) bool
 
 	mu          sync.RWMutex
 	closed      bool
@@ -161,14 +160,15 @@ func NewHub(opts HubOptions) *Hub {
 		maxReplay = DefaultMaxReplay
 	}
 	return &Hub{
-		clock:        clk,
-		logger:       logger,
-		replayer:     opts.Replayer,
-		pingInterval: pingInterval,
-		bufferSize:   bufSize,
-		maxReplay:    maxReplay,
-		byWorkspace:  make(map[string]map[*subscriber]struct{}),
-		byToken:      make(map[string]map[*subscriber]struct{}),
+		clock:              clk,
+		logger:             logger,
+		replayer:           opts.Replayer,
+		pingInterval:       pingInterval,
+		bufferSize:         bufSize,
+		maxReplay:          maxReplay,
+		sessionStillActive: opts.SessionStillActive,
+		byWorkspace:        make(map[string]map[*subscriber]struct{}),
+		byToken:            make(map[string]map[*subscriber]struct{}),
 	}
 }
 
@@ -182,12 +182,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	pillarsList, pillarSet := parsePillarsQuery(r.URL.Query().Get("pillars"))
 
+	streamCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	sub := &subscriber{
 		workspaceID: principal.WorkspaceID,
 		tokenID:     principal.TokenID,
 		pillars:     pillarSet,
 		send:        make(chan outboundMessage, h.bufferSize),
-		done:        make(chan struct{}),
+		done:        streamCtx.Done(),
+		cancel:      cancel,
 	}
 
 	if !h.register(sub) {
@@ -198,6 +201,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.unregister(sub)
 		h.activeWG.Done()
 	}()
+
+	if h.sessionStillActive != nil && !h.sessionStillActive(r.Context(), principal) {
+		writeSSEProblem(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
+		return
+	}
 
 	// Register token expiry timer and keepalive ping ticker BEFORE flushing 200 OK
 	// so clients (and FakeClock tests) observing HTTP 200 are guaranteed both timers
@@ -231,10 +239,27 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	rc := http.NewResponseController(w)
-	_ = rc.Flush()
+	writeEvent := func(data []byte) error {
+		// A write in progress has a bounded lifetime even when the client
+		// stops reading. Check revocation before every live and replay frame.
+		if err := streamCtx.Err(); err != nil {
+			return err
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		defer rc.SetWriteDeadline(time.Time{})
+		if len(data) != 0 {
+			if _, err := w.Write(data); err != nil {
+				return err
+			}
+		}
+		return rc.Flush()
+	}
+	if err := writeEvent(nil); err != nil {
+		return
+	}
 
 	if alreadyExpired {
-		_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+		_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
 		return
 	}
 
@@ -245,24 +270,26 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil || since < 0 {
 			var latestSeq int64
 			if lsp, ok := h.replayer.(latestSeqProvider); ok {
-				if seq, lerr := lsp.LatestSeq(r.Context(), principal.WorkspaceID); lerr == nil {
+				if seq, lerr := lsp.LatestSeq(streamCtx, principal.WorkspaceID); lerr == nil {
 					latestSeq = seq
 				}
 			}
-			if err := writeAndFlush(w, rc, formatEvent("", EventResyncRequired, ResyncRequiredEvent{
+			if err := writeEvent(formatEvent("", EventResyncRequired, ResyncRequiredEvent{
 				Reason:    "invalid_last_event_id",
 				LatestSeq: latestSeq,
 			})); err != nil {
 				return
 			}
 		} else if h.replayer != nil {
-			replay, err := h.replayer.ReplayChanges(r.Context(), principal.WorkspaceID, since, pillarsList, h.maxReplay)
+			replay, err := h.replayer.ReplayChanges(streamCtx, principal.WorkspaceID, since, pillarsList, h.maxReplay)
 			if err != nil {
-				h.logger.ErrorContext(r.Context(), "sse replay failed", "workspace_id", principal.WorkspaceID, "error", err)
+				if streamCtx.Err() == nil {
+					h.logger.ErrorContext(r.Context(), "sse replay failed", "workspace_id", principal.WorkspaceID, "error", err)
+				}
 				return
 			}
 			if replay.ResyncRequired {
-				if err := writeAndFlush(w, rc, formatEvent("", EventResyncRequired, ResyncRequiredEvent{
+				if err := writeEvent(formatEvent("", EventResyncRequired, ResyncRequiredEvent{
 					Reason:    replay.ResyncReason,
 					LatestSeq: replay.LatestSeq,
 				})); err != nil {
@@ -270,7 +297,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			} else {
 				for _, ch := range replay.Items {
-					if err := writeAndFlush(w, rc, formatItemChanged(ch)); err != nil {
+					if err := writeEvent(formatItemChanged(ch)); err != nil {
 						return
 					}
 					if ch.Seq > replayedUpToSeq {
@@ -297,17 +324,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-expiryCh:
-			_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+			_ = writeEvent(formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
 			return
 		case <-pingTicker.C():
-			if err := writeAndFlush(w, rc, []byte(": ping\n\n")); err != nil {
+			if err := writeEvent([]byte(": ping\n\n")); err != nil {
 				return
 			}
 		case msg := <-sub.send:
 			if msg.seq > 0 && msg.seq <= replayedUpToSeq {
 				continue
 			}
-			if err := writeAndFlush(w, rc, msg.frame); err != nil {
+			if err := writeEvent(msg.frame); err != nil {
 				return
 			}
 		}
@@ -549,13 +576,6 @@ func writeSSEProblem(w http.ResponseWriter, status int, code, detail string) {
 		"detail": detail,
 		"code":   code,
 	})
-}
-
-func writeAndFlush(w io.Writer, rc *http.ResponseController, data []byte) error {
-	if _, err := w.Write(data); err != nil {
-		return err
-	}
-	return rc.Flush()
 }
 
 func parsePillarsQuery(raw string) ([]string, map[string]struct{}) {

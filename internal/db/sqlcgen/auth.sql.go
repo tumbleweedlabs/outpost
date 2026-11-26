@@ -133,6 +133,7 @@ func (q *Queries) DeleteUserRecoveryCodes(ctx context.Context, userID string) er
 const disableUserTOTP = `-- name: DisableUserTOTP :exec
 UPDATE users
 SET totp_enabled = 0,
+    auth_generation = auth_generation + 1,
     totp_secret_encrypted = NULL,
     totp_pending_secret_encrypted = NULL,
     totp_last_used_step = NULL,
@@ -153,6 +154,7 @@ func (q *Queries) DisableUserTOTP(ctx context.Context, arg DisableUserTOTPParams
 const enableUserTOTP = `-- name: EnableUserTOTP :execrows
 UPDATE users
 SET totp_enabled = 1,
+    auth_generation = auth_generation + 1,
     totp_secret_encrypted = ?,
     totp_pending_secret_encrypted = NULL,
     totp_last_used_step = ?,
@@ -256,7 +258,7 @@ const getUserWithWorkspaceByID = `-- name: GetUserWithWorkspaceByID :one
 SELECT u.id, u.email, u.username, u.display_name, u.password_hash,
     u.is_admin, u.status, u.storage_slug, u.totp_enabled,
     u.totp_secret_encrypted, u.totp_pending_secret_encrypted, u.totp_last_used_step,
-    u.created_at, u.updated_at, w.id AS workspace_id
+    u.created_at, u.updated_at, u.auth_generation, w.id AS workspace_id
 FROM users u
 JOIN workspaces w ON w.user_id = u.id
 WHERE u.id = ?
@@ -277,6 +279,7 @@ type GetUserWithWorkspaceByIDRow struct {
 	TotpLastUsedStep           sql.NullInt64  `json:"totp_last_used_step"`
 	CreatedAt                  string         `json:"created_at"`
 	UpdatedAt                  string         `json:"updated_at"`
+	AuthGeneration             int64          `json:"auth_generation"`
 	WorkspaceID                string         `json:"workspace_id"`
 }
 
@@ -298,6 +301,7 @@ func (q *Queries) GetUserWithWorkspaceByID(ctx context.Context, id string) (GetU
 		&i.TotpLastUsedStep,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthGeneration,
 		&i.WorkspaceID,
 	)
 	return i, err
@@ -307,7 +311,7 @@ const getUserWithWorkspaceByIdentifier = `-- name: GetUserWithWorkspaceByIdentif
 SELECT u.id, u.email, u.username, u.display_name, u.password_hash,
     u.is_admin, u.status, u.storage_slug, u.totp_enabled,
     u.totp_secret_encrypted, u.totp_pending_secret_encrypted, u.totp_last_used_step,
-    u.created_at, u.updated_at, w.id AS workspace_id
+    u.created_at, u.updated_at, u.auth_generation, w.id AS workspace_id
 FROM users u
 JOIN workspaces w ON w.user_id = u.id
 WHERE u.email = ? OR u.username = ?
@@ -333,6 +337,7 @@ type GetUserWithWorkspaceByIdentifierRow struct {
 	TotpLastUsedStep           sql.NullInt64  `json:"totp_last_used_step"`
 	CreatedAt                  string         `json:"created_at"`
 	UpdatedAt                  string         `json:"updated_at"`
+	AuthGeneration             int64          `json:"auth_generation"`
 	WorkspaceID                string         `json:"workspace_id"`
 }
 
@@ -354,6 +359,7 @@ func (q *Queries) GetUserWithWorkspaceByIdentifier(ctx context.Context, arg GetU
 		&i.TotpLastUsedStep,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthGeneration,
 		&i.WorkspaceID,
 	)
 	return i, err
@@ -477,7 +483,7 @@ INSERT INTO users (
 RETURNING id, email, username, display_name, password_hash,
     is_admin, status, storage_slug, totp_enabled,
     totp_secret_encrypted, totp_pending_secret_encrypted, totp_last_used_step,
-    created_at, updated_at
+    created_at, updated_at, auth_generation
 `
 
 type InsertUserParams struct {
@@ -522,6 +528,7 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) (User, e
 		&i.TotpLastUsedStep,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthGeneration,
 	)
 	return i, err
 }
@@ -928,7 +935,7 @@ func (q *Queries) UpdateSessionStepUp(ctx context.Context, arg UpdateSessionStep
 
 const updateUserPasswordHash = `-- name: UpdateUserPasswordHash :exec
 UPDATE users
-SET password_hash = ?, updated_at = ?
+SET password_hash = ?, updated_at = ?, auth_generation = auth_generation + 1
 WHERE id = ?
 `
 

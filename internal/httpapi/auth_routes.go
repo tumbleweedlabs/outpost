@@ -800,7 +800,31 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 	}
 
 	var p *Problem
+	var prefConflict *auth.PreferenceConflict
 	switch {
+	case errors.Is(err, authctx.ErrUnauthenticated):
+		p = NewProblem(http.StatusUnauthorized, "unauthenticated", err.Error())
+	case errors.Is(err, auth.ErrAdminRequired):
+		p = NewProblem(http.StatusForbidden, "admin_required", err.Error())
+	case errors.Is(err, auth.ErrStepUpRequired):
+		p = NewProblem(http.StatusForbidden, "step_up_required", err.Error())
+	case errors.Is(err, config.ErrSettingLocked):
+		p = NewProblem(http.StatusConflict, "managed_by_config", err.Error())
+	case errors.Is(err, auth.ErrAlreadyExists):
+		p = NewProblem(http.StatusConflict, "already_exists", err.Error())
+	case errors.Is(err, auth.ErrLastAdmin):
+		p = NewProblem(http.StatusConflict, "cannot_remove_last_admin", err.Error())
+	case errors.Is(err, auth.ErrRegistrationClosed):
+		p = NewProblem(http.StatusForbidden, "registration_closed", err.Error())
+	case errors.Is(err, auth.ErrInvalidAccountLink):
+		p = NewProblem(http.StatusUnprocessableEntity, "invalid_account_link", err.Error())
+	case errors.Is(err, auth.ErrIfMatchRequired):
+		p = NewProblem(http.StatusPreconditionRequired, "precondition_required", err.Error())
+	case errors.As(err, &prefConflict):
+		p = NewProblem(http.StatusPreconditionFailed, "version_conflict", err.Error()).WithExtension("current_etag", prefConflict.ETag)
+		if prefConflict.UpdatedAt != nil {
+			p.WithExtension("updated_at", prefConflict.UpdatedAt)
+		}
 	case errors.Is(err, auth.ErrAlreadyInitialized):
 		p = NewProblem(http.StatusConflict, "already_initialized", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):

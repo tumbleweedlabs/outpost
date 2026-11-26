@@ -174,6 +174,8 @@ func New(opts Options) (*Instance, error) {
 		IsInitialized: inst.IsInitialized,
 		Authenticator: inst.Authenticator,
 		Auth:          inst.Auth,
+		Store:         inst.DB,
+		Crypto:        inst.Crypto,
 		Jobs:          inst.Jobs,
 		Sync:          inst.Sync,
 		SSE:           inst.SSE,
@@ -267,6 +269,13 @@ func (i *Instance) Start(ctx context.Context) error {
 		Replayer:   syncSvc,
 		BufferSize: i.opts.SSEBufferSize,
 		MaxReplay:  i.opts.SSEMaxReplay,
+		SessionStillActive: func(ctx context.Context, principal *authctx.Principal) bool {
+			if i.opts.Authenticator != nil {
+				return true
+			}
+			svc := i.Auth()
+			return svc != nil && svc.SessionStillActive(ctx, principal)
+		},
 	})
 	syncSvc.SetOnChange(sseHub.PublishChange)
 
@@ -276,6 +285,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Clock:        i.clock,
 		Config:       i.Config,
 		ReloadConfig: i.ReloadConfig,
+		ApplyConfig:  i.cfg.Store,
 		Logger:       i.logger,
 		Argon2Params: auth.Argon2Params{
 			Memory:      i.argon2.Memory,
@@ -284,8 +294,10 @@ func (i *Instance) Start(ctx context.Context) error {
 			SaltLength:  i.argon2.SaltLength,
 			KeyLength:   i.argon2.KeyLength,
 		},
-		RateLimit:        i.opts.LoginRateLimit,
-		OnSessionRevoked: sseHub.DisconnectToken,
+		RateLimit:           i.opts.LoginRateLimit,
+		OnSessionRevoked:    sseHub.DisconnectToken,
+		OnWorkspaceRevoked:  sseHub.DisconnectWorkspace,
+		OnPreferenceChanged: syncSvc.NotifyChange,
 	})
 	if err != nil {
 		_ = i.Close()
@@ -315,7 +327,7 @@ func (i *Instance) Start(ctx context.Context) error {
 			return fmt.Errorf("prune expired auth state: %w", perr)
 		}
 		if pruned > 0 {
-			i.logger.InfoContext(jctx, "pruned expired auth sessions and MFA challenges", "deleted", pruned)
+			i.logger.InfoContext(jctx, "pruned expired auth state", "deleted", pruned)
 		}
 		return nil
 	}); err != nil {
@@ -398,17 +410,18 @@ func (i *Instance) ReloadConfig(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resolved, err := config.Resolve(config.Input{
-		Env:        i.opts.Env,
-		TOMLPath:   i.opts.TOMLPath,
-		TOMLBytes:  i.opts.TOMLBytes,
-		DBSettings: dbSettings,
-	})
+	resolved, err := i.resolveConfig(dbSettings)
 	if err != nil {
 		return err
 	}
 	i.cfg.Store(resolved)
 	return nil
+}
+
+func (i *Instance) resolveConfig(dbSettings map[string]string) (*config.Config, error) {
+	return config.Resolve(config.Input{
+		Env: i.opts.Env, TOMLPath: i.opts.TOMLPath, TOMLBytes: i.opts.TOMLBytes, DBSettings: dbSettings,
+	})
 }
 
 // IsReady reports whether the Instance database is open, migrated, and reachable.

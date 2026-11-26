@@ -1,0 +1,148 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+type Preferences struct {
+	Theme     string            `json:"theme"`
+	Mode      string            `json:"mode"`
+	Surface   string            `json:"surface"`
+	Shortcuts map[string]string `json:"shortcuts"`
+	ETag      string            `json:"etag"`
+	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
+}
+
+type PreferencePatch struct {
+	Theme   *string `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
+	Mode    *string `json:"mode,omitempty" enum:"system,light,dark"`
+	Surface *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
+}
+
+type PreferenceConflict struct {
+	ETag      string
+	UpdatedAt *time.Time
+}
+
+func (e *PreferenceConflict) Error() string { return "preferences have changed" }
+
+var ErrIfMatchRequired = errors.New("If-Match header is required")
+
+func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
+	prefs := Preferences{
+		Theme: "graphite", Mode: "system", Surface: "inset",
+		Shortcuts: map[string]string{}, ETag: preferenceETag(0),
+	}
+	row, err := q.GetPreferences(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return prefs, 0, nil
+	}
+	if err != nil {
+		return prefs, 0, err
+	}
+	if err := json.Unmarshal([]byte(row.Document), &prefs); err != nil {
+		return prefs, 0, err
+	}
+	prefs.ETag = preferenceETag(row.Revision)
+	updatedAt, err := parseTimestamp(row.UpdatedAt)
+	prefs.UpdatedAt = &updatedAt
+	return prefs, row.Revision, err
+}
+
+func preferenceETag(revision int64) string {
+	return strconv.Quote("preferences-" + strconv.FormatInt(revision, 10))
+}
+
+func (s *Service) Preferences(ctx context.Context, workspaceID string) (Preferences, error) {
+	prefs, _, err := readPreferences(ctx, s.store.Queries(), workspaceID)
+	return prefs, err
+}
+
+func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, ifMatch string, patch PreferencePatch, shortcuts *map[string]string) (Preferences, error) {
+	if shortcuts != nil {
+		if strings.TrimSpace(ifMatch) == "" {
+			return Preferences{}, ErrIfMatchRequired
+		}
+		if *shortcuts == nil || len(*shortcuts) > 256 {
+			return Preferences{}, fmt.Errorf("%w: shortcuts must be an object with at most 256 bindings", ErrValidation)
+		}
+		for action, binding := range *shortcuts {
+			if strings.TrimSpace(action) == "" || len(action) > 128 || len(binding) > 128 {
+				return Preferences{}, fmt.Errorf("%w: invalid shortcut action or binding", ErrValidation)
+			}
+		}
+	}
+	var prefs Preferences
+	var change wsync.Change
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+			return err
+		}
+		var revision int64
+		var err error
+		prefs, revision, err = readPreferences(ctx, q, p.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		if ifMatch != "" && !matchesPreferences(ifMatch, prefs.ETag) {
+			return &PreferenceConflict{ETag: prefs.ETag, UpdatedAt: prefs.UpdatedAt}
+		}
+		if patch.Theme != nil {
+			prefs.Theme = *patch.Theme
+		}
+		if patch.Mode != nil {
+			prefs.Mode = *patch.Mode
+		}
+		if patch.Surface != nil {
+			prefs.Surface = *patch.Surface
+		}
+		if shortcuts != nil {
+			prefs.Shortcuts = *shortcuts
+		}
+		now := s.clock.Now().UTC()
+		prefs.UpdatedAt = &now
+		prefs.ETag = preferenceETag(revision + 1)
+		raw, err := json.Marshal(prefs)
+		if err != nil {
+			return err
+		}
+		if err := q.SavePreferences(ctx, sqlcgen.SavePreferencesParams{
+			WorkspaceID: p.WorkspaceID, Document: string(raw), Revision: revision + 1, UpdatedAt: db.FormatTime(now),
+		}); err != nil {
+			return err
+		}
+		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID: p.WorkspaceID, Pillar: "settings", ResourceType: "preferences", ResourceID: p.UserID,
+			Op: wsync.OpUpsert, ETag: prefs.ETag,
+		})
+		return err
+	})
+	if err == nil && s.onPreferenceChanged != nil {
+		s.onPreferenceChanged(change)
+	}
+	return prefs, err
+}
+
+func matchesPreferences(header, etag string) bool {
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	for candidate := range strings.SplitSeq(header, ",") {
+		if strings.TrimSpace(candidate) == etag {
+			return true
+		}
+	}
+	return false
+}
