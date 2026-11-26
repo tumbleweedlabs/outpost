@@ -19,6 +19,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -37,6 +39,8 @@ type Dependencies struct {
 	IsInitialized func(ctx context.Context) bool
 	Authenticator func() authctx.Authenticator
 	Auth          func() *auth.Service
+	Store         func() *db.Store
+	Crypto        func() *crypto.Service
 	Jobs          func() *jobs.Manager
 	Sync          func() *wsync.Service
 	SSE           func() *sse.Hub
@@ -247,6 +251,16 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	stepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
 
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
+	registerPreferences(authedAPI, deps)
+	registerAppPasswords(authedAPI, deps)
+	registerPublicAccountRoutes(api, deps)
+	adminAPI := huma.NewGroup(authedAPI)
+	adminAPI.UseMiddleware(adminMiddleware)
+	adminStepUpAPI := huma.NewGroup(adminAPI)
+	adminStepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
+	registerAdminUsers(adminAPI, adminStepUpAPI, deps)
+	registerAdminInvites(adminAPI, deps)
+	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
 
 	huma.Register(authedAPI, huma.Operation{
 		OperationID: "getJob",
