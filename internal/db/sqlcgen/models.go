@@ -42,6 +42,13 @@ type IdempotencyKey struct {
 	ExpiresAt           string `json:"expires_at"`
 }
 
+type InstanceBootstrap struct {
+	ID          int64  `json:"id"`
+	AdminUserID string `json:"admin_user_id"`
+	Source      string `json:"source"`
+	CompletedAt string `json:"completed_at"`
+}
+
 type InstanceSetting struct {
 	Key       string `json:"key"`
 	Value     string `json:"value"`
@@ -65,6 +72,64 @@ type Job struct {
 	LastError      sql.NullString `json:"last_error"`
 	CreatedAt      string         `json:"created_at"`
 	UpdatedAt      string         `json:"updated_at"`
+}
+
+type MfaChallenge struct {
+	ID         string         `json:"id"`
+	UserID     string         `json:"user_id"`
+	TokenHash  string         `json:"token_hash"`
+	NextUrl    string         `json:"next_url"`
+	ClientIp   string         `json:"client_ip"`
+	UserAgent  string         `json:"user_agent"`
+	CreatedAt  string         `json:"created_at"`
+	ExpiresAt  string         `json:"expires_at"`
+	ConsumedAt sql.NullString `json:"consumed_at"`
+}
+
+type Session struct {
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	WorkspaceID       string         `json:"workspace_id"`
+	TokenHash         string         `json:"token_hash"`
+	UserAgent         string         `json:"user_agent"`
+	ClientIp          string         `json:"client_ip"`
+	CreatedAt         string         `json:"created_at"`
+	LastSeenAt        string         `json:"last_seen_at"`
+	IdleExpiresAt     string         `json:"idle_expires_at"`
+	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	StepUpAt          sql.NullString `json:"step_up_at"`
+	RevokedAt         sql.NullString `json:"revoked_at"`
+}
+
+type User struct {
+	ID                         string         `json:"id"`
+	Email                      string         `json:"email"`
+	Username                   string         `json:"username"`
+	DisplayName                string         `json:"display_name"`
+	PasswordHash               sql.NullString `json:"password_hash"`
+	IsAdmin                    int64          `json:"is_admin"`
+	Status                     string         `json:"status"`
+	StorageSlug                string         `json:"storage_slug"`
+	TotpEnabled                int64          `json:"totp_enabled"`
+	TotpSecretEncrypted        sql.NullString `json:"totp_secret_encrypted"`
+	TotpPendingSecretEncrypted sql.NullString `json:"totp_pending_secret_encrypted"`
+	TotpLastUsedStep           sql.NullInt64  `json:"totp_last_used_step"`
+	CreatedAt                  string         `json:"created_at"`
+	UpdatedAt                  string         `json:"updated_at"`
+}
+
+type UserRecoveryCode struct {
+	ID        string         `json:"id"`
+	UserID    string         `json:"user_id"`
+	CodeHash  string         `json:"code_hash"`
+	UsedAt    sql.NullString `json:"used_at"`
+	CreatedAt string         `json:"created_at"`
+}
+
+type Workspace struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	CreatedAt string `json:"created_at"`
 }
 
 type WorkspaceChange struct {

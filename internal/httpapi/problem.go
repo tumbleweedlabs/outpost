@@ -31,6 +31,22 @@ type Problem struct {
 	Code       string         `json:"code" doc:"Stable snake_case machine-readable error code."`
 	Errors     []FieldError   `json:"errors,omitempty" doc:"Field-level validation errors for 422 responses."`
 	Extensions map[string]any `json:"-"`
+	Headers    http.Header    `json:"-"`
+}
+
+// GetHeaders satisfies huma.HeadersError so custom response headers (such as Retry-After)
+// are sent alongside RFC 9457 Problem Details responses.
+func (p *Problem) GetHeaders() http.Header {
+	return p.Headers
+}
+
+// WithHeader attaches an HTTP response header to the Problem response.
+func (p *Problem) WithHeader(key, val string) *Problem {
+	if p.Headers == nil {
+		p.Headers = make(http.Header)
+	}
+	p.Headers.Set(key, val)
+	return p
 }
 
 // GetStatus satisfies huma.StatusError.
@@ -159,6 +175,11 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 		cp.Title = http.StatusText(cp.Status)
 	}
 
+	for k, vals := range cp.Headers {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
 	w.Header().Set("Content-Type", ProblemContentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(cp.Status)

@@ -123,4 +123,60 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 	if err := serveCmd.Wait(); err != nil {
 		t.Fatalf("outpost serve did not exit cleanly on SIGTERM: %v", err)
 	}
+
+	// 3. Verify `outpost bootstrap` CLI initializes first Admin cleanly and fails if already initialized.
+	bootDir := t.TempDir()
+	bootCmd := exec.Command(binPath, "bootstrap",
+		"--email", "cli-admin@example.com",
+		"--username", "cliadmin",
+		"--password", "cli-bootstrap-password",
+	)
+	bootCmd.Env = append(os.Environ(),
+		"OUTPOST_DATA_DIR="+bootDir,
+		"OUTPOST_PUBLIC_URL=http://127.0.0.1:8080",
+	)
+	bootOut, err := bootCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("outpost bootstrap failed: %v\n%s", err, string(bootOut))
+	}
+	var bootJSON map[string]any
+	if err := json.Unmarshal(bootOut, &bootJSON); err != nil {
+		t.Fatalf("decode outpost bootstrap output: %v\n%s", err, string(bootOut))
+	}
+	if bootJSON["status"] != "initialized" || bootJSON["email"] != "cli-admin@example.com" || bootJSON["is_admin"] != true {
+		t.Fatalf("unexpected bootstrap output: %+v", bootJSON)
+	}
+
+	// Second bootstrap invocation on same data dir must fail cleanly.
+	bootCmd2 := exec.Command(binPath, "bootstrap",
+		"--email", "second@example.com",
+		"--password", "second-password-123",
+	)
+	bootCmd2.Env = append(os.Environ(),
+		"OUTPOST_DATA_DIR="+bootDir,
+		"OUTPOST_PUBLIC_URL=http://127.0.0.1:8080",
+	)
+	if out2, err := bootCmd2.CombinedOutput(); err == nil {
+		t.Fatalf("expected second outpost bootstrap to fail, succeeded with: %s", string(out2))
+	}
+
+	// 4. Verify `outpost bootstrap --config outpost.toml` works cleanly when bootstrap keys live in TOML.
+	tomlBootDir := t.TempDir()
+	tomlCfgPath := filepath.Join(tomlBootDir, "outpost.toml")
+	tomlContent := fmt.Sprintf("[data]\ndir = %q\n\n[bootstrap]\nadmin_email = \"toml-admin@example.com\"\nadmin_password = \"toml-bootstrap-password\"\n", tomlBootDir)
+	if err := os.WriteFile(tomlCfgPath, []byte(tomlContent), 0o600); err != nil {
+		t.Fatalf("write bootstrap toml: %v", err)
+	}
+	tomlBootCmd := exec.Command(binPath, "bootstrap", "--config", tomlCfgPath)
+	tomlBootOut, err := tomlBootCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("outpost bootstrap --config failed: %v\n%s", err, string(tomlBootOut))
+	}
+	var tomlBootJSON map[string]any
+	if err := json.Unmarshal(tomlBootOut, &tomlBootJSON); err != nil {
+		t.Fatalf("decode toml bootstrap output: %v\n%s", err, string(tomlBootOut))
+	}
+	if tomlBootJSON["status"] != "initialized" || tomlBootJSON["email"] != "toml-admin@example.com" {
+		t.Fatalf("unexpected toml bootstrap output: %+v", tomlBootJSON)
+	}
 }
