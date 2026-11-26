@@ -1,0 +1,155 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/config"
+)
+
+func TestPrecedenceEnvOverTOMLOverSQLiteOverDefault(t *testing.T) {
+	t.Parallel()
+
+	tomlPath := filepath.Join(t.TempDir(), "outpost.toml")
+	tomlContent := `
+[server]
+listen_addr = "127.0.0.1:9000"
+trusted_proxies = ["10.0.0.0/8"]
+
+[instance]
+name = "TOML Instance"
+`
+	if err := os.WriteFile(tomlPath, []byte(tomlContent), 0o600); err != nil {
+		t.Fatalf("write toml: %v", err)
+	}
+
+	// 1. Default only
+	cfgDefault, err := config.Resolve(config.Input{})
+	if err != nil {
+		t.Fatalf("Resolve(default) error = %v", err)
+	}
+	if cfgDefault.InstanceName != "Outpost" {
+		t.Fatalf("default InstanceName = %q, want Outpost", cfgDefault.InstanceName)
+	}
+	if s, ok := cfgDefault.Setting("instance.name"); !ok || s.Source != config.SourceDefault || s.Locked {
+		t.Fatalf("default instance.name setting = %+v, want source=default locked=false", s)
+	}
+
+	// 2. SQLite overrides default and stays unlocked
+	cfgDB, err := config.Resolve(config.Input{
+		DBSettings: map[string]string{
+			"instance.name":      "SQLite Instance",
+			"server.listen_addr": "0.0.0.0:9999", // infra key must NOT be overridable from DB
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(db) error = %v", err)
+	}
+	if cfgDB.InstanceName != "SQLite Instance" {
+		t.Fatalf("db InstanceName = %q, want SQLite Instance", cfgDB.InstanceName)
+	}
+	if cfgDB.ListenAddr != ":8080" {
+		t.Fatalf("infra listen_addr should ignore DB override, got %q", cfgDB.ListenAddr)
+	}
+	if s, _ := cfgDB.Setting("instance.name"); s.Source != config.SourceDB || s.Locked {
+		t.Fatalf("db instance.name setting = %+v, want source=db locked=false", s)
+	}
+
+	// 3. TOML overrides SQLite and locks operational setting
+	cfgTOML, err := config.Resolve(config.Input{
+		TOMLPath: tomlPath,
+		DBSettings: map[string]string{
+			"instance.name": "SQLite Instance",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(toml) error = %v", err)
+	}
+	if cfgTOML.InstanceName != "TOML Instance" {
+		t.Fatalf("toml InstanceName = %q, want TOML Instance", cfgTOML.InstanceName)
+	}
+	if cfgTOML.ListenAddr != "127.0.0.1:9000" {
+		t.Fatalf("toml ListenAddr = %q, want 127.0.0.1:9000", cfgTOML.ListenAddr)
+	}
+	if s, _ := cfgTOML.Setting("instance.name"); s.Source != config.SourceTOML || !s.Locked {
+		t.Fatalf("toml instance.name setting = %+v, want source=toml locked=true", s)
+	}
+
+	// 4. Env overrides TOML and SQLite and locks operational setting
+	cfgEnv, err := config.Resolve(config.Input{
+		Env: map[string]string{
+			"OUTPOST_INSTANCE_NAME":   "Env Instance",
+			"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32, ::1",
+		},
+		TOMLPath: tomlPath,
+		DBSettings: map[string]string{
+			"instance.name": "SQLite Instance",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(env) error = %v", err)
+	}
+	if cfgEnv.InstanceName != "Env Instance" {
+		t.Fatalf("env InstanceName = %q, want Env Instance", cfgEnv.InstanceName)
+	}
+	if s, _ := cfgEnv.Setting("instance.name"); s.Source != config.SourceEnv || !s.Locked {
+		t.Fatalf("env instance.name setting = %+v, want source=env locked=true", s)
+	}
+	if got := len(cfgEnv.TrustedProxyPrefixes()); got != 2 {
+		t.Fatalf("TrustedProxyPrefixes len = %d, want 2", got)
+	}
+}
+
+func TestPublicURLSchemeHelpers(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		url             string
+		wantHTTPS       bool
+		wantNonLoopHTTP bool
+	}{
+		{url: "https://outpost.example.com", wantHTTPS: true, wantNonLoopHTTP: false},
+		{url: "http://localhost:8080", wantHTTPS: false, wantNonLoopHTTP: false},
+		{url: "http://127.0.0.1:8080", wantHTTPS: false, wantNonLoopHTTP: false},
+		{url: "http://[::1]:8080", wantHTTPS: false, wantNonLoopHTTP: false},
+		{url: "http://app.localhost:8080", wantHTTPS: false, wantNonLoopHTTP: false},
+		{url: "http://192.168.1.50:8080", wantHTTPS: false, wantNonLoopHTTP: true},
+		{url: "http://outpost.lan:8080", wantHTTPS: false, wantNonLoopHTTP: true},
+	}
+
+	for _, tc := range cases {
+		cfg, err := config.Resolve(config.Input{
+			Env: map[string]string{"OUTPOST_PUBLIC_URL": tc.url},
+		})
+		if err != nil {
+			t.Fatalf("Resolve(%q) error = %v", tc.url, err)
+		}
+		if cfg.IsHTTPS() != tc.wantHTTPS {
+			t.Fatalf("%q: IsHTTPS() = %v, want %v", tc.url, cfg.IsHTTPS(), tc.wantHTTPS)
+		}
+		if cfg.IsNonLoopbackHTTP() != tc.wantNonLoopHTTP {
+			t.Fatalf("%q: IsNonLoopbackHTTP() = %v, want %v", tc.url, cfg.IsNonLoopbackHTTP(), tc.wantNonLoopHTTP)
+		}
+	}
+}
+
+func TestValidationRejectsBadInputs(t *testing.T) {
+	t.Parallel()
+
+	badInputs := []config.Input{
+		{Env: map[string]string{"OUTPOST_PUBLIC_URL": "ftp://example.com"}},
+		{Env: map[string]string{"OUTPOST_TRUSTED_PROXIES": "not-an-ip"}},
+		{Env: map[string]string{"OUTPOST_TLS_CERT_FILE": "/tmp/cert.pem"}}, // missing key
+		{Env: map[string]string{"OUTPOST_LOG_LEVEL": "verbose"}},
+		{Env: map[string]string{"OUTPOST_LOG_FORMAT": "yaml"}},
+		{Env: map[string]string{"OUTPOST_SYNC_CHANGE_LOG_RETENTION_DAYS": "0"}},
+		{TOMLBytes: []byte("[unknown]\nfoo = 1\n")},
+	}
+
+	for i, in := range badInputs {
+		if _, err := config.Resolve(in); err == nil {
+			t.Fatalf("case %d: expected validation error, got nil", i)
+		}
+	}
+}
