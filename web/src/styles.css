@@ -385,7 +385,7 @@
     @apply inline-flex min-h-10 w-fit items-center justify-center rounded-md px-3 py-2 text-center font-medium;
   }
   .primary-button { background: var(--accent); color: var(--accent-fg); }
-  .primary-button:not(:disabled):hover { filter: brightness(0.92); }
+  .primary-button:not(:disabled):hover { box-shadow: inset 0 0 0 1px currentColor; }
   :is(.primary-button, .secondary-button, .text-button):disabled { opacity: 0.55; }
   .text-button { @apply w-fit rounded-sm text-start; color: var(--accent-text); text-decoration: underline; }
   .standalone-panel .provider-button { text-decoration: none; inline-size: 100%; }
@@ -409,18 +409,8 @@
   .config-lock { @apply block; color: var(--text-secondary); }
   .secret-result { @apply rounded-lg p-3; background: var(--accent-soft); }
   .copy-value :is(input, textarea), .shell-notice code { font-family: var(--font-mono); }
-  .account-dialog {
-    @apply m-auto w-[min(30rem,calc(100%-2rem))] rounded-xl p-5;
-    max-block-size: min(90dvh, 36rem);
-    border: 1px solid var(--border-hairline);
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    box-shadow: var(--shadow-overlay);
-  }
-  .account-dialog[open] { @apply grid gap-3; }
-  .account-dialog h1 { @apply text-base font-semibold; }
-  .account-dialog:modal { overscroll-behavior: contain; }
-  .account-dialog::backdrop { background: var(--overlay-scrim); overflow: hidden; overscroll-behavior: contain; }
+  .dialog[data-variant="account"] { @apply max-w-lg; }
+  .account-dialog-content { @apply grid min-h-0 gap-3 overflow-y-auto p-4; overscroll-behavior: contain; }
   .shell-notice {
     @apply flex flex-wrap items-start gap-2 px-4 py-2.5;
     border-block-end: 1px solid var(--border-hairline);

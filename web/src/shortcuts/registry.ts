@@ -38,6 +38,7 @@ export function shortcutBinding(action: ShortcutActionId, definitions = shortcut
 }
 
 const modifiers = ['mod', 'ctrl', 'meta', 'alt', 'shift'];
+const printableSymbol = /^[\p{P}\p{S}]$/u;
 const namedKey = /^(?:arrow(?:up|down|left|right)|f(?:[1-9]|1[0-2])|escape|enter|backspace|delete|space|tab|home|end|pageup|pagedown)$/u;
 
 export function parseBinding(binding: string): string[] | null {
@@ -50,7 +51,8 @@ export function parseBinding(binding: string): string[] | null {
     const keys = new Set(parts);
     if ((!/^[a-z0-9\p{P}\p{S}]$/u.test(key) && !namedKey.test(key)) ||
         keys.size !== parts.length || parts.some((part) => !modifiers.includes(part)) ||
-        (keys.has('mod') && (keys.has('ctrl') || keys.has('meta')))) return null;
+        (keys.has('mod') && (keys.has('ctrl') || keys.has('meta'))) ||
+        (keys.has('shift') && printableSymbol.test(key))) return null;
     normalized.push([...modifiers.filter((part) => keys.has(part)), key].join('+'));
   }
   return normalized;
@@ -73,20 +75,31 @@ export function bindingConflicts(a: string, b: string): boolean {
 
 // Keep essential keyboard navigation and common browser/system actions available.
 const reservedKey = /^(?:tab|escape|enter|space|f[1-9]|f1[0-2])$/u;
-const browserShortcut = /^(?:mod|ctrl|meta)\+(?:shift\+)?(?:[0-9]|l|n|q|r|t|w|tab)$/u;
+const browserShortcut = /^(?:mod|ctrl|meta)\+(?:shift\+)?[0-9acdfghjlnopqrstuvwxz]$/u;
+const systemShortcut = /^alt\+(?:[0-9]|arrowleft|arrowright)$/u;
 
 function isReserved(stroke: string) {
   const key = stroke.split('+').at(-1)!;
-  return reservedKey.test(key) || browserShortcut.test(stroke)
-    || stroke === 'alt+arrowleft' || stroke === 'alt+arrowright';
+  return reservedKey.test(key) || browserShortcut.test(stroke) || systemShortcut.test(stroke);
+}
+
+function conflictingShortcut(definition: ShortcutDefinition, definitions: readonly ShortcutDefinition[]) {
+  return definitions.find((other) => other.id !== definition.id && bindingConflicts(definition.binding, other.binding));
 }
 
 export function configuredShortcuts(overrides?: Record<string, string>): readonly ShortcutDefinition[] {
   if (!overrides) return shortcuts;
-  return shortcuts.map((definition) => {
+  let definitions = shortcuts.map((definition) => {
     const binding = parseBinding(overrides[definition.id] ?? '');
     return binding && !binding.some(isReserved) ? { ...definition, binding: binding.join(' ') } : definition;
   });
+  // Older clients can write preferences without checking collisions. Resolve
+  // them together so a valid swap between two shortcuts still works.
+  for (;;) {
+    const resolved = definitions.map((definition, index) => conflictingShortcut(definition, definitions) ? shortcuts[index]! : definition);
+    if (resolved.every((definition, index) => definition === definitions[index])) return resolved;
+    definitions = resolved;
+  }
 }
 
 export function validateBindings(overrides: Partial<Record<ShortcutActionId, string>>) {
@@ -97,11 +110,11 @@ export function validateBindings(overrides: Partial<Record<ShortcutActionId, str
   for (const definition of definitions) {
     const strokes = parseBinding(definition.binding);
     if (!strokes) {
-      errors[definition.id] = 'Enter a key or a two-key chord.';
+      errors[definition.id] = 'Enter a key or a two-key chord. Type symbols such as ? directly.';
     } else if (strokes.some(isReserved)) {
       errors[definition.id] = 'This key combination is reserved for the browser or system.';
     } else {
-      const conflict = definitions.find((other) => other.id !== definition.id && bindingConflicts(definition.binding, other.binding));
+      const conflict = conflictingShortcut(definition, definitions);
       if (conflict) errors[definition.id] = 'Conflicts with “' + conflict.label + '”.';
     }
   }
@@ -139,12 +152,11 @@ export function createShortcutMatcher(definitions: readonly ShortcutDefinition[]
 
 export function keyboardStroke(event: KeyboardEvent): string {
   const key = event.key === ' ' ? 'space' : event.key.toLowerCase();
-  const printableSymbol = /^[\p{P}\p{S}]$/u.test(key);
   return [
     event.ctrlKey && 'ctrl',
     event.metaKey && 'meta',
     event.altKey && 'alt',
-    event.shiftKey && !printableSymbol && 'shift',
+    event.shiftKey && !printableSymbol.test(key) && 'shift',
     key,
   ].filter(Boolean).join('+');
 }

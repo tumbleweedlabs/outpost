@@ -5,7 +5,8 @@ import { profileQuery } from '../api/queries';
 import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { AccountFields, ActionError, Field, newAccount, submit, SubmitButton, useAction, value } from '../account/controls';
-import { AccountModal, ConfirmButton } from '../account/modal';
+import { ConfirmButton } from '../account/modal';
+import { Dialog } from '../components/ui/dialog';
 import { DateTime, ListStatus, useCursorList } from '../account/pagination';
 import { CopyValue } from '../account/secret';
 import { useStepUp } from '../account/step-up';
@@ -29,8 +30,8 @@ export function Users({ userID }: { userID: string }) {
     <>
       <section className="settings-group" aria-labelledby="users-title" data-testid="admin-users">
         <h2 id="users-title">Users</h2>
-        <search>
-          <form className="account-actions" role="search" aria-label="Find Users" method="get"
+        <search aria-label="Find Users">
+          <form className="account-actions" method="get"
             onSubmit={submit((form) => setSearch(value(form, 'search').trim()))}>
             <Field label="Find by name or email" name="search" type="search" />
             <SubmitButton pending={false}>Search</SubmitButton>
@@ -119,12 +120,12 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
             }))}>{kind === 'password' ? 'Password reset link' : 'TOTP reset link'}</button>
         ))}
       </div>
-      {reset && <AccountModal title={reset.kind === 'password' ? 'Password reset link' : 'TOTP reset link'}
+      {reset && <Dialog variant="account" title={reset.kind === 'password' ? 'Password reset link' : 'TOTP reset link'}
         testID="reset-link-result" close={() => setReset(undefined)}>
         <p>Share with {label}. This link works once and expires <DateTime value={reset.expires_at} />.</p>
         <CopyValue label="Reset link" value={reset.url} />
         <button type="button" className="secondary-button" onClick={() => setReset(undefined)}>Done</button>
-      </AccountModal>}
+      </Dialog>}
       <ActionError error={action.error} />
     </li>
   );

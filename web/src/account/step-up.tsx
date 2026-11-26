@@ -8,7 +8,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { validateNext } from '../routing/next';
 import { ActionError, PasswordField, submit, SubmitButton, useAction, value, VerificationField } from './controls';
-import { AccountModal } from './modal';
+import { Dialog } from '../components/ui/dialog';
 
 type SensitiveAction = (action: () => Promise<void>) => Promise<void>;
 const stepUpContext = createContext<SensitiveAction | null>(null);
@@ -69,7 +69,7 @@ function StepUpPrompt({ totp, finish }: { totp: boolean; finish: (verified: bool
   const builtIn = instance?.login_modes?.includes('built_in') ?? true;
 
   return (
-    <AccountModal title="Verify your identity" testID="step-up-dialog" close={() => finish(false)}>
+    <Dialog variant="account" title="Verify your identity" testID="step-up-dialog" close={() => finish(false)}>
       <p>Confirm your credentials to continue.</p>
       {builtIn && <form className="account-form" method="post" action="/api/v1/auth/step-up" aria-label="Verify with password"
         onSubmit={submit((form) => void action.run(async () => {
@@ -102,6 +102,6 @@ function StepUpPrompt({ totp, finish }: { totp: boolean; finish: (verified: bool
       {instance?.oidc.available && <small>After returning from your identity provider, repeat the action.</small>}
       <ActionError error={action.error} />
       <button type="button" className="text-button" onClick={() => finish(false)} disabled={action.pending}>Cancel</button>
-    </AccountModal>
+    </Dialog>
   );
 }

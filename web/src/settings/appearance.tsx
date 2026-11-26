@@ -3,6 +3,7 @@ import { apiClient } from '../api/client';
 import { applyAppearance } from '../appearance/use-appearance';
 import { preferencesQuery } from '../api/queries';
 import { themeNames, type Appearance } from '../appearance/theme';
+import { savePreferences } from './save-preferences';
 
 const modes = { system: 'System', light: 'Light', dark: 'Dark' } as const;
 const surfaces = { inset: 'Inset & Cards', hybrid: 'Inset & Flat', flat: 'Flat Architectural' } as const;
@@ -12,21 +13,13 @@ export function AppearanceSettings({ userID }: { userID: string }) {
   const options = preferencesQuery(userID);
   const { data: prefs } = useSuspenseQuery(options);
   const change = useMutation({
-    mutationFn: async (patch: Partial<Appearance>) => {
-      const { data, response } = await apiClient.PATCH('/api/v1/me/preferences', {
-        params: { header: { 'If-Match': prefs.etag } },
-        body: patch,
-      });
-      if (response.status === 412) {
-        await queryClient.invalidateQueries({ queryKey: options.queryKey });
-        throw new Error('Appearance changed in another session. Try again.');
-      }
-      if (!data) throw new Error('Could not save appearance. Try again.');
-      return data;
-    },
-    async onSuccess(data) {
-      await queryClient.cancelQueries({ queryKey: options.queryKey });
-      queryClient.setQueryData(options.queryKey, data);
+    mutationFn: async (patch: Partial<Appearance>) => savePreferences(queryClient, userID,
+      await apiClient.PATCH('/api/v1/me/preferences', {
+        params: { header: { 'If-Match': prefs.etag } }, body: patch,
+      }),
+      'Appearance changed in another session. Try again.',
+    ),
+    onSuccess(data) {
       applyAppearance({ theme: data.theme, mode: data.mode, surface: data.surface });
     },
   });
