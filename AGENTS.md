@@ -18,6 +18,10 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agent
 - **Merge as tickets finish**: Open a single-ticket PR referencing only `Closes #<issue>` (plus `Part of #<parent>` when applicable—never `Closes` on umbrella specs or unfinished sibling tickets), review/verify it, and merge into `master` on completion so blocked child issues unlock cleanly.
 - **Umbrella specs**: Once a spec issue is decomposed into leaf tickets, remove `ready-for-agent` from the parent spec so only actionable leaf tickets carry it.
 
+### Task completion
+
+Summarize what shipped, what you verified, and any remaining blockers. For tracked work, link the PR and issue and report their verified merge and closure status. End with the next actionable step or phase, its issue link when available, and whether it is ready to start.
+
 ### Frontend standards (`modern-web-guidance`)
 
 - **Consult `modern-web-guidance` first**: For any HTML, CSS, DOM, or client-side web UI work (modals/dialogs/popovers, forms, validation, theming/dark mode, layout, container queries, scrollbars, accessibility, animations, dates/timezones, performance), search and retrieve the relevant guides via the `modern-web-guidance` skill (`npx -y modern-web-guidance@latest search "<query>"` → `retrieve "<id>"`) *before* writing code or adding JS libraries. Do **not** run `legacy-scan` on routine feature/fix work (reserve it for explicit codebase modernization audits).
