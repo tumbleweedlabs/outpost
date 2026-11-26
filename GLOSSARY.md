@@ -55,3 +55,11 @@ _Avoid_: Contact list, directory, card store
 **Sync Connection**:
 An external calendar and/or contact provider configuration (Google, iCloud, Fastmail, or a generic CalDAV/CardDAV server) linked to a User's Workspace, storing encrypted credentials and sync preferences.
 _Avoid_: External account, provider account, integration, DAV source
+
+**Sync Conflict**:
+A preserved local edit to a Calendar event or Contact that collided with a newer remote change on a Sync Connection, held for User review while the remote copy stays live.
+_Avoid_: Merge conflict, sync error, duplicate copy
+
+**Contact Group**:
+A named set of contacts scoped to a single Address Book, stored natively as a separate group vCard locally or mapped to the upstream provider's native group model on a Sync Connection.
+_Avoid_: Label, tag, distribution list
