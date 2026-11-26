@@ -1,13 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { AdminNotices } from '../admin/notices';
+import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
 import { applyAppearance } from '../appearance/use-appearance';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
-import { shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
+import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
 import { pillars } from './pillars';
@@ -42,6 +44,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const currentPillar = pillars.find((pillar) => pillar.path === path);
   const status = useWorkspaceEvents(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
+  const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
   const overlay = useShellState((s) => s.overlay);
   const setOverlay = useShellState((s) => s.setOverlay);
@@ -52,7 +55,7 @@ function WorkspaceChrome({ user }: { user: User }) {
     if (prefs) applyAppearance({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface });
   }, [prefs]);
   useEffect(() => {
-    const page = currentPillar?.title ?? (path === '/admin' ? 'Admin' : 'User Settings');
+    const page = currentPillar?.title ?? (path.startsWith('/admin') ? 'Admin' : 'User Settings');
     document.title = page + ' | Outpost';
   }, [currentPillar, path]);
   useEffect(() => () => setOverlay(null), [setOverlay]);
@@ -77,7 +80,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
   }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
-  useShortcuts(onAction, overlay !== null);
+  useShortcuts(onAction, overlay !== null, shortcuts);
 
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
@@ -102,10 +105,10 @@ function WorkspaceChrome({ user }: { user: User }) {
 
   const entries: PaletteEntry[] = pillars.map(({ path, title, icon, action }) => ({
     id: path, label: title, icon, kind: 'navigation', run: () => onAction(action),
-    binding: shortcutBinding(action),
+    binding: shortcutBinding(action, shortcuts),
   }));
   entries.push({
-    id: 'settings', label: 'User Settings', icon: Settings, kind: 'navigation', binding: shortcutBinding('nav.settings'),
+    id: 'settings', label: 'User Settings', icon: Settings, kind: 'navigation', binding: shortcutBinding('nav.settings', shortcuts),
     run: () => onAction('nav.settings'),
   });
   if (user.is_admin) {
@@ -113,30 +116,33 @@ function WorkspaceChrome({ user }: { user: User }) {
   }
   if (currentPillar) {
     entries.push({
-      id: 'sidebar', label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', icon: PanelLeft, kind: 'command', binding: shortcutBinding('shell.toggleSidebar'),
+      id: 'sidebar', label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', icon: PanelLeft, kind: 'command', binding: shortcutBinding('shell.toggleSidebar', shortcuts),
       run: () => onAction('shell.toggleSidebar'),
     });
   }
   entries.push(
-    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail'), run: toggleRail },
-    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet'), run: () => setOverlay('shortcuts') },
+    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail', shortcuts), run: toggleRail },
+    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet', shortcuts), run: () => setOverlay('shortcuts') },
   );
 
   return (
-    <div className="workspace" data-testid="workspace-shell">
-      <a className="skip-link" href="#workspace-main">Skip to main content</a>
-      <Rail userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
-        signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-      <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-      <main id="workspace-main" className="workspace-main" tabIndex={-1}>
-        <Outlet />
-        {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
-        <div role="status" className="connection-notice" data-testid="connection-status">
-          {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
-        </div>
-      </main>
-      {overlay === 'palette' && <CommandPalette entries={entries} close={() => setOverlay(null)} />}
-      {overlay === 'shortcuts' && <ShortcutGuide close={() => setOverlay(null)} />}
-    </div>
+    <StepUpProvider user={user}>
+      <div className="workspace" data-testid="workspace-shell">
+        <a className="skip-link" href="#workspace-main">Skip to main content</a>
+        <Rail paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
+          signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+        <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+        <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+          {user.is_admin && <AdminNotices userID={user.id} />}
+          <Outlet />
+          {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+          <div role="status" className="connection-notice" data-testid="connection-status">
+            {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+          </div>
+        </main>
+        {overlay === 'palette' && <CommandPalette entries={entries} close={() => setOverlay(null)} />}
+        {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
+      </div>
+    </StepUpProvider>
   );
 }
