@@ -7,6 +7,8 @@ describe('workspace shortcuts', () => {
     expect(parseBinding('G E')).toEqual(['g', 'e']);
     expect(parseBinding('g e x')).toBeNull();
     expect(parseBinding('mod+ctrl+k')).toBeNull();
+    expect(parseBinding('shift+?')).toBeNull();
+    expect(parseBinding('?')).toEqual(['?']);
   });
 
   it('detects duplicate bindings, chord prefixes and platform modifier overlap', () => {
@@ -29,9 +31,26 @@ describe('workspace shortcuts', () => {
     expect(matcher.press('d', 800)).toEqual({ action: 'nav.drive' });
   });
 
+  it('keeps valid swaps and falls back for conflicting saved bindings', () => {
+    const definitions = configuredShortcuts({
+      'nav.drive': 'g e', 'nav.email': 'g d',
+      'nav.notes': 'z', 'nav.contacts': 'z', 'nav.settings': 'y s',
+    });
+    const matcher = createShortcutMatcher(definitions);
+    expect(matcher.press('z', 0)).toBeNull();
+    matcher.press('g', 100);
+    expect(matcher.press('d', 200)).toEqual({ action: 'nav.email' });
+    matcher.press('g', 300);
+    expect(matcher.press('n', 400)).toEqual({ action: 'nav.notes' });
+    matcher.press('y', 500);
+    expect(matcher.press('s', 600)).toEqual({ action: 'nav.settings' });
+  });
+
   it('reports conflicts against effective defaults and rejects unusable key combinations', () => {
     expect(validateBindings({ 'nav.notes': 'g' })['nav.notes']).toMatch(/conflicts with/i);
-    expect(validateBindings({ 'nav.notes': 'mod+w' })['nav.notes']).toMatch(/browser or system/i);
+    for (const binding of ['mod+w', 'mod+f', 'alt+3']) {
+      expect(validateBindings({ 'nav.notes': binding })['nav.notes']).toMatch(/browser or system/i);
+    }
     expect(validateBindings({ 'nav.notes': 'j n' })).toEqual({});
   });
 

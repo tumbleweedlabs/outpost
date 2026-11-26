@@ -2,10 +2,10 @@ import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
-import { APIError, requireData } from '../api/result';
 import { ActionError, Field, submit, SubmitButton, useAction } from '../account/controls';
 import { configuredShortcuts, parseBinding, shortcuts, validateBindings } from '../shortcuts/registry';
 import type { ShortcutActionId } from '../shortcuts/registry';
+import { savePreferences } from './save-preferences';
 
 type Draft = { etag: string; overrides: Partial<Record<ShortcutActionId, string>> };
 
@@ -22,18 +22,12 @@ export function ShortcutSettings({ userID }: { userID: string }) {
   function save(bindings: Record<string, string>, etag: string) {
     setNotice('');
     void action.run(async () => {
-      let data;
-      try {
-        data = requireData(await apiClient.PUT('/api/v1/me/preferences/shortcuts', {
+      await savePreferences(queryClient, userID,
+        await apiClient.PUT('/api/v1/me/preferences/shortcuts', {
           params: { header: { 'If-Match': etag } }, body: { shortcuts: bindings },
-        }));
-      } catch (error) {
-        if (!(error instanceof APIError && error.status === 412)) throw error;
-        await queryClient.invalidateQueries({ queryKey: options.queryKey });
-        throw new Error('Shortcuts changed in another session. Review the latest saved shortcuts before trying again.');
-      }
-      await queryClient.cancelQueries({ queryKey: options.queryKey });
-      queryClient.setQueryData(options.queryKey, data);
+        }),
+        'Shortcuts changed in another session. Review the latest saved shortcuts before trying again.',
+      );
       setDraft(undefined);
       setNotice('Shortcuts saved.');
     });
