@@ -6,6 +6,26 @@ Created in [T3 Code](https://t3.codes).
 
 See the [account API and Admin recovery guide](docs/account-api.md) for Phase 0 account operations.
 
+## Workspace web UI
+
+Run `make build` to compile the production SPA and embed it in the pure-Go
+`outpost` binary. Run `./outpost serve` to serve both the web UI and the API.
+Fonts, icons, and scripts are served by the Instance. A plain Go build,
+including `go test -race ./...`, uses the committed placeholder and can
+run without Node or generated assets.
+
+For web development, run `npm --prefix web ci` and
+`npm --prefix web run dev` alongside a running Outpost API. Vite proxies
+`/api` to `http://127.0.0.1:8080` by default. Set `OUTPOST_DEV_BACKEND`
+to use a different API origin, and use the Vite origin as the API's
+`OUTPOST_PUBLIC_URL` so cookie-authenticated writes pass the origin check.
+Run `npm --prefix web test` for the frontend logic tests.
+
+The workspace requires an authenticated session. During Phase 0.6a, use
+the [account API guide](docs/account-api.md) for setup and sign-in. The
+interactive auth and account-management screens are tracked in
+[#35](https://github.com/tumbleweedlabs/outpost/issues/35).
+
 ## Direct TLS
 
 Set `OUTPOST_TLS_CERT_FILE` and `OUTPOST_TLS_KEY_FILE` to the PEM certificate chain and

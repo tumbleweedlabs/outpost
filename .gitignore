@@ -15,4 +15,5 @@ outpost.toml
 
 # Frontend build caches (dist/ placeholder is tracked in web/dist/)
 web/node_modules/
+web/build/
 .DS_Store

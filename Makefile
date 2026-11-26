@@ -20,3 +20,10 @@ oasdiff:
 			echo "No OpenAPI contract at $(BASE) to compare"; exit 0; \
 		fi; \
 		go run github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false "$(BASE):$(OPENAPI)" "$(OPENAPI)"
+
+.PHONY: build
+
+build:
+	npm --prefix web ci
+	npm --prefix web run build
+	CGO_ENABLED=0 go build -tags webui -o outpost ./cmd/outpost
