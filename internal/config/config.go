@@ -205,6 +205,79 @@ func Schema() []FieldSpec {
 			RestartRequired: false,
 			Description:     "Human-readable display name of the Instance shown in metadata and UI.",
 		},
+		{
+			Key:             "auth.login_mode",
+			EnvVar:          "OUTPOST_AUTH_LOGIN_MODE",
+			Type:            TypeString,
+			Default:         "built_in",
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Enabled login mode: built_in, hybrid, or oidc_only.",
+		},
+		{
+			Key:             "auth.registration_mode",
+			EnvVar:          "OUTPOST_AUTH_REGISTRATION_MODE",
+			Type:            TypeString,
+			Default:         "invite_only",
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "User registration policy: invite_only (default) or open.",
+		},
+		{
+			Key:             "auth.session_idle_days",
+			EnvVar:          "OUTPOST_AUTH_SESSION_IDLE_DAYS",
+			Type:            TypeInt,
+			Default:         30,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Sliding web session idle timeout in days (default 30).",
+		},
+		{
+			Key:             "auth.session_max_days",
+			EnvVar:          "OUTPOST_AUTH_SESSION_MAX_DAYS",
+			Type:            TypeInt,
+			Default:         90,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Absolute maximum web session lifetime in days (default 90).",
+		},
+		{
+			Key:             "bootstrap.admin_email",
+			EnvVar:          "OUTPOST_BOOTSTRAP_ADMIN_EMAIL",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Optional headless first-run Admin email (requires bootstrap.admin_password; ignored once initialized).",
+		},
+		{
+			Key:             "bootstrap.admin_username",
+			EnvVar:          "OUTPOST_BOOTSTRAP_ADMIN_USERNAME",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Optional headless first-run Admin username (defaults to email local-part when omitted).",
+		},
+		{
+			Key:             "bootstrap.admin_password",
+			EnvVar:          "OUTPOST_BOOTSTRAP_ADMIN_PASSWORD",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Sensitive:       true,
+			Description:     "Optional headless first-run Admin password (requires bootstrap.admin_email; ignored once initialized).",
+		},
+		{
+			Key:             "bootstrap.admin_display_name",
+			EnvVar:          "OUTPOST_BOOTSTRAP_ADMIN_DISPLAY_NAME",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Optional headless first-run Admin display name.",
+		},
 	}
 }
 
@@ -234,6 +307,14 @@ type Config struct {
 	SyncChangeLogRetentionDays int
 	AuditRetentionDays         int
 	InstanceName               string
+	AuthLoginMode              string
+	AuthRegistrationMode       string
+	AuthSessionIdleDays        int
+	AuthSessionMaxDays         int
+	BootstrapAdminEmail        string
+	BootstrapAdminUsername     string
+	BootstrapAdminPassword     string
+	BootstrapAdminDisplayName  string
 
 	parsedPublicURL      *url.URL
 	trustedProxyPrefixes []netip.Prefix
@@ -507,6 +588,22 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.AuditRetentionDays = val.(int)
 	case "instance.name":
 		cfg.InstanceName = val.(string)
+	case "auth.login_mode":
+		cfg.AuthLoginMode = strings.ToLower(strings.TrimSpace(val.(string)))
+	case "auth.registration_mode":
+		cfg.AuthRegistrationMode = strings.ToLower(strings.TrimSpace(val.(string)))
+	case "auth.session_idle_days":
+		cfg.AuthSessionIdleDays = val.(int)
+	case "auth.session_max_days":
+		cfg.AuthSessionMaxDays = val.(int)
+	case "bootstrap.admin_email":
+		cfg.BootstrapAdminEmail = strings.TrimSpace(val.(string))
+	case "bootstrap.admin_username":
+		cfg.BootstrapAdminUsername = strings.TrimSpace(val.(string))
+	case "bootstrap.admin_password":
+		cfg.BootstrapAdminPassword = val.(string)
+	case "bootstrap.admin_display_name":
+		cfg.BootstrapAdminDisplayName = strings.TrimSpace(val.(string))
 	}
 }
 
@@ -564,7 +661,46 @@ func (c *Config) validate() error {
 	if c.AuditRetentionDays <= 0 {
 		return fmt.Errorf("config audit.retention_days must be > 0")
 	}
+	switch c.AuthLoginMode {
+	case "built_in", "hybrid", "oidc_only":
+	default:
+		return fmt.Errorf("config auth.login_mode %q must be one of built_in, hybrid, oidc_only", c.AuthLoginMode)
+	}
+	switch c.AuthRegistrationMode {
+	case "invite_only", "open":
+	default:
+		return fmt.Errorf("config auth.registration_mode %q must be invite_only or open", c.AuthRegistrationMode)
+	}
+	if c.AuthSessionIdleDays <= 0 {
+		return fmt.Errorf("config auth.session_idle_days must be > 0")
+	}
+	if c.AuthSessionMaxDays <= 0 {
+		return fmt.Errorf("config auth.session_max_days must be > 0")
+	}
+	if c.AuthSessionMaxDays < c.AuthSessionIdleDays {
+		return fmt.Errorf("config auth.session_max_days (%d) must be >= auth.session_idle_days (%d)", c.AuthSessionMaxDays, c.AuthSessionIdleDays)
+	}
+	if (c.BootstrapAdminEmail == "") != (c.BootstrapAdminPassword == "") {
+		return fmt.Errorf("config bootstrap.admin_email and bootstrap.admin_password must either both be set or both be empty")
+	}
 	return nil
+}
+
+// EnabledLoginModes returns the client-visible login modes advertised by GET /api/v1/meta.
+func (c *Config) EnabledLoginModes() []string {
+	switch c.AuthLoginMode {
+	case "hybrid":
+		return []string{"built_in", "oidc"}
+	case "oidc_only":
+		return []string{"oidc"}
+	default:
+		return []string{"built_in"}
+	}
+}
+
+// BuiltInLoginEnabled reports whether password login is enabled for this Instance.
+func (c *Config) BuiltInLoginEnabled() bool {
+	return c.AuthLoginMode != "oidc_only"
 }
 
 // ParsedPublicURL returns a copy of the parsed canonical OUTPOST_PUBLIC_URL.
