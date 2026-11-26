@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
@@ -62,6 +63,29 @@ func runServe(args []string, stdout io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	result := make(chan error, 1)
+	go func() {
+		result <- serveInstance(ctx, configPath, stdout)
+	}()
+
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		// Allow the Instance to drain, then give canceled handlers time to
+		// unwind. A stuck handler cannot keep the CLI process alive indefinitely.
+		timer := time.NewTimer(app.ShutdownGracePeriod + 2*time.Second)
+		defer timer.Stop()
+		select {
+		case err := <-result:
+			return err
+		case <-timer.C:
+			return errors.New("outpost shutdown deadline exceeded")
+		}
+	}
+}
+
+func serveInstance(ctx context.Context, configPath string, stdout io.Writer) error {
 	inst, err := app.New(app.Options{
 		Env:      config.EnvMapFromOS(),
 		TOMLPath: configPath,
@@ -77,10 +101,16 @@ func runServe(args []string, stdout io.Writer) error {
 	defer lock.Close()
 	defer inst.Close()
 
+	var tlsReload chan os.Signal
+	if inst.Config().TLSCertFile != "" {
+		tlsReload = make(chan os.Signal, 1)
+		signal.Notify(tlsReload, syscall.SIGHUP)
+		defer signal.Stop(tlsReload)
+	}
 	if err := inst.Start(ctx); err != nil {
 		return err
 	}
-	return inst.Serve(ctx)
+	return inst.Serve(ctx, tlsReload)
 }
 
 func runBootstrap(args []string, stdout io.Writer) error {

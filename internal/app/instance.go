@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -550,28 +551,60 @@ func (i *Instance) Argon2Params() Argon2Params { return i.argon2 }
 // Handler returns the root HTTP handler for the Instance.
 func (i *Instance) Handler() http.Handler { return i.router.Handler }
 
+// ShutdownGracePeriod is the time in-flight requests and jobs have to finish
+// before shutdown interrupts them.
+const ShutdownGracePeriod = 10 * time.Second
+
 // Serve runs the HTTP(S) server until ctx is canceled, closing active SSE
 // streams and performing a bounded graceful shutdown of in-flight HTTP requests
 // and background worker jobs.
-func (i *Instance) Serve(ctx context.Context) error {
+func (i *Instance) Serve(ctx context.Context, tlsReload <-chan os.Signal) error {
 	cfg := i.Config()
+	handler := i.Handler()
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           i.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	if cfg.TLSCertFile != "" {
+		cert, err := loadTLSCertificate(cfg.TLSCertFile, cfg.TLSKeyFile)
+		if err != nil {
+			return fmt.Errorf("app: configure direct TLS: %w", err)
+		}
+		srv.TLSConfig = &tls.Config{
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: cert.getCertificate,
+		}
+		if cfg.IsHTTPS() {
+			srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+				handler.ServeHTTP(w, r)
+			})
+		}
+		watchCtx, stop := context.WithCancel(ctx)
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			cert.watch(watchCtx, tlsReload, i.logger)
+		}()
+		defer func() {
+			stop()
+			<-watchDone
+		}()
 	}
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("app: listen on %s: %w", cfg.ListenAddr, err)
 	}
+	defer ln.Close()
 
 	errCh := make(chan error, 1)
 	go func() {
-		if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
-			srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		if srv.TLSConfig != nil {
 			i.logger.Info("listening with TLS", "addr", ln.Addr().String())
-			errCh <- srv.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile)
+			errCh <- srv.ServeTLS(ln, "", "")
 			return
 		}
 		i.logger.Info("listening", "addr", ln.Addr().String())
@@ -580,30 +613,53 @@ func (i *Instance) Serve(ctx context.Context) error {
 
 	select {
 	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+		return serveError(err)
 	case <-ctx.Done():
-		i.ready.Store(false)
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		i.logger.Info("shutting down outpost http server")
+		drainErr := i.drain(srv)
+		return errors.Join(drainErr, serveError(<-errCh))
+	}
+}
+
+func serveError(err error) error {
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (i *Instance) drain(srv *http.Server) error {
+	i.ready.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), ShutdownGracePeriod)
+	defer cancel()
+	i.logger.Info("shutting down outpost http server")
+
+	streamsDone := make(chan struct{})
+	go func() {
+		defer close(streamsDone)
 		if hub := i.SSE(); hub != nil {
 			hub.Shutdown()
 		}
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("app: graceful shutdown: %w", err)
-		}
+	}()
+	jobsDone := make(chan error, 1)
+	go func() {
 		if mgr := i.Jobs(); mgr != nil {
-			_ = mgr.Shutdown(shutdownCtx)
+			jobsDone <- mgr.Shutdown(ctx)
+			return
 		}
-		err := <-errCh
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		return nil
+		jobsDone <- nil
+	}()
+
+	httpErr := srv.Shutdown(ctx)
+	if httpErr != nil {
+		_ = srv.Close()
+		httpErr = fmt.Errorf("app: drain HTTP requests: %w", httpErr)
 	}
+	<-streamsDone
+	jobErr := <-jobsDone
+	if jobErr != nil {
+		jobErr = fmt.Errorf("app: drain jobs: %w", jobErr)
+	}
+	return errors.Join(httpErr, jobErr)
 }
 
 // Close marks the Instance not ready, shuts down SSE streams and background

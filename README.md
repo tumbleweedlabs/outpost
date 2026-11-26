@@ -5,3 +5,38 @@
 Created in [T3 Code](https://t3.codes).
 
 See the [account API and Admin recovery guide](docs/account-api.md) for Phase 0 account operations.
+
+## Direct TLS
+
+Set `OUTPOST_TLS_CERT_FILE` and `OUTPOST_TLS_KEY_FILE` to the PEM certificate chain and
+private key, and set `OUTPOST_PUBLIC_URL` to the Instance's `https://` URL. With
+that configuration, `outpost serve` terminates TLS and sends
+`Strict-Transport-Security: max-age=31536000`.
+
+To renew, update the certificate and key at their configured paths. Outpost
+checks both modification times every second. Send `SIGHUP` to trigger an immediate
+reload, including when your renewal tool preserves timestamps. New TLS
+connections use the replacement once both files form a valid pair. If loading
+fails, Outpost logs the error and keeps serving the previous pair while it
+retries. On `SIGINT` or `SIGTERM`, Outpost closes SSE streams, stops claiming new
+jobs, and gives active requests and jobs up to 10 seconds to drain. Outpost
+then cancels unfinished work and allows two more seconds for cleanup before
+exiting with an error if work is still blocked.
+
+## API contract
+
+Run `npm --prefix web ci` once to install the locked web dependencies. After
+changing the API, run `make generate-openapi` and commit both
+[`api/openapi.json`](api/openapi.json) and
+[`web/src/api/schema.d.ts`](web/src/api/schema.d.ts). The web client imports the
+generated paths into `openapi-fetch`.
+
+- `make check-openapi` compares the live CLI dump with the committed OpenAPI
+  document, checks the generated types, and runs `tsc --noEmit`.
+- `make oasdiff BASE=origin/master` reports breaking changes against another
+  revision. The report is informational in CI during Phase 0.
+- `go test ./internal/app -run TestOpenAPIWorkspaceIDIsolation` checks the
+  CLI dump for authenticated `{id}` operations and requires a corresponding
+  isolation case for each HTTP method and path. Add a case with a real resource,
+  an authorized success, and a denied request from another Workspace when you
+  add such an operation.

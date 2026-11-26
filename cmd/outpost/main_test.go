@@ -113,6 +113,9 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 		t.Fatalf("GET /api/v1/meta: %v", err)
 	}
 	defer metaResp.Body.Close()
+	if value := metaResp.Header.Get("Strict-Transport-Security"); value != "" {
+		t.Fatalf("plain HTTP returned HSTS %q", value)
+	}
 	var meta map[string]any
 	if err := json.NewDecoder(metaResp.Body).Decode(&meta); err != nil {
 		_ = serveCmd.Process.Kill()
