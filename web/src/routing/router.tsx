@@ -1,14 +1,24 @@
 import {
-  createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useRouter,
+  createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { Compass, Shield } from 'lucide-react';
-import { Suspense, useEffect } from 'react';
+import { Suspense } from 'react';
+import { Login, Register, Reset, Setup } from '../account/auth';
+import { accountLinkToken } from '../account/auth-links';
+import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { PillarFrame } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
-import { Settings } from '../shell/settings';
+import { General } from '../admin/general';
+import { Invites } from '../admin/invites';
+import { AdminLayout } from '../admin/layout';
+import { OIDC } from '../admin/oidc';
+import { Users } from '../admin/users';
+import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
+import { Security } from '../settings/security';
+import { SecurityActivity } from '../settings/activity';
+import { ShortcutSettings } from '../settings/shortcuts';
 import { validateNext } from './next';
 
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
@@ -31,19 +41,6 @@ function RouteError({ reset }: { reset: () => void }) {
     <Standalone title="Could not open this page">
       <button className="secondary-button" type="button" onClick={() => { reset(); void router.invalidate(); }}>Try again</button>
     </Standalone>
-  );
-}
-
-export function Standalone({ title, children }: { title: string; children?: React.ReactNode }) {
-  useEffect(() => { document.title = title + ' | Outpost'; }, [title]);
-  return (
-    <main className="standalone" data-testid="standalone-shell">
-      <section className="standalone-panel">
-        <span className="brand-mark"><Compass size={22} aria-hidden="true" /></span>
-        <h1>{title}</h1>
-        {children}
-      </section>
-    </main>
   );
 }
 
@@ -72,18 +69,44 @@ const pillarRoutes = pillars.map((pillar) => createRoute({
   component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
 
+function LoadingSettings({ children }: { children: React.ReactNode }) {
+  return <Suspense fallback={<p role="status">Loading settings…</p>}>{children}</Suspense>;
+}
+
 const settings = createRoute({
   getParentRoute: () => workspace,
   path: '/settings',
-  component: () => {
-    const { user } = settings.useRouteContext();
-    return (
-      <Suspense fallback={<header className="workspace-heading"><h1>User Settings</h1></header>}>
-        <Settings userID={user.id} />
-      </Suspense>
-    );
-  },
+  component: SettingsLayout,
 });
+
+const appearance = createRoute({
+  getParentRoute: () => settings,
+  path: '/',
+  component: () => <LoadingSettings><ProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>,
+});
+
+const security = createRoute({
+  getParentRoute: () => settings,
+  path: '/security',
+  component: () => <SecurityRoute />,
+});
+
+const securityActivity = createRoute({
+  getParentRoute: () => settings,
+  path: '/security/activity',
+  component: () => <SecurityActivity userID={securityActivity.useRouteContext().user.id} />,
+});
+
+const shortcutSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/shortcuts',
+  component: () => <LoadingSettings><ShortcutSettings userID={shortcutSettings.useRouteContext().user.id} /></LoadingSettings>,
+});
+
+function SecurityRoute() {
+  const { data: user } = useQuery(profileQuery);
+  return user ? <Security user={user} /> : null;
+}
 
 const admin = createRoute({
   getParentRoute: () => workspace,
@@ -91,21 +114,31 @@ const admin = createRoute({
   beforeLoad: ({ context }) => {
     if (!context.user.is_admin) throw redirect({ to: '/mail', replace: true });
   },
-  component: () => {
-    const { data: user } = useQuery(profileQuery);
-    return user?.is_admin ? (
-      <>
-        <header className="workspace-heading"><h1>Admin</h1></header>
-        <section className="work-surface pillar-surface">
-          <div className="empty-state">
-            <span className="empty-icon"><Shield aria-hidden="true" size={25} /></span>
-            <h2>Instance administration</h2>
-            <p>User access and Instance settings will appear here.</p>
-          </div>
-        </section>
-      </>
-    ) : null;
-  },
+  component: AdminLayout,
+});
+
+const adminUsers = createRoute({
+  getParentRoute: () => admin,
+  path: '/',
+  component: () => <Users userID={adminUsers.useRouteContext().user.id} />,
+});
+
+const adminInvites = createRoute({
+  getParentRoute: () => admin,
+  path: '/invites',
+  component: () => <Invites userID={adminInvites.useRouteContext().user.id} />,
+});
+
+const adminGeneral = createRoute({
+  getParentRoute: () => admin,
+  path: '/general',
+  component: () => <LoadingSettings><General userID={adminGeneral.useRouteContext().user.id} /></LoadingSettings>,
+});
+
+const adminOIDC = createRoute({
+  getParentRoute: () => admin,
+  path: '/oidc',
+  component: () => <LoadingSettings><OIDC userID={adminOIDC.useRouteContext().user.id} /></LoadingSettings>,
 });
 
 const validateAuthSearch = (search: Record<string, unknown>) => ({ next: validateNext(search.next) });
@@ -114,24 +147,58 @@ const login = createRoute({
   getParentRoute: () => root,
   path: '/login',
   validateSearch: validateAuthSearch,
-  component: () => <Standalone title="Sign in to Outpost">
-    <p>Browser sign-in will be available with the account screens.</p>
-  </Standalone>,
+  beforeLoad: async ({ context, search }) => {
+    const instance = await context.queryClient.fetchQuery(instanceQuery);
+    if (!instance.initialized) throw redirect({ to: '/setup', search, replace: true });
+  },
+  component: () => <Login next={login.useSearch().next} />,
 });
 
 const setup = createRoute({
   getParentRoute: () => root,
   path: '/setup',
   validateSearch: validateAuthSearch,
-  component: () => <Standalone title="Set up Outpost">
-    <p>Browser setup will be available with the account screens.</p>
-  </Standalone>,
+  beforeLoad: async ({ context, search }) => {
+    const instance = await context.queryClient.fetchQuery({ ...instanceQuery, staleTime: 0 });
+    if (instance.initialized) {
+      throw redirect({ to: '/login', search, replace: true });
+    }
+  },
+  component: () => <Setup next={setup.useSearch().next} />,
 });
 
+const registration = createRoute({
+  getParentRoute: () => root,
+  path: '/register',
+  validateSearch: validateAuthSearch,
+  component: () => <Register next={registration.useSearch().next} />,
+});
+
+const invite = createRoute({
+  getParentRoute: () => root,
+  path: '/invite',
+  component: () => {
+    const token = accountLinkToken(useLocation({ select: (location) => location.hash }));
+    return <Register key={token} next="/" invite token={token} />;
+  },
+});
+
+const resetRoutes = (['password', 'totp'] as const).map((kind) => createRoute({
+  getParentRoute: () => root,
+  path: kind === 'password' ? '/reset/password' : '/reset/totp',
+  component: () => {
+    const token = accountLinkToken(useLocation({ select: (location) => location.hash }));
+    return <Reset key={kind + token} kind={kind} token={token} />;
+  },
+}));
+
 const routeTree = root.addChildren([
-  workspace.addChildren([home, ...pillarRoutes, settings, admin]),
-  login,
-  setup,
+  workspace.addChildren([
+    home, ...pillarRoutes,
+    settings.addChildren([appearance, security, securityActivity, shortcutSettings]),
+    admin.addChildren([adminUsers, adminInvites, adminGeneral, adminOIDC]),
+  ]),
+  login, setup, registration, invite, ...resetRoutes,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });

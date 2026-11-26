@@ -349,3 +349,74 @@
     .work-surface, .dialog, .menu-popup { border: 1px solid CanvasText; }
   }
 }
+
+@layer components {
+  .muted, .account-field small { color: var(--text-secondary); }
+  .account-page { @apply grid flex-1 content-start gap-5; }
+  .account-page .settings-group { @apply grid min-w-0 content-start gap-3; }
+  .account-page .settings-group h2 { @apply mb-0; }
+  .account-page .settings-group :is(p, dd, strong, code) { overflow-wrap: anywhere; }
+  .account-nav {
+    @apply flex flex-wrap gap-x-2 gap-y-1 px-3 py-2;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .account-nav a { @apply inline-flex min-h-9 items-center rounded-md px-2.5 font-medium; color: var(--text-secondary); }
+  .account-nav a:hover { background: var(--bg-hover); }
+  .account-nav a[data-status="active"] { background: var(--selection-bg); color: var(--accent-text); }
+  .account-form, .account-field, .secret-result { @apply grid min-w-0 gap-3; }
+  .account-form, .copy-value { @apply w-full max-w-md; }
+  .account-field { @apply gap-1; }
+  .account-field > :is(input, select, textarea) {
+    @apply min-h-10 w-full min-w-0 rounded-md px-2.5 py-2 text-base sm:text-sm;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--text-muted);
+  }
+  .account-field > :is(input, select, textarea):disabled { background: var(--bg-subtle); color: var(--text-secondary); }
+  .account-field > input[aria-invalid="true"] { border-color: var(--status-err); }
+  .password-field { @apply relative grid justify-items-start gap-1; }
+  .password-field .account-field { inline-size: 100%; }
+  .check-field { @apply flex items-start gap-2; }
+  .check-field input { @apply mt-1; accent-color: var(--accent); }
+  .account-actions { @apply flex flex-wrap items-center gap-2; }
+  search .account-actions { align-items: end; }
+  .account-actions .account-field { flex: 1 1 13rem; }
+  .primary-button, .secondary-button.provider-button {
+    @apply inline-flex min-h-10 w-fit items-center justify-center rounded-md px-3 py-2 text-center font-medium;
+  }
+  .primary-button { background: var(--accent); color: var(--accent-fg); }
+  .primary-button:not(:disabled):hover { box-shadow: inset 0 0 0 1px currentColor; }
+  :is(.primary-button, .secondary-button, .text-button):disabled { opacity: 0.55; }
+  .text-button { @apply w-fit rounded-sm text-start; color: var(--accent-text); text-decoration: underline; }
+  .standalone-panel .provider-button { text-decoration: none; inline-size: 100%; }
+  .standalone .account-form .primary-button { inline-size: 100%; }
+  .standalone .inline-error { color: var(--status-err); }
+  .account-list { @apply grid; }
+  .account-list > li { border-block-start: 1px solid var(--border-hairline); }
+  .account-list:empty { display: none; }
+  .account-list-item { @apply grid gap-2 py-3; }
+  .account-row { @apply flex flex-wrap items-center justify-between gap-2 py-2.5; }
+  .account-list-item .account-row { @apply py-0; }
+  .account-row > div { min-inline-size: 0; }
+  .account-row small, .account-row time, .event-label { overflow-wrap: anywhere; }
+  .event-label { text-transform: capitalize; }
+  .profile-details { @apply grid; }
+  .profile-details > div {
+    @apply grid gap-1 py-2 sm:grid-cols-[minmax(7rem,12rem)_minmax(0,1fr)];
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .profile-details dt { color: var(--text-secondary); }
+  .config-lock { @apply block; color: var(--text-secondary); }
+  .secret-result { @apply rounded-lg p-3; background: var(--accent-soft); }
+  .copy-value :is(input, textarea), .shell-notice code { font-family: var(--font-mono); }
+  .dialog[data-variant="account"] { @apply max-w-lg; }
+  .account-dialog-content { @apply grid min-h-0 gap-3 overflow-y-auto p-4; overscroll-behavior: contain; }
+  .shell-notice {
+    @apply flex flex-wrap items-start gap-2 px-4 py-2.5;
+    border-block-end: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+  }
+  .shell-notice > svg { color: var(--status-warn); flex: none; }
+  .shell-notice > div { flex: 1 1 14rem; min-inline-size: 0; }
+  .shell-notice > div p { color: var(--text-secondary); overflow-wrap: anywhere; }
+}
