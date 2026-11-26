@@ -1,0 +1,487 @@
+package app_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+)
+
+const (
+	isolationPassword = "a long test password"
+	sessionPath       = "/api/v1/me/sessions"
+	appPasswordPath   = "/api/v1/me/app-passwords"
+	adminUserPath     = "/api/v1/admin/users"
+	adminInvitePath   = "/api/v1/admin/invites"
+)
+
+type isolationOperation struct {
+	method string
+	path   string
+}
+
+type isolationTarget struct {
+	id              string
+	payload         any
+	assertUnchanged func(*testing.T)
+}
+
+type idIsolationCase struct {
+	target    func(*testing.T, isolationFixture) isolationTarget
+	adminOnly bool
+	allowed   int
+}
+
+func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
+	t.Parallel()
+	discovered := authenticatedIDOperations(t)
+	cases := map[isolationOperation]idIsolationCase{
+		{http.MethodGet, "/api/v1/jobs/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+					WorkspaceID: f.alice.WorkspaceID,
+					Kind:        "test.isolation",
+					RunAt:       f.ti.Clock.Now().Add(time.Hour),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return isolationTarget{id: job.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodDelete, sessionPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				cookie, id := f.loginAlice(t)
+				return isolationTarget{id: id, assertUnchanged: func(t *testing.T) {
+					resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, cookie, nil)
+					assertAccountStatus(t, resp, body, http.StatusOK, "")
+				}}
+			},
+			allowed: http.StatusNoContent,
+		},
+		{http.MethodPatch, appPasswordPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				credential, _ := f.createAppPassword(t, f.aliceCookie, "before rename", "")
+				return isolationTarget{
+					id: credential.ID, payload: map[string]string{"label": "after rename"},
+					assertUnchanged: func(t *testing.T) { f.assertAppPasswordUnchanged(t, credential.AppPassword) },
+				}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodDelete, appPasswordPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				credential, _ := f.createAppPassword(t, f.aliceCookie, "before revoke", "")
+				return isolationTarget{
+					id:              credential.ID,
+					assertUnchanged: func(t *testing.T) { f.assertAppPasswordUnchanged(t, credential.AppPassword) },
+				}
+			},
+			allowed: http.StatusNoContent,
+		},
+		{http.MethodDelete, adminInvitePath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				res, body := doJSONReq(t, f.ti, http.MethodPost, adminInvitePath,
+					map[string]string{"email": "invite@example.test"}, f.adminCookie, sameOriginHeaders(f.ti))
+				assertAccountStatus(t, res, body, http.StatusCreated, "")
+				return isolationTarget{id: decodeIsolation[auth.Invite](t, body).ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusNoContent,
+		},
+		{http.MethodPatch, adminUserPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.alice.ID, payload: map[string]string{"status": "active"}}
+			},
+			adminOnly: true,
+			allowed:   http.StatusOK,
+		},
+		{http.MethodDelete, adminUserPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.createUser(t, "spare").ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusNoContent,
+		},
+		{http.MethodPost, adminUserPath + "/{id}/reset-links"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.alice.ID, payload: map[string]string{"kind": "password"}}
+			},
+			adminOnly: true,
+			allowed:   http.StatusCreated,
+		},
+	}
+
+	for operation := range discovered {
+		if _, ok := cases[operation]; !ok {
+			t.Errorf("%s %s needs a cross-Workspace isolation case", operation.method, operation.path)
+		}
+	}
+	for operation := range cases {
+		if !discovered[operation] {
+			t.Errorf("stale isolation case for %s %s", operation.method, operation.path)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	f := newIsolationFixture(t)
+	headers := sameOriginHeaders(f.ti)
+	for operation, test := range cases {
+		t.Run(operation.method+" "+operation.path, func(t *testing.T) {
+			target := test.target(t, f)
+			if target.id == "" {
+				t.Fatal("expected an existing resource ID")
+			}
+			path := strings.ReplaceAll(operation.path, "{id}", target.id)
+			check := func(cookie *http.Cookie, status int, code string) {
+				t.Helper()
+				resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, headers)
+				assertAccountStatus(t, resp, body, status, code)
+			}
+			check(nil, http.StatusUnauthorized, "unauthenticated")
+			if test.adminOnly {
+				check(f.bobCookie, http.StatusForbidden, "admin_required")
+				check(f.adminCookie, test.allowed, "")
+				return
+			}
+			check(f.bobCookie, http.StatusNotFound, "not_found")
+			check(f.adminCookie, http.StatusNotFound, "not_found")
+			if target.assertUnchanged != nil {
+				target.assertUnchanged(t)
+			}
+			check(f.aliceCookie, test.allowed, "")
+		})
+	}
+}
+
+func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "run", "../../cmd/outpost", "openapi", "dump")
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("outpost openapi dump: %v", err)
+	}
+	type securityRequirements []map[string][]string
+	type operation struct {
+		Security securityRequirements `json:"security"`
+	}
+	var spec struct {
+		Security securityRequirements                  `json:"security"`
+		Paths    map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("decode OpenAPI contract: %v", err)
+	}
+
+	methods := []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+	result := make(map[isolationOperation]bool)
+	for path, item := range spec.Paths {
+		// The Phase 0.5 contract uses {id} for resource IDs. A route with
+		// an optional authentication alternative still needs isolation.
+		if !strings.Contains(path, "{id}") {
+			continue
+		}
+		for _, method := range methods {
+			data, ok := item[method]
+			if !ok {
+				continue
+			}
+			op := decodeIsolation[operation](t, data)
+			security := op.Security
+			if security == nil {
+				security = spec.Security
+			}
+			if security == nil {
+				t.Errorf("%s %s needs an explicit OpenAPI security declaration", strings.ToUpper(method), path)
+			}
+			for _, scheme := range security {
+				if len(scheme) > 0 {
+					result[isolationOperation{strings.ToUpper(method), path}] = true
+					break
+				}
+			}
+		}
+	}
+	return result
+}
+
+func TestWorkspaceSessionAndAppPasswordLists(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	aliceSession, aliceSessionID := f.loginAlice(t)
+	aliceDAV, _ := f.createAppPassword(t, f.aliceCookie, "Alice DAV", "")
+	bobDAV, _ := f.createAppPassword(t, f.bobCookie, "Bob DAV", "")
+	for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie, f.aliceCookie} {
+		isAlice := cookie == f.aliceCookie
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, sessionPath, nil, cookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		if bytes.Contains(body, []byte(aliceSessionID)) != isAlice {
+			t.Fatal("session listing did not respect Workspace ownership")
+		}
+		resp, body = doJSONReq(t, f.ti, http.MethodGet, appPasswordPath, nil, cookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		if bytes.Contains(body, []byte(aliceDAV.ID)) != isAlice ||
+			bytes.Contains(body, []byte(bobDAV.ID)) != (cookie == f.bobCookie) ||
+			bytes.Contains(body, []byte(aliceDAV.Password)) || bytes.Contains(body, []byte(bobDAV.Password)) {
+			t.Fatal("App Password listing leaked another User's ID or a credential")
+		}
+	}
+
+	// The Admin can read Instance account metadata without seeing private records.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, adminUserPath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if !bytes.Contains(body, []byte(f.alice.ID)) || bytes.Contains(body, []byte(aliceSessionID)) ||
+		bytes.Contains(body, []byte(aliceDAV.ID)) || bytes.Contains(body, []byte(aliceDAV.Password)) {
+		t.Fatal("Admin User list did not preserve the private Workspace boundary")
+	}
+
+	if _, err := f.ti.Auth.VerifyDAVPassword(t.Context(), "alice", aliceDAV.Password); err != nil {
+		t.Fatal("test fixture did not issue a valid DAV credential")
+	}
+	for _, headers := range []map[string]string{
+		{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:"+aliceDAV.Password))},
+		bearer(aliceDAV.Password),
+	} {
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, nil, headers)
+		assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, aliceSession, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+}
+
+func TestWorkspaceIdempotencyKeys(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	const key = "607efcac-043b-4d27-afae-f3d14ed53fd2"
+	alice, aliceResponse := f.createAppPassword(t, f.aliceCookie, "Alice calendar", key)
+	bob, bobResponse := f.createAppPassword(t, f.bobCookie, "Bob calendar", key)
+	admin, adminResponse := f.createAppPassword(t, f.adminCookie, "Alice calendar", key)
+	if alice.ID == bob.ID || alice.ID == admin.ID || bob.ID == admin.ID ||
+		alice.Password == bob.Password || alice.Password == admin.Password || bob.Password == admin.Password {
+		t.Fatal("idempotency key returned a credential from a different Workspace")
+	}
+	for _, original := range []struct {
+		cookie   *http.Cookie
+		label    string
+		response []byte
+	}{
+		{f.aliceCookie, "Alice calendar", aliceResponse},
+		{f.bobCookie, "Bob calendar", bobResponse},
+		{f.adminCookie, "Alice calendar", adminResponse},
+	} {
+		_, replay := f.createAppPassword(t, original.cookie, original.label, key)
+		if !bytes.Equal(original.response, replay) {
+			t.Fatal("idempotent replay did not return this Workspace's original response")
+		}
+	}
+}
+
+func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
+	if status != http.StatusOK || tokens.Access == "" {
+		t.Fatalf("Bob OAuth exchange returned %d", status)
+	}
+
+	const preferences = "/api/v1/me/preferences"
+	changeTheme := func(cookie *http.Cookie, mode string) string {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodPatch, preferences,
+			map[string]string{"mode": mode}, cookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		etag := resp.Header.Get("ETag")
+		if etag == "" {
+			t.Fatal("preference mutation did not return an ETag")
+		}
+		return etag
+	}
+	// Give each stream history to replay, then deliver interleaved live changes.
+	aliceFirst := changeTheme(f.aliceCookie, "dark")
+	bobFirst := changeTheme(f.bobCookie, "light")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	aliceEvents := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil)
+	bobEvents := openWorkspaceStream(t, ctx, f.ti, nil, bearer(tokens.Access))
+	adminEvents := openWorkspaceStream(t, ctx, f.ti, f.adminCookie, nil)
+
+	aliceSecond := changeTheme(f.aliceCookie, "light")
+	bobSecond := changeTheme(f.bobCookie, "dark")
+	adminFirst := changeTheme(f.adminCookie, "dark")
+	for _, check := range []struct {
+		events *bufio.Scanner
+		userID string
+		cookie *http.Cookie
+		oauth  map[string]string
+		want   []string
+	}{
+		{aliceEvents, f.alice.ID, f.aliceCookie, nil, []string{aliceFirst, aliceSecond}},
+		{bobEvents, f.bob.ID, f.bobCookie, bearer(tokens.Access), []string{bobFirst, bobSecond}},
+		{adminEvents, f.admin.ID, f.adminCookie, nil, []string{adminFirst}},
+	} {
+		// A final owner event follows all earlier writes, so a leaked frame
+		// already queued on this stream cannot hide after the last assertion.
+		check.want = append(check.want, changeTheme(check.cookie, "system"))
+		for _, expected := range check.want {
+			change := readWorkspaceEvent(t, check.events)
+			if change.ResourceID != check.userID || change.ETag == nil || *change.ETag != expected {
+				t.Fatalf("SSE delivered an unexpected Workspace change: %+v", change)
+			}
+		}
+		cookie := check.cookie
+		if check.oauth != nil {
+			cookie = nil
+		}
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?since=0",
+			nil, cookie, check.oauth)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		delta := decodeIsolation[httpapi.SyncChangesResponseBody](t, body)
+		if len(delta.Items) != len(check.want) {
+			t.Fatalf("delta length %d, want %d", len(delta.Items), len(check.want))
+		}
+		for i, change := range delta.Items {
+			if change.ResourceID != check.userID || change.ETag == nil || *change.ETag != check.want[i] {
+				t.Fatalf("delta delivered the wrong Workspace change at index %d", i)
+			}
+		}
+	}
+}
+
+func openWorkspaceStream(t *testing.T, ctx context.Context, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string) *bufio.Scanner {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ti.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	req.Header.Set("Last-Event-ID", "0")
+	resp, err := ti.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("open Workspace stream returned %d", resp.StatusCode)
+	}
+	return bufio.NewScanner(resp.Body)
+}
+
+func readWorkspaceEvent(t *testing.T, stream *bufio.Scanner) httpapi.SyncChangeItem {
+	t.Helper()
+	for stream.Scan() {
+		if event, ok := strings.CutPrefix(stream.Text(), "event: "); ok && event != "item.changed" {
+			t.Fatalf("unexpected event %q", event)
+		}
+		if data, ok := strings.CutPrefix(stream.Text(), "data: "); ok {
+			return decodeIsolation[httpapi.SyncChangeItem](t, []byte(data))
+		}
+	}
+	t.Fatalf("expected a Workspace change frame: %v", stream.Err())
+	return httpapi.SyncChangeItem{}
+}
+
+type isolationFixture struct {
+	ti          *testutil.TestInstance
+	admin       httpapi.UserProfileResponse
+	alice       auth.User
+	bob         auth.User
+	aliceCookie *http.Cookie
+	bobCookie   *http.Cookie
+	adminCookie *http.Cookie
+}
+
+func newIsolationFixture(t *testing.T) isolationFixture {
+	t.Helper()
+	f := isolationFixture{ti: testutil.NewTestInstance(t)}
+	f.admin, f.adminCookie = setupAdminHTTP(t, f.ti, "admin@example.test", "admin", isolationPassword)
+	f.alice = f.createUser(t, "alice")
+	f.bob = f.createUser(t, "bob")
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	f.bobCookie = loginAccount(t, f.ti, "bob", isolationPassword)
+	stepUpAccount(t, f.ti, f.aliceCookie, isolationPassword)
+	stepUpAccount(t, f.ti, f.bobCookie, isolationPassword)
+	return f
+}
+
+func (f isolationFixture) createUser(t *testing.T, username string) auth.User {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, adminUserPath,
+		map[string]string{"email": username + "@example.test", "username": username, "password": isolationPassword},
+		f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	return decodeIsolation[auth.User](t, body)
+}
+
+func (f isolationFixture) loginAlice(t *testing.T) (*http.Cookie, string) {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"identifier": "alice", "password": isolationPassword}, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	result := decodeIsolation[struct {
+		Session httpapi.SessionResponse `json:"session"`
+	}](t, body)
+	cookie := findCookie(resp, auth.SessionCookieName)
+	if cookie == nil || result.Session.ID == "" {
+		t.Fatal("login did not issue a test session")
+	}
+	return cookie, result.Session.ID
+}
+
+func (f isolationFixture) createAppPassword(t *testing.T, cookie *http.Cookie, label, key string) (auth.CreatedAppPassword, []byte) {
+	t.Helper()
+	headers := sameOriginHeaders(f.ti)
+	if key != "" {
+		headers["Idempotency-Key"] = key
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, appPasswordPath,
+		map[string]string{"label": label}, cookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	result := decodeIsolation[auth.CreatedAppPassword](t, body)
+	if result.ID == "" || result.Password == "" {
+		t.Fatal("creation did not issue a test App Password")
+	}
+	return result, body
+}
+
+func (f isolationFixture) assertAppPasswordUnchanged(t *testing.T, credential auth.AppPassword) {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, appPasswordPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	result := decodeIsolation[struct {
+		Items []auth.AppPassword `json:"items"`
+	}](t, body)
+	for _, item := range result.Items {
+		if item.ID == credential.ID && item.Label == credential.Label {
+			return
+		}
+	}
+	t.Fatal("a denied request modified or removed the owner's App Password")
+}
+
+func decodeIsolation[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(body, &value); err != nil {
+		t.Fatalf("decode %T: %v", value, err)
+	}
+	return value
+}

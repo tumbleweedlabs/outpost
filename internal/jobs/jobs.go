@@ -346,10 +346,10 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Unlock()
 
 	m.stopClaiming()
-	m.dispatcherWG.Wait()
 
 	drained := make(chan struct{})
 	go func() {
+		m.dispatcherWG.Wait()
 		m.jobWG.Wait()
 		close(drained)
 	}()
@@ -812,6 +812,9 @@ func (m *Manager) nextWakeTime(ctx context.Context, pool Pool) (time.Time, bool,
 }
 
 func (m *Manager) executeJob(job Job) {
+	if m.execCtx.Err() != nil {
+		return
+	}
 	m.mu.RLock()
 	entry, ok := m.handlers[job.Kind]
 	m.mu.RUnlock()
@@ -842,7 +845,7 @@ func (m *Manager) executeJob(job Job) {
 						return
 					}
 					now := m.clock.Now().UTC()
-					_, _ = m.store.WriteQueries().RenewJobLease(context.Background(), sqlcgen.RenewJobLeaseParams{
+					_, _ = m.store.WriteQueries().RenewJobLease(m.execCtx, sqlcgen.RenewJobLeaseParams{
 						LeaseExpiresAt: sql.NullString{String: now.Add(m.leaseDuration).Format(TimestampFormat), Valid: true},
 						UpdatedAt:      now.Format(TimestampFormat),
 						ID:             job.ID,
@@ -892,7 +895,7 @@ func (m *Manager) executeJob(job Job) {
 
 	if runErr == nil {
 		now := m.clock.Now().UTC()
-		affected, err := m.store.WriteQueries().CompleteJob(context.Background(), sqlcgen.CompleteJobParams{
+		affected, err := m.store.WriteQueries().CompleteJob(m.execCtx, sqlcgen.CompleteJobParams{
 			UpdatedAt:  db.FormatTime(now),
 			ID:         job.ID,
 			LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
@@ -920,7 +923,7 @@ func (m *Manager) executeJob(job Job) {
 		now := m.clock.Now().UTC()
 		nextRun := now.Add(backoff)
 		errMsg := runErr.Error()
-		affected, err := m.store.WriteQueries().RetryJob(context.Background(), sqlcgen.RetryJobParams{
+		affected, err := m.store.WriteQueries().RetryJob(m.execCtx, sqlcgen.RetryJobParams{
 			RunAt:      db.FormatTime(nextRun),
 			LastError:  sql.NullString{String: errMsg, Valid: true},
 			UpdatedAt:  db.FormatTime(now),
@@ -952,7 +955,7 @@ func (m *Manager) executeJob(job Job) {
 func (m *Manager) finishFailed(job Job, runErr error) {
 	now := m.clock.Now().UTC()
 	errMsg := runErr.Error()
-	affected, err := m.store.WriteQueries().FailJob(context.Background(), sqlcgen.FailJobParams{
+	affected, err := m.store.WriteQueries().FailJob(m.execCtx, sqlcgen.FailJobParams{
 		LastError:  sql.NullString{String: errMsg, Valid: true},
 		UpdatedAt:  db.FormatTime(now),
 		ID:         job.ID,
