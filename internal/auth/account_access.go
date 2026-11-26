@@ -26,14 +26,14 @@ func (s *Service) AuthorizeMutation(ctx context.Context, q *sqlcgen.Queries, p *
 	if err != nil {
 		return err
 	}
-	if admin && row.IsAdmin == 0 {
+	if admin && (row.IsAdmin == 0 || !p.HasScope(ScopeAdmin)) {
 		return ErrAdminRequired
 	}
 	if p.AuthKind != authctx.AuthKindSession {
 		if stepUp {
 			return ErrStepUpRequired
 		}
-		return nil
+		return s.checkOAuthPrincipal(ctx, q, p)
 	}
 	now := s.clock.Now().UTC()
 	session, err := q.GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
@@ -60,12 +60,24 @@ func (s *Service) AuthorizeMutation(ctx context.Context, q *sqlcgen.Queries, p *
 // covering revocation between HTTP authentication and stream registration.
 func (s *Service) SessionStillActive(ctx context.Context, p *authctx.Principal) bool {
 	if p.AuthKind != authctx.AuthKindSession {
-		return true
+		return s.checkOAuthPrincipal(ctx, s.store.Queries(), p) == nil
 	}
 	_, err := s.store.Queries().GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
 		ID: p.TokenID, UserID: p.UserID, WorkspaceID: p.WorkspaceID, Now: db.FormatTime(s.clock.Now()),
 	})
 	return err == nil
+}
+
+func (s *Service) checkOAuthPrincipal(ctx context.Context, q *sqlcgen.Queries, p *authctx.Principal) error {
+	row, err := q.GetOAuthCredential(ctx, sqlcgen.GetOAuthCredentialParams{TokenHash: p.TokenID, Kind: "access"})
+	if err == nil && row.UserID == p.UserID && row.WorkspaceID == p.WorkspaceID &&
+		row.FamilyID == p.OAuthFamilyID && row.ExpiresAt > db.FormatTime(s.clock.Now()) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return authctx.ErrUnauthenticated
 }
 
 // requireCurrentCredentials prevents login work that started before a reset or

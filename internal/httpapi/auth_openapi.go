@@ -1,0 +1,97 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+)
+
+// The redirect and form endpoints use chi so they can implement the wire
+// formats expected by browsers and OAuth clients. Publish their contracts
+// alongside the JSON routes.
+func registerAuthProtocolOperations(api huma.API) {
+	oas := api.OpenAPI()
+	tokenSchema := registerNamedSchema[auth.OAuthTokens](oas.Components.Schemas, "OAuthTokenResponse")
+	problemSchema := registerNamedSchema[Problem](oas.Components.Schemas, "Problem")
+	oauthErrorSchema := &huma.Schema{
+		Type: "object", Required: []string{"error"},
+		Properties: map[string]*huma.Schema{"error": {Type: "string"}},
+	}
+	oauthError := &huma.Response{Description: "OAuth protocol error", Content: map[string]*huma.MediaType{
+		"application/json": {Schema: oauthErrorSchema},
+	}}
+	problem := &huma.Response{Description: "Request rejected", Content: map[string]*huma.MediaType{
+		ProblemContentType: {Schema: problemSchema},
+	}}
+	redirect := &huma.Response{
+		Description: "Browser redirect",
+		Headers:     map[string]*huma.Header{"Location": {Schema: &huma.Schema{Type: "string"}}},
+	}
+	oas.AddOperation(&huma.Operation{
+		OperationID: "oauthAuthorize", Method: http.MethodGet, Path: auth.OAuthAuthorizePath, Tags: []string{"OAuth"},
+		Summary: "Authorize a first-party public client",
+		Parameters: []*huma.Param{
+			authQuery("response_type", "Must be code.", true),
+			authQuery("client_id", "Registered first-party public client ID.", true),
+			authQuery("redirect_uri", "Registered callback URI.", true),
+			authQuery("code_challenge", "Unpadded base64url SHA-256 digest of the code verifier.", true),
+			authQuery("code_challenge_method", "Must be S256.", true),
+			authQuery("scope", "Space-separated scopes. Defaults to workspace:read.", false),
+			authQuery("state", "Client-generated value echoed in the redirect.", false),
+		},
+		Responses: map[string]*huma.Response{"302": redirect, "400": oauthError, "503": oauthError, "500": oauthError},
+	})
+	oas.AddOperation(&huma.Operation{
+		OperationID: "oauthToken", Method: http.MethodPost, Path: auth.OAuthTokenPath, Tags: []string{"OAuth"},
+		Summary: "Exchange an authorization code or rotate a refresh token",
+		RequestBody: oauthFormSchema([]string{"client_id", "grant_type"},
+			"client_id", "grant_type", "code", "redirect_uri", "code_verifier", "refresh_token", "scope"),
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Issued tokens", Content: map[string]*huma.MediaType{"application/json": {Schema: tokenSchema}}},
+			"400": oauthError, "503": oauthError, "500": oauthError,
+		},
+	})
+	oas.AddOperation(&huma.Operation{
+		OperationID: "oauthRevoke", Method: http.MethodPost, Path: auth.OAuthRevokePath, Tags: []string{"OAuth"},
+		Summary:     "Revoke an OAuth token family",
+		RequestBody: oauthFormSchema([]string{"client_id", "token"}, "client_id", "token", "token_type_hint"),
+		Responses:   map[string]*huma.Response{"200": {Description: "Token revoked or already invalid"}, "400": oauthError, "503": oauthError, "500": oauthError},
+	})
+	oas.AddOperation(&huma.Operation{
+		OperationID: "startOIDCLogin", Method: http.MethodGet, Path: auth.OIDCStartPath, Tags: []string{"Auth"},
+		Summary:    "Start external OIDC sign-in",
+		Parameters: []*huma.Param{authQuery("next", "Same-origin path to resume on success.", false)},
+		Responses:  map[string]*huma.Response{"302": redirect, "400": problem, "403": problem, "422": problem, "502": problem},
+	})
+	oas.AddOperation(&huma.Operation{
+		OperationID: "completeOIDCFlow", Method: http.MethodGet, Path: auth.OIDCCallbackPath, Tags: []string{"Auth"},
+		Summary: "Complete the provider sign-in, link, or re-authentication flow",
+		Parameters: []*huma.Param{
+			authQuery("state", "Provider-echoed browser flow state.", true),
+			authQuery("code", "Provider-issued authorization code.", false),
+			authQuery("error", "Provider error returned in place of code.", false),
+		},
+		Responses: map[string]*huma.Response{"302": redirect, "400": problem, "401": problem, "403": problem, "409": problem, "502": problem},
+	})
+}
+
+func authQuery(name, description string, required bool) *huma.Param {
+	return &huma.Param{Name: name, In: "query", Required: required, Description: description, Schema: &huma.Schema{Type: "string"}}
+}
+
+func oauthFormSchema(required []string, fields ...string) *huma.RequestBody {
+	properties := make(map[string]*huma.Schema, len(fields))
+	for _, name := range fields {
+		properties[name] = &huma.Schema{Type: "string"}
+	}
+	return &huma.RequestBody{
+		Required: true,
+		Content: map[string]*huma.MediaType{
+			"application/x-www-form-urlencoded": {Schema: &huma.Schema{
+				Type: "object", Required: required, Properties: properties,
+			}},
+		},
+	}
+}

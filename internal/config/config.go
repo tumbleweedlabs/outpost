@@ -71,7 +71,7 @@ type ResolvedSetting struct {
 
 // Schema returns the canonical ordered list of all Outpost configuration fields.
 func Schema() []FieldSpec {
-	return []FieldSpec{
+	return append([]FieldSpec{
 		{
 			Key:             "server.listen_addr",
 			EnvVar:          "OUTPOST_LISTEN_ADDR",
@@ -245,6 +245,22 @@ func Schema() []FieldSpec {
 			Description:     "Absolute maximum web session lifetime in days (default 90).",
 		},
 		{
+			Key:         "auth.refresh_idle_days",
+			EnvVar:      "OUTPOST_AUTH_REFRESH_IDLE_DAYS",
+			Type:        TypeInt,
+			Default:     30,
+			Scope:       ScopeRuntime,
+			Description: "Sliding OAuth refresh lifetime in days (default 30).",
+		},
+		{
+			Key:         "auth.refresh_max_days",
+			EnvVar:      "OUTPOST_AUTH_REFRESH_MAX_DAYS",
+			Type:        TypeInt,
+			Default:     90,
+			Scope:       ScopeRuntime,
+			Description: "Absolute OAuth refresh lifetime in days (default 90).",
+		},
+		{
 			Key:             "bootstrap.admin_email",
 			EnvVar:          "OUTPOST_BOOTSTRAP_ADMIN_EMAIL",
 			Type:            TypeString,
@@ -281,7 +297,7 @@ func Schema() []FieldSpec {
 			RestartRequired: true,
 			Description:     "Optional headless first-run Admin display name.",
 		},
-	}
+	}, oidcFields()...)
 }
 
 // Input supplies explicit configuration sources so resolution never reads
@@ -311,9 +327,12 @@ type Config struct {
 	AuditRetentionDays         int
 	InstanceName               string
 	AuthLoginMode              string
+	OIDC                       OIDCSettings
 	AuthRegistrationMode       string
 	AuthSessionIdleDays        int
 	AuthSessionMaxDays         int
+	OAuthRefreshIdleDays       int
+	OAuthRefreshMaxDays        int
 	BootstrapAdminEmail        string
 	BootstrapAdminUsername     string
 	BootstrapAdminPassword     string
@@ -599,6 +618,10 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.AuthSessionIdleDays = val.(int)
 	case "auth.session_max_days":
 		cfg.AuthSessionMaxDays = val.(int)
+	case "auth.refresh_idle_days":
+		cfg.OAuthRefreshIdleDays = val.(int)
+	case "auth.refresh_max_days":
+		cfg.OAuthRefreshMaxDays = val.(int)
 	case "bootstrap.admin_email":
 		cfg.BootstrapAdminEmail = strings.TrimSpace(val.(string))
 	case "bootstrap.admin_username":
@@ -607,6 +630,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.BootstrapAdminPassword = val.(string)
 	case "bootstrap.admin_display_name":
 		cfg.BootstrapAdminDisplayName = strings.TrimSpace(val.(string))
+	default:
+		cfg.OIDC.assign(key, val)
 	}
 }
 
@@ -687,22 +712,25 @@ func (c *Config) validate() error {
 	if c.AuthSessionMaxDays < c.AuthSessionIdleDays {
 		return fmt.Errorf("config auth.session_max_days (%d) must be >= auth.session_idle_days (%d)", c.AuthSessionMaxDays, c.AuthSessionIdleDays)
 	}
+	if c.OAuthRefreshIdleDays <= 0 || c.OAuthRefreshMaxDays < c.OAuthRefreshIdleDays || c.OAuthRefreshMaxDays > maxSessionDays {
+		return fmt.Errorf("config OAuth refresh lifetimes must satisfy 1 <= auth.refresh_idle_days <= auth.refresh_max_days <= %d", maxSessionDays)
+	}
 	if (c.BootstrapAdminEmail == "") != (c.BootstrapAdminPassword == "") {
 		return fmt.Errorf("config bootstrap.admin_email and bootstrap.admin_password must either both be set or both be empty")
 	}
-	return nil
+	return c.OIDC.validate()
 }
 
 // EnabledLoginModes returns the client-visible login modes advertised by GET /api/v1/meta.
 func (c *Config) EnabledLoginModes() []string {
-	switch c.AuthLoginMode {
-	case "hybrid":
-		return []string{"built_in", "oidc"}
-	case "oidc_only":
-		return []string{"oidc"}
-	default:
-		return []string{"built_in"}
+	modes := []string{}
+	if c.BuiltInLoginEnabled() {
+		modes = append(modes, "built_in")
 	}
+	if c.OIDCEnabled() {
+		modes = append(modes, "oidc")
+	}
+	return modes
 }
 
 // BuiltInLoginEnabled reports whether password login is enabled for this Instance.

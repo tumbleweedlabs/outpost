@@ -1,0 +1,191 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+)
+
+const (
+	oidcSettingsPath = "/api/v1/admin/settings/oidc"
+	oidcIdentityPath = "/api/v1/me/oidc"
+	oidcStepUpPath   = "/api/v1/auth/oidc/step-up"
+)
+
+type oidcSettingsInput struct {
+	Body auth.OIDCSettingsPatch
+}
+
+type oidcSettingsOutput struct {
+	Body auth.OIDCSettingsView
+}
+
+type oidcIdentitiesOutput struct {
+	Body struct {
+		Items []auth.OIDCIdentity `json:"items"`
+	}
+}
+
+type oidcUnlinkInput struct {
+	Issuer string `query:"issuer" doc:"Issuer to unlink. Defaults to the current configured provider."`
+}
+
+type oidcStartInput struct {
+	Next string `query:"next" maxLength:"4096" doc:"Same-origin path to return to after OIDC authentication."`
+}
+
+type oidcStartOutput struct {
+	SetCookie    []string `header:"Set-Cookie"`
+	CacheControl string   `header:"Cache-Control"`
+	Body         struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+}
+
+func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI huma.API, deps Dependencies) {
+	root.Get(auth.OIDCStartPath, func(w http.ResponseWriter, r *http.Request) {
+		oauthNoStore(w)
+		svc := routeAuthService(deps)
+		if svc == nil {
+			WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "auth service unavailable"))
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || !singleFormValues(query) || len(query.Get("next")) > 4096 {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, auth.ErrOIDCFlow))
+			return
+		}
+		start, err := svc.BeginOIDC(r.Context(), auth.OIDCLogin, nil, query.Get("next"))
+		if err != nil {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, err))
+			return
+		}
+		http.SetCookie(w, oidcStateCookie(deps, start.State, start.BrowserToken, int(start.ExpiresAt.Sub(deps.Clock.Now()).Seconds())))
+		http.Redirect(w, r, start.URL, http.StatusFound)
+	})
+
+	root.Get(auth.OIDCCallbackPath, func(w http.ResponseWriter, r *http.Request) {
+		oauthNoStore(w)
+		svc := routeAuthService(deps)
+		if svc == nil {
+			WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "auth service unavailable"))
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		state := query.Get("state")
+		if err != nil || !singleFormValues(query) || !auth.ValidOAuthChallenge(state) {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, auth.ErrOIDCFlow))
+			return
+		}
+		cookie, err := r.Cookie(auth.OIDCStateCookiePrefix + state)
+		if err != nil {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, auth.ErrOIDCFlow))
+			return
+		}
+		http.SetCookie(w, oidcStateCookie(deps, state, "", -1))
+		p, _ := svc.AuthenticateSession(r.Context(), r)
+		ci := ClientInfoFromContext(r.Context())
+		code := query.Get("code")
+		if query.Get("error") != "" {
+			code = ""
+		}
+		result, err := svc.FinishOIDC(r.Context(), auth.OIDCCallback{
+			State: state, BrowserToken: cookie.Value, Code: code, Principal: p, ClientIP: ci.IP, UserAgent: ci.UserAgent,
+		})
+		if err != nil {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, err))
+			return
+		}
+		if result.Session != nil {
+			http.SetCookie(w, buildSessionCookie(deps.Config(), deps.Clock, result.Session.SessionToken, result.Session.SessionExpires))
+		}
+		http.Redirect(w, r, result.RedirectTo, http.StatusFound)
+	})
+
+	huma.Register(adminAPI, accountOperation("getOIDCSettings", http.MethodGet, oidcSettingsPath, "Get OIDC provider settings", adminTag),
+		func(_ context.Context, _ *struct{}) (*oidcSettingsOutput, error) {
+			return &oidcSettingsOutput{Body: auth.OIDCSettings(deps.Config())}, nil
+		})
+	patch := accountOperation("patchOIDCSettings", http.MethodPatch, oidcSettingsPath, "Update OIDC provider settings", adminTag)
+	patch.Errors = []int{http.StatusConflict, http.StatusUnprocessableEntity, http.StatusBadGateway}
+	huma.Register(adminStepUpAPI, patch, func(ctx context.Context, in *oidcSettingsInput) (*oidcSettingsOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		view, err := svc.UpdateOIDCSettings(ctx, p, in.Body, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return &oidcSettingsOutput{Body: view}, nil
+	})
+
+	huma.Register(authedAPI, oidcSessionOperation("listOIDCIdentities", http.MethodGet, oidcIdentityPath, "List linked OIDC identities"),
+		func(ctx context.Context, _ *struct{}) (*oidcIdentitiesOutput, error) {
+			svc, p, err := accountService(ctx, deps)
+			if err != nil {
+				return nil, err
+			}
+			items, err := svc.OIDCIdentities(ctx, p)
+			if err != nil {
+				return nil, mapAuthError(ctx, deps.Logger, err)
+			}
+			out := &oidcIdentitiesOutput{}
+			out.Body.Items = items
+			return out, nil
+		})
+	huma.Register(stepUpAPI, oidcSessionOperation("startOIDCLink", http.MethodPost, oidcIdentityPath+"/link", "Start linking an OIDC identity"), oidcStartHandler(deps, auth.OIDCLink, "/settings/security"))
+	huma.Register(authedAPI, oidcSessionOperation("startOIDCStepUp", http.MethodPost, oidcStepUpPath, "Start fresh OIDC re-authentication"), oidcStartHandler(deps, auth.OIDCStepUp, "/settings/security"))
+	unlink := oidcSessionOperation("unlinkOIDCIdentity", http.MethodDelete, oidcIdentityPath, "Unlink an OIDC identity")
+	unlink.DefaultStatus = http.StatusNoContent
+	unlink.Errors = []int{http.StatusNotFound, http.StatusConflict}
+	huma.Register(stepUpAPI, unlink, func(ctx context.Context, in *oidcUnlinkInput) (*struct{}, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.UnlinkOIDC(ctx, p, in.Issuer, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+}
+
+func oidcSessionOperation(id, method, path, summary string) huma.Operation {
+	op := accountOperation(id, method, path, summary, "Auth")
+	op.Security = []map[string][]string{{"sessionCookie": {}}}
+	return op
+}
+
+func oidcStartHandler(deps Dependencies, purpose auth.OIDCPurpose, defaultNext string) func(context.Context, *oidcStartInput) (*oidcStartOutput, error) {
+	return func(ctx context.Context, in *oidcStartInput) (*oidcStartOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		next := in.Next
+		if next == "" {
+			next = defaultNext
+		}
+		start, err := svc.BeginOIDC(ctx, purpose, p, next)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		cookie := oidcStateCookie(deps, start.State, start.BrowserToken, int(start.ExpiresAt.Sub(deps.Clock.Now()).Seconds()))
+		out := &oidcStartOutput{SetCookie: []string{cookie.String()}, CacheControl: "no-store"}
+		out.Body.AuthorizationURL = start.URL
+		return out, nil
+	}
+}
+
+func oidcStateCookie(deps Dependencies, state, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name: auth.OIDCStateCookiePrefix + state, Value: value, Path: auth.OIDCCallbackPath,
+		MaxAge: maxAge, HttpOnly: true, Secure: deps.Config().IsHTTPS(), SameSite: http.SameSiteLaxMode,
+	}
+}

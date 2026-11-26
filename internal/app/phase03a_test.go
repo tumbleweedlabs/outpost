@@ -204,8 +204,8 @@ func TestHeadlessEnvBootstrapAndMetaModes(t *testing.T) {
 	if meta.RegistrationMode != "open" {
 		t.Fatalf("meta.registration_mode = %q, want open", meta.RegistrationMode)
 	}
-	if len(meta.LoginModes) != 2 || meta.LoginModes[0] != "built_in" || meta.LoginModes[1] != "oidc" {
-		t.Fatalf("meta.login_modes = %v, want [built_in oidc]", meta.LoginModes)
+	if len(meta.LoginModes) != 1 || meta.LoginModes[0] != "built_in" {
+		t.Fatalf("meta.login_modes = %v, want [built_in] with an unconfigured provider", meta.LoginModes)
 	}
 
 	// Bootstrapped Admin can log in immediately by email or username.

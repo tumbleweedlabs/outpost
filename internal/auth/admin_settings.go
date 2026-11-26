@@ -19,6 +19,8 @@ type GeneralSettingsPatch struct {
 	RegistrationMode *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays  *int    `json:"session_idle_days,omitempty" minimum:"1"`
 	SessionMaxDays   *int    `json:"session_max_days,omitempty" minimum:"1"`
+	RefreshIdleDays  *int    `json:"refresh_idle_days,omitempty" minimum:"1"`
+	RefreshMaxDays   *int    `json:"refresh_max_days,omitempty" minimum:"1"`
 }
 
 type GeneralSetting struct {
@@ -33,7 +35,7 @@ type GeneralSetting struct {
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
 		"instance.name", "server.public_url", "auth.login_mode", "auth.registration_mode",
-		"auth.session_idle_days", "auth.session_max_days", "api.docs_enabled",
+		"auth.session_idle_days", "auth.session_max_days", "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
 	for _, key := range keys {
@@ -52,7 +54,7 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	if s.applyConfig == nil {
 		return nil, errors.New("auth: runtime configuration updates are unavailable")
 	}
-	changes := make(map[string]string, 4)
+	changes := make(map[string]string, 6)
 	if patch.InstanceName != nil {
 		name := strings.TrimSpace(*patch.InstanceName)
 		if name == "" || len(name) > 128 {
@@ -68,6 +70,13 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	if patch.SessionMaxDays != nil {
 		changes["auth.session_max_days"] = strconv.Itoa(*patch.SessionMaxDays)
+	}
+
+	if patch.RefreshIdleDays != nil {
+		changes["auth.refresh_idle_days"] = strconv.Itoa(*patch.RefreshIdleDays)
+	}
+	if patch.RefreshMaxDays != nil {
+		changes["auth.refresh_max_days"] = strconv.Itoa(*patch.RefreshMaxDays)
 	}
 
 	s.settingsMu.Lock()
