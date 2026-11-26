@@ -1,0 +1,122 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { expect, test as base, type BrowserContext } from '@playwright/test';
+
+const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
+
+export const test = base.extend<{ origin: string }>({
+  origin: async ({}, use, testInfo) => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
+    const child = spawn(binary, ['serve'], {
+      cwd: dataDir,
+      env: {
+        ...env,
+        OUTPOST_DATA_DIR: dataDir,
+        OUTPOST_LISTEN_ADDR: '127.0.0.1:0',
+        OUTPOST_PUBLIC_URL: 'http://127.0.0.1',
+        OUTPOST_LOG_FORMAT: 'json',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let logs = '';
+    let origin: string | undefined;
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    child.on('error', (error) => { logs += error.message + '\n'; });
+    child.stderr.on('data', (data) => { logs += String(data); });
+    const stdout = createInterface({ input: child.stdout });
+    stdout.on('line', (line) => {
+      logs += line + '\n';
+      // Let the OS assign the port while the binary binds. No port reservation
+      // gap, fixed port, or possibility of reusing a running developer server.
+      if (!line.startsWith('{')) return;
+      const entry = JSON.parse(line);
+      if (entry.msg === 'listening') origin = 'http://' + entry.addr;
+    });
+
+    try {
+      await expect.poll(async () => {
+        if (origin) {
+          try {
+            const response = await fetch(origin + '/readyz', { signal: AbortSignal.timeout(1_000) });
+            if (response.ok) return 'ready';
+          } catch {
+            // The socket can be bound before the server starts accepting.
+          }
+        }
+        return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
+      }, { message: 'Compiled Outpost becomes ready (build it with make build)', timeout: 10_000 })
+        .toBe('ready');
+      await use(origin!);
+    } finally {
+      try {
+        child.kill('SIGTERM');
+        const timeout = new AbortController();
+        try {
+          const stopped = await Promise.race([
+            closed.then(() => true),
+            setTimeout(13_000, false, { signal: timeout.signal }),
+          ]);
+          if (!stopped) {
+            child.kill('SIGKILL');
+            await closed;
+            throw new Error('Outpost did not exit before its shutdown deadline');
+          }
+        } finally {
+          timeout.abort();
+        }
+      } finally {
+        stdout.close();
+        await rm(dataDir, { force: true, recursive: true });
+        await testInfo.attach('outpost.log', { body: logs, contentType: 'text/plain' });
+      }
+    }
+  },
+
+  baseURL: async ({ origin }, use) => {
+    await use(origin);
+  },
+
+  context: async ({ context, origin }, use) => {
+    const externalRequests = await blockExternalRequests(context, origin);
+    await use(context);
+    expect(externalRequests, 'Browser requests must stay on the Outpost origin').toEqual([]);
+  },
+});
+
+export { expect };
+
+export async function blockExternalRequests(context: BrowserContext, origin: string) {
+  const externalRequests: string[] = [];
+  // Playwright routes the first request of a redirect chain only.
+  context.on('request', (request) => {
+    const url = new URL(request.url());
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin) {
+      externalRequests.push(url.origin);
+    }
+  });
+  await context.route(/^https?:\/\//, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) {
+      await route.continue();
+    } else {
+      await route.abort();
+    }
+  });
+  return externalRequests;
+}
+
+export async function post<Result = unknown>(context: BrowserContext, origin: string, path: string, data?: object): Promise<Result> {
+  const response = await context.request.post(origin + '/api/v1' + path, {
+    data,
+    headers: { Origin: origin },
+    maxRedirects: 0,
+  });
+  await expect(response).toBeOK();
+  return response.json();
+}

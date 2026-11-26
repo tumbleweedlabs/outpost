@@ -1,5 +1,6 @@
 OPENAPI := api/openapi.json
 BASE ?= origin/master
+GO_LICENSES := Apache-2.0,BSD-2-Clause,BSD-3-Clause,ISC,MIT,MPL-2.0
 
 .PHONY: generate-openapi check-openapi oasdiff
 
@@ -21,9 +22,20 @@ oasdiff:
 		fi; \
 		go run github.com/oasdiff/oasdiff@v1.41.0 breaking --allow-external-refs=false "$(BASE):$(OPENAPI)" "$(OPENAPI)"
 
-.PHONY: build
+.PHONY: build build-binary test-smoke check-licenses
 
 build:
 	npm --prefix web ci
+	$(MAKE) build-binary
+
+build-binary:
 	npm --prefix web run build
 	CGO_ENABLED=0 go build -tags webui -o outpost ./cmd/outpost
+
+test-smoke: build-binary
+	npm --prefix web run test:e2e
+
+# Run after build-binary so Go can load the production embed.FS package.
+check-licenses:
+	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
+	npm --prefix web run check:licenses
