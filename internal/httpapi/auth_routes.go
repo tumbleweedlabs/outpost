@@ -27,8 +27,8 @@ type UserProfileResponse struct {
 	Username        string     `json:"username" doc:"User username."`
 	DisplayName     string     `json:"display_name" doc:"User display name."`
 	IsAdmin         bool       `json:"is_admin" doc:"True if this User holds Admin privileges."`
-	Status          string     `json:"status" enum:"active,suspended" doc:"Account status."`
-	TOTPEnabled     bool       `json:"totp_enabled" doc:"True if TOTP MFA is active on this account."`
+	Status          string     `json:"status" enum:"active,suspended" doc:"User status."`
+	TOTPEnabled     bool       `json:"totp_enabled" doc:"True if TOTP MFA is active for this User."`
 	StepUpExpiresAt *time.Time `json:"step_up_expires_at,omitempty" doc:"UTC RFC 3339 timestamp when current 15-minute step-up re-authentication expires."`
 	CreatedAt       time.Time  `json:"created_at" doc:"Creation timestamp (UTC RFC 3339)."`
 	UpdatedAt       time.Time  `json:"updated_at" doc:"Last update timestamp (UTC RFC 3339)."`
@@ -87,7 +87,7 @@ type setupOutput struct {
 
 type loginRequestBody struct {
 	Identifier   string `json:"identifier" doc:"Email address or username."`
-	Password     string `json:"password" doc:"Account password."`
+	Password     string `json:"password" doc:"User password."`
 	TOTPCode     string `json:"totp_code,omitempty" doc:"Optional 6-digit TOTP code for single-step MFA login."`
 	RecoveryCode string `json:"recovery_code,omitempty" doc:"Optional single-use recovery code for MFA login."`
 	Next         string `json:"next,omitempty" doc:"Optional same-origin relative redirect path."`
@@ -129,7 +129,7 @@ type logoutOutput struct {
 }
 
 type stepUpRequestBody struct {
-	Password     string `json:"password" doc:"Current account password."`
+	Password     string `json:"password" doc:"Current User password."`
 	TOTPCode     string `json:"totp_code,omitempty" doc:"6-digit TOTP code (required when TOTP MFA is enabled)."`
 	RecoveryCode string `json:"recovery_code,omitempty" doc:"Single-use recovery code (alternative when TOTP MFA is enabled)."`
 }
@@ -169,7 +169,7 @@ type listSecurityActivityOutput struct {
 }
 
 type changePasswordRequestBody struct {
-	CurrentPassword     string `json:"current_password" doc:"Current account password."`
+	CurrentPassword     string `json:"current_password" doc:"Current User password."`
 	NewPassword         string `json:"new_password" doc:"New password (minimum 8 characters)."`
 	RevokeOtherSessions bool   `json:"revoke_other_sessions,omitempty" doc:"When true, revokes all other active web sessions for this User."`
 }
@@ -316,9 +316,12 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		nextTarget, err := pickAndValidateNext(input.Next, input.Body.Next)
-		if err != nil {
-			return nil, mapAuthError(ctx, deps.Logger, err)
+		var nextTarget string
+		if input.Next != "" || input.Body.Next != "" {
+			nextTarget, err = pickAndValidateNext(input.Next, input.Body.Next)
+			if err != nil {
+				return nil, mapAuthError(ctx, deps.Logger, err)
+			}
 		}
 		ci := ClientInfoFromContext(ctx)
 		res, err := svc.CompleteMFALogin(ctx, auth.CompleteMFAInput{
@@ -349,9 +352,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		principal, ok := authctx.FromContext(ctx)
-		if !ok || principal == nil {
-			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
 		}
 		ci := ClientInfoFromContext(ctx)
 		if principal.AuthKind == authctx.AuthKindSession && principal.TokenID != "" {
@@ -377,9 +380,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		principal, ok := authctx.FromContext(ctx)
-		if !ok || principal == nil {
-			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
 		}
 		ci := ClientInfoFromContext(ctx)
 		res, err := svc.StepUp(ctx, auth.StepUpInput{
@@ -415,9 +418,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		principal, ok := authctx.FromContext(ctx)
-		if !ok || principal == nil {
-			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
 		}
 		user, err := svc.GetUser(ctx, principal.UserID)
 		if err != nil {
@@ -441,9 +444,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		principal, ok := authctx.FromContext(ctx)
-		if !ok || principal == nil {
-			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
 		}
 		page, err := svc.ListSessions(ctx, principal.UserID, principal.TokenID, input.Cursor, input.Limit)
 		if err != nil {
@@ -476,9 +479,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		principal, ok := authctx.FromContext(ctx)
-		if !ok || principal == nil {
-			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
 		}
 		ci := ClientInfoFromContext(ctx)
 		if err := svc.RevokeSession(ctx, principal.UserID, principal.WorkspaceID, input.ID, ci.IP); err != nil {
@@ -500,9 +503,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		if err != nil {
 			return nil, err
 		}
-		principal, ok := authctx.FromContext(ctx)
-		if !ok || principal == nil {
-			return nil, NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		principal, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
 		}
 		page, err := svc.ListSecurityActivity(ctx, principal.WorkspaceID, input.Cursor, input.Limit)
 		if err != nil {
@@ -662,6 +665,16 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 	})
 }
 
+func requirePrincipal(ctx context.Context) (*authctx.Principal, error) {
+	principal, ok := authctx.FromContext(ctx)
+	if !ok || principal == nil {
+		p := NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return nil, p
+	}
+	return principal, nil
+}
+
 func pickAndValidateNext(queryNext, bodyNext string) (string, error) {
 	if queryNext != "" {
 		if _, err := auth.ValidateNextRedirect(queryNext); err != nil {
@@ -792,8 +805,8 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusConflict, "already_initialized", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		p = NewProblem(http.StatusUnauthorized, "invalid_credentials", err.Error())
-	case errors.Is(err, auth.ErrAccountSuspended):
-		p = NewProblem(http.StatusForbidden, "account_suspended", err.Error())
+	case errors.Is(err, auth.ErrUserSuspended):
+		p = NewProblem(http.StatusForbidden, "user_suspended", err.Error())
 	case errors.Is(err, auth.ErrLoginModeDisabled):
 		p = NewProblem(http.StatusForbidden, "login_mode_disabled", err.Error())
 	case errors.Is(err, auth.ErrInvalidMFACode):
@@ -806,8 +819,6 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusConflict, "totp_not_enabled", err.Error())
 	case errors.Is(err, auth.ErrTOTPNotEnrolled):
 		p = NewProblem(http.StatusConflict, "totp_not_enrolled", err.Error())
-	case errors.Is(err, auth.ErrStepUpRequired):
-		p = NewProblem(http.StatusForbidden, "step_up_required", err.Error())
 	case errors.Is(err, auth.ErrInvalidRedirect):
 		p = NewProblem(http.StatusUnprocessableEntity, "invalid_redirect", err.Error())
 		p.Errors = []FieldError{{Location: "next", Message: err.Error(), Code: "invalid_redirect"}}

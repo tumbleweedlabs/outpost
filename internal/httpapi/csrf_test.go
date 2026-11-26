@@ -38,12 +38,13 @@ func TestVerifyCookieCSRF(t *testing.T) {
 		{name: "POST evil Origin blocked even with same-origin fetch site", method: http.MethodPost, origin: "https://evil.example.com", secFetchSite: "same-origin", host: "outpost.example.com", wantBlocked: true},
 		{name: "POST null Origin blocked", method: http.MethodPost, origin: "null", host: "outpost.example.com", wantBlocked: true},
 		{name: "PATCH scheme downgrade Origin blocked", method: http.MethodPatch, origin: "http://outpost.example.com", host: "outpost.example.com", wantBlocked: true},
+		{name: "POST scheme downgrade behind TLS proxy blocked", method: http.MethodPost, origin: "http://outpost.example.com", host: "outpost.example.com", wantBlocked: true},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			req := httptest.NewRequest(tc.method, "https://"+tc.host+"/api/v1/auth/logout", nil)
+			req := httptest.NewRequest(tc.method, "http://"+tc.host+"/api/v1/auth/logout", nil)
 			req.Host = tc.host
 			if tc.origin != "" {
 				req.Header.Set("Origin", tc.origin)

@@ -123,9 +123,9 @@ func TestLoginRateLimiterDeterministicFakeClock(t *testing.T) {
 
 	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
 	rl := auth.NewLoginRateLimiter(fc, auth.RateLimitConfig{
-		MaxAccountAttempts: 3,
-		MaxIPAttempts:      10,
-		Window:             15 * time.Minute,
+		MaxUserAttempts: 3,
+		MaxIPAttempts:   10,
+		Window:          15 * time.Minute,
 	})
 
 	for i := 0; i < 3; i++ {

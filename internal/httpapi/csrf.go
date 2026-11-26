@@ -67,8 +67,10 @@ func newCSRFProblem(r *http.Request, detail string) *Problem {
 func allowedOriginsForRequest(r *http.Request, cfgFn func() *config.Config) map[string]struct{} {
 	allowed := make(map[string]struct{}, 2)
 
+	publicHTTPS := false
 	if cfgFn != nil {
 		if cfg := cfgFn(); cfg != nil {
+			publicHTTPS = cfg.IsHTTPS()
 			if u := cfg.ParsedPublicURL(); u != nil {
 				if norm, ok := normalizeOriginFromParts(u.Scheme, u.Host); ok {
 					allowed[norm] = struct{}{}
@@ -79,16 +81,19 @@ func allowedOriginsForRequest(r *http.Request, cfgFn func() *config.Config) map[
 
 	if r != nil {
 		info := ClientInfoFromContext(r.Context())
-		if info.Scheme != "" && info.Host != "" {
-			if norm, ok := normalizeOriginFromParts(info.Scheme, info.Host); ok {
-				allowed[norm] = struct{}{}
-			}
-		} else if r.Host != "" {
-			scheme := "http"
+		reqScheme := info.Scheme
+		reqHost := info.Host
+		if reqScheme == "" || reqHost == "" {
+			reqScheme = "http"
 			if r.TLS != nil {
-				scheme = "https"
+				reqScheme = "https"
 			}
-			if norm, ok := normalizeOriginFromParts(scheme, r.Host); ok {
+			reqHost = r.Host
+		}
+		// Never allow an http:// request origin when OUTPOST_PUBLIC_URL requires https://
+		// (prevents scheme-downgrade CSRF bypass behind a TLS-terminating reverse proxy).
+		if reqHost != "" && (!publicHTTPS || strings.EqualFold(reqScheme, "https")) {
+			if norm, ok := normalizeOriginFromParts(reqScheme, reqHost); ok {
 				allowed[norm] = struct{}{}
 			}
 		}

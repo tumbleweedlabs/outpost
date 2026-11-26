@@ -250,14 +250,18 @@ func TestLoginArgon2idRateLimitAndAuditLog(t *testing.T) {
 	ti := testutil.NewTestInstance(t)
 	_, adminCookie := setupAdminHTTP(t, ti, "alice@example.com", "alice", "correct-password-123")
 
-	// 5 failed attempts return 401 invalid_credentials.
+	// 5 failed attempts alternating email and username return 401 invalid_credentials.
 	for i := 0; i < auth.DefaultLoginBurstLimit; i++ {
+		ident := "alice@example.com"
+		if i%2 == 1 {
+			ident = "alice"
+		}
 		resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]any{
-			"identifier": "alice@example.com",
+			"identifier": ident,
 			"password":   "wrong-password",
 		}, nil, nil)
 		if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(body), `"invalid_credentials"`) {
-			t.Fatalf("failed login #%d = %d %s, want 401 invalid_credentials", i+1, resp.StatusCode, string(body))
+			t.Fatalf("failed login #%d (%s) = %d %s, want 401 invalid_credentials", i+1, ident, resp.StatusCode, string(body))
 		}
 	}
 
@@ -341,8 +345,8 @@ func TestTOTPEnrollmentSingleUseCodeAndSingleUseRecoveryCodes(t *testing.T) {
 		t.Fatalf("unexpected confirm output: %+v", confirmOut)
 	}
 
-	// 3. Step 1 login returns mfa_required=true and no session cookie.
-	step1Resp, step1Body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login", map[string]any{
+	// 3. Step 1 login with ?next=/drive/folder/itm_99 returns mfa_required=true and no session cookie.
+	step1Resp, step1Body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login?next=/drive/folder/itm_99", map[string]any{
 		"identifier": "totp@example.com",
 		"password":   "totp-password-123",
 	}, nil, nil)
@@ -355,8 +359,9 @@ func TestTOTPEnrollmentSingleUseCodeAndSingleUseRecoveryCodes(t *testing.T) {
 	var step1Out struct {
 		MFARequired bool   `json:"mfa_required"`
 		MFAToken    string `json:"mfa_token"`
+		RedirectTo  string `json:"redirect_to"`
 	}
-	if err := json.Unmarshal(step1Body, &step1Out); err != nil || !step1Out.MFARequired || step1Out.MFAToken == "" {
+	if err := json.Unmarshal(step1Body, &step1Out); err != nil || !step1Out.MFARequired || step1Out.MFAToken == "" || step1Out.RedirectTo != "/drive/folder/itm_99" {
 		t.Fatalf("unexpected login step1 body: %s", string(step1Body))
 	}
 
@@ -369,7 +374,7 @@ func TestTOTPEnrollmentSingleUseCodeAndSingleUseRecoveryCodes(t *testing.T) {
 		t.Fatalf("replay of enrollment TOTP code = %d %s, want 401 invalid_mfa_code", replayEnrollResp.StatusCode, string(replayEnrollBody))
 	}
 
-	// 5. Advance FakeClock by 30s -> next TOTP code succeeds!
+	// 5. Advance FakeClock by 30s -> next TOTP code succeeds and preserves step-1 ?next= when step 2 omits next!
 	ti.Clock.Advance(30 * time.Second)
 	code1, err := auth.ComputeTOTPCode(enrollOut.Secret, ti.Clock.Now())
 	if err != nil {
@@ -381,6 +386,9 @@ func TestTOTPEnrollmentSingleUseCodeAndSingleUseRecoveryCodes(t *testing.T) {
 	}, nil, nil)
 	if okMFAResp.StatusCode != http.StatusOK || findCookie(okMFAResp, auth.SessionCookieName) == nil {
 		t.Fatalf("complete MFA with fresh code = %d %s, want 200 + session cookie", okMFAResp.StatusCode, string(okMFABody))
+	}
+	if !strings.Contains(string(okMFABody), `"/drive/folder/itm_99"`) {
+		t.Fatalf("expected step-2 MFA completion to preserve step-1 redirect_to=/drive/folder/itm_99, got %s", string(okMFABody))
 	}
 
 	// 6. Replaying code1 within the same 30s window on a new login attempt MUST fail.
@@ -830,6 +838,78 @@ func TestSecurityActivityCursorPaginationStableUnderConcurrentInserts(t *testing
 	badLimResp, _ := doJSONReq(t, ti, http.MethodGet, "/api/v1/me/security/activity?limit=201", nil, cookie, nil)
 	if badLimResp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("limit=201 = %d, want 422", badLimResp.StatusCode)
+	}
+}
+
+func TestConcurrentConfirmTOTPAndStepUpRecoveryRateLimit(t *testing.T) {
+	t.Parallel()
+
+	ti := testutil.NewTestInstance(t)
+	_, cookie := setupAdminHTTP(t, ti, "race@example.com", "raceuser", "race-password-123")
+
+	enrollResp, enrollBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/me/security/totp/enroll", nil, cookie, sameOriginHeaders(ti))
+	if enrollResp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll TOTP = %d %s", enrollResp.StatusCode, string(enrollBody))
+	}
+	var enrollOut struct {
+		Secret string `json:"secret"`
+	}
+	_ = json.Unmarshal(enrollBody, &enrollOut)
+	code0, err := auth.ComputeTOTPCode(enrollOut.Secret, ti.Clock.Now())
+	if err != nil {
+		t.Fatalf("ComputeTOTPCode: %v", err)
+	}
+
+	// Concurrent ConfirmTOTP race must produce exactly 1 success and 5 conflicts.
+	const racers = 6
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	statuses := make([]int, racers)
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			resp, _ := doJSONReq(t, ti, http.MethodPost, "/api/v1/me/security/totp/confirm", map[string]any{
+				"code": code0,
+			}, cookie, sameOriginHeaders(ti))
+			statuses[idx] = resp.StatusCode
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	okCount, conflictCount := 0, 0
+	for i, st := range statuses {
+		switch st {
+		case http.StatusOK:
+			okCount++
+		case http.StatusConflict:
+			conflictCount++
+		default:
+			t.Fatalf("confirm racer %d unexpected status %d", i, st)
+		}
+	}
+	if okCount != 1 || conflictCount != racers-1 {
+		t.Fatalf("concurrent confirm results: ok=%d conflict=%d, want 1 and %d", okCount, conflictCount, racers-1)
+	}
+
+	// Failed step-up recovery-code guesses must be rate-limited after burst limit.
+	for i := 0; i < auth.DefaultLoginBurstLimit; i++ {
+		r, _ := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/step-up", map[string]any{
+			"password":      "race-password-123",
+			"recovery_code": "AAAA-BBBB",
+		}, cookie, sameOriginHeaders(ti))
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("step-up bad recovery #%d status = %d, want 401", i+1, r.StatusCode)
+		}
+	}
+	rlResp, rlBody := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/step-up", map[string]any{
+		"password":      "race-password-123",
+		"recovery_code": "AAAA-BBBB",
+	}, cookie, sameOriginHeaders(ti))
+	if rlResp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(rlBody), `"rate_limited"`) {
+		t.Fatalf("step-up 6th bad recovery = %d %s, want 429 rate_limited", rlResp.StatusCode, string(rlBody))
 	}
 }
 

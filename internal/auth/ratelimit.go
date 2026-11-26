@@ -11,9 +11,9 @@ import (
 
 const (
 	// DefaultLoginBurstLimit is the max consecutive failed login attempts per
-	// (clientIP, identifier) within DefaultLoginBurstWindow before returning 429.
+	// (clientIP, subject) within DefaultLoginBurstWindow before returning 429.
 	DefaultLoginBurstLimit = 5
-	// DefaultIPBurstLimit is the max failed login attempts across all identifiers
+	// DefaultIPBurstLimit is the max failed login attempts across all subjects
 	// from a single clientIP within DefaultLoginBurstWindow before returning 429.
 	DefaultIPBurstLimit = 15
 	// DefaultLoginBurstWindow is the sliding window for failed-login rate limiting.
@@ -24,18 +24,18 @@ const (
 
 // RateLimitConfig tunes the failed-login burst rate limiter.
 type RateLimitConfig struct {
-	MaxAccountAttempts int
-	MaxIPAttempts      int
-	Window             time.Duration
+	MaxUserAttempts int
+	MaxIPAttempts   int
+	Window          time.Duration
 }
 
 // LoginRateLimiter tracks failed authentication bursts using an injectable
 // clock.Clock so rate-limit lockouts and recovery are deterministic in tests.
 type LoginRateLimiter struct {
-	clk                clock.Clock
-	maxAccountAttempts int
-	maxIPAttempts      int
-	window             time.Duration
+	clk             clock.Clock
+	maxUserAttempts int
+	maxIPAttempts   int
+	window          time.Duration
 
 	mu      sync.Mutex
 	buckets map[string][]time.Time
@@ -46,8 +46,8 @@ func NewLoginRateLimiter(clk clock.Clock, cfg RateLimitConfig) *LoginRateLimiter
 	if clk == nil {
 		clk = clock.RealClock{}
 	}
-	if cfg.MaxAccountAttempts <= 0 {
-		cfg.MaxAccountAttempts = DefaultLoginBurstLimit
+	if cfg.MaxUserAttempts <= 0 {
+		cfg.MaxUserAttempts = DefaultLoginBurstLimit
 	}
 	if cfg.MaxIPAttempts <= 0 {
 		cfg.MaxIPAttempts = DefaultIPBurstLimit
@@ -56,17 +56,17 @@ func NewLoginRateLimiter(clk clock.Clock, cfg RateLimitConfig) *LoginRateLimiter
 		cfg.Window = DefaultLoginBurstWindow
 	}
 	return &LoginRateLimiter{
-		clk:                clk,
-		maxAccountAttempts: cfg.MaxAccountAttempts,
-		maxIPAttempts:      cfg.MaxIPAttempts,
-		window:             cfg.Window,
-		buckets:            make(map[string][]time.Time),
+		clk:             clk,
+		maxUserAttempts: cfg.MaxUserAttempts,
+		maxIPAttempts:   cfg.MaxIPAttempts,
+		window:          cfg.Window,
+		buckets:         make(map[string][]time.Time),
 	}
 }
 
-// Check returns (true, 0) when a login attempt for (clientIP, identifier) is
-// allowed, or (false, retryAfter) when rate-limited.
-func (l *LoginRateLimiter) Check(clientIP, identifier string) (bool, time.Duration) {
+// Check returns (true, 0) when an auth attempt for (clientIP, subjects...) is
+// allowed, or (false, retryAfter) when rate-limited on the IP or any subject bucket.
+func (l *LoginRateLimiter) Check(clientIP string, subjects ...string) (bool, time.Duration) {
 	now := l.clk.Now().UTC()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -77,9 +77,11 @@ func (l *LoginRateLimiter) Check(clientIP, identifier string) (bool, time.Durati
 			maxRetry = retry
 		}
 	}
-	if acctKey := accountBucketKey(clientIP, identifier); acctKey != "" {
-		if ok, retry := l.checkBucketLocked(acctKey, l.maxAccountAttempts, now); !ok && retry > maxRetry {
-			maxRetry = retry
+	for _, subj := range subjects {
+		if userKey := userBucketKey(clientIP, subj); userKey != "" {
+			if ok, retry := l.checkBucketLocked(userKey, l.maxUserAttempts, now); !ok && retry > maxRetry {
+				maxRetry = retry
+			}
 		}
 	}
 	if maxRetry > 0 {
@@ -88,8 +90,9 @@ func (l *LoginRateLimiter) Check(clientIP, identifier string) (bool, time.Durati
 	return true, 0
 }
 
-// RecordFailure records a failed authentication attempt for (clientIP, identifier).
-func (l *LoginRateLimiter) RecordFailure(clientIP, identifier string) {
+// RecordFailure records a failed authentication attempt for clientIP and every
+// provided subject key (such as a canonical User ID or raw unknown identifier).
+func (l *LoginRateLimiter) RecordFailure(clientIP string, subjects ...string) {
 	now := l.clk.Now().UTC()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -100,18 +103,26 @@ func (l *LoginRateLimiter) RecordFailure(clientIP, identifier string) {
 	if ipKey := ipBucketKey(clientIP); ipKey != "" {
 		l.appendBucketLocked(ipKey, now)
 	}
-	if acctKey := accountBucketKey(clientIP, identifier); acctKey != "" {
-		l.appendBucketLocked(acctKey, now)
+	seen := make(map[string]struct{}, len(subjects))
+	for _, subj := range subjects {
+		if userKey := userBucketKey(clientIP, subj); userKey != "" {
+			if _, dup := seen[userKey]; dup {
+				continue
+			}
+			seen[userKey] = struct{}{}
+			l.appendBucketLocked(userKey, now)
+		}
 	}
 }
 
-// ResetAccount clears the per-(clientIP, identifier) failure counter after a
-// successful authentication.
-func (l *LoginRateLimiter) ResetAccount(clientIP, identifier string) {
+// ResetUser clears per-(clientIP, subject) failure counters after a successful auth.
+func (l *LoginRateLimiter) ResetUser(clientIP string, subjects ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if acctKey := accountBucketKey(clientIP, identifier); acctKey != "" {
-		delete(l.buckets, acctKey)
+	for _, subj := range subjects {
+		if userKey := userBucketKey(clientIP, subj); userKey != "" {
+			delete(l.buckets, userKey)
+		}
 	}
 }
 
@@ -170,14 +181,14 @@ func ipBucketKey(clientIP string) string {
 	return "ip:" + ip
 }
 
-func accountBucketKey(clientIP, identifier string) string {
-	id := strings.ToLower(strings.TrimSpace(identifier))
-	if id == "" {
+func userBucketKey(clientIP, subject string) string {
+	subj := strings.ToLower(strings.TrimSpace(subject))
+	if subj == "" {
 		return ""
 	}
 	ip := strings.TrimSpace(clientIP)
 	if ip == "" {
 		ip = "unknown"
 	}
-	return "acct:" + ip + ":" + id
+	return "usr:" + ip + ":" + subj
 }
