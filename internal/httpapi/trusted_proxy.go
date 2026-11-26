@@ -10,12 +10,13 @@ import (
 
 type clientInfoCtxKey struct{}
 
-// ClientInfo holds the resolved client IP, scheme, and host after applying
-// fail-closed trusted_proxies verification.
+// ClientInfo holds the resolved client IP, scheme, host, and User-Agent after
+// applying fail-closed trusted_proxies verification.
 type ClientInfo struct {
 	IP               string
 	Scheme           string
 	Host             string
+	UserAgent        string
 	FromTrustedProxy bool
 }
 
@@ -42,9 +43,10 @@ func TrustedProxyMiddleware(getPrefixes func() []netip.Prefix) func(http.Handler
 				scheme = "https"
 			}
 			info := ClientInfo{
-				IP:     r.RemoteAddr,
-				Scheme: scheme,
-				Host:   r.Host,
+				IP:        r.RemoteAddr,
+				Scheme:    scheme,
+				Host:      r.Host,
+				UserAgent: r.UserAgent(),
 			}
 			if peerOK {
 				info.IP = peerAddr.String()
