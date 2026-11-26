@@ -1,0 +1,43 @@
+import { useEffect } from 'react';
+import { createShortcutMatcher, keyboardStroke, shortcuts, type ShortcutActionId } from './registry';
+
+function isEditing(target: EventTarget | undefined) {
+  return target instanceof HTMLElement && (
+    target.isContentEditable ||
+    !!target.closest('input, textarea, select, [role="textbox"], [role="combobox"]')
+  );
+}
+
+export function useShortcuts(onAction: (action: ShortcutActionId) => void, paused: boolean) {
+  useEffect(() => {
+    if (paused) return;
+    const matcher = createShortcutMatcher(shortcuts);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState('AltGraph')) return;
+      if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
+      const stroke = keyboardStroke(event);
+      const editing = isEditing(event.composedPath()[0]);
+      if (editing) {
+        matcher.reset();
+        if (!event.ctrlKey && !event.metaKey) return;
+      }
+
+      const match = matcher.press(stroke, performance.now());
+      if (!match) return;
+      if (editing && (!('action' in match) || match.action !== 'palette.open')) {
+        matcher.reset();
+        return;
+      }
+      event.preventDefault();
+      if ('action' in match) onAction(match.action);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', matcher.reset);
+    document.addEventListener('focusin', matcher.reset);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', matcher.reset);
+      document.removeEventListener('focusin', matcher.reset);
+    };
+  }, [onAction, paused]);
+}

@@ -6,3 +6,7 @@ This product includes software developed by Outpost Contributors
 
 Licensed under the Apache License, Version 2.0 (the "License").
 See LICENSE for details.
+
+The embedded web client serves dependency attributions at
+/third-party-licenses.md, including the OFL-1.1 notices for Inter and
+JetBrains Mono.
