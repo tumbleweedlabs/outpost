@@ -11,6 +11,7 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -20,6 +21,7 @@ jobs:
 
   contract:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,8 +36,21 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm --prefix web ci
       - run: make check-openapi
+      - run: npm --prefix web test
+      - run: npm --prefix web exec -- playwright install --with-deps --only-shell chromium
+      - run: make build-binary
+      - run: make check-licenses
+      - run: npm --prefix web run test:e2e
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chromium-smoke-diagnostics
+          path: web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Report OpenAPI breaking changes
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         continue-on-error: true
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

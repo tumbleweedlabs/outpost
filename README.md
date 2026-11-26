@@ -26,6 +26,29 @@ the [account API guide](docs/account-api.md) for setup and sign-in. The
 interactive auth and account-management screens are tracked in
 [#35](https://github.com/tumbleweedlabs/outpost/issues/35).
 
+## Phase 0 verification
+
+Install the locked web dependencies and Playwright's Chromium headless shell
+once. On Linux hosts that need browser system libraries, add `--with-deps` to
+the browser install command.
+
+```sh
+npm --prefix web ci
+npm --prefix web exec -- playwright install --only-shell chromium
+go test -race ./...
+make check-openapi
+npm --prefix web test
+make test-smoke
+make check-licenses
+make oasdiff BASE=origin/master
+```
+
+`make test-smoke` builds the pure-Go binary with the production SPA and uses a
+fresh temporary data directory and loopback port for each smoke test. Playwright
+blocks browser requests to external origins. Failed runs retain a trace and
+Outpost process logs in `web/test-results/`. The PR workflow runs these checks
+with Chromium and treats the OpenAPI breaking-change report as informational.
+
 ## Direct TLS
 
 Set `OUTPOST_TLS_CERT_FILE` and `OUTPOST_TLS_KEY_FILE` to the PEM certificate chain and
