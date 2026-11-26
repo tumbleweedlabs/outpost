@@ -1,0 +1,625 @@
+package config
+
+import (
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Scope defines whether a configuration setting is boot-time infrastructure or
+// live SQLite-backed operational (runtime) state.
+type Scope string
+
+const (
+	ScopeInfra   Scope = "infra"
+	ScopeRuntime Scope = "runtime"
+)
+
+// Source records which layer supplied the effective value of a setting.
+type Source string
+
+const (
+	SourceEnv     Source = "env"
+	SourceTOML    Source = "toml"
+	SourceDB      Source = "db"
+	SourceDefault Source = "default"
+)
+
+// ValueType identifies the schema type of a configuration field.
+type ValueType string
+
+const (
+	TypeString     ValueType = "string"
+	TypeBool       ValueType = "bool"
+	TypeInt        ValueType = "int"
+	TypeStringList ValueType = "string_list"
+)
+
+// FieldSpec is the single-source-of-truth metadata declaration for every
+// Outpost configuration setting.
+type FieldSpec struct {
+	Key             string
+	EnvVar          string
+	Type            ValueType
+	Default         any
+	Scope           Scope
+	RestartRequired bool
+	Sensitive       bool
+	Description     string
+}
+
+// ResolvedSetting records the effective value, origin layer, and whether an
+// operational setting is locked ("Managed by config") against live UI edits.
+type ResolvedSetting struct {
+	Key             string
+	EnvVar          string
+	Scope           Scope
+	Source          Source
+	Locked          bool
+	RestartRequired bool
+	Sensitive       bool
+	Value           any
+}
+
+// Schema returns the canonical ordered list of all Outpost configuration fields.
+func Schema() []FieldSpec {
+	return []FieldSpec{
+		{
+			Key:             "server.listen_addr",
+			EnvVar:          "OUTPOST_LISTEN_ADDR",
+			Type:            TypeString,
+			Default:         ":8080",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "TCP address the HTTP(S) server binds to (e.g. :8080 or 127.0.0.1:8080).",
+		},
+		{
+			Key:             "data.dir",
+			EnvVar:          "OUTPOST_DATA_DIR",
+			Type:            TypeString,
+			Default:         "./data",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Directory holding outpost.db, pre-migration backups, auto-generated Master Key, and default local storage.",
+		},
+		{
+			Key:             "server.public_url",
+			EnvVar:          "OUTPOST_PUBLIC_URL",
+			Type:            TypeString,
+			Default:         "http://localhost:8080",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Canonical public URL of the Instance used for links, OIDC callbacks, and cookie Secure/HSTS behavior.",
+		},
+		{
+			Key:             "server.trusted_proxies",
+			EnvVar:          "OUTPOST_TRUSTED_PROXIES",
+			Type:            TypeStringList,
+			Default:         []string{},
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Comma-separated IPs or CIDRs allowed to supply X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Host.",
+		},
+		{
+			Key:             "tls.cert_file",
+			EnvVar:          "OUTPOST_TLS_CERT_FILE",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Optional path to PEM TLS certificate for direct HTTPS serving.",
+		},
+		{
+			Key:             "tls.key_file",
+			EnvVar:          "OUTPOST_TLS_KEY_FILE",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Optional path to PEM TLS private key for direct HTTPS serving.",
+		},
+		{
+			Key:             "security.master_key",
+			EnvVar:          "OUTPOST_MASTER_KEY",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Sensitive:       true,
+			Description:     "Instance Master Key material (or key ring) used to wrap data encryption keys.",
+		},
+		{
+			Key:             "security.master_key_file",
+			EnvVar:          "OUTPOST_MASTER_KEY_FILE",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Path to a file containing the Instance Master Key.",
+		},
+		{
+			Key:             "log.level",
+			EnvVar:          "OUTPOST_LOG_LEVEL",
+			Type:            TypeString,
+			Default:         "info",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Structured log level (debug, info, warn, error).",
+		},
+		{
+			Key:             "log.format",
+			EnvVar:          "OUTPOST_LOG_FORMAT",
+			Type:            TypeString,
+			Default:         "json",
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Structured log output format (json or text).",
+		},
+		{
+			Key:             "api.docs_enabled",
+			EnvVar:          "OUTPOST_API_DOCS_ENABLED",
+			Type:            TypeBool,
+			Default:         false,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Expose /api/v1/openapi.json and /api/v1/docs in production (off by default).",
+		},
+		{
+			Key:             "server.dev_mode",
+			EnvVar:          "OUTPOST_DEV_MODE",
+			Type:            TypeBool,
+			Default:         false,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Enable local development ergonomics including /api/v1/openapi.json and /api/v1/docs.",
+		},
+		{
+			Key:             "sync.change_log_retention_days",
+			EnvVar:          "OUTPOST_SYNC_CHANGE_LOG_RETENTION_DAYS",
+			Type:            TypeInt,
+			Default:         30,
+			Scope:           ScopeInfra,
+			RestartRequired: false,
+			Description:     "Number of days to retain workspace_changes delta-sync history before pruning.",
+		},
+		{
+			Key:             "audit.retention_days",
+			EnvVar:          "OUTPOST_AUDIT_RETENTION_DAYS",
+			Type:            TypeInt,
+			Default:         90,
+			Scope:           ScopeInfra,
+			RestartRequired: false,
+			Description:     "Number of days to retain audit_logs records before daily pruning.",
+		},
+		{
+			Key:             "instance.name",
+			EnvVar:          "OUTPOST_INSTANCE_NAME",
+			Type:            TypeString,
+			Default:         "Outpost",
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Human-readable display name of the Instance shown in metadata and UI.",
+		},
+	}
+}
+
+// Input supplies explicit configuration sources so resolution never reads
+// process globals and tests run safely in parallel.
+type Input struct {
+	Env        map[string]string
+	TOMLPath   string
+	TOMLBytes  []byte
+	DBSettings map[string]string
+}
+
+// Config is the validated, resolved configuration snapshot for an Instance.
+type Config struct {
+	ListenAddr                 string
+	DataDir                    string
+	PublicURL                  string
+	TrustedProxies             []string
+	TLSCertFile                string
+	TLSKeyFile                 string
+	MasterKey                  string
+	MasterKeyFile              string
+	LogLevel                   string
+	LogFormat                  string
+	APIDocsEnabled             bool
+	DevMode                    bool
+	SyncChangeLogRetentionDays int
+	AuditRetentionDays         int
+	InstanceName               string
+
+	parsedPublicURL      *url.URL
+	trustedProxyPrefixes []netip.Prefix
+	resolved             map[string]ResolvedSetting
+	order                []string
+}
+
+// EnvMapFromOS snapshots the current process environment into a map.
+// Callers in tests should construct a map directly instead of mutating process env.
+func EnvMapFromOS() map[string]string {
+	raw := os.Environ()
+	m := make(map[string]string, len(raw))
+	for _, entry := range raw {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// Resolve merges configuration layers with strict env > outpost.toml > SQLite > default precedence.
+func Resolve(in Input) (*Config, error) {
+	schema := Schema()
+	specByKey := make(map[string]FieldSpec, len(schema))
+	for _, s := range schema {
+		specByKey[s.Key] = s
+	}
+
+	tomlValues, err := loadTOMLFlat(in.TOMLPath, in.TOMLBytes, specByKey)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg := &Config{
+		resolved: make(map[string]ResolvedSetting, len(schema)),
+		order:    make([]string, 0, len(schema)),
+	}
+
+	for _, spec := range schema {
+		val, src, err := resolveField(spec, in.Env, tomlValues, in.DBSettings)
+		if err != nil {
+			return nil, fmt.Errorf("config %s (%s): %w", spec.Key, spec.EnvVar, err)
+		}
+		locked := spec.Scope == ScopeInfra || src == SourceEnv || src == SourceTOML
+		cfg.resolved[spec.Key] = ResolvedSetting{
+			Key:             spec.Key,
+			EnvVar:          spec.EnvVar,
+			Scope:           spec.Scope,
+			Source:          src,
+			Locked:          locked,
+			RestartRequired: spec.RestartRequired,
+			Sensitive:       spec.Sensitive,
+			Value:           val,
+		}
+		cfg.order = append(cfg.order, spec.Key)
+		assignField(cfg, spec.Key, val)
+	}
+
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func loadTOMLFlat(path string, inline []byte, known map[string]FieldSpec) (map[string]any, error) {
+	var data []byte
+	switch {
+	case len(inline) > 0:
+		data = inline
+	case strings.TrimSpace(path) != "":
+		var err error
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read config file %q: %w", path, err)
+		}
+	default:
+		return nil, nil
+	}
+
+	var raw map[string]any
+	if _, err := toml.Decode(string(data), &raw); err != nil {
+		return nil, fmt.Errorf("parse toml config: %w", err)
+	}
+	flat := make(map[string]any)
+	flattenTOML("", raw, flat)
+	for k := range flat {
+		if _, ok := known[k]; !ok {
+			return nil, fmt.Errorf("unknown config key %q in toml", k)
+		}
+	}
+	return flat, nil
+}
+
+func flattenTOML(prefix string, m map[string]any, out map[string]any) {
+	for k, v := range m {
+		fullKey := k
+		if prefix != "" {
+			fullKey = prefix + "." + k
+		}
+		if sub, ok := v.(map[string]any); ok {
+			flattenTOML(fullKey, sub, out)
+			continue
+		}
+		out[fullKey] = v
+	}
+}
+
+func resolveField(spec FieldSpec, env map[string]string, tomlVals map[string]any, dbVals map[string]string) (any, Source, error) {
+	// 1. Environment variable (highest priority)
+	if env != nil {
+		if raw, ok := env[spec.EnvVar]; ok && raw != "" {
+			v, err := coerceString(spec.Type, raw)
+			if err != nil {
+				return nil, SourceEnv, err
+			}
+			return v, SourceEnv, nil
+		}
+	}
+
+	// 2. outpost.toml
+	if tomlVals != nil {
+		if raw, ok := tomlVals[spec.Key]; ok {
+			v, err := coerceTOML(spec.Type, raw)
+			if err != nil {
+				return nil, SourceTOML, err
+			}
+			return v, SourceTOML, nil
+		}
+	}
+
+	// 3. SQLite (only for runtime/operational settings; infra keys are never read from DB)
+	if spec.Scope == ScopeRuntime && dbVals != nil {
+		if raw, ok := dbVals[spec.Key]; ok {
+			v, err := coerceString(spec.Type, raw)
+			if err != nil {
+				return nil, SourceDB, err
+			}
+			return v, SourceDB, nil
+		}
+	}
+
+	// 4. Schema default
+	return cloneDefault(spec.Default), SourceDefault, nil
+}
+
+func cloneDefault(v any) any {
+	if sl, ok := v.([]string); ok {
+		cp := make([]string, len(sl))
+		copy(cp, sl)
+		return cp
+	}
+	return v
+}
+
+func coerceString(typ ValueType, raw string) (any, error) {
+	switch typ {
+	case TypeString:
+		return raw, nil
+	case TypeBool:
+		b, err := strconv.ParseBool(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid bool %q", raw)
+		}
+		return b, nil
+	case TypeInt:
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("invalid int %q", raw)
+		}
+		return n, nil
+	case TypeStringList:
+		parts := strings.Split(raw, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unsupported config type %q", typ)
+	}
+}
+
+func coerceTOML(typ ValueType, raw any) (any, error) {
+	switch typ {
+	case TypeString:
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected string, got %T", raw)
+		}
+		return s, nil
+	case TypeBool:
+		b, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("expected bool, got %T", raw)
+		}
+		return b, nil
+	case TypeInt:
+		switch n := raw.(type) {
+		case int64:
+			return int(n), nil
+		case int:
+			return n, nil
+		default:
+			return nil, fmt.Errorf("expected integer, got %T", raw)
+		}
+	case TypeStringList:
+		switch arr := raw.(type) {
+		case []any:
+			out := make([]string, 0, len(arr))
+			for _, item := range arr {
+				s, ok := item.(string)
+				if !ok {
+					return nil, fmt.Errorf("expected string element in list, got %T", item)
+				}
+				s = strings.TrimSpace(s)
+				if s != "" {
+					out = append(out, s)
+				}
+			}
+			return out, nil
+		case []string:
+			out := make([]string, 0, len(arr))
+			for _, s := range arr {
+				s = strings.TrimSpace(s)
+				if s != "" {
+					out = append(out, s)
+				}
+			}
+			return out, nil
+		default:
+			return nil, fmt.Errorf("expected string list, got %T", raw)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported config type %q", typ)
+	}
+}
+
+func assignField(cfg *Config, key string, val any) {
+	switch key {
+	case "server.listen_addr":
+		cfg.ListenAddr = val.(string)
+	case "data.dir":
+		cfg.DataDir = val.(string)
+	case "server.public_url":
+		cfg.PublicURL = strings.TrimRight(val.(string), "/")
+	case "server.trusted_proxies":
+		cfg.TrustedProxies = val.([]string)
+	case "tls.cert_file":
+		cfg.TLSCertFile = val.(string)
+	case "tls.key_file":
+		cfg.TLSKeyFile = val.(string)
+	case "security.master_key":
+		cfg.MasterKey = val.(string)
+	case "security.master_key_file":
+		cfg.MasterKeyFile = val.(string)
+	case "log.level":
+		cfg.LogLevel = strings.ToLower(strings.TrimSpace(val.(string)))
+	case "log.format":
+		cfg.LogFormat = strings.ToLower(strings.TrimSpace(val.(string)))
+	case "api.docs_enabled":
+		cfg.APIDocsEnabled = val.(bool)
+	case "server.dev_mode":
+		cfg.DevMode = val.(bool)
+	case "sync.change_log_retention_days":
+		cfg.SyncChangeLogRetentionDays = val.(int)
+	case "audit.retention_days":
+		cfg.AuditRetentionDays = val.(int)
+	case "instance.name":
+		cfg.InstanceName = val.(string)
+	}
+}
+
+func (c *Config) validate() error {
+	if strings.TrimSpace(c.ListenAddr) == "" {
+		return fmt.Errorf("config server.listen_addr must not be empty")
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return fmt.Errorf("config data.dir must not be empty")
+	}
+
+	u, err := url.Parse(c.PublicURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("config server.public_url %q must be a valid http:// or https:// URL", c.PublicURL)
+	}
+	c.parsedPublicURL = u
+
+	prefixes := make([]netip.Prefix, 0, len(c.TrustedProxies))
+	for _, entry := range c.TrustedProxies {
+		if strings.Contains(entry, "/") {
+			pfx, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return fmt.Errorf("config server.trusted_proxies invalid CIDR %q: %w", entry, err)
+			}
+			prefixes = append(prefixes, pfx.Masked())
+		} else {
+			addr, err := netip.ParseAddr(entry)
+			if err != nil {
+				return fmt.Errorf("config server.trusted_proxies invalid IP %q: %w", entry, err)
+			}
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	c.trustedProxyPrefixes = prefixes
+
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return fmt.Errorf("config tls.cert_file and tls.key_file must either both be set or both be empty")
+	}
+
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("config log.level %q must be one of debug, info, warn, error", c.LogLevel)
+	}
+	switch c.LogFormat {
+	case "json", "text":
+	default:
+		return fmt.Errorf("config log.format %q must be json or text", c.LogFormat)
+	}
+
+	if c.SyncChangeLogRetentionDays <= 0 {
+		return fmt.Errorf("config sync.change_log_retention_days must be > 0")
+	}
+	if c.AuditRetentionDays <= 0 {
+		return fmt.Errorf("config audit.retention_days must be > 0")
+	}
+	return nil
+}
+
+// ParsedPublicURL returns a copy of the parsed canonical OUTPOST_PUBLIC_URL.
+func (c *Config) ParsedPublicURL() *url.URL {
+	if c.parsedPublicURL == nil {
+		return nil
+	}
+	cp := *c.parsedPublicURL
+	return &cp
+}
+
+// IsHTTPS reports whether OUTPOST_PUBLIC_URL uses https://.
+func (c *Config) IsHTTPS() bool {
+	return c.parsedPublicURL != nil && strings.EqualFold(c.parsedPublicURL.Scheme, "https")
+}
+
+// IsNonLoopbackHTTP reports whether OUTPOST_PUBLIC_URL uses http:// on a
+// non-loopback host, which requires a prominent startup warning and Admin banner.
+func (c *Config) IsNonLoopbackHTTP() bool {
+	if c.parsedPublicURL == nil || !strings.EqualFold(c.parsedPublicURL.Scheme, "http") {
+		return false
+	}
+	host := strings.ToLower(c.parsedPublicURL.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return !addr.Unmap().IsLoopback()
+	}
+	return true
+}
+
+// DocsEnabled reports whether /api/v1/openapi.json and /api/v1/docs should be served.
+func (c *Config) DocsEnabled() bool {
+	return c.DevMode || c.APIDocsEnabled
+}
+
+// TrustedProxyPrefixes returns the pre-parsed trusted proxy CIDRs.
+func (c *Config) TrustedProxyPrefixes() []netip.Prefix {
+	cp := make([]netip.Prefix, len(c.trustedProxyPrefixes))
+	copy(cp, c.trustedProxyPrefixes)
+	return cp
+}
+
+// Setting returns the resolved metadata (value, source, lock state) for key.
+func (c *Config) Setting(key string) (ResolvedSetting, bool) {
+	s, ok := c.resolved[key]
+	return s, ok
+}
+
+// AllSettings returns all resolved settings in canonical schema order.
+func (c *Config) AllSettings() []ResolvedSetting {
+	out := make([]ResolvedSetting, 0, len(c.order))
+	for _, k := range c.order {
+		out = append(out, c.resolved[k])
+	}
+	return out
+}

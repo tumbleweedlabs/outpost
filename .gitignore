@@ -1,0 +1,18 @@
+# Binaries & build artifacts
+/outpost
+/bin/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Local runtime data
+/data/
+outpost.db
+outpost.db-wal
+outpost.db-shm
+outpost.toml
+
+# Frontend build caches (dist/ placeholder is tracked in web/dist/)
+web/node_modules/
+.DS_Store
