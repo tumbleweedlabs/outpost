@@ -130,7 +130,7 @@ export function Register({ next, invite, token }: { next: string; invite?: boole
             <ActionError error={action.error} />
             <SubmitButton pending={action.pending}>{invite ? 'Accept invitation' : 'Create account'}</SubmitButton>
           </form>}
-      <Link to="/login" search={{ next }} replace={created}>Sign in</Link>
+      {!action.pending && <Link to="/login" search={{ next }} replace={created}>Sign in</Link>}
     </Standalone>
   );
 }
@@ -158,7 +158,7 @@ export function Reset({ kind, token }: { kind: 'password' | 'totp'; token: strin
             <ActionError error={action.error} />
             <SubmitButton pending={action.pending}>{password ? 'Set new password' : 'Reset two-factor authentication'}</SubmitButton>
           </form>}
-      <Link to="/login" search={{ next: '/' }} replace={done}>Sign in</Link>
+      {!action.pending && <Link to="/login" search={{ next: '/' }} replace={done}>Sign in</Link>}
     </Standalone>
   );
 }
