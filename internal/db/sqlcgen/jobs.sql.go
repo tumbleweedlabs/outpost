@@ -60,14 +60,14 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) (Job, error)
 	return i, err
 }
 
-const completeJob = `-- name: CompleteJob :exec
+const completeJob = `-- name: CompleteJob :execrows
 UPDATE jobs
 SET status = 'succeeded',
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = NULL,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ?
 `
 
 type CompleteJobParams struct {
@@ -76,12 +76,15 @@ type CompleteJobParams struct {
 	LeaseOwner sql.NullString `json:"lease_owner"`
 }
 
-func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) error {
-	_, err := q.db.ExecContext(ctx, completeJob, arg.UpdatedAt, arg.ID, arg.LeaseOwner)
-	return err
+func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeJob, arg.UpdatedAt, arg.ID, arg.LeaseOwner)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const failExpiredLeasedJobsAtMaxAttempts = `-- name: FailExpiredLeasedJobsAtMaxAttempts :execrows
+const failExpiredLeasedJobsAtMaxAttempts = `-- name: FailExpiredLeasedJobsAtMaxAttempts :many
 UPDATE jobs
 SET status = 'failed',
     lease_owner = NULL,
@@ -92,6 +95,10 @@ WHERE pool = ?
   AND status = 'running'
   AND lease_expires_at <= ?
   AND attempts >= max_attempts
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at
 `
 
 type FailExpiredLeasedJobsAtMaxAttemptsParams struct {
@@ -100,22 +107,54 @@ type FailExpiredLeasedJobsAtMaxAttemptsParams struct {
 	LeaseExpiresAt sql.NullString `json:"lease_expires_at"`
 }
 
-func (q *Queries) FailExpiredLeasedJobsAtMaxAttempts(ctx context.Context, arg FailExpiredLeasedJobsAtMaxAttemptsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, failExpiredLeasedJobsAtMaxAttempts, arg.UpdatedAt, arg.Pool, arg.LeaseExpiresAt)
+func (q *Queries) FailExpiredLeasedJobsAtMaxAttempts(ctx context.Context, arg FailExpiredLeasedJobsAtMaxAttemptsParams) ([]Job, error) {
+	rows, err := q.db.QueryContext(ctx, failExpiredLeasedJobsAtMaxAttempts, arg.UpdatedAt, arg.Pool, arg.LeaseExpiresAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []Job{}
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Pool,
+			&i.Kind,
+			&i.DedupeKey,
+			&i.PayloadJson,
+			&i.Status,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LeaseOwner,
+			&i.LeaseExpiresAt,
+			&i.ProgressJson,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const failJob = `-- name: FailJob :exec
+const failJob = `-- name: FailJob :execrows
 UPDATE jobs
 SET status = 'failed',
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = ?,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ?
 `
 
 type FailJobParams struct {
@@ -125,14 +164,17 @@ type FailJobParams struct {
 	LeaseOwner sql.NullString `json:"lease_owner"`
 }
 
-func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) error {
-	_, err := q.db.ExecContext(ctx, failJob,
+func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, failJob,
 		arg.LastError,
 		arg.UpdatedAt,
 		arg.ID,
 		arg.LeaseOwner,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const findNextClaimableJob = `-- name: FindNextClaimableJob :one
@@ -181,12 +223,17 @@ SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     lease_owner, lease_expires_at, progress_json, last_error,
     created_at, updated_at
 FROM jobs
-WHERE dedupe_key = ? AND status IN ('queued', 'running')
+WHERE COALESCE(workspace_id, '') = CAST(? AS TEXT) AND dedupe_key = ? AND status IN ('queued', 'running')
 LIMIT 1
 `
 
-func (q *Queries) GetActiveJobByDedupeKey(ctx context.Context, dedupeKey sql.NullString) (Job, error) {
-	row := q.db.QueryRowContext(ctx, getActiveJobByDedupeKey, dedupeKey)
+type GetActiveJobByDedupeKeyParams struct {
+	Column1   string         `json:"column_1"`
+	DedupeKey sql.NullString `json:"dedupe_key"`
+}
+
+func (q *Queries) GetActiveJobByDedupeKey(ctx context.Context, arg GetActiveJobByDedupeKeyParams) (Job, error) {
+	row := q.db.QueryRowContext(ctx, getActiveJobByDedupeKey, arg.Column1, arg.DedupeKey)
 	var i Job
 	err := row.Scan(
 		&i.ID,
@@ -411,7 +458,7 @@ func (q *Queries) RenewJobLease(ctx context.Context, arg RenewJobLeaseParams) (i
 	return result.RowsAffected()
 }
 
-const requeueExpiredLeasedJobs = `-- name: RequeueExpiredLeasedJobs :execrows
+const requeueExpiredLeasedJobs = `-- name: RequeueExpiredLeasedJobs :many
 UPDATE jobs
 SET status = 'queued',
     lease_owner = NULL,
@@ -422,6 +469,10 @@ WHERE pool = ?
   AND status = 'running'
   AND lease_expires_at <= ?
   AND attempts < max_attempts
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at
 `
 
 type RequeueExpiredLeasedJobsParams struct {
@@ -431,20 +482,52 @@ type RequeueExpiredLeasedJobsParams struct {
 	LeaseExpiresAt sql.NullString `json:"lease_expires_at"`
 }
 
-func (q *Queries) RequeueExpiredLeasedJobs(ctx context.Context, arg RequeueExpiredLeasedJobsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, requeueExpiredLeasedJobs,
+func (q *Queries) RequeueExpiredLeasedJobs(ctx context.Context, arg RequeueExpiredLeasedJobsParams) ([]Job, error) {
+	rows, err := q.db.QueryContext(ctx, requeueExpiredLeasedJobs,
 		arg.RunAt,
 		arg.UpdatedAt,
 		arg.Pool,
 		arg.LeaseExpiresAt,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []Job{}
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Pool,
+			&i.Kind,
+			&i.DedupeKey,
+			&i.PayloadJson,
+			&i.Status,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LeaseOwner,
+			&i.LeaseExpiresAt,
+			&i.ProgressJson,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const retryJob = `-- name: RetryJob :exec
+const retryJob = `-- name: RetryJob :execrows
 UPDATE jobs
 SET status = 'queued',
     run_at = ?,
@@ -452,7 +535,7 @@ SET status = 'queued',
     lease_expires_at = NULL,
     last_error = ?,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ?
 `
 
 type RetryJobParams struct {
@@ -463,22 +546,25 @@ type RetryJobParams struct {
 	LeaseOwner sql.NullString `json:"lease_owner"`
 }
 
-func (q *Queries) RetryJob(ctx context.Context, arg RetryJobParams) error {
-	_, err := q.db.ExecContext(ctx, retryJob,
+func (q *Queries) RetryJob(ctx context.Context, arg RetryJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryJob,
 		arg.RunAt,
 		arg.LastError,
 		arg.UpdatedAt,
 		arg.ID,
 		arg.LeaseOwner,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const updateJobProgress = `-- name: UpdateJobProgress :exec
+const updateJobProgress = `-- name: UpdateJobProgress :execrows
 UPDATE jobs
 SET progress_json = ?,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ?
 `
 
 type UpdateJobProgressParams struct {
@@ -488,12 +574,15 @@ type UpdateJobProgressParams struct {
 	LeaseOwner   sql.NullString `json:"lease_owner"`
 }
 
-func (q *Queries) UpdateJobProgress(ctx context.Context, arg UpdateJobProgressParams) error {
-	_, err := q.db.ExecContext(ctx, updateJobProgress,
+func (q *Queries) UpdateJobProgress(ctx context.Context, arg UpdateJobProgressParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateJobProgress,
 		arg.ProgressJson,
 		arg.UpdatedAt,
 		arg.ID,
 		arg.LeaseOwner,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

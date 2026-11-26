@@ -9,6 +9,17 @@ import (
 	"context"
 )
 
+const countEncryptionKeys = `-- name: CountEncryptionKeys :one
+SELECT COUNT(*) FROM encryption_keys
+`
+
+func (q *Queries) CountEncryptionKeys(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEncryptionKeys)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteEncryptionKey = `-- name: DeleteEncryptionKey :exec
 DELETE FROM encryption_keys
 WHERE owner_id = ?

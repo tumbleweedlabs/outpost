@@ -52,6 +52,8 @@ func BuildAAD(ownerID, recordID, purpose string) []byte {
 
 // SealEnvelope encrypts plaintext with key using XChaCha20-Poly1305 and a fresh
 // 192-bit CSPRNG nonce, returning a versioned Envelope tagged with keyID.
+// Envelope header metadata (version, alg, key_id) is bound into the AEAD AAD
+// alongside the caller-supplied aad to prevent header tampering or downgrade.
 func SealEnvelope(key []byte, keyID string, plaintext, aad []byte) (Envelope, error) {
 	if len(key) != KeySize {
 		return Envelope{}, fmt.Errorf("crypto: key must be %d bytes, got %d", KeySize, len(key))
@@ -70,7 +72,8 @@ func SealEnvelope(key []byte, keyID string, plaintext, aad []byte) (Envelope, er
 		return Envelope{}, fmt.Errorf("crypto: generate nonce: %w", err)
 	}
 
-	ciphertext := aead.Seal(nil, nonce, plaintext, aad)
+	boundAAD := bindEnvelopeHeaderAAD(EnvelopeVersion1, AlgXChaCha20Poly1305, keyID, aad)
+	ciphertext := aead.Seal(nil, nonce, plaintext, boundAAD)
 	return Envelope{
 		Version:    EnvelopeVersion1,
 		Alg:        AlgXChaCha20Poly1305,
@@ -103,11 +106,20 @@ func OpenEnvelope(key []byte, env Envelope, aad []byte) ([]byte, error) {
 		return nil, fmt.Errorf("crypto: init xchacha20poly1305: %w", err)
 	}
 
-	plaintext, err := aead.Open(nil, nonce, ciphertext, aad)
+	boundAAD := bindEnvelopeHeaderAAD(env.Version, env.Alg, env.KeyID, aad)
+	plaintext, err := aead.Open(nil, nonce, ciphertext, boundAAD)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDecryptFailed, err)
 	}
 	return plaintext, nil
+}
+
+func bindEnvelopeHeaderAAD(version int, alg, keyID string, aad []byte) []byte {
+	prefix := fmt.Sprintf("outpost:env:v%d:%d:%s:%d:%s:%d:", version, len(alg), alg, len(keyID), keyID, len(aad))
+	out := make([]byte, len(prefix)+len(aad))
+	copy(out, prefix)
+	copy(out[len(prefix):], aad)
+	return out
 }
 
 // EncodeEnvelope serializes env to compact JSON.

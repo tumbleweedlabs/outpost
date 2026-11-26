@@ -24,7 +24,17 @@ import (
 const (
 	defaultBusyTimeoutMS = 5000
 	dbFileName           = "outpost.db"
+
+	// TimestampFormat is the canonical fixed-width UTC RFC 3339 microsecond
+	// layout stored in SQLite TEXT timestamp columns so lexicographical string
+	// comparisons match chronological order exactly.
+	TimestampFormat = "2006-01-02T15:04:05.000000Z"
 )
+
+// FormatTime formats t in UTC using the canonical SQLite TimestampFormat.
+func FormatTime(t time.Time) string {
+	return t.UTC().Format(TimestampFormat)
+}
 
 // OpenOptions configures opening the Instance SQLite Store.
 type OpenOptions struct {
@@ -265,6 +275,21 @@ func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, q *sql
 	return nil
 }
 
+// ReadTx executes fn inside a read-only SQLite transaction on the concurrent
+// reader pool, pinning a consistent WAL snapshot across multiple SELECT queries.
+func (s *Store) ReadTx(ctx context.Context, fn func(ctx context.Context, q *sqlcgen.Queries) error) error {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("db: begin read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := fn(ctx, sqlcgen.New(tx)); err != nil {
+		return err
+	}
+	return nil
+}
+
 // LoadOperationalSettings returns all key/value pairs from instance_settings.
 func (s *Store) LoadOperationalSettings(ctx context.Context) (map[string]string, error) {
 	rows, err := s.Queries().ListSettings(ctx)
@@ -283,7 +308,7 @@ func (s *Store) SetOperationalSetting(ctx context.Context, key, value string) er
 	return s.WriteQueries().UpsertSetting(ctx, sqlcgen.UpsertSettingParams{
 		Key:       key,
 		Value:     value,
-		UpdatedAt: s.clock.Now().UTC().Format(time.RFC3339),
+		UpdatedAt: FormatTime(s.clock.Now()),
 	})
 }
 

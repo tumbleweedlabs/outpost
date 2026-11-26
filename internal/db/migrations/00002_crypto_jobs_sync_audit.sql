@@ -27,7 +27,7 @@ CREATE TABLE jobs (
 );
 
 CREATE UNIQUE INDEX idx_jobs_active_dedupe
-    ON jobs(dedupe_key)
+    ON jobs(COALESCE(workspace_id, ''), dedupe_key)
     WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running');
 CREATE INDEX idx_jobs_claim
     ON jobs(pool, status, run_at);

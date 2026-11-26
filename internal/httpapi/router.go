@@ -263,7 +263,12 @@ func NewRouter(deps Dependencies) (*Router, error) {
 			return nil, p
 		}
 		if err != nil {
-			return nil, NewProblem(http.StatusInternalServerError, "internal_error", "failed to load job")
+			if deps.Logger != nil {
+				logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "failed to load job", "job_id", input.ID, "error", err)
+			}
+			p := NewProblem(http.StatusInternalServerError, "internal_error", "failed to load job")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
 		}
 
 		return &getJobOutput{
@@ -327,7 +332,12 @@ func NewRouter(deps Dependencies) (*Router, error) {
 				p.RequestID = logging.RequestIDFromContext(ctx)
 				return nil, p
 			}
-			return nil, NewProblem(http.StatusInternalServerError, "internal_error", "failed to load sync changes")
+			if deps.Logger != nil {
+				logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "failed to load sync changes", "since", input.Since, "error", err)
+			}
+			p := NewProblem(http.StatusInternalServerError, "internal_error", "failed to load sync changes")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
 		}
 
 		items := make([]SyncChangeItem, 0, len(res.Items))

@@ -8,6 +8,10 @@ Self-hostable personal workspace and productivity suite unifying Email, Drive, N
 A single self-hosted Outpost deployment serving one or more Users.
 _Avoid_: Server, tenant, installation
 
+**Instance Master Key**:
+The operator-managed 256-bit root key (or multi-key ring) that wraps per-User and Instance Data Encryption Keys (DEKs) and derives HMAC subkeys for App Passwords. Kept separate from SQLite database backups.
+_Avoid_: Master secret, root password, DB key
+
 **User**:
 A person with an account on an Instance who owns a private Workspace.
 _Avoid_: Member, account

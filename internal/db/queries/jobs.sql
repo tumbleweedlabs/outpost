@@ -37,10 +37,10 @@ SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
     lease_owner, lease_expires_at, progress_json, last_error,
     created_at, updated_at
 FROM jobs
-WHERE dedupe_key = ? AND status IN ('queued', 'running')
+WHERE COALESCE(workspace_id, '') = CAST(? AS TEXT) AND dedupe_key = ? AND status IN ('queued', 'running')
 LIMIT 1;
 
--- name: FailExpiredLeasedJobsAtMaxAttempts :execrows
+-- name: FailExpiredLeasedJobsAtMaxAttempts :many
 UPDATE jobs
 SET status = 'failed',
     lease_owner = NULL,
@@ -50,9 +50,13 @@ SET status = 'failed',
 WHERE pool = ?
   AND status = 'running'
   AND lease_expires_at <= ?
-  AND attempts >= max_attempts;
+  AND attempts >= max_attempts
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at;
 
--- name: RequeueExpiredLeasedJobs :execrows
+-- name: RequeueExpiredLeasedJobs :many
 UPDATE jobs
 SET status = 'queued',
     lease_owner = NULL,
@@ -62,7 +66,11 @@ SET status = 'queued',
 WHERE pool = ?
   AND status = 'running'
   AND lease_expires_at <= ?
-  AND attempts < max_attempts;
+  AND attempts < max_attempts
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at;
 
 -- name: FindNextClaimableJob :one
 SELECT id, workspace_id, pool, kind, dedupe_key, payload_json,
@@ -93,16 +101,16 @@ SET lease_expires_at = ?,
     updated_at = ?
 WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
--- name: CompleteJob :exec
+-- name: CompleteJob :execrows
 UPDATE jobs
 SET status = 'succeeded',
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = NULL,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
--- name: RetryJob :exec
+-- name: RetryJob :execrows
 UPDATE jobs
 SET status = 'queued',
     run_at = ?,
@@ -110,22 +118,22 @@ SET status = 'queued',
     lease_expires_at = NULL,
     last_error = ?,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
--- name: FailJob :exec
+-- name: FailJob :execrows
 UPDATE jobs
 SET status = 'failed',
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = ?,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
--- name: UpdateJobProgress :exec
+-- name: UpdateJobProgress :execrows
 UPDATE jobs
 SET progress_json = ?,
     updated_at = ?
-WHERE id = ? AND lease_owner = ?;
+WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
 -- name: GetNextQueuedRunAt :one
 SELECT CAST(COALESCE(MIN(run_at), '') AS TEXT) AS next_at

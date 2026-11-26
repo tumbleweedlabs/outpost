@@ -260,6 +260,23 @@ func TestSSELastEventIDReplayAndResyncRequired(t *testing.T) {
 	if err := json.Unmarshal([]byte(fExp.Data), &resyncExp); err != nil || resyncExp.Reason != "cursor_expired" {
 		t.Fatalf("unexpected resyncExp: %+v (%v)", resyncExp, err)
 	}
+
+	// 4. Invalid Last-Event-ID reports resync.required with real latest_seq (N4).
+	reqBad, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	reqBad.Header.Set("Last-Event-ID", "not-a-number")
+	respBad, err := srv.Client().Do(reqBad)
+	if err != nil {
+		t.Fatalf("GET invalid Last-Event-ID: %v", err)
+	}
+	fBad, err := readNextFrame(t, bufio.NewReader(respBad.Body))
+	_ = respBad.Body.Close()
+	if err != nil || fBad.Event != sse.EventResyncRequired {
+		t.Fatalf("invalid Last-Event-ID frame = (%+v, %v), want resync.required", fBad, err)
+	}
+	var resyncBad sse.ResyncRequiredEvent
+	if err := json.Unmarshal([]byte(fBad.Data), &resyncBad); err != nil || resyncBad.Reason != "invalid_last_event_id" || resyncBad.LatestSeq != seqs[len(seqs)-1] {
+		t.Fatalf("unexpected resyncBad: %+v (want latest_seq=%d, err=%v)", resyncBad, seqs[len(seqs)-1], err)
+	}
 }
 
 func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
@@ -377,6 +394,45 @@ func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
 
 	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_stalled") == 0 }, "stalled subscriber evicted on buffer overflow")
 	close(blockWrite)
+	wg.Wait()
+}
+
+func TestSSERejectsEmptyWorkspaceWithRFC9457AndConcurrentShutdownIsRaceFree(t *testing.T) {
+	t.Parallel()
+
+	hub := sse.NewHub(sse.HubOptions{Clock: clock.NewFake(time.Now().UTC())})
+
+	// L7: Direct ServeHTTP with empty WorkspaceID returns RFC 9457 Problem JSON.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+	req = req.WithContext(authctx.WithPrincipal(req.Context(), &authctx.Principal{
+		UserID:      "usr_no_ws",
+		WorkspaceID: "",
+	}))
+	hub.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Fatalf("Content-Type = %q, want application/problem+json", ct)
+	}
+
+	// L1: Racing concurrent ServeHTTP registrations against Shutdown must not trigger WaitGroup race.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+			r = r.WithContext(authctx.WithPrincipal(r.Context(), &authctx.Principal{
+				UserID:      "usr_race",
+				WorkspaceID: "ws_race",
+				TokenID:     "tok_" + strconv.Itoa(idx),
+			}))
+			hub.ServeHTTP(httptest.NewRecorder(), r)
+		}(i)
+	}
+	hub.Shutdown()
 	wg.Wait()
 }
 

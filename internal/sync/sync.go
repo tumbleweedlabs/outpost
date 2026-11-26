@@ -16,7 +16,7 @@ import (
 const (
 	// TimestampFormat is a fixed-width UTC RFC 3339 format with microsecond
 	// precision so SQLite lexicographical comparisons match chronological order.
-	TimestampFormat = "2006-01-02T15:04:05.000000Z"
+	TimestampFormat = db.TimestampFormat
 
 	DefaultLimit = 50
 	MaxLimit     = 200
@@ -185,6 +185,8 @@ func (s *Service) NotifyChange(ch Change) {
 
 // ListChanges returns ordered changes strictly after params.Since for params.WorkspaceID.
 // If params.Since < pruned_before_seq, it returns *CursorExpiredError (ErrCursorExpired).
+// Both horizon and delta reads run inside a single read-only SQLite WAL snapshot
+// transaction so concurrent PruneBefore calls cannot cause silently skipped deltas.
 func (s *Service) ListChanges(ctx context.Context, params ListParams) (ListResult, error) {
 	if params.WorkspaceID == "" {
 		return ListResult{}, errors.New("sync: workspace_id is required")
@@ -201,43 +203,51 @@ func (s *Service) ListChanges(ctx context.Context, params ListParams) (ListResul
 		limit = MaxLimit
 	}
 
-	prunedBefore, latestSeq, err := s.workspaceHorizon(ctx, params.WorkspaceID)
-	if err != nil {
-		return ListResult{}, err
-	}
-	if params.Since < prunedBefore {
-		return ListResult{}, &CursorExpiredError{
-			Since:           params.Since,
-			PrunedBeforeSeq: prunedBefore,
-			LatestSeq:       latestSeq,
-		}
-	}
-
-	rows, err := s.fetchSince(ctx, params.WorkspaceID, params.Since, params.Pillars, int64(limit+1))
-	if err != nil {
-		return ListResult{}, err
-	}
-
-	hasMore := false
-	if len(rows) > limit {
-		hasMore = true
-		rows = rows[:limit]
-	}
-
-	items := make([]Change, 0, len(rows))
-	for _, r := range rows {
-		ch, err := changeFromRow(r)
+	var result ListResult
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		prunedBefore, latestSeq, err := workspaceHorizonTx(ctx, q, params.WorkspaceID)
 		if err != nil {
-			return ListResult{}, err
+			return err
 		}
-		items = append(items, ch)
-	}
+		if params.Since < prunedBefore {
+			return &CursorExpiredError{
+				Since:           params.Since,
+				PrunedBeforeSeq: prunedBefore,
+				LatestSeq:       latestSeq,
+			}
+		}
 
-	return ListResult{
-		Items:     items,
-		LatestSeq: latestSeq,
-		HasMore:   hasMore,
-	}, nil
+		rows, err := fetchSinceTx(ctx, q, params.WorkspaceID, params.Since, params.Pillars, int64(limit+1))
+		if err != nil {
+			return err
+		}
+
+		hasMore := false
+		if len(rows) > limit {
+			hasMore = true
+			rows = rows[:limit]
+		}
+
+		items := make([]Change, 0, len(rows))
+		for _, r := range rows {
+			ch, err := changeFromRow(r)
+			if err != nil {
+				return err
+			}
+			items = append(items, ch)
+		}
+
+		result = ListResult{
+			Items:     items,
+			LatestSeq: latestSeq,
+			HasMore:   hasMore,
+		}
+		return nil
+	})
+	if err != nil {
+		return ListResult{}, err
+	}
+	return result, nil
 }
 
 // ReplayChanges loads up to maxReplay changes after since for SSE Last-Event-ID
@@ -248,48 +258,76 @@ func (s *Service) ReplayChanges(ctx context.Context, workspaceID string, since i
 		maxReplay = MaxLimit
 	}
 
-	prunedBefore, latestSeq, err := s.workspaceHorizon(ctx, workspaceID)
-	if err != nil {
-		return ReplayResult{}, err
-	}
-	if since < prunedBefore {
-		return ReplayResult{
-			LatestSeq:      latestSeq,
-			ResyncRequired: true,
-			ResyncReason:   "cursor_expired",
-		}, nil
-	}
-
-	rows, err := s.fetchSince(ctx, workspaceID, since, pillars, int64(maxReplay+1))
-	if err != nil {
-		return ReplayResult{}, err
-	}
-	if len(rows) > maxReplay {
-		return ReplayResult{
-			LatestSeq:      latestSeq,
-			ResyncRequired: true,
-			ResyncReason:   "gap_too_large",
-		}, nil
-	}
-
-	items := make([]Change, 0, len(rows))
-	for _, r := range rows {
-		ch, err := changeFromRow(r)
+	var result ReplayResult
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		prunedBefore, latestSeq, err := workspaceHorizonTx(ctx, q, workspaceID)
 		if err != nil {
-			return ReplayResult{}, err
+			return err
 		}
-		items = append(items, ch)
+		if since < prunedBefore {
+			result = ReplayResult{
+				LatestSeq:      latestSeq,
+				ResyncRequired: true,
+				ResyncReason:   "cursor_expired",
+			}
+			return nil
+		}
+
+		rows, err := fetchSinceTx(ctx, q, workspaceID, since, pillars, int64(maxReplay+1))
+		if err != nil {
+			return err
+		}
+		if len(rows) > maxReplay {
+			result = ReplayResult{
+				LatestSeq:      latestSeq,
+				ResyncRequired: true,
+				ResyncReason:   "gap_too_large",
+			}
+			return nil
+		}
+
+		items := make([]Change, 0, len(rows))
+		for _, r := range rows {
+			ch, err := changeFromRow(r)
+			if err != nil {
+				return err
+			}
+			items = append(items, ch)
+		}
+		result = ReplayResult{
+			Items:     items,
+			LatestSeq: latestSeq,
+		}
+		return nil
+	})
+	if err != nil {
+		return ReplayResult{}, err
 	}
-	return ReplayResult{
-		Items:     items,
-		LatestSeq: latestSeq,
-	}, nil
+	return result, nil
+}
+
+// LatestSeq returns the latest known workspace_changes sequence number for workspaceID
+// (taking pruned_before_seq into account if all historical rows have been pruned).
+func (s *Service) LatestSeq(ctx context.Context, workspaceID string) (int64, error) {
+	if workspaceID == "" {
+		return 0, errors.New("sync: workspace_id is required")
+	}
+	var latest int64
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, l, err := workspaceHorizonTx(ctx, q, workspaceID)
+		if err != nil {
+			return err
+		}
+		latest = l
+		return nil
+	})
+	return latest, err
 }
 
 // PruneBefore atomically advances workspace_sync_state.pruned_before_seq for
 // every affected Workspace and deletes workspace_changes rows older than cutoff.
 func (s *Service) PruneBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	cutoffStr := cutoff.UTC().Format(TimestampFormat)
+	cutoffStr := db.FormatTime(cutoff)
 	var deleted int64
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		maxRows, err := q.ListMaxExpiredSeqByWorkspace(ctx, cutoffStr)
@@ -314,8 +352,7 @@ func (s *Service) PruneBefore(ctx context.Context, cutoff time.Time) (int64, err
 	return deleted, err
 }
 
-func (s *Service) workspaceHorizon(ctx context.Context, workspaceID string) (prunedBefore int64, latestSeq int64, err error) {
-	q := s.store.Queries()
+func workspaceHorizonTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (prunedBefore int64, latestSeq int64, err error) {
 	state, err := q.GetWorkspaceSyncState(ctx, workspaceID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, fmt.Errorf("sync: get workspace_sync_state: %w", err)
@@ -334,8 +371,7 @@ func (s *Service) workspaceHorizon(ctx context.Context, workspaceID string) (pru
 	return prunedBefore, latest, nil
 }
 
-func (s *Service) fetchSince(ctx context.Context, workspaceID string, since int64, pillars []string, limit int64) ([]sqlcgen.WorkspaceChange, error) {
-	q := s.store.Queries()
+func fetchSinceTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, since int64, pillars []string, limit int64) ([]sqlcgen.WorkspaceChange, error) {
 	if len(pillars) > 0 {
 		return q.ListWorkspaceChangesSinceByPillars(ctx, sqlcgen.ListWorkspaceChangesSinceByPillarsParams{
 			WorkspaceID: workspaceID,

@@ -19,6 +19,9 @@ SET wrapped_dek = ?,
     updated_at = ?
 WHERE owner_id = ?;
 
+-- name: CountEncryptionKeys :one
+SELECT COUNT(*) FROM encryption_keys;
+
 -- name: DeleteEncryptionKey :exec
 DELETE FROM encryption_keys
 WHERE owner_id = ?;

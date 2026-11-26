@@ -20,7 +20,7 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator) (
 	}
 
 	principal, err := auth.Authenticate(r.Context(), r)
-	if err == nil && principal != nil {
+	if err == nil && principal != nil && principal.WorkspaceID != "" {
 		return principal, nil
 	}
 

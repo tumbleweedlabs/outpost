@@ -56,6 +56,25 @@ func registerSSEOpenAPISchemas(api huma.API) {
 	resyncRequiredRef := registerNamedSchema[sse.ResyncRequiredEvent](reg, "SSEResyncRequiredEvent")
 	problemRef := reg.Schema(reflect.TypeFor[Problem](), true, "Problem")
 
+	// Document 410 Gone (code: sync_cursor_expired) extensions on GET /api/v1/sync/changes.
+	type syncCursorExpiredProblem struct {
+		Problem
+		PrunedBeforeSeq int64 `json:"pruned_before_seq" doc:"Highest workspace_changes sequence number pruned for this Workspace (inclusive). Any since < pruned_before_seq requires a full resync."`
+		LatestSeq       int64 `json:"latest_seq" doc:"Latest known workspace_changes sequence number for this Workspace."`
+	}
+	cursorExpiredRef := registerNamedSchema[syncCursorExpiredProblem](reg, "SyncCursorExpiredProblem")
+	if syncPath := oas.Paths["/api/v1/sync/changes"]; syncPath != nil && syncPath.Get != nil {
+		if syncPath.Get.Responses == nil {
+			syncPath.Get.Responses = make(map[string]*huma.Response)
+		}
+		syncPath.Get.Responses["410"] = &huma.Response{
+			Description: "Sync cursor predates the retained workspace_changes horizon (code: sync_cursor_expired); client must perform a full resync.",
+			Content: map[string]*huma.MediaType{
+				ProblemContentType: {Schema: cursorExpiredRef},
+			},
+		}
+	}
+
 	// Register a top-level union schema describing all SSE event data payloads.
 	reg.Map()["SSEEventEnvelope"] = &huma.Schema{
 		Title:       "SSEEventEnvelope",

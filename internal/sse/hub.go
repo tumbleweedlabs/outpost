@@ -76,6 +76,10 @@ type Replayer interface {
 	ReplayChanges(ctx context.Context, workspaceID string, since int64, pillars []string, maxReplay int) (wsync.ReplayResult, error)
 }
 
+type latestSeqProvider interface {
+	LatestSeq(ctx context.Context, workspaceID string) (int64, error)
+}
+
 // HubOptions configures the per-User thin-signal SSE Hub.
 type HubOptions struct {
 	Clock        clock.Clock
@@ -172,7 +176,7 @@ func NewHub(opts HubOptions) *Hub {
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	principal, ok := authctx.FromContext(r.Context())
 	if !ok || principal == nil || principal.WorkspaceID == "" {
-		http.Error(w, "unauthenticated", http.StatusUnauthorized)
+		writeSSEProblem(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
 		return
 	}
 
@@ -187,14 +191,38 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !h.register(sub) {
-		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		writeSSEProblem(w, http.StatusServiceUnavailable, "service_unavailable", "server shutting down")
 		return
 	}
-	h.activeWG.Add(1)
 	defer func() {
 		h.unregister(sub)
 		h.activeWG.Done()
 	}()
+
+	// Register token expiry timer and keepalive ping ticker BEFORE flushing 200 OK
+	// so clients (and FakeClock tests) observing HTTP 200 are guaranteed both timers
+	// are already armed.
+	var expiryTimer clock.Timer
+	var expiryCh <-chan time.Time
+	alreadyExpired := false
+	if principal.ExpiresAt != nil {
+		exp := principal.ExpiresAt.UTC()
+		remaining := exp.Sub(h.clock.Now().UTC())
+		if remaining <= 0 {
+			alreadyExpired = true
+		} else {
+			expiryTimer = h.clock.NewTimer(remaining)
+			defer expiryTimer.Stop()
+			if !h.clock.Now().UTC().Before(exp) {
+				alreadyExpired = true
+			} else {
+				expiryCh = expiryTimer.C()
+			}
+		}
+	}
+
+	pingTicker := h.clock.NewTicker(h.pingInterval)
+	defer pingTicker.Stop()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -205,23 +233,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 
-	// If token is already expired on connect, emit auth.expired immediately and close.
-	var expiryTimer clock.Timer
-	var expiryCh <-chan time.Time
-	if principal.ExpiresAt != nil {
-		exp := principal.ExpiresAt.UTC()
-		remaining := exp.Sub(h.clock.Now().UTC())
-		if remaining <= 0 {
-			_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
-			return
-		}
-		expiryTimer = h.clock.NewTimer(remaining)
-		defer expiryTimer.Stop()
-		if !h.clock.Now().UTC().Before(exp) {
-			_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
-			return
-		}
-		expiryCh = expiryTimer.C()
+	if alreadyExpired {
+		_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+		return
 	}
 
 	// Replay Last-Event-ID gap (if supplied) after registering so live events are buffered.
@@ -229,8 +243,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rawLastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); rawLastID != "" {
 		since, err := strconv.ParseInt(rawLastID, 10, 64)
 		if err != nil || since < 0 {
+			var latestSeq int64
+			if lsp, ok := h.replayer.(latestSeqProvider); ok {
+				if seq, lerr := lsp.LatestSeq(r.Context(), principal.WorkspaceID); lerr == nil {
+					latestSeq = seq
+				}
+			}
 			if err := writeAndFlush(w, rc, formatEvent("", EventResyncRequired, ResyncRequiredEvent{
-				Reason: "invalid_last_event_id",
+				Reason:    "invalid_last_event_id",
+				LatestSeq: latestSeq,
 			})); err != nil {
 				return
 			}
@@ -259,9 +280,6 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
-	pingTicker := h.clock.NewTicker(h.pingInterval)
-	defer pingTicker.Stop()
 
 	for {
 		// Prioritize forced disconnect / shutdown / client cancel over buffered events.
@@ -433,6 +451,9 @@ func (h *Hub) register(sub *subscriber) bool {
 		tokSet[sub] = struct{}{}
 	}
 	h.totalConns++
+	// Increment activeWG while holding h.mu so Shutdown cannot call activeWG.Wait()
+	// concurrently with an accepted registration's Add(1).
+	h.activeWG.Add(1)
 	return true
 }
 
@@ -515,6 +536,19 @@ func formatEvent(eventID, eventName string, payload any) []byte {
 	fmt.Fprintf(&b, "event: %s\n", eventName)
 	fmt.Fprintf(&b, "data: %s\n\n", data)
 	return []byte(b.String())
+}
+
+func writeSSEProblem(w http.ResponseWriter, status int, code, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type":   "https://outpost.dev/problems/" + code,
+		"title":  http.StatusText(status),
+		"status": status,
+		"detail": detail,
+		"code":   code,
+	})
 }
 
 func writeAndFlush(w io.Writer, rc *http.ResponseController, data []byte) error {

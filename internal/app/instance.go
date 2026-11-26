@@ -213,7 +213,12 @@ func (i *Instance) Start(ctx context.Context) error {
 	}
 
 	cfg = i.Config()
-	ring, err := crypto.LoadKeyRing(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir)
+	keyCount, err := store.Queries().CountEncryptionKeys(ctx)
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: count stored encryption keys: %w", err)
+	}
+	ring, err := crypto.LoadKeyRingWithAutoGenerate(cfg.MasterKey, cfg.MasterKeyFile, cfg.DataDir, keyCount == 0)
 	if err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: load master key ring: %w", err)
