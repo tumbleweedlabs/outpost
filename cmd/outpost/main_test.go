@@ -2,6 +2,7 @@ package main_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,9 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
@@ -117,6 +123,12 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 		t.Fatalf("meta.instance_name = %v, want Subprocess Outpost", meta["instance_name"])
 	}
 
+	busyAdmin := exec.CommandContext(ctx, binPath, "admin", "enable-hybrid")
+	busyAdmin.Env = serveCmd.Env
+	if out, err := busyAdmin.CombinedOutput(); err == nil || !strings.Contains(string(out), "data directory is in use") {
+		t.Fatalf("break-glass with serve running: err %v, output %s", err, out)
+	}
+
 	if err := serveCmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
 	}
@@ -160,6 +172,8 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 		t.Fatalf("expected second outpost bootstrap to fail, succeeded with: %s", string(out2))
 	}
 
+	verifyAdminRecovery(t, binPath, bootDir)
+
 	// 4. Verify `outpost bootstrap --config outpost.toml` works cleanly when bootstrap keys live in TOML.
 	tomlBootDir := t.TempDir()
 	tomlCfgPath := filepath.Join(tomlBootDir, "outpost.toml")
@@ -178,5 +192,95 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 	}
 	if tomlBootJSON["status"] != "initialized" || tomlBootJSON["email"] != "toml-admin@example.com" {
 		t.Fatalf("unexpected toml bootstrap output: %+v", tomlBootJSON)
+	}
+}
+
+func verifyAdminRecovery(t *testing.T, binPath, dataDir string) {
+	t.Helper()
+	ctx := t.Context()
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.SetOperationalSetting(ctx, "auth.login_mode", "oidc_only"); err != nil {
+		t.Fatal(err)
+	}
+	q := store.WriteQueries()
+	const username = "cliadmin"
+	params := sqlcgen.GetUserWithWorkspaceByIdentifierParams{Username: username, Email: username}
+	admin, err := q.GetUserWithWorkspaceByIdentifier(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := db.FormatTime(time.Now())
+	secretFixture := sql.NullString{Valid: true, String: "TOTP enrollment fixture"}
+	if err := q.SetUserPendingTOTPSecret(ctx, sqlcgen.SetUserPendingTOTPSecretParams{ID: admin.ID, UpdatedAt: now, TotpPendingSecretEncrypted: secretFixture}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := q.EnableUserTOTP(ctx, sqlcgen.EnableUserTOTPParams{
+		ID: admin.ID, UpdatedAt: now, TotpSecretEncrypted: secretFixture,
+	}); n != 1 || err != nil {
+		t.Fatalf("seed TOTP enrollment: updated %d, err %v", n, err)
+	}
+
+	runAdmin := func(stdin string, args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, binPath, append([]string{"admin"}, args...)...)
+		cmd.Env = append(os.Environ(), "OUTPOST_DATA_DIR="+dataDir,
+			"OUTPOST_AUTH_LOGIN_MODE=", "OUTPOST_MASTER_KEY=", "OUTPOST_MASTER_KEY_FILE=")
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	const replacement = "long recovered admin password"
+	for _, action := range []struct {
+		args  []string
+		stdin string
+	}{
+		{args: []string{"enable-hybrid"}},
+		{args: []string{"reset-password", "--user", username}, stdin: replacement + "\n"},
+		{args: []string{"disable-totp", "--user", username}},
+	} {
+		if out, err := runAdmin(action.stdin, action.args...); err != nil || !strings.Contains(out, "Admin recovery completed") || strings.Contains(out, replacement) {
+			t.Fatalf("break-glass %s failed: %v", action.args[0], err)
+		}
+	}
+	settings, err := store.LoadOperationalSettings(ctx)
+	if err != nil || settings["auth.login_mode"] != "hybrid" {
+		t.Fatalf("expected persisted hybrid mode, err %v", err)
+	}
+	admin, err = q.GetUserWithWorkspaceByIdentifier(ctx, params)
+	if err != nil || admin.TotpEnabled != 0 || admin.TotpSecretEncrypted.Valid || admin.TotpPendingSecretEncrypted.Valid {
+		t.Fatalf("CLI did not clear TOTP, err %v", err)
+	}
+	matches, err := auth.VerifyPassword(replacement, admin.PasswordHash.String)
+	if err != nil || !matches {
+		t.Fatalf("CLI did not replace the Admin password, err %v", err)
+	}
+	rows, err := store.Reader().QueryContext(ctx, "SELECT action, actor_type, actor_id FROM audit_logs WHERE action LIKE 'cli.break_glass_%'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := map[string]bool{
+		"cli.break_glass_enable_hybrid":  true,
+		"cli.break_glass_reset_password": true,
+		"cli.break_glass_disable_totp":   true,
+	}
+	for rows.Next() {
+		var action, actorType, actor string
+		if err := rows.Scan(&action, &actorType, &actor); err != nil {
+			t.Fatal(err)
+		}
+		if actor != "cli" || actorType != "cli" || !want[action] {
+			t.Fatalf("unexpected CLI audit event %q by %q (%s)", action, actor, actorType)
+		}
+		delete(want, action)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing CLI audit actions %v", want)
 	}
 }

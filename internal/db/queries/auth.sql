@@ -16,7 +16,7 @@ INSERT INTO users (
 RETURNING id, email, username, display_name, password_hash,
     is_admin, status, storage_slug, totp_enabled,
     totp_secret_encrypted, totp_pending_secret_encrypted, totp_last_used_step,
-    created_at, updated_at;
+    created_at, updated_at, auth_generation;
 
 -- name: InsertWorkspace :one
 INSERT INTO workspaces (id, user_id, created_at)
@@ -27,7 +27,7 @@ RETURNING id, user_id, created_at;
 SELECT u.id, u.email, u.username, u.display_name, u.password_hash,
     u.is_admin, u.status, u.storage_slug, u.totp_enabled,
     u.totp_secret_encrypted, u.totp_pending_secret_encrypted, u.totp_last_used_step,
-    u.created_at, u.updated_at, w.id AS workspace_id
+    u.created_at, u.updated_at, u.auth_generation, w.id AS workspace_id
 FROM users u
 JOIN workspaces w ON w.user_id = u.id
 WHERE u.id = ?;
@@ -36,14 +36,14 @@ WHERE u.id = ?;
 SELECT u.id, u.email, u.username, u.display_name, u.password_hash,
     u.is_admin, u.status, u.storage_slug, u.totp_enabled,
     u.totp_secret_encrypted, u.totp_pending_secret_encrypted, u.totp_last_used_step,
-    u.created_at, u.updated_at, w.id AS workspace_id
+    u.created_at, u.updated_at, u.auth_generation, w.id AS workspace_id
 FROM users u
 JOIN workspaces w ON w.user_id = u.id
 WHERE u.email = ? OR u.username = ?;
 
 -- name: UpdateUserPasswordHash :exec
 UPDATE users
-SET password_hash = ?, updated_at = ?
+SET password_hash = ?, updated_at = ?, auth_generation = auth_generation + 1
 WHERE id = ?;
 
 -- name: SetUserPendingTOTPSecret :exec
@@ -54,6 +54,7 @@ WHERE id = ?;
 -- name: EnableUserTOTP :execrows
 UPDATE users
 SET totp_enabled = 1,
+    auth_generation = auth_generation + 1,
     totp_secret_encrypted = ?,
     totp_pending_secret_encrypted = NULL,
     totp_last_used_step = ?,
@@ -65,6 +66,7 @@ WHERE id = ?
 -- name: DisableUserTOTP :exec
 UPDATE users
 SET totp_enabled = 0,
+    auth_generation = auth_generation + 1,
     totp_secret_encrypted = NULL,
     totp_pending_secret_encrypted = NULL,
     totp_last_used_step = NULL,

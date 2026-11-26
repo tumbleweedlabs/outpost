@@ -1,0 +1,271 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+const adminTag = "Administration"
+
+type adminUserInput struct {
+	Body auth.NewAccount
+}
+
+type adminUserUpdateInput struct {
+	ID   string `path:"id"`
+	Body auth.AdminUserPatch
+}
+
+type adminUserRepresentation struct {
+	auth.User
+	ETag string `json:"etag"`
+}
+
+type adminUserOutput struct {
+	ETag string `header:"ETag"`
+	Body adminUserRepresentation
+}
+
+func adminUserResponse(user auth.User) *adminUserOutput {
+	etag := resourceETag(user)
+	return &adminUserOutput{ETag: etag, Body: adminUserRepresentation{User: user, ETag: etag}}
+}
+
+type adminUserPageInput struct {
+	Cursor string `query:"cursor" required:"false"`
+	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
+	Search string `query:"search" required:"false" maxLength:"254"`
+}
+
+type adminUserPageOutput struct {
+	Body pagination.Page[adminUserRepresentation]
+}
+
+type createInviteInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
+	Body           struct {
+		Email string `json:"email" format:"email" maxLength:"254"`
+	}
+}
+
+type InviteRepresentation struct {
+	auth.Invite
+	ETag string `json:"etag"`
+}
+
+type inviteCreatedOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
+	Body         struct {
+		InviteRepresentation
+		URL string `json:"url"`
+	}
+}
+
+type invitePageOutput struct {
+	Body pagination.Page[InviteRepresentation]
+}
+
+type createResetLinkInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Kind string `json:"kind" enum:"password,totp"`
+	}
+}
+
+type resetLinkOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         auth.ResetLink
+}
+
+type registerUserInput struct {
+	Body struct {
+		Email       string `json:"email,omitempty" format:"email" maxLength:"254"`
+		Username    string `json:"username,omitempty" maxLength:"64"`
+		DisplayName string `json:"display_name,omitempty" maxLength:"128"`
+		Password    string `json:"password" minLength:"8" maxLength:"1024"`
+		InviteToken string `json:"invite_token,omitempty" maxLength:"128"`
+	}
+}
+
+type redeemResetLinkInput struct {
+	Kind string `path:"kind" enum:"password,totp"`
+	Body struct {
+		Token    string `json:"token" minLength:"1" maxLength:"128"`
+		Password string `json:"password,omitempty" maxLength:"1024"`
+	}
+}
+
+func registerAdminUsers(adminAPI, stepUpAPI huma.API, deps Dependencies) {
+	const path = "/api/v1/admin/users"
+
+	huma.Register(adminAPI, accountOperation("listAdminUsers", http.MethodGet, path, "List Users", adminTag), func(ctx context.Context, input *adminUserPageInput) (*adminUserPageOutput, error) {
+		svc, _, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		page, err := svc.ListUsers(ctx, input.Cursor, input.Limit, input.Search)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		out := pagination.Page[adminUserRepresentation]{
+			Items:   make([]adminUserRepresentation, 0, len(page.Items)),
+			HasMore: page.HasMore, NextCursor: page.NextCursor,
+		}
+		for _, user := range page.Items {
+			out.Items = append(out.Items, adminUserRepresentation{User: user, ETag: resourceETag(user)})
+		}
+		return &adminUserPageOutput{Body: out}, nil
+	})
+
+	create := accountOperation("createAdminUser", http.MethodPost, path, "Create a User directly", adminTag)
+	create.DefaultStatus = http.StatusCreated
+	huma.Register(stepUpAPI, create, func(ctx context.Context, input *adminUserInput) (*adminUserOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		user, err := svc.CreateUser(ctx, p, input.Body, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return adminUserResponse(user), nil
+	})
+
+	update := accountOperation("updateAdminUser", http.MethodPatch, path+"/{id}", "Change User role or suspension status", adminTag)
+	update.Errors = []int{http.StatusNotFound, http.StatusConflict}
+	huma.Register(stepUpAPI, update, func(ctx context.Context, input *adminUserUpdateInput) (*adminUserOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		user, err := svc.UpdateUser(ctx, p, input.ID, input.Body, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return adminUserResponse(user), nil
+	})
+
+	remove := accountOperation("deleteAdminUser", http.MethodDelete, path+"/{id}", "Delete a User and Workspace metadata", adminTag)
+	remove.DefaultStatus = http.StatusNoContent
+	remove.Errors = []int{http.StatusNotFound, http.StatusConflict}
+	huma.Register(stepUpAPI, remove, func(ctx context.Context, input *resourceIDInput) (*struct{}, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteUser(ctx, p, input.ID, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+
+	reset := accountOperation("createAdminUserResetLink", http.MethodPost, path+"/{id}/reset-links", "Issue a single-use password or TOTP reset link", adminTag)
+	reset.DefaultStatus = http.StatusCreated
+	huma.Register(stepUpAPI, reset, func(ctx context.Context, input *createResetLinkInput) (*resetLinkOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		link, err := svc.CreateResetLink(ctx, p, input.ID, auth.ResetKind(input.Body.Kind), ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return &resetLinkOutput{CacheControl: "no-store", Body: link}, nil
+	})
+}
+
+func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
+	const path = "/api/v1/admin/invites"
+
+	huma.Register(adminAPI, accountOperation("listAdminInvites", http.MethodGet, path, "List invites", adminTag), func(ctx context.Context, input *cursorPageInput) (*invitePageOutput, error) {
+		svc, _, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		page, err := svc.ListInvites(ctx, input.Cursor, input.Limit)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		out := pagination.Page[InviteRepresentation]{
+			Items:   make([]InviteRepresentation, 0, len(page.Items)),
+			HasMore: page.HasMore, NextCursor: page.NextCursor,
+		}
+		for _, invite := range page.Items {
+			out.Items = append(out.Items, InviteRepresentation{Invite: invite, ETag: resourceETag(invite)})
+		}
+		return &invitePageOutput{Body: out}, nil
+	})
+
+	create := accountOperation("createAdminInvite", http.MethodPost, path, "Create a single-use invite", adminTag)
+	create.DefaultStatus = http.StatusCreated
+	create.Middlewares = huma.Middlewares{transactionalCreation(deps, true, false)}
+	huma.Register(adminAPI, create, func(ctx context.Context, input *createInviteInput) (*inviteCreatedOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		invite, err := svc.CreateInviteTx(ctx, creationQueries(ctx), p, input.Body.Email, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		etag := resourceETag(invite.Invite)
+		out := &inviteCreatedOutput{CacheControl: "no-store", ETag: etag}
+		out.Body.InviteRepresentation = InviteRepresentation{Invite: invite.Invite, ETag: etag}
+		out.Body.URL = invite.URL
+		return out, nil
+	})
+
+	remove := accountOperation("revokeAdminInvite", http.MethodDelete, path+"/{id}", "Revoke a pending invite", adminTag)
+	remove.DefaultStatus = http.StatusNoContent
+	huma.Register(adminAPI, remove, func(ctx context.Context, input *resourceIDInput) (*struct{}, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.RevokeInvite(ctx, p, input.ID, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+}
+
+func registerPublicAccountRoutes(api huma.API, deps Dependencies) {
+	register := accountOperation("registerUser", http.MethodPost, "/api/v1/auth/register", "Register or redeem an invite", "Authentication")
+	register.Security = nil
+	register.DefaultStatus = http.StatusCreated
+	register.Errors = []int{http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity}
+	huma.Register(api, register, func(ctx context.Context, input *registerUserInput) (*adminUserOutput, error) {
+		svc, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		body := input.Body
+		user, err := svc.RegisterUser(ctx, auth.NewAccount{
+			Email: body.Email, Username: body.Username, DisplayName: body.DisplayName, Password: body.Password,
+		}, body.InviteToken, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return adminUserResponse(user), nil
+	})
+
+	reset := accountOperation("redeemResetLink", http.MethodPost, "/api/v1/auth/reset/{kind}", "Redeem a password or TOTP reset link", "Authentication")
+	reset.Security = nil
+	reset.DefaultStatus = http.StatusNoContent
+	huma.Register(api, reset, func(ctx context.Context, input *redeemResetLinkInput) (*struct{}, error) {
+		svc, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.RedeemResetLink(ctx, auth.ResetKind(input.Kind), input.Body.Token, input.Body.Password, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+}

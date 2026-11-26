@@ -1,0 +1,127 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+type createAppPasswordInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
+	Body           struct {
+		Label  string `json:"label" minLength:"1" maxLength:"128"`
+		Access string `json:"access,omitempty" enum:"read_only,read_write" default:"read_write"`
+	}
+}
+
+type resourceIDInput struct {
+	ID string `path:"id"`
+}
+
+type renameAppPasswordInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Label string `json:"label" minLength:"1" maxLength:"128"`
+	}
+}
+
+type AppPasswordRepresentation struct {
+	auth.AppPassword
+	ETag string `json:"etag"`
+}
+
+type appPasswordOutput struct {
+	ETag string `header:"ETag"`
+	Body AppPasswordRepresentation
+}
+
+type createAppPasswordOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
+	Body         struct {
+		AppPasswordRepresentation
+		Password string `json:"password"`
+	}
+}
+
+type appPasswordsOutput struct {
+	Body pagination.Page[AppPasswordRepresentation]
+}
+
+func appPasswordRepresentationFrom(row auth.AppPassword) AppPasswordRepresentation {
+	return AppPasswordRepresentation{AppPassword: row, ETag: resourceETag(row)}
+}
+
+func registerAppPasswords(authedAPI huma.API, deps Dependencies) {
+	const path = "/api/v1/me/app-passwords"
+	const tag = "App Passwords"
+
+	huma.Register(authedAPI, accountOperation("listMyAppPasswords", http.MethodGet, path, "List DAV App Passwords", tag), func(ctx context.Context, input *cursorPageInput) (*appPasswordsOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := svc.ListAppPasswords(ctx, p.UserID, input.Cursor, input.Limit)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		page := pagination.Page[AppPasswordRepresentation]{
+			Items:   make([]AppPasswordRepresentation, 0, len(rows.Items)),
+			HasMore: rows.HasMore, NextCursor: rows.NextCursor,
+		}
+		for _, row := range rows.Items {
+			page.Items = append(page.Items, appPasswordRepresentationFrom(row))
+		}
+		return &appPasswordsOutput{Body: page}, nil
+	})
+
+	create := accountOperation("createMyAppPassword", http.MethodPost, path, "Create a DAV App Password", tag)
+	create.DefaultStatus = http.StatusCreated
+	create.Errors = []int{http.StatusForbidden, http.StatusUnprocessableEntity}
+	create.Middlewares = huma.Middlewares{transactionalCreation(deps, false, true)}
+	huma.Register(authedAPI, create, func(ctx context.Context, input *createAppPasswordInput) (*createAppPasswordOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		out, err := svc.CreateAppPasswordTx(ctx, creationQueries(ctx), p, input.Body.Label, input.Body.Access, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		resource := appPasswordRepresentationFrom(out.AppPassword)
+		response := &createAppPasswordOutput{CacheControl: "no-store", ETag: resource.ETag}
+		response.Body.AppPasswordRepresentation = resource
+		response.Body.Password = out.Password
+		return response, nil
+	})
+
+	huma.Register(authedAPI, accountOperation("renameMyAppPassword", http.MethodPatch, path+"/{id}", "Rename a DAV App Password", tag), func(ctx context.Context, input *renameAppPasswordInput) (*appPasswordOutput, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		out, err := svc.RenameAppPassword(ctx, p, input.ID, input.Body.Label, ClientInfoFromContext(ctx).IP)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		resource := appPasswordRepresentationFrom(out)
+		return &appPasswordOutput{ETag: resource.ETag, Body: resource}, nil
+	})
+
+	remove := accountOperation("revokeMyAppPassword", http.MethodDelete, path+"/{id}", "Revoke a DAV App Password", tag)
+	remove.DefaultStatus = http.StatusNoContent
+	huma.Register(authedAPI, remove, func(ctx context.Context, input *resourceIDInput) (*struct{}, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.RevokeAppPassword(ctx, p, input.ID, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+}
