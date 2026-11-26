@@ -44,12 +44,19 @@ const (
 	mfaTokenBytes     = 32
 )
 
+type mfaMethod string
+
+const (
+	mfaMethodTOTP         mfaMethod = "totp"
+	mfaMethodRecoveryCode mfaMethod = "recovery_code"
+)
+
 var (
 	ErrValidation          = errors.New("validation failed")
 	ErrInvalidRedirect     = errors.New("invalid redirect target")
 	ErrAlreadyInitialized  = errors.New("instance is already initialized")
 	ErrInvalidCredentials  = errors.New("invalid email, username, or password")
-	ErrAccountSuspended    = errors.New("user account is suspended")
+	ErrUserSuspended       = errors.New("user is suspended")
 	ErrLoginModeDisabled   = errors.New("built-in password login is disabled")
 	ErrRateLimited         = errors.New("too many failed login attempts; please try again later")
 	ErrInvalidMFACode      = errors.New("invalid or already-used verification code")
@@ -57,7 +64,6 @@ var (
 	ErrTOTPAlreadyEnabled  = errors.New("TOTP MFA is already enabled")
 	ErrTOTPNotEnabled      = errors.New("TOTP MFA is not enabled")
 	ErrTOTPNotEnrolled     = errors.New("no pending TOTP enrollment found")
-	ErrStepUpRequired      = errors.New("recent re-authentication required")
 	ErrNotFound            = errors.New("resource not found")
 )
 
@@ -255,7 +261,7 @@ func NewService(opts Options) (*Service, error) {
 	}
 	params := opts.Argon2Params.withDefaults()
 
-	svc := &Service{
+	return &Service{
 		store:            opts.Store,
 		crypto:           opts.Crypto,
 		clock:            clk,
@@ -265,8 +271,7 @@ func NewService(opts Options) (*Service, error) {
 		argon2:           params,
 		limiter:          NewLoginRateLimiter(clk, opts.RateLimit),
 		onSessionRevoked: opts.OnSessionRevoked,
-	}
-	return svc, nil
+	}, nil
 }
 
 func (s *Service) getDummyHash() string {
@@ -285,6 +290,29 @@ func (s *Service) IsInitialized(ctx context.Context) bool {
 	return err == nil && count > 0
 }
 
+// IsStepUpValidAt reports whether principal's step-up authentication is valid at now.
+func IsStepUpValidAt(principal *authctx.Principal, now time.Time) bool {
+	if principal == nil || principal.StepUpAt == nil {
+		return false
+	}
+	elapsed := now.UTC().Sub(principal.StepUpAt.UTC())
+	return elapsed >= 0 && elapsed < StepUpWindow
+}
+
+// IsStepUpValid reports whether principal authenticated recently enough (within StepUpWindow).
+func (s *Service) IsStepUpValid(principal *authctx.Principal) bool {
+	return IsStepUpValidAt(principal, s.clock.Now())
+}
+
+// StepUpExpiresAt returns the expiration timestamp of principal's step-up window, or nil if expired/absent.
+func (s *Service) StepUpExpiresAt(principal *authctx.Principal) *time.Time {
+	if !s.IsStepUpValid(principal) {
+		return nil
+	}
+	exp := principal.StepUpAt.UTC().Add(StepUpWindow)
+	return &exp
+}
+
 // Authenticate implements authctx.Authenticator for server-side web session cookies.
 func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*authctx.Principal, error) {
 	cookie, err := r.Cookie(SessionCookieName)
@@ -294,10 +322,7 @@ func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*authctx.P
 
 	tokenHash := hashOpaqueToken("session", cookie.Value)
 	row, err := s.store.Queries().GetActiveSessionWithUserByTokenHash(ctx, tokenHash)
-	if err != nil {
-		return nil, authctx.ErrUnauthenticated
-	}
-	if row.UserStatus != "active" {
+	if err != nil || row.UserStatus != "active" {
 		return nil, authctx.ErrUnauthenticated
 	}
 
@@ -354,24 +379,6 @@ func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*authctx.P
 	}, nil
 }
 
-// IsStepUpValid reports whether principal authenticated recently enough (within StepUpWindow).
-func (s *Service) IsStepUpValid(principal *authctx.Principal) bool {
-	if principal == nil || principal.StepUpAt == nil {
-		return false
-	}
-	elapsed := s.clock.Now().UTC().Sub(principal.StepUpAt.UTC())
-	return elapsed >= 0 && elapsed < StepUpWindow
-}
-
-// StepUpExpiresAt returns the expiration timestamp of principal's step-up window, or nil if expired/absent.
-func (s *Service) StepUpExpiresAt(principal *authctx.Principal) *time.Time {
-	if !s.IsStepUpValid(principal) {
-		return nil
-	}
-	exp := principal.StepUpAt.UTC().Add(StepUpWindow)
-	return &exp
-}
-
 // SetupFirstAdmin transactionally creates the first Admin User and permanently
 // disables first-run setup. Concurrent setup calls produce at most one Admin.
 func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupResult, error) {
@@ -412,7 +419,7 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 	if err != nil {
 		return nil, err
 	}
-	workspaceID, err := newWorkspaceID()
+	workspaceID, err := newInternalID("wsp")
 	if err != nil {
 		return nil, err
 	}
@@ -428,16 +435,10 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
-	idleDur, maxDur := s.sessionDurations()
 
-	var rawSessionTok string
-	var sessID string
+	var preparedSess *preparedSession
 	if in.CreateSession {
-		rawSessionTok, err = generateOpaqueToken(sessionTokenBytes)
-		if err != nil {
-			return nil, err
-		}
-		sessID, err = id.New(id.PrefixSession)
+		preparedSess, err = s.prepareSession(now, in.ClientIP, in.UserAgent)
 		if err != nil {
 			return nil, err
 		}
@@ -524,29 +525,14 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 			return aerr
 		}
 
-		if in.CreateSession {
-			idleExp := now.Add(idleDur)
-			absExp := now.Add(maxDur)
-			sRow, serr := q.InsertSession(ctx, sqlcgen.InsertSessionParams{
-				ID:                sessID,
-				UserID:            uRow.ID,
-				WorkspaceID:       wRow.ID,
-				TokenHash:         hashOpaqueToken("session", rawSessionTok),
-				UserAgent:         sanitizeUserAgent(in.UserAgent),
-				ClientIp:          strings.TrimSpace(in.ClientIP),
-				CreatedAt:         nowStr,
-				LastSeenAt:        nowStr,
-				IdleExpiresAt:     db.FormatTime(idleExp),
-				AbsoluteExpiresAt: db.FormatTime(absExp),
-				StepUpAt:          sql.NullString{String: nowStr, Valid: true},
-			})
+		if preparedSess != nil {
+			sess, serr := createSessionInTx(ctx, q, uRow.ID, wRow.ID, preparedSess)
 			if serr != nil {
 				return serr
 			}
-			sess := sessionFromRow(sRow, sRow.ID)
 			createdSess = &sess
-			sessionToken = rawSessionTok
-			sessionExp = absExp
+			sessionToken = preparedSess.rawToken
+			sessionExp = preparedSess.absExp
 		}
 
 		createdUser = userFromInsertRow(uRow, wRow.ID)
@@ -556,7 +542,6 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 		return nil, err
 	}
 
-	// Ensure the Admin's per-User DEK exists right away.
 	if err := s.crypto.EnsureUserDEK(ctx, createdUser.ID); err != nil {
 		return nil, fmt.Errorf("auth: ensure admin DEK: %w", err)
 	}
@@ -619,9 +604,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 		return nil, fmt.Errorf("%w: identifier and password are required", ErrValidation)
 	}
 
-	// Check failed-login burst rate limiter before verifying credentials.
+	// Pre-lookup IP + identifier rate-limit check (throttles unknown identifiers too).
 	if allowed, retryAfter := s.limiter.Check(in.ClientIP, identifier); !allowed {
-		s.recordRateLimitedAudit(ctx, identifier, in.ClientIP, retryAfter)
+		s.recordRateLimitedAudit(ctx, nil, identifier, in.ClientIP, retryAfter)
 		return nil, &RateLimitedError{RetryAfter: retryAfter}
 	}
 
@@ -630,7 +615,6 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 		Username: identifier,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		// Equalize Argon2id timing against user enumeration.
 		_, _ = VerifyPassword(in.Password, s.getDummyHash())
 		s.limiter.RecordFailure(in.ClientIP, identifier)
 		s.recordAuditBestEffort(ctx, auditEntry{
@@ -646,16 +630,24 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 		return nil, fmt.Errorf("auth: lookup user: %w", err)
 	}
 
+	userRec := userRecordFromByIdentifierRow(uRow)
+
+	// Canonical per-User rate-limit check prevents alternating email/username alias bypasses.
+	if allowed, retryAfter := s.limiter.Check(in.ClientIP, userRec.ID); !allowed {
+		s.recordRateLimitedAudit(ctx, &userRec, identifier, in.ClientIP, retryAfter)
+		return nil, &RateLimitedError{RetryAfter: retryAfter}
+	}
+
 	if !uRow.PasswordHash.Valid || uRow.PasswordHash.String == "" {
 		_, _ = VerifyPassword(in.Password, s.getDummyHash())
-		s.limiter.RecordFailure(in.ClientIP, identifier)
+		s.limiter.RecordFailure(in.ClientIP, userRec.ID, identifier)
 		s.recordAuditBestEffort(ctx, auditEntry{
-			WorkspaceID: uRow.WorkspaceID,
+			WorkspaceID: userRec.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     uRow.ID,
+			ActorID:     userRec.ID,
 			Action:      "auth.login_failed",
 			TargetType:  "user",
-			TargetID:    uRow.ID,
+			TargetID:    userRec.ID,
 			ClientIP:    in.ClientIP,
 			Metadata:    map[string]any{"reason": "no_local_password"},
 		})
@@ -664,45 +656,51 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 
 	ok, err := VerifyPassword(in.Password, uRow.PasswordHash.String)
 	if err != nil || !ok {
-		s.limiter.RecordFailure(in.ClientIP, identifier)
+		s.limiter.RecordFailure(in.ClientIP, userRec.ID, identifier)
 		s.recordAuditBestEffort(ctx, auditEntry{
-			WorkspaceID: uRow.WorkspaceID,
+			WorkspaceID: userRec.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     uRow.ID,
+			ActorID:     userRec.ID,
 			Action:      "auth.login_failed",
 			TargetType:  "user",
-			TargetID:    uRow.ID,
+			TargetID:    userRec.ID,
 			ClientIP:    in.ClientIP,
 			Metadata:    map[string]any{"reason": "invalid_credentials"},
 		})
 		return nil, ErrInvalidCredentials
 	}
 
-	if uRow.Status != "active" {
+	if userRec.Status != "active" {
 		s.recordAuditBestEffort(ctx, auditEntry{
-			WorkspaceID: uRow.WorkspaceID,
+			WorkspaceID: userRec.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     uRow.ID,
+			ActorID:     userRec.ID,
 			Action:      "auth.login_blocked",
 			TargetType:  "user",
-			TargetID:    uRow.ID,
+			TargetID:    userRec.ID,
 			ClientIP:    in.ClientIP,
-			Metadata:    map[string]any{"reason": "account_suspended"},
+			Metadata:    map[string]any{"reason": "user_suspended"},
 		})
-		return nil, ErrAccountSuspended
+		return nil, ErrUserSuspended
 	}
 
-	// If TOTP MFA is enabled on the User:
-	if uRow.TotpEnabled != 0 {
+	if userRec.TOTPEnabled {
 		hasInlineMFA := strings.TrimSpace(in.TOTPCode) != "" || strings.TrimSpace(in.RecoveryCode) != ""
 		if !hasInlineMFA {
-			return s.createMFAChallenge(ctx, uRow, redirectTo, in.ClientIP, in.UserAgent)
+			return s.createMFAChallenge(ctx, userRec, redirectTo, in.ClientIP, in.UserAgent)
 		}
-		return s.verifyMFAAndCreateSession(ctx, uRow, nil, in.TOTPCode, in.RecoveryCode, redirectTo, in.ClientIP, in.UserAgent, identifier)
+		return s.verifyMFAAndCreateSession(ctx, mfaLoginRequest{
+			user:         userRec,
+			totpCode:     in.TOTPCode,
+			recoveryCode: in.RecoveryCode,
+			redirectTo:   redirectTo,
+			clientIP:     in.ClientIP,
+			userAgent:    in.UserAgent,
+		})
 	}
 
-	s.limiter.ResetAccount(in.ClientIP, identifier)
-	return s.issueSessionForUser(ctx, uRow, redirectTo, in.ClientIP, in.UserAgent, "password")
+	s.limiter.ResetUser(in.ClientIP, userRec.ID, userRec.Email, userRec.Username)
+	return s.issueSessionForUser(ctx, userRec, redirectTo, in.ClientIP, in.UserAgent, "password")
 }
 
 // CompleteMFALogin finishes a two-step TOTP or recovery-code login challenge.
@@ -742,15 +740,16 @@ func (s *Service) CompleteMFALogin(ctx context.Context, in CompleteMFAInput) (*L
 	if err != nil {
 		return nil, ErrInvalidMFAChallenge
 	}
-	if uRow.Status != "active" {
-		return nil, ErrAccountSuspended
+	userRec := userRecordFromByIDRow(uRow)
+	if userRec.Status != "active" {
+		return nil, ErrUserSuspended
 	}
-	if uRow.TotpEnabled == 0 {
+	if !userRec.TOTPEnabled {
 		return nil, ErrInvalidMFAChallenge
 	}
 
-	if allowed, retryAfter := s.limiter.Check(in.ClientIP, uRow.Email); !allowed {
-		s.recordRateLimitedAudit(ctx, uRow.Email, in.ClientIP, retryAfter)
+	if allowed, retryAfter := s.limiter.Check(in.ClientIP, userRec.ID); !allowed {
+		s.recordRateLimitedAudit(ctx, &userRec, userRec.Email, in.ClientIP, retryAfter)
 		return nil, &RateLimitedError{RetryAfter: retryAfter}
 	}
 
@@ -762,12 +761,147 @@ func (s *Service) CompleteMFALogin(ctx context.Context, in CompleteMFAInput) (*L
 		redirectTo = "/"
 	}
 
-	return s.verifyMFAAndCreateSession(ctx, uRow, &ch, in.TOTPCode, in.RecoveryCode, redirectTo, in.ClientIP, in.UserAgent, uRow.Email)
+	return s.verifyMFAAndCreateSession(ctx, mfaLoginRequest{
+		user:         userRec,
+		challenge:    &ch,
+		totpCode:     in.TOTPCode,
+		recoveryCode: in.RecoveryCode,
+		redirectTo:   redirectTo,
+		clientIP:     in.ClientIP,
+		userAgent:    in.UserAgent,
+	})
+}
+
+type mfaLoginRequest struct {
+	user         userRecord
+	challenge    *sqlcgen.MfaChallenge
+	totpCode     string
+	recoveryCode string
+	redirectTo   string
+	clientIP     string
+	userAgent    string
+}
+
+type preparedMFA struct {
+	method       mfaMethod
+	matchedStep  int64
+	recoveryHash string
+}
+
+type preparedSession struct {
+	id       string
+	rawToken string
+	nowStr   string
+	idleExp  time.Time
+	absExp   time.Time
+	clientIP string
+	ua       string
+}
+
+func (s *Service) prepareSession(now time.Time, clientIP, userAgent string) (*preparedSession, error) {
+	rawToken, err := generateOpaqueToken(sessionTokenBytes)
+	if err != nil {
+		return nil, err
+	}
+	sessID, err := id.New(id.PrefixSession)
+	if err != nil {
+		return nil, err
+	}
+	idleDur, maxDur := s.sessionDurations()
+	return &preparedSession{
+		id:       sessID,
+		rawToken: rawToken,
+		nowStr:   db.FormatTime(now),
+		idleExp:  now.Add(idleDur),
+		absExp:   now.Add(maxDur),
+		clientIP: strings.TrimSpace(clientIP),
+		ua:       sanitizeUserAgent(userAgent),
+	}, nil
+}
+
+func createSessionInTx(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID string, ps *preparedSession) (Session, error) {
+	sRow, err := q.InsertSession(ctx, sqlcgen.InsertSessionParams{
+		ID:                ps.id,
+		UserID:            userID,
+		WorkspaceID:       workspaceID,
+		TokenHash:         hashOpaqueToken("session", ps.rawToken),
+		UserAgent:         ps.ua,
+		ClientIp:          ps.clientIP,
+		CreatedAt:         ps.nowStr,
+		LastSeenAt:        ps.nowStr,
+		IdleExpiresAt:     db.FormatTime(ps.idleExp),
+		AbsoluteExpiresAt: db.FormatTime(ps.absExp),
+		StepUpAt:          sql.NullString{String: ps.nowStr, Valid: true},
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return sessionFromRow(sRow, sRow.ID), nil
+}
+
+func consumeMFAInTx(ctx context.Context, q *sqlcgen.Queries, userRec userRecord, mfa preparedMFA, nowStr, clientIP string) error {
+	if mfa.method == mfaMethodTOTP {
+		n, err := q.ConsumeUserTOTPStep(ctx, sqlcgen.ConsumeUserTOTPStepParams{
+			TotpLastUsedStep:   sql.NullInt64{Int64: mfa.matchedStep, Valid: true},
+			UpdatedAt:          nowStr,
+			ID:                 userRec.ID,
+			TotpLastUsedStep_2: sql.NullInt64{Int64: mfa.matchedStep, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrInvalidMFACode
+		}
+		return nil
+	}
+
+	n, err := q.ConsumeUserRecoveryCode(ctx, sqlcgen.ConsumeUserRecoveryCodeParams{
+		UsedAt:   sql.NullString{String: nowStr, Valid: true},
+		UserID:   userRec.ID,
+		CodeHash: mfa.recoveryHash,
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrInvalidMFACode
+	}
+	return insertAuditLog(ctx, q, nowStr, auditEntry{
+		WorkspaceID: userRec.WorkspaceID,
+		ActorType:   "user",
+		ActorID:     userRec.ID,
+		Action:      "auth.recovery_code_used",
+		TargetType:  "user",
+		TargetID:    userRec.ID,
+		ClientIP:    clientIP,
+	})
+}
+
+func replaceRecoveryCodesInTx(ctx context.Context, q *sqlcgen.Queries, userID string, codes []string, nowStr string) error {
+	if err := q.DeleteUserRecoveryCodes(ctx, userID); err != nil {
+		return err
+	}
+	for _, rc := range codes {
+		rcID, err := newInternalID("rcd")
+		if err != nil {
+			return err
+		}
+		if err := q.InsertUserRecoveryCode(ctx, sqlcgen.InsertUserRecoveryCodeParams{
+			ID:        rcID,
+			UserID:    userID,
+			CodeHash:  HashRecoveryCode(userID, rc),
+			CreatedAt: nowStr,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) createMFAChallenge(
 	ctx context.Context,
-	uRow sqlcgen.GetUserWithWorkspaceByIdentifierRow,
+	userRec userRecord,
 	redirectTo, clientIP, userAgent string,
 ) (*LoginResult, error) {
 	rawToken, err := generateOpaqueToken(mfaTokenBytes)
@@ -782,7 +916,7 @@ func (s *Service) createMFAChallenge(
 	exp := now.Add(MFAChallengeTTL)
 	if err := s.store.WriteQueries().InsertMFAChallenge(ctx, sqlcgen.InsertMFAChallengeParams{
 		ID:        challengeID,
-		UserID:    uRow.ID,
+		UserID:    userRec.ID,
 		TokenHash: hashOpaqueToken("mfa", rawToken),
 		NextUrl:   redirectTo,
 		ClientIp:  strings.TrimSpace(clientIP),
@@ -801,51 +935,36 @@ func (s *Service) createMFAChallenge(
 	}, nil
 }
 
-func (s *Service) verifyMFAAndCreateSession(
-	ctx context.Context,
-	uRow any,
-	challenge *sqlcgen.MfaChallenge,
-	totpCode, recoveryCode, redirectTo, clientIP, userAgent, rateLimitIdent string,
-) (*LoginResult, error) {
-	userRec := extractUserRecord(uRow)
-	method, matchedStep, recoveryHash, err := s.prepareMFAVerification(ctx, userRec, totpCode, recoveryCode)
+func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginRequest) (*LoginResult, error) {
+	mfa, err := s.prepareMFAVerification(ctx, req.user, req.totpCode, req.recoveryCode)
 	if err != nil {
-		s.limiter.RecordFailure(clientIP, rateLimitIdent)
+		s.limiter.RecordFailure(req.clientIP, req.user.ID)
 		s.recordAuditBestEffort(ctx, auditEntry{
-			WorkspaceID: userRec.WorkspaceID,
+			WorkspaceID: req.user.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     userRec.ID,
+			ActorID:     req.user.ID,
 			Action:      "auth.mfa_failed",
 			TargetType:  "user",
-			TargetID:    userRec.ID,
-			ClientIP:    clientIP,
+			TargetID:    req.user.ID,
+			ClientIP:    req.clientIP,
 			Metadata:    map[string]any{"reason": "invalid_mfa_code"},
 		})
 		return nil, err
 	}
 
-	rawSessionTok, err := generateOpaqueToken(sessionTokenBytes)
-	if err != nil {
-		return nil, err
-	}
-	sessID, err := id.New(id.PrefixSession)
-	if err != nil {
-		return nil, err
-	}
-
 	now := s.clock.Now().UTC()
-	nowStr := db.FormatTime(now)
-	idleDur, maxDur := s.sessionDurations()
-	idleExp := now.Add(idleDur)
-	absExp := now.Add(maxDur)
+	ps, err := s.prepareSession(now, req.clientIP, req.userAgent)
+	if err != nil {
+		return nil, err
+	}
 
 	var createdSess Session
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if challenge != nil {
+		if req.challenge != nil {
 			n, cerr := q.ConsumeMFAChallenge(ctx, sqlcgen.ConsumeMFAChallengeParams{
-				ConsumedAt: sql.NullString{String: nowStr, Valid: true},
-				ID:         challenge.ID,
-				ExpiresAt:  nowStr,
+				ConsumedAt: sql.NullString{String: ps.nowStr, Valid: true},
+				ID:         req.challenge.ID,
+				ExpiresAt:  ps.nowStr,
 			})
 			if cerr != nil {
 				return cerr
@@ -855,148 +974,81 @@ func (s *Service) verifyMFAAndCreateSession(
 			}
 		}
 
-		if method == "totp" {
-			n, terr := q.ConsumeUserTOTPStep(ctx, sqlcgen.ConsumeUserTOTPStepParams{
-				TotpLastUsedStep:   sql.NullInt64{Int64: matchedStep, Valid: true},
-				UpdatedAt:          nowStr,
-				ID:                 userRec.ID,
-				TotpLastUsedStep_2: sql.NullInt64{Int64: matchedStep, Valid: true},
-			})
-			if terr != nil {
-				return terr
-			}
-			if n == 0 {
-				return ErrInvalidMFACode
-			}
-		} else {
-			n, rerr := q.ConsumeUserRecoveryCode(ctx, sqlcgen.ConsumeUserRecoveryCodeParams{
-				UsedAt:   sql.NullString{String: nowStr, Valid: true},
-				UserID:   userRec.ID,
-				CodeHash: recoveryHash,
-			})
-			if rerr != nil {
-				return rerr
-			}
-			if n == 0 {
-				return ErrInvalidMFACode
-			}
-			if aerr := insertAuditLog(ctx, q, nowStr, auditEntry{
-				WorkspaceID: userRec.WorkspaceID,
-				ActorType:   "user",
-				ActorID:     userRec.ID,
-				Action:      "auth.recovery_code_used",
-				TargetType:  "user",
-				TargetID:    userRec.ID,
-				ClientIP:    clientIP,
-			}); aerr != nil {
-				return aerr
-			}
+		if err := consumeMFAInTx(ctx, q, req.user, mfa, ps.nowStr, req.clientIP); err != nil {
+			return err
 		}
 
-		sRow, serr := q.InsertSession(ctx, sqlcgen.InsertSessionParams{
-			ID:                sessID,
-			UserID:            userRec.ID,
-			WorkspaceID:       userRec.WorkspaceID,
-			TokenHash:         hashOpaqueToken("session", rawSessionTok),
-			UserAgent:         sanitizeUserAgent(userAgent),
-			ClientIp:          strings.TrimSpace(clientIP),
-			CreatedAt:         nowStr,
-			LastSeenAt:        nowStr,
-			IdleExpiresAt:     db.FormatTime(idleExp),
-			AbsoluteExpiresAt: db.FormatTime(absExp),
-			StepUpAt:          sql.NullString{String: nowStr, Valid: true},
-		})
+		sess, serr := createSessionInTx(ctx, q, req.user.ID, req.user.WorkspaceID, ps)
 		if serr != nil {
 			return serr
 		}
-		createdSess = sessionFromRow(sRow, sRow.ID)
+		createdSess = sess
 
-		return insertAuditLog(ctx, q, nowStr, auditEntry{
-			WorkspaceID: userRec.WorkspaceID,
+		return insertAuditLog(ctx, q, ps.nowStr, auditEntry{
+			WorkspaceID: req.user.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     userRec.ID,
+			ActorID:     req.user.ID,
 			Action:      "auth.login",
 			TargetType:  "session",
-			TargetID:    sRow.ID,
-			ClientIP:    clientIP,
-			Metadata:    map[string]any{"method": "password+" + method},
+			TargetID:    sess.ID,
+			ClientIP:    req.clientIP,
+			Metadata:    map[string]any{"method": "password+" + string(mfa.method)},
 		})
 	})
 	if err != nil {
 		if errors.Is(err, ErrInvalidMFACode) {
-			s.limiter.RecordFailure(clientIP, rateLimitIdent)
+			s.limiter.RecordFailure(req.clientIP, req.user.ID)
 			s.recordAuditBestEffort(ctx, auditEntry{
-				WorkspaceID: userRec.WorkspaceID,
+				WorkspaceID: req.user.WorkspaceID,
 				ActorType:   "user",
-				ActorID:     userRec.ID,
+				ActorID:     req.user.ID,
 				Action:      "auth.mfa_failed",
 				TargetType:  "user",
-				TargetID:    userRec.ID,
-				ClientIP:    clientIP,
+				TargetID:    req.user.ID,
+				ClientIP:    req.clientIP,
 				Metadata:    map[string]any{"reason": "replayed_or_used_code"},
 			})
 		}
 		return nil, err
 	}
 
-	s.limiter.ResetAccount(clientIP, rateLimitIdent)
-	u := userRec.toPublic()
+	s.limiter.ResetUser(req.clientIP, req.user.ID, req.user.Email, req.user.Username)
+	u := req.user.toPublic()
 	return &LoginResult{
 		User:           &u,
 		Session:        &createdSess,
-		SessionToken:   rawSessionTok,
-		SessionExpires: absExp,
-		RedirectTo:     redirectTo,
+		SessionToken:   ps.rawToken,
+		SessionExpires: ps.absExp,
+		RedirectTo:     req.redirectTo,
 	}, nil
 }
 
 func (s *Service) issueSessionForUser(
 	ctx context.Context,
-	uRow sqlcgen.GetUserWithWorkspaceByIdentifierRow,
+	userRec userRecord,
 	redirectTo, clientIP, userAgent, method string,
 ) (*LoginResult, error) {
-	rawSessionTok, err := generateOpaqueToken(sessionTokenBytes)
-	if err != nil {
-		return nil, err
-	}
-	sessID, err := id.New(id.PrefixSession)
-	if err != nil {
-		return nil, err
-	}
-
 	now := s.clock.Now().UTC()
-	nowStr := db.FormatTime(now)
-	idleDur, maxDur := s.sessionDurations()
-	idleExp := now.Add(idleDur)
-	absExp := now.Add(maxDur)
+	ps, err := s.prepareSession(now, clientIP, userAgent)
+	if err != nil {
+		return nil, err
+	}
 
 	var createdSess Session
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		sRow, serr := q.InsertSession(ctx, sqlcgen.InsertSessionParams{
-			ID:                sessID,
-			UserID:            uRow.ID,
-			WorkspaceID:       uRow.WorkspaceID,
-			TokenHash:         hashOpaqueToken("session", rawSessionTok),
-			UserAgent:         sanitizeUserAgent(userAgent),
-			ClientIp:          strings.TrimSpace(clientIP),
-			CreatedAt:         nowStr,
-			LastSeenAt:        nowStr,
-			IdleExpiresAt:     db.FormatTime(idleExp),
-			AbsoluteExpiresAt: db.FormatTime(absExp),
-			StepUpAt:          sql.NullString{String: nowStr, Valid: true},
-		})
+		sess, serr := createSessionInTx(ctx, q, userRec.ID, userRec.WorkspaceID, ps)
 		if serr != nil {
 			return serr
 		}
-		createdSess = sessionFromRow(sRow, sRow.ID)
+		createdSess = sess
 
-		return insertAuditLog(ctx, q, nowStr, auditEntry{
-			WorkspaceID: uRow.WorkspaceID,
+		return insertAuditLog(ctx, q, ps.nowStr, auditEntry{
+			WorkspaceID: userRec.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     uRow.ID,
+			ActorID:     userRec.ID,
 			Action:      "auth.login",
 			TargetType:  "session",
-			TargetID:    sRow.ID,
+			TargetID:    sess.ID,
 			ClientIP:    clientIP,
 			Metadata:    map[string]any{"method": method},
 		})
@@ -1005,12 +1057,12 @@ func (s *Service) issueSessionForUser(
 		return nil, err
 	}
 
-	u := extractUserRecord(uRow).toPublic()
+	u := userRec.toPublic()
 	return &LoginResult{
 		User:           &u,
 		Session:        &createdSess,
-		SessionToken:   rawSessionTok,
-		SessionExpires: absExp,
+		SessionToken:   ps.rawToken,
+		SessionExpires: ps.absExp,
 		RedirectTo:     redirectTo,
 	}, nil
 }
@@ -1056,11 +1108,12 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 	if err != nil {
 		return nil, ErrInvalidCredentials
 	}
-	if uRow.Status != "active" {
-		return nil, ErrAccountSuspended
+	userRec := userRecordFromByIDRow(uRow)
+	if userRec.Status != "active" {
+		return nil, ErrUserSuspended
 	}
-	if allowed, retryAfter := s.limiter.Check(in.ClientIP, uRow.Email); !allowed {
-		s.recordRateLimitedAudit(ctx, uRow.Email, in.ClientIP, retryAfter)
+	if allowed, retryAfter := s.limiter.Check(in.ClientIP, userRec.ID); !allowed {
+		s.recordRateLimitedAudit(ctx, &userRec, userRec.Email, in.ClientIP, retryAfter)
 		return nil, &RateLimitedError{RetryAfter: retryAfter}
 	}
 	if !uRow.PasswordHash.Valid || uRow.PasswordHash.String == "" {
@@ -1068,11 +1121,11 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 	}
 	ok, err := VerifyPassword(in.Password, uRow.PasswordHash.String)
 	if err != nil || !ok {
-		s.limiter.RecordFailure(in.ClientIP, uRow.Email)
+		s.limiter.RecordFailure(in.ClientIP, userRec.ID)
 		s.recordAuditBestEffort(ctx, auditEntry{
-			WorkspaceID: uRow.WorkspaceID,
+			WorkspaceID: userRec.WorkspaceID,
 			ActorType:   "user",
-			ActorID:     uRow.ID,
+			ActorID:     userRec.ID,
 			Action:      "auth.step_up_failed",
 			TargetType:  "session",
 			TargetID:    in.SessionID,
@@ -1082,16 +1135,21 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 		return nil, ErrInvalidCredentials
 	}
 
-	userRec := extractUserRecord(uRow)
-	var (
-		mfaMethod    string
-		matchedStep  int64
-		recoveryHash string
-	)
+	var mfa preparedMFA
 	if userRec.TOTPEnabled {
-		mfaMethod, matchedStep, recoveryHash, err = s.prepareMFAVerification(ctx, userRec, in.TOTPCode, in.RecoveryCode)
+		mfa, err = s.prepareMFAVerification(ctx, userRec, in.TOTPCode, in.RecoveryCode)
 		if err != nil {
-			s.limiter.RecordFailure(in.ClientIP, uRow.Email)
+			s.limiter.RecordFailure(in.ClientIP, userRec.ID)
+			s.recordAuditBestEffort(ctx, auditEntry{
+				WorkspaceID: userRec.WorkspaceID,
+				ActorType:   "user",
+				ActorID:     userRec.ID,
+				Action:      "auth.step_up_failed",
+				TargetType:  "session",
+				TargetID:    in.SessionID,
+				ClientIP:    in.ClientIP,
+				Metadata:    map[string]any{"reason": "invalid_mfa_code"},
+			})
 			return nil, err
 		}
 	}
@@ -1100,42 +1158,8 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 	nowStr := db.FormatTime(now)
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if userRec.TOTPEnabled {
-			if mfaMethod == "totp" {
-				n, terr := q.ConsumeUserTOTPStep(ctx, sqlcgen.ConsumeUserTOTPStepParams{
-					TotpLastUsedStep:   sql.NullInt64{Int64: matchedStep, Valid: true},
-					UpdatedAt:          nowStr,
-					ID:                 userRec.ID,
-					TotpLastUsedStep_2: sql.NullInt64{Int64: matchedStep, Valid: true},
-				})
-				if terr != nil {
-					return terr
-				}
-				if n == 0 {
-					return ErrInvalidMFACode
-				}
-			} else {
-				n, rerr := q.ConsumeUserRecoveryCode(ctx, sqlcgen.ConsumeUserRecoveryCodeParams{
-					UsedAt:   sql.NullString{String: nowStr, Valid: true},
-					UserID:   userRec.ID,
-					CodeHash: recoveryHash,
-				})
-				if rerr != nil {
-					return rerr
-				}
-				if n == 0 {
-					return ErrInvalidMFACode
-				}
-				if aerr := insertAuditLog(ctx, q, nowStr, auditEntry{
-					WorkspaceID: userRec.WorkspaceID,
-					ActorType:   "user",
-					ActorID:     userRec.ID,
-					Action:      "auth.recovery_code_used",
-					TargetType:  "user",
-					TargetID:    userRec.ID,
-					ClientIP:    in.ClientIP,
-				}); aerr != nil {
-					return aerr
-				}
+			if err := consumeMFAInTx(ctx, q, userRec, mfa, nowStr, in.ClientIP); err != nil {
+				return err
 			}
 		}
 
@@ -1157,10 +1181,23 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 		})
 	})
 	if err != nil {
+		if errors.Is(err, ErrInvalidMFACode) {
+			s.limiter.RecordFailure(in.ClientIP, userRec.ID)
+			s.recordAuditBestEffort(ctx, auditEntry{
+				WorkspaceID: userRec.WorkspaceID,
+				ActorType:   "user",
+				ActorID:     userRec.ID,
+				Action:      "auth.step_up_failed",
+				TargetType:  "session",
+				TargetID:    in.SessionID,
+				ClientIP:    in.ClientIP,
+				Metadata:    map[string]any{"reason": "replayed_or_used_code"},
+			})
+		}
 		return nil, err
 	}
 
-	s.limiter.ResetAccount(in.ClientIP, uRow.Email)
+	s.limiter.ResetUser(in.ClientIP, userRec.ID, userRec.Email, userRec.Username)
 	return &StepUpResult{
 		StepUpAt:        now,
 		StepUpExpiresAt: now.Add(StepUpWindow),
@@ -1282,8 +1319,8 @@ func (s *Service) EnrollTOTP(ctx context.Context, userID string) (*TOTPEnrollmen
 }
 
 // ConfirmTOTP verifies a 6-digit code against the User's pending TOTP secret,
-// activates TOTP MFA, consumes the enrollment time-step, and returns fresh
-// single-use recovery codes once.
+// atomically activates TOTP MFA, consumes the enrollment time-step, and returns
+// fresh single-use recovery codes once.
 func (s *Service) ConfirmTOTP(ctx context.Context, userID, workspaceID, code, clientIP string) ([]string, error) {
 	uRow, err := s.store.Queries().GetUserWithWorkspaceByID(ctx, userID)
 	if err != nil {
@@ -1319,30 +1356,20 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID, workspaceID, code, cl
 
 	nowStr := db.FormatTime(s.clock.Now())
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := q.EnableUserTOTP(ctx, sqlcgen.EnableUserTOTPParams{
+		n, err := q.EnableUserTOTP(ctx, sqlcgen.EnableUserTOTPParams{
 			TotpSecretEncrypted: sql.NullString{String: activeEnc, Valid: true},
 			TotpLastUsedStep:    sql.NullInt64{Int64: matchedStep, Valid: true},
 			UpdatedAt:           nowStr,
 			ID:                  uRow.ID,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		if err := q.DeleteUserRecoveryCodes(ctx, uRow.ID); err != nil {
-			return err
+		if n == 0 {
+			return ErrTOTPAlreadyEnabled
 		}
-		for _, rc := range recoveryCodes {
-			rcID, ierr := newInternalID("rcd")
-			if ierr != nil {
-				return ierr
-			}
-			if err := q.InsertUserRecoveryCode(ctx, sqlcgen.InsertUserRecoveryCodeParams{
-				ID:        rcID,
-				UserID:    uRow.ID,
-				CodeHash:  HashRecoveryCode(uRow.ID, rc),
-				CreatedAt: nowStr,
-			}); err != nil {
-				return err
-			}
+		if err := replaceRecoveryCodesInTx(ctx, q, uRow.ID, recoveryCodes, nowStr); err != nil {
+			return err
 		}
 		return insertAuditLog(ctx, q, nowStr, auditEntry{
 			WorkspaceID: workspaceID,
@@ -1410,22 +1437,8 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, userID, workspace
 
 	nowStr := db.FormatTime(s.clock.Now())
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := q.DeleteUserRecoveryCodes(ctx, uRow.ID); err != nil {
+		if err := replaceRecoveryCodesInTx(ctx, q, uRow.ID, recoveryCodes, nowStr); err != nil {
 			return err
-		}
-		for _, rc := range recoveryCodes {
-			rcID, ierr := newInternalID("rcd")
-			if ierr != nil {
-				return ierr
-			}
-			if err := q.InsertUserRecoveryCode(ctx, sqlcgen.InsertUserRecoveryCodeParams{
-				ID:        rcID,
-				UserID:    uRow.ID,
-				CodeHash:  HashRecoveryCode(uRow.ID, rc),
-				CreatedAt: nowStr,
-			}); err != nil {
-				return err
-			}
 		}
 		return insertAuditLog(ctx, q, nowStr, auditEntry{
 			WorkspaceID: workspaceID,
@@ -1452,7 +1465,7 @@ func (s *Service) GetUser(ctx context.Context, userID string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := extractUserRecord(row).toPublic()
+	u := userRecordFromByIDRow(row).toPublic()
 	return &u, nil
 }
 
@@ -1613,40 +1626,36 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 	return total, err
 }
 
-func (s *Service) prepareMFAVerification(
-	ctx context.Context,
-	userRec userRecord,
-	totpCode, recoveryCode string,
-) (method string, matchedStep int64, recoveryHash string, err error) {
+func (s *Service) prepareMFAVerification(ctx context.Context, userRec userRecord, totpCode, recoveryCode string) (preparedMFA, error) {
 	if strings.TrimSpace(totpCode) != "" {
 		if !userRec.TOTPSecretEncrypted.Valid || userRec.TOTPSecretEncrypted.String == "" {
-			return "", 0, "", ErrInvalidMFACode
+			return preparedMFA{}, ErrInvalidMFACode
 		}
 		secretBytes, derr := s.crypto.DecryptForUser(ctx, userRec.ID, userRec.ID, totpSecretPurpose, userRec.TOTPSecretEncrypted.String)
 		if derr != nil {
-			return "", 0, "", fmt.Errorf("auth: decrypt TOTP secret: %w", derr)
+			return preparedMFA{}, fmt.Errorf("auth: decrypt TOTP secret: %w", derr)
 		}
 		defer clear(secretBytes)
 
 		step, ok := VerifyTOTPCode(string(secretBytes), totpCode, s.clock.Now())
 		if !ok {
-			return "", 0, "", ErrInvalidMFACode
+			return preparedMFA{}, ErrInvalidMFACode
 		}
 		if userRec.TOTPLastUsedStep.Valid && step <= userRec.TOTPLastUsedStep.Int64 {
-			return "", 0, "", ErrInvalidMFACode
+			return preparedMFA{}, ErrInvalidMFACode
 		}
-		return "totp", step, "", nil
+		return preparedMFA{method: mfaMethodTOTP, matchedStep: step}, nil
 	}
 
 	if strings.TrimSpace(recoveryCode) != "" {
 		norm := NormalizeRecoveryCode(recoveryCode)
 		if norm == "" {
-			return "", 0, "", ErrInvalidMFACode
+			return preparedMFA{}, ErrInvalidMFACode
 		}
-		return "recovery_code", 0, HashRecoveryCode(userRec.ID, norm), nil
+		return preparedMFA{method: mfaMethodRecoveryCode, recoveryHash: HashRecoveryCode(userRec.ID, norm)}, nil
 	}
 
-	return "", 0, "", ErrInvalidMFACode
+	return preparedMFA{}, ErrInvalidMFACode
 }
 
 func (s *Service) sessionDurations() (idle, max time.Duration) {
@@ -1666,7 +1675,7 @@ func (s *Service) sessionDurations() (idle, max time.Duration) {
 	return time.Duration(idleDays) * 24 * time.Hour, time.Duration(maxDays) * 24 * time.Hour
 }
 
-func (s *Service) recordRateLimitedAudit(ctx context.Context, identifier, clientIP string, retryAfter time.Duration) {
+func (s *Service) recordRateLimitedAudit(ctx context.Context, userRec *userRecord, identifier, clientIP string, retryAfter time.Duration) {
 	entry := auditEntry{
 		ActorType: "anonymous",
 		ActorID:   "anonymous",
@@ -1676,13 +1685,19 @@ func (s *Service) recordRateLimitedAudit(ctx context.Context, identifier, client
 			"retry_after_seconds": int(retryAfter.Seconds()),
 		},
 	}
-	if uRow, err := s.store.Queries().GetUserWithWorkspaceByIdentifier(ctx, sqlcgen.GetUserWithWorkspaceByIdentifierParams{
-		Email:    identifier,
-		Username: identifier,
-	}); err == nil {
-		entry.WorkspaceID = uRow.WorkspaceID
+	if userRec != nil {
+		entry.WorkspaceID = userRec.WorkspaceID
 		entry.TargetType = "user"
-		entry.TargetID = uRow.ID
+		entry.TargetID = userRec.ID
+	} else if identifier != "" {
+		if uRow, err := s.store.Queries().GetUserWithWorkspaceByIdentifier(ctx, sqlcgen.GetUserWithWorkspaceByIdentifierParams{
+			Email:    identifier,
+			Username: identifier,
+		}); err == nil {
+			entry.WorkspaceID = uRow.WorkspaceID
+			entry.TargetType = "user"
+			entry.TargetID = uRow.ID
+		}
 	}
 	s.recordAuditBestEffort(ctx, entry)
 }
@@ -1753,14 +1768,6 @@ func generateOpaqueToken(numBytes int) (string, error) {
 	}
 	defer clear(b)
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func newWorkspaceID() (string, error) {
-	u, err := uuid.NewV7()
-	if err != nil {
-		return "", fmt.Errorf("auth: generate workspace id: %w", err)
-	}
-	return "ws_" + u.String(), nil
 }
 
 func newInternalID(prefix string) (string, error) {
@@ -1904,40 +1911,37 @@ func (u userRecord) toPublic() User {
 	}
 }
 
-func extractUserRecord(row any) userRecord {
-	switch r := row.(type) {
-	case sqlcgen.GetUserWithWorkspaceByIDRow:
-		return userRecord{
-			ID:                  r.ID,
-			WorkspaceID:         r.WorkspaceID,
-			Email:               r.Email,
-			Username:            r.Username,
-			DisplayName:         r.DisplayName,
-			IsAdmin:             r.IsAdmin != 0,
-			Status:              r.Status,
-			TOTPEnabled:         r.TotpEnabled != 0,
-			TOTPSecretEncrypted: r.TotpSecretEncrypted,
-			TOTPLastUsedStep:    r.TotpLastUsedStep,
-			CreatedAt:           r.CreatedAt,
-			UpdatedAt:           r.UpdatedAt,
-		}
-	case sqlcgen.GetUserWithWorkspaceByIdentifierRow:
-		return userRecord{
-			ID:                  r.ID,
-			WorkspaceID:         r.WorkspaceID,
-			Email:               r.Email,
-			Username:            r.Username,
-			DisplayName:         r.DisplayName,
-			IsAdmin:             r.IsAdmin != 0,
-			Status:              r.Status,
-			TOTPEnabled:         r.TotpEnabled != 0,
-			TOTPSecretEncrypted: r.TotpSecretEncrypted,
-			TOTPLastUsedStep:    r.TotpLastUsedStep,
-			CreatedAt:           r.CreatedAt,
-			UpdatedAt:           r.UpdatedAt,
-		}
-	default:
-		panic(fmt.Sprintf("auth: unexpected user row type %T", row))
+func userRecordFromByIDRow(r sqlcgen.GetUserWithWorkspaceByIDRow) userRecord {
+	return userRecord{
+		ID:                  r.ID,
+		WorkspaceID:         r.WorkspaceID,
+		Email:               r.Email,
+		Username:            r.Username,
+		DisplayName:         r.DisplayName,
+		IsAdmin:             r.IsAdmin != 0,
+		Status:              r.Status,
+		TOTPEnabled:         r.TotpEnabled != 0,
+		TOTPSecretEncrypted: r.TotpSecretEncrypted,
+		TOTPLastUsedStep:    r.TotpLastUsedStep,
+		CreatedAt:           r.CreatedAt,
+		UpdatedAt:           r.UpdatedAt,
+	}
+}
+
+func userRecordFromByIdentifierRow(r sqlcgen.GetUserWithWorkspaceByIdentifierRow) userRecord {
+	return userRecord{
+		ID:                  r.ID,
+		WorkspaceID:         r.WorkspaceID,
+		Email:               r.Email,
+		Username:            r.Username,
+		DisplayName:         r.DisplayName,
+		IsAdmin:             r.IsAdmin != 0,
+		Status:              r.Status,
+		TOTPEnabled:         r.TotpEnabled != 0,
+		TOTPSecretEncrypted: r.TotpSecretEncrypted,
+		TOTPLastUsedStep:    r.TotpLastUsedStep,
+		CreatedAt:           r.CreatedAt,
+		UpdatedAt:           r.UpdatedAt,
 	}
 }
 

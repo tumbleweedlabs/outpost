@@ -78,19 +78,6 @@ func (q *Queries) ConsumeUserTOTPStep(ctx context.Context, arg ConsumeUserTOTPSt
 	return result.RowsAffected()
 }
 
-const countUnusedRecoveryCodes = `-- name: CountUnusedRecoveryCodes :one
-SELECT COUNT(*)
-FROM user_recovery_codes
-WHERE user_id = ? AND used_at IS NULL
-`
-
-func (q *Queries) CountUnusedRecoveryCodes(ctx context.Context, userID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countUnusedRecoveryCodes, userID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countUsers = `-- name: CountUsers :one
 SELECT COUNT(*) FROM users
 `
@@ -163,7 +150,7 @@ func (q *Queries) DisableUserTOTP(ctx context.Context, arg DisableUserTOTPParams
 	return err
 }
 
-const enableUserTOTP = `-- name: EnableUserTOTP :exec
+const enableUserTOTP = `-- name: EnableUserTOTP :execrows
 UPDATE users
 SET totp_enabled = 1,
     totp_secret_encrypted = ?,
@@ -171,6 +158,8 @@ SET totp_enabled = 1,
     totp_last_used_step = ?,
     updated_at = ?
 WHERE id = ?
+  AND totp_enabled = 0
+  AND totp_pending_secret_encrypted IS NOT NULL
 `
 
 type EnableUserTOTPParams struct {
@@ -180,14 +169,17 @@ type EnableUserTOTPParams struct {
 	ID                  string         `json:"id"`
 }
 
-func (q *Queries) EnableUserTOTP(ctx context.Context, arg EnableUserTOTPParams) error {
-	_, err := q.db.ExecContext(ctx, enableUserTOTP,
+func (q *Queries) EnableUserTOTP(ctx context.Context, arg EnableUserTOTPParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, enableUserTOTP,
 		arg.TotpSecretEncrypted,
 		arg.TotpLastUsedStep,
 		arg.UpdatedAt,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const getActiveSessionWithUserByTokenHash = `-- name: GetActiveSessionWithUserByTokenHash :one
@@ -233,24 +225,6 @@ func (q *Queries) GetActiveSessionWithUserByTokenHash(ctx context.Context, token
 		&i.RevokedAt,
 		&i.IsAdmin,
 		&i.UserStatus,
-	)
-	return i, err
-}
-
-const getInstanceBootstrap = `-- name: GetInstanceBootstrap :one
-SELECT id, admin_user_id, source, completed_at
-FROM instance_bootstrap
-WHERE id = 1
-`
-
-func (q *Queries) GetInstanceBootstrap(ctx context.Context) (InstanceBootstrap, error) {
-	row := q.db.QueryRowContext(ctx, getInstanceBootstrap)
-	var i InstanceBootstrap
-	err := row.Scan(
-		&i.ID,
-		&i.AdminUserID,
-		&i.Source,
-		&i.CompletedAt,
 	)
 	return i, err
 }

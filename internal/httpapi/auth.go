@@ -88,12 +88,7 @@ func humaStepUpMiddleware(api huma.API, clk clock.Clock) func(ctx huma.Context, 
 			_ = huma.WriteErr(api, ctx, p.Status, p.Detail, p)
 			return
 		}
-		valid := false
-		if principal.StepUpAt != nil {
-			elapsed := clk.Now().UTC().Sub(principal.StepUpAt.UTC())
-			valid = elapsed >= 0 && elapsed < auth.StepUpWindow
-		}
-		if !valid {
+		if !auth.IsStepUpValidAt(principal, clk.Now()) {
 			p := NewProblem(http.StatusForbidden, "step_up_required", "recent re-authentication required for this action")
 			p.RequestID = logging.RequestIDFromContext(ctx.Context())
 			_ = huma.WriteErr(api, ctx, p.Status, p.Detail, p)

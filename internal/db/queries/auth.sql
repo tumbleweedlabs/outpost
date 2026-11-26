@@ -5,11 +5,6 @@ SELECT COUNT(*) FROM users;
 INSERT INTO instance_bootstrap (id, admin_user_id, source, completed_at)
 VALUES (1, ?, ?, ?);
 
--- name: GetInstanceBootstrap :one
-SELECT id, admin_user_id, source, completed_at
-FROM instance_bootstrap
-WHERE id = 1;
-
 -- name: InsertUser :one
 INSERT INTO users (
     id, email, username, display_name, password_hash,
@@ -56,14 +51,16 @@ UPDATE users
 SET totp_pending_secret_encrypted = ?, updated_at = ?
 WHERE id = ?;
 
--- name: EnableUserTOTP :exec
+-- name: EnableUserTOTP :execrows
 UPDATE users
 SET totp_enabled = 1,
     totp_secret_encrypted = ?,
     totp_pending_secret_encrypted = NULL,
     totp_last_used_step = ?,
     updated_at = ?
-WHERE id = ?;
+WHERE id = ?
+  AND totp_enabled = 0
+  AND totp_pending_secret_encrypted IS NOT NULL;
 
 -- name: DisableUserTOTP :exec
 UPDATE users
@@ -93,11 +90,6 @@ VALUES (?, ?, ?, ?);
 UPDATE user_recovery_codes
 SET used_at = ?
 WHERE user_id = ? AND code_hash = ? AND used_at IS NULL;
-
--- name: CountUnusedRecoveryCodes :one
-SELECT COUNT(*)
-FROM user_recovery_codes
-WHERE user_id = ? AND used_at IS NULL;
 
 -- name: InsertMFAChallenge :exec
 INSERT INTO mfa_challenges (

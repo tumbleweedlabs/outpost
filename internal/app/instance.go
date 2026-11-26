@@ -70,6 +70,7 @@ type Options struct {
 	OIDCHTTPClient   *http.Client
 	Argon2Params     *Argon2Params
 	LoginRateLimit   auth.RateLimitConfig
+	SkipEnvBootstrap bool
 	Authenticator    authctx.Authenticator
 	MigrationsFS     fs.FS
 	StaticFS         fs.FS
@@ -349,8 +350,8 @@ func (i *Instance) Start(ctx context.Context) error {
 		i.SetAuthenticator(authSvc)
 	}
 
-	// Optional headless env bootstrap (idempotent; skipped once initialized).
-	if cfg.BootstrapAdminEmail != "" && cfg.BootstrapAdminPassword != "" {
+	// Optional headless env bootstrap (idempotent; skipped once initialized or when CLI bootstrap runs explicitly).
+	if !i.opts.SkipEnvBootstrap && cfg.BootstrapAdminEmail != "" && cfg.BootstrapAdminPassword != "" {
 		user, created, berr := authSvc.BootstrapHeadless(ctx, auth.SetupInput{
 			Email:       cfg.BootstrapAdminEmail,
 			Username:    cfg.BootstrapAdminUsername,

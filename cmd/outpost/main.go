@@ -98,36 +98,12 @@ func runBootstrap(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	env := config.EnvMapFromOS()
-	if strings.TrimSpace(email) == "" {
-		email = env["OUTPOST_BOOTSTRAP_ADMIN_EMAIL"]
-	}
-	if strings.TrimSpace(username) == "" {
-		username = env["OUTPOST_BOOTSTRAP_ADMIN_USERNAME"]
-	}
-	if strings.TrimSpace(displayName) == "" {
-		displayName = env["OUTPOST_BOOTSTRAP_ADMIN_DISPLAY_NAME"]
-	}
-	if password == "" {
-		password = env["OUTPOST_BOOTSTRAP_ADMIN_PASSWORD"]
-	}
-
-	// Strip env bootstrap vars before app.New/Start so CLI bootstrap executes explicitly
-	// with actor/source "cli" and returns a clear error if already initialized.
-	delete(env, "OUTPOST_BOOTSTRAP_ADMIN_EMAIL")
-	delete(env, "OUTPOST_BOOTSTRAP_ADMIN_USERNAME")
-	delete(env, "OUTPOST_BOOTSTRAP_ADMIN_PASSWORD")
-	delete(env, "OUTPOST_BOOTSTRAP_ADMIN_DISPLAY_NAME")
-
-	if strings.TrimSpace(email) == "" || password == "" {
-		return errors.New("bootstrap requires --email and --password (or OUTPOST_BOOTSTRAP_ADMIN_EMAIL and OUTPOST_BOOTSTRAP_ADMIN_PASSWORD)")
-	}
-
 	ctx := context.Background()
 	inst, err := app.New(app.Options{
-		Env:      env,
-		TOMLPath: configPath,
-		LogSink:  io.Discard,
+		Env:              config.EnvMapFromOS(),
+		TOMLPath:         configPath,
+		LogSink:          io.Discard,
+		SkipEnvBootstrap: true,
 	})
 	if err != nil {
 		return err
@@ -138,6 +114,23 @@ func runBootstrap(args []string, stdout io.Writer) error {
 
 	if err := inst.Start(ctx); err != nil {
 		return err
+	}
+
+	cfg := inst.Config()
+	if strings.TrimSpace(email) == "" {
+		email = cfg.BootstrapAdminEmail
+	}
+	if strings.TrimSpace(username) == "" {
+		username = cfg.BootstrapAdminUsername
+	}
+	if strings.TrimSpace(displayName) == "" {
+		displayName = cfg.BootstrapAdminDisplayName
+	}
+	if password == "" {
+		password = cfg.BootstrapAdminPassword
+	}
+	if strings.TrimSpace(email) == "" || password == "" {
+		return errors.New("bootstrap requires --email and --password (or bootstrap.admin_email / bootstrap.admin_password)")
 	}
 
 	user, _, err := inst.Auth().BootstrapHeadless(ctx, auth.SetupInput{
