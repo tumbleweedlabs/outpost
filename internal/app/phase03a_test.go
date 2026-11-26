@@ -635,11 +635,14 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 	ti := testutil.NewTestInstance(t) // No WithAuthenticator override — uses real auth.Service!
 	admin, cookie := setupAdminHTTP(t, ti, "realauth@example.com", "realauth", "realauth-password-123")
 
-	// Enqueue one job in Admin's Workspace and one in a different Workspace.
+	// These fixtures exercise job lookup. Keep them queued so job.updated
+	// frames cannot interleave with the change event asserted below.
+	runAt := ti.Clock.Now().Add(time.Hour)
 	ownJob, err := ti.Jobs.Enqueue(ctx, jobs.EnqueueInput{
 		WorkspaceID: admin.WorkspaceID,
 		Pool:        jobs.PoolIO,
 		Kind:        "test.noop",
+		RunAt:       runAt,
 	})
 	if err != nil {
 		t.Fatalf("Enqueue(own): %v", err)
@@ -648,6 +651,7 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 		WorkspaceID: "ws_other_tenant",
 		Pool:        jobs.PoolIO,
 		Kind:        "test.noop",
+		RunAt:       runAt,
 	})
 	if err != nil {
 		t.Fatalf("Enqueue(other): %v", err)
@@ -689,7 +693,12 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 	}
 
 	// GET /api/v1/events streams Admin's Workspace events and closes immediately on logout.
-	sseReq, _ := http.NewRequest(http.MethodGet, ti.URL+"/api/v1/events", nil)
+	streamCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sseReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, ti.URL+"/api/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sseReq.AddCookie(cookie)
 	sseResp, err := ti.Client.Do(sseReq)
 	if err != nil {
@@ -700,19 +709,17 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 		t.Fatalf("GET /api/v1/events status = %d, want 200", sseResp.StatusCode)
 	}
 
-	reader := bufio.NewReader(sseResp.Body)
 	waitUntilApp(t, func() bool { return ti.SSE.WorkspaceConnections(admin.WorkspaceID) == 1 }, "session SSE connected")
 
-	if _, err := ti.Sync.AppendChange(ctx, wsync.AppendInput{
+	live, err := ti.Sync.AppendChange(ctx, wsync.AppendInput{
 		WorkspaceID: admin.WorkspaceID, Pillar: "drive", ResourceType: "file", ResourceID: "itm_live", Op: wsync.OpUpsert,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("AppendChange(live): %v", err)
 	}
-	_, _ = reader.ReadString('\n') // id
-	_, _ = reader.ReadString('\n') // event
-	dataLine, err := reader.ReadString('\n')
-	if err != nil || !strings.Contains(dataLine, `"itm_live"`) {
-		t.Fatalf("expected itm_live on session SSE stream, got (%q, %v)", dataLine, err)
+	event := readWorkspaceEvent(t, bufio.NewScanner(sseResp.Body))
+	if event.ResourceID != live.ResourceID || event.Seq != live.Seq {
+		t.Fatalf("expected live change %s at sequence %d, got %s at sequence %d", live.ResourceID, live.Seq, event.ResourceID, event.Seq)
 	}
 
 	// Logout disconnects the live SSE stream immediately!

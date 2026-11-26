@@ -1,0 +1,5501 @@
+{
+  "components": {
+    "schemas": {
+      "AdminSettingsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/GeneralSetting"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "settings",
+          "etag"
+        ],
+        "type": "object"
+      },
+      "AdminUserPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "is_admin": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "suspended"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AdminUserRepresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_admin": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "etag",
+          "id",
+          "workspace_id",
+          "email",
+          "username",
+          "display_name",
+          "is_admin",
+          "status",
+          "totp_enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AppPasswordRepresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "enum": [
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "dav"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "etag",
+          "id",
+          "label",
+          "scope",
+          "access",
+          "created_at",
+          "last_used_at"
+        ],
+        "type": "object"
+      },
+      "CapabilityOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "features": {
+            "$ref": "#/components/schemas/FeaturesStruct"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/LimitsStruct"
+          }
+        },
+        "required": [
+          "limits",
+          "features"
+        ],
+        "type": "object"
+      },
+      "ChangePasswordRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "current_password": {
+            "description": "Current User password.",
+            "type": "string"
+          },
+          "new_password": {
+            "description": "New password (minimum 8 characters).",
+            "type": "string"
+          },
+          "revoke_other_sessions": {
+            "description": "When true, revokes all other active web sessions for this User.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "type": "object"
+      },
+      "CompleteMFARequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "6-digit single-use TOTP verification code.",
+            "type": "string"
+          },
+          "mfa_token": {
+            "description": "Challenge token returned by POST /api/v1/auth/login.",
+            "type": "string"
+          },
+          "next": {
+            "description": "Optional same-origin relative redirect path.",
+            "type": "string"
+          },
+          "recovery_code": {
+            "description": "Single-use recovery code.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mfa_token"
+        ],
+        "type": "object"
+      },
+      "CreateAppPasswordInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "default": "read_write",
+            "enum": [
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "CreateAppPasswordOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "enum": [
+              "read_only",
+              "read_write"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "dav"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "password",
+          "etag",
+          "id",
+          "label",
+          "scope",
+          "access",
+          "created_at",
+          "last_used_at"
+        ],
+        "type": "object"
+      },
+      "CreateInviteInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "format": "email",
+            "maxLength": 254,
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "CreateResetLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "password",
+              "totp"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "FeaturesStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "app_passwords": {
+            "type": "boolean"
+          },
+          "dav": {
+            "type": "boolean"
+          },
+          "previews": {
+            "type": "boolean"
+          },
+          "share_links": {
+            "type": "boolean"
+          },
+          "soft_quota": {
+            "type": "boolean"
+          },
+          "uploads": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app_passwords",
+          "dav",
+          "uploads",
+          "previews",
+          "share_links",
+          "soft_quota"
+        ],
+        "type": "object"
+      },
+      "FieldError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Machine-readable field validation error code.",
+            "type": "string"
+          },
+          "location": {
+            "description": "JSON/query/path location of the invalid field.",
+            "type": "string"
+          },
+          "message": {
+            "description": "Human-readable validation message.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "GeneralSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "managed_by_config": {
+            "type": "boolean"
+          },
+          "restart_required": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "key",
+          "value",
+          "source",
+          "locked",
+          "managed_by_config",
+          "restart_required"
+        ],
+        "type": "object"
+      },
+      "GeneralSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "instance_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "refresh_idle_days": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "refresh_max_days": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "registration_mode": {
+            "enum": [
+              "invite_only",
+              "open"
+            ],
+            "type": "string"
+          },
+          "session_idle_days": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "session_max_days": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "InviteCreatedOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "expired",
+              "used",
+              "revoked"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "used_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "url",
+          "etag",
+          "id",
+          "email",
+          "status",
+          "created_at",
+          "expires_at",
+          "used_at",
+          "revoked_at"
+        ],
+        "type": "object"
+      },
+      "InviteRepresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "expired",
+              "used",
+              "revoked"
+            ],
+            "type": "string"
+          },
+          "used_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "etag",
+          "id",
+          "email",
+          "status",
+          "created_at",
+          "expires_at",
+          "used_at",
+          "revoked_at"
+        ],
+        "type": "object"
+      },
+      "JobResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "description": "Number of execution attempts made so far.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "created_at": {
+            "description": "Creation timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 job identifier (job_...).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Job kind.",
+            "type": "string"
+          },
+          "last_error": {
+            "description": "Last error summary when retrying or failed.",
+            "type": "string"
+          },
+          "max_attempts": {
+            "description": "Maximum execution attempts allowed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "progress": {
+            "description": "Optional JSON progress payload."
+          },
+          "run_at": {
+            "description": "Next scheduled or last run timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "Current lifecycle status.",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last update timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "attempts",
+          "max_attempts",
+          "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "LimitsStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "max_simple_upload_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tus_chunk_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_simple_upload_bytes",
+          "tus_chunk_bytes"
+        ],
+        "type": "object"
+      },
+      "LoginRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "identifier": {
+            "description": "Email address or username.",
+            "type": "string"
+          },
+          "next": {
+            "description": "Optional same-origin relative redirect path.",
+            "type": "string"
+          },
+          "password": {
+            "description": "User password.",
+            "type": "string"
+          },
+          "recovery_code": {
+            "description": "Optional single-use recovery code for MFA login.",
+            "type": "string"
+          },
+          "totp_code": {
+            "description": "Optional 6-digit TOTP code for single-step MFA login.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identifier",
+          "password"
+        ],
+        "type": "object"
+      },
+      "LoginResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mfa_expires_at": {
+            "description": "Expiration timestamp for mfa_token (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "mfa_required": {
+            "description": "True when a second-factor TOTP/recovery code challenge is required.",
+            "type": "boolean"
+          },
+          "mfa_token": {
+            "description": "Short-lived challenge token to submit to POST /api/v1/auth/login/totp.",
+            "type": "string"
+          },
+          "redirect_to": {
+            "description": "Validated same-origin relative redirect path.",
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionResponse"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserProfileResponse"
+          }
+        },
+        "required": [
+          "mfa_required",
+          "redirect_to"
+        ],
+        "type": "object"
+      },
+      "MasterKeyBackupOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_generated": {
+            "type": "boolean"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "key_file_path": {
+            "type": "string"
+          },
+          "show_warning": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "etag",
+          "auto_generated",
+          "confirmed",
+          "show_warning"
+        ],
+        "type": "object"
+      },
+      "MetaResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "description": "Current major HTTP API version.",
+            "type": "string"
+          },
+          "initialized": {
+            "description": "True once initial Admin setup has been completed.",
+            "type": "boolean"
+          },
+          "insecure_http_warning": {
+            "description": "True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host.",
+            "type": "boolean"
+          },
+          "instance_name": {
+            "description": "Human-readable display name of the Instance.",
+            "type": "string"
+          },
+          "login_modes": {
+            "description": "Enabled login modes (built_in, oidc).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "min_client_api_version": {
+            "description": "Minimum client API version supported by this Instance.",
+            "type": "string"
+          },
+          "oauth": {
+            "$ref": "#/components/schemas/OAuthMeta",
+            "description": "OAuth 2.0 PKCE discovery endpoints."
+          },
+          "oidc": {
+            "$ref": "#/components/schemas/OIDCMeta",
+            "description": "External OIDC availability and public display metadata."
+          },
+          "registration_mode": {
+            "description": "Instance registration policy (invite_only or open).",
+            "enum": [
+              "invite_only",
+              "open"
+            ],
+            "type": "string"
+          },
+          "server_version": {
+            "description": "Running Outpost server version.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_name",
+          "server_version",
+          "api_version",
+          "min_client_api_version",
+          "initialized",
+          "login_modes",
+          "registration_mode",
+          "oidc",
+          "oauth",
+          "insecure_http_warning"
+        ],
+        "type": "object"
+      },
+      "NewAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "email": {
+            "format": "email",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 1024,
+            "minLength": 8,
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "OAuthMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_endpoint": {
+            "description": "OAuth 2.0 PKCE authorization endpoint.",
+            "type": "string"
+          },
+          "revocation_endpoint": {
+            "description": "OAuth 2.0 token revocation endpoint.",
+            "type": "string"
+          },
+          "token_endpoint": {
+            "description": "OAuth 2.0 token exchange and refresh endpoint.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorization_endpoint",
+          "token_endpoint",
+          "revocation_endpoint"
+        ],
+        "type": "object"
+      },
+      "OAuthTokenResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "expires_in": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "OIDCIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "subject"
+        ],
+        "type": "object"
+      },
+      "OIDCMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "description": "True when the Instance has enabled and configured OIDC sign-in.",
+            "type": "boolean"
+          },
+          "display_name": {
+            "description": "Provider label displayed by the sign-in UI.",
+            "type": "string"
+          },
+          "start_endpoint": {
+            "description": "Browser navigation endpoint to begin OIDC sign-in.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "available"
+        ],
+        "type": "object"
+      },
+      "OIDCSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auto_link_email": {
+            "type": "boolean"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jit_provisioning": {
+            "type": "boolean"
+          },
+          "login_mode": {
+            "enum": [
+              "built_in",
+              "hybrid",
+              "oidc_only"
+            ],
+            "type": "string"
+          },
+          "rp_initiated_logout": {
+            "type": "boolean"
+          },
+          "sync_admin_groups": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "OIDCSettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "allowed_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "auto_link_email": {
+            "type": "boolean"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret_set": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "jit_provisioning": {
+            "type": "boolean"
+          },
+          "login_mode": {
+            "type": "string"
+          },
+          "managed_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "redirect_uri": {
+            "type": "string"
+          },
+          "rp_initiated_logout": {
+            "type": "boolean"
+          },
+          "sync_admin_groups": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "login_mode",
+          "issuer",
+          "client_id",
+          "client_secret_set",
+          "display_name",
+          "auto_link_email",
+          "jit_provisioning",
+          "allowed_groups",
+          "admin_groups",
+          "sync_admin_groups",
+          "rp_initiated_logout",
+          "managed_fields",
+          "redirect_uri"
+        ],
+        "type": "object"
+      },
+      "OidcIdentitiesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OIDCIdentity"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "OidcStartOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorization_url"
+        ],
+        "type": "object"
+      },
+      "PageAdminUserRepresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/AdminUserRepresentation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "PageAppPasswordRepresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/AppPasswordRepresentation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "PageInviteRepresentation": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/InviteRepresentation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "PageSecurityActivityResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/SecurityActivityResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "PageSessionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/SessionResponse"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "PreferencePatch": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "system",
+              "light",
+              "dark"
+            ],
+            "type": "string"
+          },
+          "surface": {
+            "enum": [
+              "inset",
+              "hybrid",
+              "flat"
+            ],
+            "type": "string"
+          },
+          "theme": {
+            "enum": [
+              "graphite",
+              "cobalt",
+              "crimson",
+              "stone",
+              "evergreen",
+              "tokyo-night",
+              "catppuccin",
+              "nordic"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Preferences": {
+        "additionalProperties": false,
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "shortcuts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "surface": {
+            "type": "string"
+          },
+          "theme": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "theme",
+          "mode",
+          "surface",
+          "shortcuts",
+          "etag"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Stable snake_case machine-readable error code.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Human-readable explanation without internal stack/SQL leaks.",
+            "type": "string"
+          },
+          "errors": {
+            "description": "Field-level validation errors for 422 responses.",
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "request_id": {
+            "description": "Correlation ID for the failing request.",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Short HTTP status summary.",
+            "type": "string"
+          },
+          "type": {
+            "description": "URI identifying the error class.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "type": "object"
+      },
+      "RecoveryCodesResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "recovery_codes": {
+            "description": "Newly generated single-use recovery codes shown once.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "recovery_codes"
+        ],
+        "type": "object"
+      },
+      "RedeemResetLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "RegisterUserInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "email": {
+            "format": "email",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "invite_token": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 1024,
+            "minLength": 8,
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
+      "RenameAppPasswordInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "ReplaceShortcutsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "shortcuts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "shortcuts"
+        ],
+        "type": "object"
+      },
+      "ResetLink": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "password",
+              "totp"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "url",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "SSEAuthExpiredEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Reason the stream closed due to credential expiration.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "SSEEventEnvelope": {
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, auth.expired, resync.required).",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SSEItemChangedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SSEJobUpdatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SSESyncStatusEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SSEAuthExpiredEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SSEResyncRequiredEvent"
+          }
+        ],
+        "title": "SSEEventEnvelope"
+      },
+      "SSEItemChangedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "etag": {
+            "description": "Opaque resource ETag after the change.",
+            "type": "string"
+          },
+          "op": {
+            "description": "Change operation (upsert or delete).",
+            "enum": [
+              "upsert",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Optional parent resource identifier.",
+            "type": "string"
+          },
+          "pillar": {
+            "description": "Pillar owning the changed resource.",
+            "type": "string"
+          },
+          "resource_id": {
+            "description": "Type-prefixed UUIDv7 resource identifier.",
+            "type": "string"
+          },
+          "resource_type": {
+            "description": "Resource kind within the pillar.",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Monotonic workspace_changes sequence number matching SSE id.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "pillar",
+          "resource_type",
+          "resource_id",
+          "op"
+        ],
+        "type": "object"
+      },
+      "SSEJobUpdatedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "description": "Type-prefixed job identifier (job_...).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Job kind.",
+            "type": "string"
+          },
+          "last_error": {
+            "description": "Optional error summary when retrying or failed.",
+            "type": "string"
+          },
+          "progress": {
+            "description": "Optional JSON progress payload."
+          },
+          "status": {
+            "description": "Current job lifecycle status.",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "kind",
+          "status"
+        ],
+        "type": "object"
+      },
+      "SSEResyncRequiredEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "latest_seq": {
+            "description": "Latest known workspace_changes sequence number.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "description": "Why incremental replay could not be performed (cursor_expired, gap_too_large, invalid_last_event_id).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "latest_seq"
+        ],
+        "type": "object"
+      },
+      "SSESyncStatusEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "connection_id": {
+            "description": "Optional Mail Account or Sync Connection ID.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Optional short human-readable status message.",
+            "type": "string"
+          },
+          "pillar": {
+            "description": "Pillar reporting sync status.",
+            "type": "string"
+          },
+          "state": {
+            "description": "Sync status state (syncing, idle, auth_error, error).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pillar",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SecurityActivityResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "Security event action name.",
+            "type": "string"
+          },
+          "actor_id": {
+            "description": "Actor identifier.",
+            "type": "string"
+          },
+          "actor_type": {
+            "description": "Actor category (user, cli, env, anonymous).",
+            "type": "string"
+          },
+          "client_ip": {
+            "description": "Trusted client IP observed when the event occurred.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Event timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 audit log identifier (aud_...).",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "Redacted structured event metadata."
+          },
+          "target_id": {
+            "description": "Optional target resource identifier.",
+            "type": "string"
+          },
+          "target_type": {
+            "description": "Optional target resource kind.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "actor_type",
+          "actor_id",
+          "action",
+          "metadata",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "SessionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "absolute_expires_at": {
+            "description": "Absolute maximum expiration timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "client_ip": {
+            "description": "Recorded trusted client IP.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Session creation timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "description": "True when this session is the caller's active session.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 session identifier (ses_...).",
+            "type": "string"
+          },
+          "idle_expires_at": {
+            "description": "Sliding idle expiration timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "description": "Last observed activity timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "step_up_at": {
+            "description": "Most recent step-up re-authentication timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "user_agent": {
+            "description": "Recorded client User-Agent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_agent",
+          "client_ip",
+          "created_at",
+          "last_seen_at",
+          "idle_expires_at",
+          "absolute_expires_at",
+          "current"
+        ],
+        "type": "object"
+      },
+      "SetupRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "description": "Optional display name.",
+            "type": "string"
+          },
+          "email": {
+            "description": "First Admin email address.",
+            "type": "string"
+          },
+          "instance_name": {
+            "description": "Optional Instance display name (ignored if locked by config).",
+            "type": "string"
+          },
+          "next": {
+            "description": "Optional same-origin relative redirect path.",
+            "type": "string"
+          },
+          "password": {
+            "description": "Initial Admin password (minimum 8 characters).",
+            "type": "string"
+          },
+          "username": {
+            "description": "Optional username (defaults to sanitized email local-part).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "SetupResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "redirect_to": {
+            "description": "Validated same-origin relative redirect path.",
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionResponse"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserProfileResponse"
+          }
+        },
+        "required": [
+          "user",
+          "redirect_to"
+        ],
+        "type": "object"
+      },
+      "StepUpRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "description": "Current User password.",
+            "type": "string"
+          },
+          "recovery_code": {
+            "description": "Single-use recovery code (alternative when TOTP MFA is enabled).",
+            "type": "string"
+          },
+          "totp_code": {
+            "description": "6-digit TOTP code (required when TOTP MFA is enabled).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
+      "StepUpResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "step_up_at": {
+            "description": "Timestamp of the fresh step-up authentication (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "step_up_expires_at": {
+            "description": "Timestamp when the 15-minute step-up window expires (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step_up_at",
+          "step_up_expires_at"
+        ],
+        "type": "object"
+      },
+      "SyncChangeItem": {
+        "additionalProperties": false,
+        "properties": {
+          "changed_at": {
+            "description": "Timestamp when the change was committed (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "etag": {
+            "description": "Opaque resource ETag after the change.",
+            "type": "string"
+          },
+          "op": {
+            "description": "Change operation (upsert or delete tombstone).",
+            "enum": [
+              "upsert",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Optional parent resource identifier.",
+            "type": "string"
+          },
+          "pillar": {
+            "description": "Pillar owning the changed resource.",
+            "type": "string"
+          },
+          "resource_id": {
+            "description": "Type-prefixed UUIDv7 resource identifier.",
+            "type": "string"
+          },
+          "resource_type": {
+            "description": "Resource kind within the pillar.",
+            "type": "string"
+          },
+          "seq": {
+            "description": "Monotonic workspace_changes sequence number.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "pillar",
+          "resource_type",
+          "resource_id",
+          "op",
+          "changed_at"
+        ],
+        "type": "object"
+      },
+      "SyncChangesResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional changes exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Ordered delta changes strictly after since.",
+            "items": {
+              "$ref": "#/components/schemas/SyncChangeItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "latest_seq": {
+            "description": "Latest known workspace_changes sequence number for this Workspace.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "latest_seq",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "SyncCursorExpiredProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Stable snake_case machine-readable error code.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Human-readable explanation without internal stack/SQL leaks.",
+            "type": "string"
+          },
+          "errors": {
+            "description": "Field-level validation errors for 422 responses.",
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "latest_seq": {
+            "description": "Latest known workspace_changes sequence number for this Workspace.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "pruned_before_seq": {
+            "description": "Highest workspace_changes sequence number pruned for this Workspace (inclusive). Any since \u003c pruned_before_seq requires a full resync.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "request_id": {
+            "description": "Correlation ID for the failing request.",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Short HTTP status summary.",
+            "type": "string"
+          },
+          "type": {
+            "description": "URI identifying the error class.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pruned_before_seq",
+          "latest_seq",
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "type": "object"
+      },
+      "TotpConfirmRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "6-digit TOTP verification code generated by the authenticator app.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "TotpConfirmResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "True once TOTP MFA is enabled.",
+            "type": "boolean"
+          },
+          "recovery_codes": {
+            "description": "Single-use recovery codes shown once.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "recovery_codes"
+        ],
+        "type": "object"
+      },
+      "TotpEnrollResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "otpauth_uri": {
+            "description": "otpauth://totp/... URI for QR code provisioning.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Base32-encoded TOTP secret for manual authenticator entry.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret",
+          "otpauth_uri"
+        ],
+        "type": "object"
+      },
+      "UserProfileResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "description": "Creation timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "description": "User display name.",
+            "type": "string"
+          },
+          "email": {
+            "description": "User email address.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 User identifier (usr_...).",
+            "type": "string"
+          },
+          "is_admin": {
+            "description": "True if this User holds Admin privileges.",
+            "type": "boolean"
+          },
+          "status": {
+            "description": "User status.",
+            "enum": [
+              "active",
+              "suspended"
+            ],
+            "type": "string"
+          },
+          "step_up_expires_at": {
+            "description": "UTC RFC 3339 timestamp when current 15-minute step-up re-authentication expires.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "totp_enabled": {
+            "description": "True if TOTP MFA is active for this User.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "description": "Last update timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "username": {
+            "description": "User username.",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "Auth-derived Workspace identifier.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "email",
+          "username",
+          "display_name",
+          "is_admin",
+          "status",
+          "totp_enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "oauthBearer": {
+        "description": "Opaque OAuth 2.0 access token issued via Authorization Code + PKCE.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sessionCookie": {
+        "description": "Server-side revocable Outpost web session cookie.",
+        "in": "cookie",
+        "name": "outpost_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Outpost personal workspace and productivity suite HTTP API.",
+    "title": "Outpost API",
+    "version": "0.0.0-dev"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/admin/invites": {
+      "get": {
+        "operationId": "listAdminInvites",
+        "parameters": [
+          {
+            "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum items per page (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageInviteRepresentation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List invites",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "post": {
+        "operationId": "createAdminInvite",
+        "parameters": [
+          {
+            "description": "Optional retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInviteInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreatedOutputBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a single-use invite",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/invites/{id}": {
+      "delete": {
+        "operationId": "revokeAdminInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Revoke a pending invite",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/master-key/backup-notice": {
+      "get": {
+        "operationId": "getMasterKeyBackupNotice",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MasterKeyBackupOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Master Key backup notice",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/master-key/backup-notice/confirm": {
+      "post": {
+        "operationId": "confirmMasterKeyBackup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MasterKeyBackupOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Confirm Master Key backup and dismiss notice",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings": {
+      "get": {
+        "operationId": "getAdminSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSettingsOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get General Settings and config locks",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchAdminSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeneralSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSettingsOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update General Settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/settings/oidc": {
+      "get": {
+        "operationId": "getOIDCSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get OIDC provider settings",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchOIDCSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OIDCSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCSettingsView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update OIDC provider settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "operationId": "listAdminUsers",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "maxLength": 254,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAdminUserRepresentation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List Users",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "post": {
+        "operationId": "createAdminUser",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccount"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserRepresentation"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a User directly",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{id}": {
+      "delete": {
+        "operationId": "deleteAdminUser",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Delete a User and Workspace metadata",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "updateAdminUser",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUserPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserRepresentation"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change User role or suspension status",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{id}/reset-links": {
+      "post": {
+        "operationId": "createAdminUserResetLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateResetLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetLink"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Issue a single-use password or TOTP reset link",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "description": "Authenticates a User via Argon2id with failed-login burst rate limiting (429 rate_limited). When TOTP MFA is enabled and no inline code is supplied, returns an mfa_token challenge.",
+        "operationId": "login",
+        "parameters": [
+          {
+            "description": "Optional same-origin relative redirect path.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Optional same-origin relative redirect path.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sign in with email or username and password",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/login/totp": {
+      "post": {
+        "description": "Verifies a single-use 6-digit TOTP code or single-use recovery code against an mfa_token challenge and issues a web session cookie.",
+        "operationId": "completeMFALogin",
+        "parameters": [
+          {
+            "description": "Optional same-origin relative redirect path.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Optional same-origin relative redirect path.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteMFARequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponseBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Complete TOTP or recovery-code MFA login",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "description": "Revokes the current web session or OAuth token family and disconnects its SSE streams. OIDC browser sessions may return a provider sign-out URL in Location.",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "No Content",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Local logout completed. Continue to the provider's end-session endpoint.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Sign out and revoke the current credentials",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/callback": {
+      "get": {
+        "operationId": "completeOIDCFlow",
+        "parameters": [
+          {
+            "description": "Provider-echoed browser flow state.",
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Provider-issued authorization code.",
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Provider error returned in place of code.",
+            "in": "query",
+            "name": "error",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Browser redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          }
+        },
+        "summary": "Complete the provider sign-in, link, or re-authentication flow",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/start": {
+      "get": {
+        "operationId": "startOIDCLogin",
+        "parameters": [
+          {
+            "description": "Same-origin path to resume on success.",
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Browser redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          }
+        },
+        "summary": "Start external OIDC sign-in",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/step-up": {
+      "post": {
+        "operationId": "startOIDCStepUp",
+        "parameters": [
+          {
+            "description": "Same-origin path to return to after OIDC authentication.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Same-origin path to return to after OIDC authentication.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcStartOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Start fresh OIDC re-authentication",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "operationId": "registerUser",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterUserInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserRepresentation"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Register or redeem an invite",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/reset/{kind}": {
+      "post": {
+        "operationId": "redeemResetLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "password",
+                "totp"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeemResetLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Redeem a password or TOTP reset link",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/setup": {
+      "post": {
+        "description": "Transactionally creates the first Admin User and permanently disables /setup. Concurrent requests produce at most one Admin; subsequent calls return 409 already_initialized.",
+        "operationId": "setupInstance",
+        "parameters": [
+          {
+            "description": "Optional same-origin relative redirect path.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Optional same-origin relative redirect path.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupResponseBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Complete one-time first-run Admin setup",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/step-up": {
+      "post": {
+        "description": "Verifies the User's current password (and TOTP/recovery code if MFA is enabled) to unlock step-up-gated security mutations for 15 minutes.",
+        "operationId": "stepUpAuth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUpRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUpResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Re-authenticate to refresh the 15-minute step-up window",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, auth.expired, and resync.required events plus ': ping' keepalives every 25s.",
+        "operationId": "streamEvents",
+        "parameters": [
+          {
+            "description": "Optional comma-separated list of pillars to filter item.changed events (e.g. mail,notes).",
+            "in": "query",
+            "name": "pillars",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last received workspace_changes sequence number for short-gap replay (\u003c=200 events) or resync.required signaling.",
+            "in": "header",
+            "name": "Last-Event-ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SSEEventEnvelope"
+                }
+              }
+            },
+            "description": "Server-Sent Events stream (text/event-stream).",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-cache.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Accel-Buffering": {
+                "description": "Always no to disable reverse-proxy buffering.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Authentication required (RFC 9457 Problem Details)."
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Stream live Workspace events via Server-Sent Events",
+        "tags": [
+          "Events"
+        ]
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "description": "Returns status and progress of a durable background job owned by the authenticated Workspace. Unknown or cross-Workspace job IDs return 404.",
+        "operationId": "getJob",
+        "parameters": [
+          {
+            "description": "Type-prefixed job identifier (job_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed job identifier (job_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Inspect an asynchronous Workspace job",
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "description": "Returns profile, Admin flag, TOTP status, and step-up expiration for the authenticated User.",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get the authenticated User's profile",
+        "tags": [
+          "Me"
+        ]
+      }
+    },
+    "/api/v1/me/app-passwords": {
+      "get": {
+        "operationId": "listMyAppPasswords",
+        "parameters": [
+          {
+            "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum items per page (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageAppPasswordRepresentation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List DAV App Passwords",
+        "tags": [
+          "App Passwords"
+        ]
+      },
+      "post": {
+        "operationId": "createMyAppPassword",
+        "parameters": [
+          {
+            "description": "Optional retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAppPasswordInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAppPasswordOutputBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a DAV App Password",
+        "tags": [
+          "App Passwords"
+        ]
+      }
+    },
+    "/api/v1/me/app-passwords/{id}": {
+      "delete": {
+        "operationId": "revokeMyAppPassword",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Revoke a DAV App Password",
+        "tags": [
+          "App Passwords"
+        ]
+      },
+      "patch": {
+        "operationId": "renameMyAppPassword",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameAppPasswordInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppPasswordRepresentation"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Rename a DAV App Password",
+        "tags": [
+          "App Passwords"
+        ]
+      }
+    },
+    "/api/v1/me/capabilities": {
+      "get": {
+        "operationId": "getMyCapabilities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapabilityOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Workspace limits and feature flags",
+        "tags": [
+          "Discovery"
+        ]
+      }
+    },
+    "/api/v1/me/oidc": {
+      "delete": {
+        "operationId": "unlinkOIDCIdentity",
+        "parameters": [
+          {
+            "description": "Issuer to unlink. Defaults to the current configured provider.",
+            "explode": false,
+            "in": "query",
+            "name": "issuer",
+            "schema": {
+              "description": "Issuer to unlink. Defaults to the current configured provider.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Unlink an OIDC identity",
+        "tags": [
+          "Auth"
+        ]
+      },
+      "get": {
+        "operationId": "listOIDCIdentities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcIdentitiesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List linked OIDC identities",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/me/oidc/link": {
+      "post": {
+        "operationId": "startOIDCLink",
+        "parameters": [
+          {
+            "description": "Same-origin path to return to after OIDC authentication.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Same-origin path to return to after OIDC authentication.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcStartOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Start linking an OIDC identity",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/me/preferences": {
+      "get": {
+        "operationId": "getMyPreferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get User preferences",
+        "tags": [
+          "Preferences"
+        ]
+      },
+      "patch": {
+        "operationId": "patchMyPreferences",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Patch User appearance preferences",
+        "tags": [
+          "Preferences"
+        ]
+      }
+    },
+    "/api/v1/me/preferences/shortcuts": {
+      "put": {
+        "operationId": "replaceMyShortcuts",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceShortcutsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Replace User shortcut overrides",
+        "tags": [
+          "Preferences"
+        ]
+      }
+    },
+    "/api/v1/me/security/activity": {
+      "get": {
+        "description": "Returns an opaque keyset-paginated read-only feed of the authenticated User's own login, session, password, TOTP, and App Password events from audit_logs.",
+        "operationId": "listMySecurityActivity",
+        "parameters": [
+          {
+            "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum items per page (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageSecurityActivityResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List the authenticated User's own security activity",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/security/password": {
+      "post": {
+        "description": "Changes the User's Argon2id password hash. Requires step-up re-authentication within the last 15 minutes (403 step_up_required otherwise).",
+        "operationId": "changeMyPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change the authenticated User's password",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/security/totp": {
+      "delete": {
+        "description": "Disables TOTP MFA and removes stored secrets and recovery codes. Requires step-up re-authentication within the last 15 minutes.",
+        "operationId": "disableTOTP",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Disable TOTP MFA for the authenticated User",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/security/totp/confirm": {
+      "post": {
+        "description": "Verifies a 6-digit TOTP code against the pending enrollment secret, enables TOTP MFA, consumes the time step, and returns single-use recovery codes once. Requires step-up re-authentication.",
+        "operationId": "confirmTOTP",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpConfirmRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpConfirmResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Confirm and activate TOTP MFA enrollment",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/security/totp/enroll": {
+      "post": {
+        "description": "Generates a pending encrypted TOTP secret and otpauth URI. Requires step-up re-authentication within the last 15 minutes.",
+        "operationId": "enrollTOTP",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrollResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Begin TOTP MFA enrollment",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/security/totp/recovery-codes/regenerate": {
+      "post": {
+        "description": "Replaces all existing recovery codes with a fresh single-use set shown once. Requires step-up re-authentication within the last 15 minutes.",
+        "operationId": "regenerateTOTPRecoveryCodes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Regenerate single-use TOTP recovery codes",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/sessions": {
+      "get": {
+        "description": "Returns opaque keyset-paginated active web sessions belonging exclusively to the authenticated User.",
+        "operationId": "listMySessions",
+        "parameters": [
+          {
+            "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque base64url pagination cursor returned as next_cursor by the previous page.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items per page (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum items per page (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageSessionResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List active web sessions for the authenticated User",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/me/sessions/{id}": {
+      "delete": {
+        "description": "Revokes the specified web session and disconnects any SSE streams bound to it. Unknown or cross-User session IDs return 404.",
+        "operationId": "revokeMySession",
+        "parameters": [
+          {
+            "description": "Type-prefixed session identifier (ses_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed session identifier (ses_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Revoke one of the authenticated User's active web sessions",
+        "tags": [
+          "Security"
+        ]
+      }
+    },
+    "/api/v1/meta": {
+      "get": {
+        "description": "Returns unauthenticated Instance version, display name, login modes, OAuth 2.0 PKCE endpoints, and insecure HTTP warning state.",
+        "operationId": "getMeta",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Discover Instance metadata and capabilities",
+        "tags": [
+          "Discovery"
+        ]
+      }
+    },
+    "/api/v1/oauth/authorize": {
+      "get": {
+        "operationId": "oauthAuthorize",
+        "parameters": [
+          {
+            "description": "Must be code.",
+            "in": "query",
+            "name": "response_type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Registered first-party public client ID.",
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Registered callback URI.",
+            "in": "query",
+            "name": "redirect_uri",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unpadded base64url SHA-256 digest of the code verifier.",
+            "in": "query",
+            "name": "code_challenge",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Must be S256.",
+            "in": "query",
+            "name": "code_challenge_method",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Space-separated scopes. Defaults to workspace:read.",
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Client-generated value echoed in the redirect.",
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Browser approval form"
+          },
+          "302": {
+            "description": "Browser redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          }
+        },
+        "summary": "Authorize a first-party public client",
+        "tags": [
+          "OAuth"
+        ]
+      },
+      "post": {
+        "operationId": "oauthApprove",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "approval": {
+                    "type": "string"
+                  },
+                  "decision": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "approval",
+                  "decision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "Browser redirect",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request rejected"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Approve or deny the authorization request in the browser",
+        "tags": [
+          "OAuth"
+        ]
+      }
+    },
+    "/api/v1/oauth/revoke": {
+      "post": {
+        "operationId": "oauthRevoke",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "token_type_hint": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client_id",
+                  "token"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Token revoked or already invalid"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          }
+        },
+        "summary": "Revoke an OAuth token family",
+        "tags": [
+          "OAuth"
+        ]
+      }
+    },
+    "/api/v1/oauth/token": {
+      "post": {
+        "operationId": "oauthToken",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  },
+                  "grant_type": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string"
+                  },
+                  "refresh_token": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client_id",
+                  "grant_type"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthTokenResponse"
+                }
+              }
+            },
+            "description": "Issued tokens"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OAuth protocol error"
+          }
+        },
+        "summary": "Exchange an authorization code or rotate a refresh token",
+        "tags": [
+          "OAuth"
+        ]
+      }
+    },
+    "/api/v1/sync/changes": {
+      "get": {
+        "description": "Returns ordered upsert/delete tombstones strictly after since for the authenticated Workspace, or 410 Gone (code: sync_cursor_expired) if since predates the pruned retention horizon.",
+        "operationId": "listSyncChanges",
+        "parameters": [
+          {
+            "description": "Return changes strictly after this sequence number.",
+            "explode": false,
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "default": 0,
+              "description": "Return changes strictly after this sequence number.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional comma-separated list of pillars to filter by.",
+            "explode": false,
+            "in": "query",
+            "name": "pillars",
+            "schema": {
+              "description": "Optional comma-separated list of pillars to filter by.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of changes to return (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of changes to return (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncChangesResponseBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncCursorExpiredProblem"
+                }
+              }
+            },
+            "description": "Sync cursor predates the retained workspace_changes horizon (code: sync_cursor_expired); client must perform a full resync."
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Fetch unified per-Workspace delta-sync changes",
+        "tags": [
+          "Sync"
+        ]
+      }
+    }
+  }
+}
