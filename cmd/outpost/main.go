@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/app"
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 )
 
@@ -28,7 +29,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		printUsage(stderr)
-		return errors.New("missing command (expected 'serve', 'bootstrap', or 'openapi dump')")
+		return errors.New("missing command (expected 'serve', 'bootstrap', 'admin', or 'openapi dump')")
 	}
 
 	switch args[0] {
@@ -36,6 +37,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runServe(args[1:], stdout)
 	case "bootstrap":
 		return runBootstrap(args[1:], stdout)
+	case "admin":
+		return runAdmin(args[1:], os.Stdin, stdout)
 	case "openapi":
 		return runOpenAPI(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -67,9 +70,12 @@ func runServe(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = inst.Close()
-	}()
+	lock, err := db.LockDataDir(inst.Config().DataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	defer inst.Close()
 
 	if err := inst.Start(ctx); err != nil {
 		return err
@@ -108,9 +114,12 @@ func runBootstrap(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = inst.Close()
-	}()
+	lock, err := db.LockDataDir(inst.Config().DataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	defer inst.Close()
 
 	if err := inst.Start(ctx); err != nil {
 		return err
@@ -176,4 +185,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  outpost serve [--config outpost.toml]")
 	fmt.Fprintln(w, "  outpost bootstrap [--config outpost.toml] --email <email> --password <password> [--username <user>]")
 	fmt.Fprintln(w, "  outpost openapi dump")
+	fmt.Fprintln(w, "  outpost admin enable-hybrid [--config outpost.toml]")
+	fmt.Fprintln(w, "  outpost admin reset-password [--config outpost.toml] --user <email or username> < password-file")
+	fmt.Fprintln(w, "  outpost admin disable-totp [--config outpost.toml] --user <email or username>")
 }

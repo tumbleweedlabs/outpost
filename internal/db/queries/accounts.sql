@@ -1,0 +1,126 @@
+-- name: GetPreferences :one
+SELECT document, revision, updated_at FROM user_preferences WHERE workspace_id = ?;
+
+-- name: SavePreferences :exec
+INSERT INTO user_preferences (workspace_id, document, revision, updated_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (workspace_id) DO UPDATE SET
+    document = excluded.document, revision = excluded.revision, updated_at = excluded.updated_at;
+
+-- name: InsertAppPassword :one
+INSERT INTO app_passwords (id, user_id, prefix, secret_mac, key_id, label, access, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+
+-- name: ListAppPasswords :many
+SELECT id, label, access, created_at, last_used_at FROM app_passwords
+WHERE user_id = ? AND (created_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_size);
+
+-- name: RenameAppPassword :one
+UPDATE app_passwords SET label = ? WHERE id = ? AND user_id = ? RETURNING *;
+
+-- name: DeleteAppPassword :execrows
+DELETE FROM app_passwords WHERE id = ? AND user_id = ?;
+
+-- name: DeleteUserAppPasswords :exec
+DELETE FROM app_passwords WHERE user_id = ?;
+
+-- name: GetDAVCredential :one
+SELECT a.id, a.user_id, w.id AS workspace_id, a.access, a.secret_mac, a.key_id
+FROM app_passwords a JOIN users u ON u.id = a.user_id JOIN workspaces w ON w.user_id = u.id
+WHERE a.prefix = ? AND (u.email = sqlc.arg(identifier) OR u.username = sqlc.arg(identifier))
+AND u.status = 'active';
+
+-- name: TouchAppPassword :exec
+UPDATE app_passwords SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < sqlc.arg(last_used_at));
+
+-- name: DeleteExpiredIdempotencyKey :exec
+DELETE FROM idempotency_keys WHERE workspace_id = ? AND method = ? AND path = ? AND key = ? AND expires_at <= ?;
+
+-- name: DeleteWorkspaceIdempotencyKeys :exec
+DELETE FROM idempotency_keys WHERE workspace_id = ?;
+
+-- name: InsertInvite :one
+INSERT INTO invites (id, email, token_hash, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?) RETURNING *;
+
+-- name: ListInvites :many
+SELECT * FROM invites
+WHERE (created_at, id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(page_size);
+
+-- name: RevokeInvite :execrows
+UPDATE invites SET revoked_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL;
+
+-- name: ConsumeInvite :one
+UPDATE invites SET used_at = ? WHERE token_hash = ? AND expires_at > sqlc.arg(now)
+AND used_at IS NULL AND revoked_at IS NULL RETURNING *;
+
+-- name: ListAdminUsers :many
+SELECT u.id, u.email, u.username, u.display_name, u.is_admin, u.status, u.totp_enabled,
+    u.created_at, u.updated_at, w.id AS workspace_id
+FROM users u JOIN workspaces w ON w.user_id = u.id
+WHERE (u.created_at, u.id) < (sqlc.arg(before_time), sqlc.arg(before_id))
+AND (instr(lower(u.email), sqlc.arg(search)) > 0 OR instr(lower(u.username), sqlc.arg(search)) > 0
+    OR instr(lower(u.display_name), sqlc.arg(search)) > 0)
+ORDER BY u.created_at DESC, u.id DESC LIMIT sqlc.arg(page_size);
+
+-- name: CountActiveAdmins :one
+SELECT count(*) FROM users WHERE is_admin = 1 AND status = 'active';
+
+-- name: UpdateAdminUser :exec
+UPDATE users SET is_admin = sqlc.arg(is_admin), status = sqlc.arg(status), updated_at = sqlc.arg(updated_at),
+    auth_generation = auth_generation + CASE WHEN status = 'active' AND sqlc.arg(status) = 'suspended' THEN 1 ELSE 0 END
+WHERE id = sqlc.arg(id);
+
+-- name: DeleteAccount :exec
+DELETE FROM users WHERE id = ?;
+
+-- name: DeleteWorkspaceChanges :exec
+DELETE FROM workspace_changes WHERE workspace_id = ?;
+
+-- name: DeleteWorkspaceSyncState :exec
+DELETE FROM workspace_sync_state WHERE workspace_id = ?;
+
+-- name: DeleteWorkspaceJobs :exec
+DELETE FROM jobs WHERE workspace_id = ?;
+
+-- name: DeleteUserInvites :exec
+DELETE FROM invites WHERE email = ?;
+
+-- name: DeleteUserMFAChallenges :exec
+DELETE FROM mfa_challenges WHERE user_id = ?;
+
+-- name: InsertResetLink :exec
+INSERT INTO user_reset_links (id, user_id, kind, token_hash, expires_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(user_id, kind) DO UPDATE SET
+    id = excluded.id, token_hash = excluded.token_hash, expires_at = excluded.expires_at;
+
+-- name: ConsumeResetLink :one
+DELETE FROM user_reset_links WHERE token_hash = ? AND kind = ? AND expires_at > ?
+RETURNING *;
+
+-- name: DeleteUserResetLinks :exec
+DELETE FROM user_reset_links WHERE user_id = ?;
+
+-- name: DeleteExpiredResetLinks :execrows
+DELETE FROM user_reset_links WHERE expires_at <= ?;
+
+-- name: RevokeUserSessions :exec
+UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL;
+
+-- name: GetUsableSession :one
+SELECT id, step_up_at FROM sessions
+WHERE id = ? AND user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+AND idle_expires_at > sqlc.arg(now) AND absolute_expires_at > sqlc.arg(now);
+
+-- name: HasBootstrapRecord :one
+SELECT count(*) FROM instance_bootstrap WHERE id = 1;
+
+-- name: HasUsableInvite :one
+SELECT count(*) FROM invites WHERE token_hash = ? AND expires_at > ?
+AND used_at IS NULL AND revoked_at IS NULL;
+
+-- name: HasUsableResetLink :one
+SELECT count(*) FROM user_reset_links WHERE token_hash = ? AND kind = ? AND expires_at > ?;

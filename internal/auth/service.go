@@ -27,6 +27,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
 const (
@@ -77,15 +78,18 @@ func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 
 // Options configures the auth Service.
 type Options struct {
-	Store            *db.Store
-	Crypto           *crypto.Service
-	Clock            clock.Clock
-	Config           func() *config.Config
-	ReloadConfig     func(ctx context.Context) error
-	Logger           *slog.Logger
-	Argon2Params     Argon2Params
-	RateLimit        RateLimitConfig
-	OnSessionRevoked func(sessionID string)
+	Store               *db.Store
+	Crypto              *crypto.Service
+	Clock               clock.Clock
+	Config              func() *config.Config
+	ReloadConfig        func(ctx context.Context) error
+	ApplyConfig         func(*config.Config)
+	Logger              *slog.Logger
+	Argon2Params        Argon2Params
+	RateLimit           RateLimitConfig
+	OnSessionRevoked    func(sessionID string)
+	OnWorkspaceRevoked  func(workspaceID string)
+	OnPreferenceChanged func(wsync.Change)
 }
 
 // User represents a public-safe view of an Outpost User.
@@ -221,15 +225,19 @@ type TOTPEnrollmentResult struct {
 // Service owns built-in authentication, first-run setup, TOTP MFA, server-side
 // web sessions, step-up verification, and User security activity queries.
 type Service struct {
-	store            *db.Store
-	crypto           *crypto.Service
-	clock            clock.Clock
-	cfgFn            func() *config.Config
-	reloadConfig     func(ctx context.Context) error
-	logger           *slog.Logger
-	argon2           Argon2Params
-	limiter          *LoginRateLimiter
-	onSessionRevoked func(sessionID string)
+	store               *db.Store
+	crypto              *crypto.Service
+	clock               clock.Clock
+	cfgFn               func() *config.Config
+	reloadConfig        func(ctx context.Context) error
+	applyConfig         func(*config.Config)
+	logger              *slog.Logger
+	argon2              Argon2Params
+	limiter             *LoginRateLimiter
+	onSessionRevoked    func(sessionID string)
+	onWorkspaceRevoked  func(workspaceID string)
+	onPreferenceChanged func(wsync.Change)
+	settingsMu          sync.Mutex
 
 	dummyHashOnce sync.Once
 	dummyHash     string
@@ -262,15 +270,18 @@ func NewService(opts Options) (*Service, error) {
 	params := opts.Argon2Params.withDefaults()
 
 	return &Service{
-		store:            opts.Store,
-		crypto:           opts.Crypto,
-		clock:            clk,
-		cfgFn:            cfgFn,
-		reloadConfig:     opts.ReloadConfig,
-		logger:           logger,
-		argon2:           params,
-		limiter:          NewLoginRateLimiter(clk, opts.RateLimit),
-		onSessionRevoked: opts.OnSessionRevoked,
+		store:               opts.Store,
+		crypto:              opts.Crypto,
+		clock:               clk,
+		cfgFn:               cfgFn,
+		reloadConfig:        opts.ReloadConfig,
+		applyConfig:         opts.ApplyConfig,
+		logger:              logger,
+		argon2:              params,
+		limiter:             NewLoginRateLimiter(clk, opts.RateLimit),
+		onSessionRevoked:    opts.OnSessionRevoked,
+		onWorkspaceRevoked:  opts.OnWorkspaceRevoked,
+		onPreferenceChanged: opts.OnPreferenceChanged,
 	}, nil
 }
 
@@ -284,10 +295,10 @@ func (s *Service) getDummyHash() string {
 	return s.dummyHash
 }
 
-// IsInitialized reports whether at least one User exists on the Instance.
+// IsInitialized reports whether first-run setup has completed.
 func (s *Service) IsInitialized(ctx context.Context) bool {
-	count, err := s.store.Queries().CountUsers(ctx)
-	return err == nil && count > 0
+	initialized, err := s.store.Queries().HasBootstrapRecord(ctx)
+	return err == nil && initialized != 0
 }
 
 // IsStepUpValidAt reports whether principal's step-up authentication is valid at now.
@@ -445,15 +456,15 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 	}
 
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		count, cerr := q.CountUsers(ctx)
+		initialized, cerr := q.HasBootstrapRecord(ctx)
 		if cerr != nil {
 			return cerr
 		}
-		if count > 0 {
+		if initialized != 0 {
 			return ErrAlreadyInitialized
 		}
 
-		uRow, uerr := q.InsertUser(ctx, sqlcgen.InsertUserParams{
+		user, err := s.provisionAccount(ctx, q, workspaceID, sqlcgen.InsertUserParams{
 			ID:           userID,
 			Email:        email,
 			Username:     username,
@@ -465,21 +476,12 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 			CreatedAt:    nowStr,
 			UpdatedAt:    nowStr,
 		})
-		if uerr != nil {
-			return mapSetupWriteErr(uerr)
-		}
-
-		wRow, werr := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{
-			ID:        workspaceID,
-			UserID:    uRow.ID,
-			CreatedAt: nowStr,
-		})
-		if werr != nil {
-			return mapSetupWriteErr(werr)
+		if err != nil {
+			return mapSetupWriteErr(err)
 		}
 
 		if berr := q.InsertInstanceBootstrap(ctx, sqlcgen.InsertInstanceBootstrapParams{
-			AdminUserID: uRow.ID,
+			AdminUserID: user.ID,
 			Source:      source,
 			CompletedAt: nowStr,
 		}); berr != nil {
@@ -507,18 +509,18 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 		}
 
 		actorType := "user"
-		actorID := uRow.ID
+		actorID := user.ID
 		if source == "cli" || source == "env" {
 			actorType = source
 			actorID = source
 		}
 		if aerr := insertAuditLog(ctx, q, nowStr, auditEntry{
-			WorkspaceID: wRow.ID,
+			WorkspaceID: user.WorkspaceID,
 			ActorType:   actorType,
 			ActorID:     actorID,
 			Action:      "auth.setup",
 			TargetType:  "user",
-			TargetID:    uRow.ID,
+			TargetID:    user.ID,
 			ClientIP:    in.ClientIP,
 			Metadata:    map[string]any{"source": source},
 		}); aerr != nil {
@@ -526,7 +528,7 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 		}
 
 		if preparedSess != nil {
-			sess, serr := createSessionInTx(ctx, q, uRow.ID, wRow.ID, preparedSess)
+			sess, serr := createSessionInTx(ctx, q, user.ID, user.WorkspaceID, preparedSess)
 			if serr != nil {
 				return serr
 			}
@@ -535,15 +537,11 @@ func (s *Service) SetupFirstAdmin(ctx context.Context, in SetupInput) (*SetupRes
 			sessionExp = preparedSess.absExp
 		}
 
-		createdUser = userFromInsertRow(uRow, wRow.ID)
+		createdUser = user
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	if err := s.crypto.EnsureUserDEK(ctx, createdUser.ID); err != nil {
-		return nil, fmt.Errorf("auth: ensure admin DEK: %w", err)
 	}
 
 	if updatedName && s.reloadConfig != nil {
@@ -914,15 +912,15 @@ func (s *Service) createMFAChallenge(
 	}
 	now := s.clock.Now().UTC()
 	exp := now.Add(MFAChallengeTTL)
-	if err := s.store.WriteQueries().InsertMFAChallenge(ctx, sqlcgen.InsertMFAChallengeParams{
-		ID:        challengeID,
-		UserID:    userRec.ID,
-		TokenHash: hashOpaqueToken("mfa", rawToken),
-		NextUrl:   redirectTo,
-		ClientIp:  strings.TrimSpace(clientIP),
-		UserAgent: sanitizeUserAgent(userAgent),
-		CreatedAt: db.FormatTime(now),
-		ExpiresAt: db.FormatTime(exp),
+	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := requireCurrentCredentials(ctx, q, userRec.ID, userRec.AuthGeneration); err != nil {
+			return err
+		}
+		return q.InsertMFAChallenge(ctx, sqlcgen.InsertMFAChallengeParams{
+			ID: challengeID, UserID: userRec.ID, TokenHash: hashOpaqueToken("mfa", rawToken),
+			NextUrl: redirectTo, ClientIp: strings.TrimSpace(clientIP), UserAgent: sanitizeUserAgent(userAgent),
+			CreatedAt: db.FormatTime(now), ExpiresAt: db.FormatTime(exp),
+		})
 	}); err != nil {
 		return nil, fmt.Errorf("auth: store mfa challenge: %w", err)
 	}
@@ -960,6 +958,9 @@ func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginReq
 
 	var createdSess Session
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := requireCurrentCredentials(ctx, q, req.user.ID, req.user.AuthGeneration); err != nil {
+			return err
+		}
 		if req.challenge != nil {
 			n, cerr := q.ConsumeMFAChallenge(ctx, sqlcgen.ConsumeMFAChallengeParams{
 				ConsumedAt: sql.NullString{String: ps.nowStr, Valid: true},
@@ -1036,6 +1037,9 @@ func (s *Service) issueSessionForUser(
 
 	var createdSess Session
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := requireCurrentCredentials(ctx, q, userRec.ID, userRec.AuthGeneration); err != nil {
+			return err
+		}
 		sess, serr := createSessionInTx(ctx, q, userRec.ID, userRec.WorkspaceID, ps)
 		if serr != nil {
 			return serr
@@ -1157,6 +1161,18 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := requireCurrentCredentials(ctx, q, userRec.ID, userRec.AuthGeneration); err != nil {
+			return err
+		}
+		_, err := q.GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
+			ID: in.SessionID, UserID: in.UserID, WorkspaceID: in.WorkspaceID, Now: db.FormatTime(s.clock.Now()),
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return authctx.ErrUnauthenticated
+		}
+		if err != nil {
+			return err
+		}
 		if userRec.TOTPEnabled {
 			if err := consumeMFAInTx(ctx, q, userRec, mfa, nowStr, in.ClientIP); err != nil {
 				return err
@@ -1229,11 +1245,29 @@ func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) er
 	nowStr := db.FormatTime(s.clock.Now())
 	var revokedIDs []string
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := requireCurrentCredentials(ctx, q, in.UserID, uRow.AuthGeneration); err != nil {
+			return err
+		}
+		if in.SessionID != "" {
+			_, err := q.GetUsableSession(ctx, sqlcgen.GetUsableSessionParams{
+				ID: in.SessionID, UserID: in.UserID, WorkspaceID: in.WorkspaceID, Now: db.FormatTime(s.clock.Now()),
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return authctx.ErrUnauthenticated
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if err := q.UpdateUserPasswordHash(ctx, sqlcgen.UpdateUserPasswordHashParams{
 			PasswordHash: sql.NullString{String: newHash, Valid: true},
 			UpdatedAt:    nowStr,
 			ID:           in.UserID,
 		}); err != nil {
+			return err
+		}
+
+		if err := q.DeleteUserMFAChallenges(ctx, in.UserID); err != nil {
 			return err
 		}
 
@@ -1293,7 +1327,7 @@ func (s *Service) EnrollTOTP(ctx context.Context, userID string) (*TOTPEnrollmen
 	if err != nil {
 		return nil, err
 	}
-	encSecret, err := s.crypto.EncryptForUser(ctx, uRow.ID, uRow.ID, totpPendingSecretPurpose, []byte(secret))
+	encSecret, err := s.crypto.EncryptWithExistingUserDEK(ctx, uRow.ID, uRow.ID, totpPendingSecretPurpose, []byte(secret))
 	if err != nil {
 		return nil, fmt.Errorf("auth: encrypt pending TOTP secret: %w", err)
 	}
@@ -1344,7 +1378,7 @@ func (s *Service) ConfirmTOTP(ctx context.Context, userID, workspaceID, code, cl
 		return nil, ErrInvalidMFACode
 	}
 
-	activeEnc, err := s.crypto.EncryptForUser(ctx, uRow.ID, uRow.ID, totpSecretPurpose, secretBytes)
+	activeEnc, err := s.crypto.EncryptWithExistingUserDEK(ctx, uRow.ID, uRow.ID, totpSecretPurpose, secretBytes)
 	if err != nil {
 		return nil, fmt.Errorf("auth: encrypt active TOTP secret: %w", err)
 	}
@@ -1604,7 +1638,7 @@ func (s *Service) ListSecurityActivity(ctx context.Context, workspaceID, rawCurs
 	})
 }
 
-// PruneExpiredAuthState deletes expired/revoked sessions and expired/consumed MFA challenges.
+// PruneExpiredAuthState removes expired sessions, MFA challenges, and reset links.
 func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 	nowStr := db.FormatTime(s.clock.Now())
 	var total int64
@@ -1620,8 +1654,9 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 		if err != nil {
 			return err
 		}
-		total = n1 + n2
-		return nil
+		n3, err := q.DeleteExpiredResetLinks(ctx, nowStr)
+		total = n1 + n2 + n3
+		return err
 	})
 	return total, err
 }
@@ -1890,6 +1925,7 @@ type userRecord struct {
 	TOTPEnabled         bool
 	TOTPSecretEncrypted sql.NullString
 	TOTPLastUsedStep    sql.NullInt64
+	AuthGeneration      int64
 	CreatedAt           string
 	UpdatedAt           string
 }
@@ -1923,6 +1959,7 @@ func userRecordFromByIDRow(r sqlcgen.GetUserWithWorkspaceByIDRow) userRecord {
 		TOTPEnabled:         r.TotpEnabled != 0,
 		TOTPSecretEncrypted: r.TotpSecretEncrypted,
 		TOTPLastUsedStep:    r.TotpLastUsedStep,
+		AuthGeneration:      r.AuthGeneration,
 		CreatedAt:           r.CreatedAt,
 		UpdatedAt:           r.UpdatedAt,
 	}
@@ -1940,6 +1977,7 @@ func userRecordFromByIdentifierRow(r sqlcgen.GetUserWithWorkspaceByIdentifierRow
 		TOTPEnabled:         r.TotpEnabled != 0,
 		TOTPSecretEncrypted: r.TotpSecretEncrypted,
 		TOTPLastUsedStep:    r.TotpLastUsedStep,
+		AuthGeneration:      r.AuthGeneration,
 		CreatedAt:           r.CreatedAt,
 		UpdatedAt:           r.UpdatedAt,
 	}

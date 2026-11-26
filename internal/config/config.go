@@ -1,12 +1,15 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -677,6 +680,10 @@ func (c *Config) validate() error {
 	if c.AuthSessionMaxDays <= 0 {
 		return fmt.Errorf("config auth.session_max_days must be > 0")
 	}
+	const maxSessionDays = int((1<<63 - 1) / (24 * time.Hour))
+	if c.AuthSessionMaxDays > maxSessionDays {
+		return fmt.Errorf("config auth.session_max_days must be <= %d", maxSessionDays)
+	}
 	if c.AuthSessionMaxDays < c.AuthSessionIdleDays {
 		return fmt.Errorf("config auth.session_max_days (%d) must be >= auth.session_idle_days (%d)", c.AuthSessionMaxDays, c.AuthSessionIdleDays)
 	}
@@ -743,6 +750,38 @@ func (c *Config) TrustedProxyPrefixes() []netip.Prefix {
 	cp := make([]netip.Prefix, len(c.trustedProxyPrefixes))
 	copy(cp, c.trustedProxyPrefixes)
 	return cp
+}
+
+var ErrSettingLocked = errors.New("setting is managed by config")
+
+// WithOperationalSettings validates a DB-backed patch against the active
+// configuration snapshot. Infrastructure and config-file overrides stay fixed
+// until the caller reloads configuration or restarts.
+func (c *Config) WithOperationalSettings(changes map[string]string) (*Config, error) {
+	next := *c
+	next.resolved = maps.Clone(c.resolved)
+	for _, spec := range Schema() {
+		raw, changed := changes[spec.Key]
+		if !changed {
+			continue
+		}
+		setting := next.resolved[spec.Key]
+		if setting.Locked {
+			return nil, fmt.Errorf("%w: %s", ErrSettingLocked, spec.Key)
+		}
+		value, err := coerceString(spec.Type, raw)
+		if err != nil {
+			return nil, err
+		}
+		setting.Source = SourceDB
+		setting.Value = value
+		next.resolved[spec.Key] = setting
+		assignField(&next, spec.Key, value)
+	}
+	if err := next.validate(); err != nil {
+		return nil, err
+	}
+	return &next, nil
 }
 
 // Setting returns the resolved metadata (value, source, lock state) for key.

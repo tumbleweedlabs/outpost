@@ -446,3 +446,43 @@ func (b *blockingResponseWriter) Header() http.Header         { return b.header 
 func (b *blockingResponseWriter) WriteHeader(statusCode int)  { b.status = statusCode }
 func (b *blockingResponseWriter) Flush()                      {}
 func (b *blockingResponseWriter) Write(p []byte) (int, error) { b.onWrite(); return len(p), nil }
+
+type disconnectReplay struct {
+	started chan struct{}
+}
+
+func (r disconnectReplay) ReplayChanges(ctx context.Context, _ string, _ int64, _ []string, _ int) (wsync.ReplayResult, error) {
+	close(r.started)
+	<-ctx.Done()
+	// Simulate a result that becomes available just as the stream is revoked.
+	return wsync.ReplayResult{Items: []wsync.Change{{Seq: 1, ResourceID: "itm_replay"}}}, nil
+}
+
+func TestWorkspaceDisconnectStopsSSEReplay(t *testing.T) {
+	replay := disconnectReplay{started: make(chan struct{})}
+	hub, srv := newTestSSEServer(t, sse.HubOptions{Replayer: replay}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{WorkspaceID: "ws_1", TokenID: "ses_1"}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Last-Event-ID", "0")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	select {
+	case <-replay.started:
+	case <-ctx.Done():
+		t.Fatal("replay did not start")
+	}
+	hub.DisconnectWorkspace("ws_1")
+	raw, err := io.ReadAll(res.Body)
+	if err != nil || len(raw) != 0 {
+		t.Fatalf("revoked stream did not close without replaying data: bytes=%d, err=%v", len(raw), err)
+	}
+}

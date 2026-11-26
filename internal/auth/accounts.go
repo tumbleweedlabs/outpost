@@ -1,0 +1,355 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+var (
+	ErrAlreadyExists      = errors.New("email or username already exists")
+	ErrLastAdmin          = errors.New("at least one active Admin is required")
+	ErrRegistrationClosed = errors.New("open registration is disabled")
+	ErrInvalidAccountLink = errors.New("link is invalid, expired, or already used")
+)
+
+type NewAccount struct {
+	Email       string `json:"email" format:"email" maxLength:"254"`
+	Username    string `json:"username,omitempty" maxLength:"64"`
+	DisplayName string `json:"display_name,omitempty" maxLength:"128"`
+	Password    string `json:"password" minLength:"8" maxLength:"1024"`
+}
+
+type preparedAccount struct {
+	email, username, displayName, passwordHash string
+}
+
+func (s *Service) prepareAccount(input NewAccount) (preparedAccount, error) {
+	var prepared preparedAccount
+	var err error
+	if input.Email != "" {
+		prepared.email, err = normalizeAndValidateEmail(input.Email)
+		if err != nil {
+			return prepared, err
+		}
+	}
+	if input.Username != "" {
+		prepared.username, err = normalizeAndValidateUsername(input.Username)
+		if err != nil {
+			return prepared, err
+		}
+	}
+	prepared.displayName = strings.TrimSpace(input.DisplayName)
+	if len(prepared.displayName) > 128 {
+		return prepared, fmt.Errorf("%w: display name is too long", ErrValidation)
+	}
+	if err := ValidatePassword(input.Password); err != nil {
+		return prepared, err
+	}
+	prepared.passwordHash, err = HashPassword(input.Password, s.argon2)
+	return prepared, err
+}
+
+func (s *Service) insertAccount(ctx context.Context, q *sqlcgen.Queries, input preparedAccount, now string) (User, error) {
+	var user User
+	if input.username == "" {
+		var err error
+		input.username, err = normalizeAndValidateUsername(deriveUsernameFromEmail(input.email))
+		if err != nil {
+			return user, err
+		}
+	}
+	if input.displayName == "" {
+		input.displayName = input.username
+	}
+	userID, err := id.New(id.PrefixUser)
+	if err != nil {
+		return user, err
+	}
+	wsID, err := newInternalID("wsp")
+	if err != nil {
+		return user, err
+	}
+	user, err = s.provisionAccount(ctx, q, wsID, sqlcgen.InsertUserParams{
+		ID: userID, Email: input.email, Username: input.username, DisplayName: input.displayName,
+		PasswordHash: nullStr(input.passwordHash), Status: "active", StorageSlug: buildStorageSlug(input.username, userID),
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if errors.Is(mapSetupWriteErr(err), ErrAlreadyInitialized) {
+		return User{}, ErrAlreadyExists
+	}
+	return user, err
+}
+
+func (s *Service) provisionAccount(ctx context.Context, q *sqlcgen.Queries, workspaceID string, input sqlcgen.InsertUserParams) (User, error) {
+	row, err := q.InsertUser(ctx, input)
+	if err != nil {
+		return User{}, err
+	}
+	workspace, err := q.InsertWorkspace(ctx, sqlcgen.InsertWorkspaceParams{
+		ID: workspaceID, UserID: input.ID, CreatedAt: input.CreatedAt,
+	})
+	if err != nil {
+		return User{}, err
+	}
+	if err := s.crypto.EnsureUserDEKTx(ctx, q, input.ID); err != nil {
+		return User{}, err
+	}
+	return userFromInsertRow(row, workspace.ID), nil
+}
+
+func (s *Service) CreateUser(ctx context.Context, p *authctx.Principal, input NewAccount, clientIP string) (User, error) {
+	var user User
+	if strings.TrimSpace(input.Email) == "" {
+		return user, fmt.Errorf("%w: email is required", ErrValidation)
+	}
+	prepared, err := s.prepareAccount(input)
+	if err != nil {
+		return user, err
+	}
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+			return err
+		}
+		now := db.FormatTime(s.clock.Now())
+		user, err = s.insertAccount(ctx, q, prepared, now)
+		if err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, now, userAudit(p.UserID, user, "admin.user_created", clientIP))
+	})
+	return user, err
+}
+
+func (s *Service) ListUsers(ctx context.Context, cursor string, limit int, search string) (pagination.Page[User], error) {
+	var page pagination.Page[User]
+	position, size, err := accountPage(cursor, limit, id.PrefixUser)
+	if err != nil {
+		return page, err
+	}
+	rows, err := s.store.Queries().ListAdminUsers(ctx, sqlcgen.ListAdminUsersParams{
+		BeforeTime: position.Timestamp, BeforeID: position.ID, PageSize: int64(size + 1), Search: strings.ToLower(strings.TrimSpace(search)),
+	})
+	if err != nil {
+		return page, err
+	}
+	return pageViews(rows, size, func(row sqlcgen.ListAdminUsersRow) pagination.Cursor {
+		return pagination.Cursor{Timestamp: row.CreatedAt, ID: row.ID}
+	}, func(row sqlcgen.ListAdminUsersRow) User {
+		created, _ := parseTimestamp(row.CreatedAt)
+		updated, _ := parseTimestamp(row.UpdatedAt)
+		return User{ID: row.ID, WorkspaceID: row.WorkspaceID, Email: row.Email, Username: row.Username,
+			DisplayName: row.DisplayName, IsAdmin: row.IsAdmin != 0, Status: row.Status, TOTPEnabled: row.TotpEnabled != 0,
+			CreatedAt: created, UpdatedAt: updated}
+	})
+}
+
+func accountPage(raw string, limit int, prefix id.Prefix) (pagination.Cursor, int, error) {
+	limit, err := pagination.NormalizeLimit(limit)
+	if err != nil {
+		return pagination.Cursor{}, 0, err
+	}
+	if raw == "" {
+		return pagination.Cursor{Timestamp: "~", ID: "~"}, limit, nil
+	}
+	cursor, err := pagination.DecodeCursor(raw)
+	if err != nil {
+		return cursor, 0, err
+	}
+	if _, err := parseTimestamp(cursor.Timestamp); err != nil || !id.IsValid(prefix, cursor.ID) {
+		return cursor, 0, pagination.ErrInvalidCursor
+	}
+	return cursor, limit, nil
+}
+
+func pageViews[Row, View any](rows []Row, limit int, key func(Row) pagination.Cursor, view func(Row) View) (pagination.Page[View], error) {
+	page, err := pagination.BuildPage(rows, limit, key)
+	out := pagination.Page[View]{Items: make([]View, 0, len(page.Items)), HasMore: page.HasMore, NextCursor: page.NextCursor}
+	for _, row := range page.Items {
+		out.Items = append(out.Items, view(row))
+	}
+	return out, err
+}
+
+type AdminUserPatch struct {
+	IsAdmin *bool   `json:"is_admin,omitempty"`
+	Status  *string `json:"status,omitempty" enum:"active,suspended"`
+}
+
+func (s *Service) UpdateUser(ctx context.Context, p *authctx.Principal, userID string, patch AdminUserPatch, clientIP string) (User, error) {
+	var user User
+	var suspended bool
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+			return err
+		}
+		row, err := findAccount(ctx, q, userID)
+		if err != nil {
+			return err
+		}
+		user = row.toPublic()
+		before := user
+		if patch.Status != nil {
+			user.Status = *patch.Status
+			if user.Status != "active" && user.Status != "suspended" {
+				return fmt.Errorf("%w: invalid User status", ErrValidation)
+			}
+		}
+		if patch.IsAdmin != nil {
+			user.IsAdmin = *patch.IsAdmin
+		}
+		if before.IsAdmin == user.IsAdmin && before.Status == user.Status {
+			return nil
+		}
+		if !user.IsAdmin || user.Status != "active" {
+			if err := protectLastAdmin(ctx, q, row); err != nil {
+				return err
+			}
+		}
+		user.UpdatedAt = s.clock.Now().UTC()
+		now := db.FormatTime(user.UpdatedAt)
+		isAdmin := int64(0)
+		if user.IsAdmin {
+			isAdmin = 1
+		}
+		if err := q.UpdateAdminUser(ctx, sqlcgen.UpdateAdminUserParams{
+			ID: user.ID, IsAdmin: isAdmin, Status: user.Status, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		suspended = before.Status != user.Status && user.Status == "suspended"
+		if suspended {
+			if err := revokeAccountCredentials(ctx, q, user.ID, user.WorkspaceID, now); err != nil {
+				return err
+			}
+		}
+		if before.Status != user.Status {
+			action := "admin.user_unsuspended"
+			if suspended {
+				action = "admin.user_suspended"
+			}
+			if err := insertAuditLog(ctx, q, now, userAudit(p.UserID, user, action, clientIP)); err != nil {
+				return err
+			}
+		}
+		if before.IsAdmin != user.IsAdmin {
+			action := "admin.role_revoked"
+			if user.IsAdmin {
+				action = "admin.role_granted"
+			}
+			return insertAuditLog(ctx, q, now, userAudit(p.UserID, user, action, clientIP))
+		}
+		return nil
+	})
+	if err == nil && suspended {
+		s.disconnectWorkspace(user.WorkspaceID)
+	}
+	return user, err
+}
+
+func (s *Service) DeleteUser(ctx context.Context, p *authctx.Principal, userID, clientIP string) error {
+	var workspaceID string
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
+			return err
+		}
+		row, err := findAccount(ctx, q, userID)
+		if err != nil {
+			return err
+		}
+		if err := protectLastAdmin(ctx, q, row); err != nil {
+			return err
+		}
+		workspaceID = row.WorkspaceID
+		for _, remove := range []func(context.Context, string) error{
+			q.DeleteWorkspaceIdempotencyKeys, q.DeleteWorkspaceChanges, q.DeleteWorkspaceSyncState,
+		} {
+			if err := remove(ctx, workspaceID); err != nil {
+				return err
+			}
+		}
+		if err := q.DeleteWorkspaceJobs(ctx, nullStr(workspaceID)); err != nil {
+			return err
+		}
+		if err := q.DeleteUserInvites(ctx, row.Email); err != nil {
+			return err
+		}
+		if err := q.DeleteEncryptionKey(ctx, userID); err != nil {
+			return err
+		}
+		if err := q.DeleteAccount(ctx, userID); err != nil {
+			return err
+		}
+		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
+			ActorType: "user", ActorID: p.UserID, Action: "admin.user_deleted", TargetType: "user", TargetID: userID, ClientIP: clientIP,
+		})
+	})
+	if err == nil {
+		s.crypto.ForgetUserDEK(userID)
+		s.disconnectWorkspace(workspaceID)
+	}
+	return err
+}
+
+func findAccount(ctx context.Context, q *sqlcgen.Queries, userID string) (userRecord, error) {
+	row, err := q.GetUserWithWorkspaceByID(ctx, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return userRecord{}, ErrNotFound
+	}
+	return userRecordFromByIDRow(row), err
+}
+
+func protectLastAdmin(ctx context.Context, q *sqlcgen.Queries, row userRecord) error {
+	if !row.IsAdmin || row.Status != "active" {
+		return nil
+	}
+	count, err := q.CountActiveAdmins(ctx)
+	if err == nil && count <= 1 {
+		return ErrLastAdmin
+	}
+	return err
+}
+
+func revokeAccountCredentials(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID, now string) error {
+	if err := q.RevokeUserSessions(ctx, sqlcgen.RevokeUserSessionsParams{UserID: userID, RevokedAt: nullStr(now)}); err != nil {
+		return err
+	}
+	for _, revoke := range []func(context.Context, string) error{
+		q.DeleteUserAppPasswords, q.DeleteUserMFAChallenges, q.DeleteUserResetLinks,
+	} {
+		if err := revoke(ctx, userID); err != nil {
+			return err
+		}
+	}
+	return q.DeleteWorkspaceIdempotencyKeys(ctx, workspaceID)
+}
+
+func (s *Service) disconnectWorkspace(workspaceID string) {
+	if s.onWorkspaceRevoked != nil {
+		s.onWorkspaceRevoked(workspaceID)
+	}
+}
+
+func userAudit(actorID string, target User, action, clientIP string) auditEntry {
+	return auditEntry{
+		WorkspaceID: target.WorkspaceID, ActorType: "user", ActorID: actorID,
+		Action: action, TargetType: "user", TargetID: target.ID, ClientIP: clientIP,
+	}
+}
+
+func optionalTimestamp(raw sql.NullString) *time.Time {
+	at, err := parseTimestamp(raw.String)
+	if err != nil {
+		return nil
+	}
+	return &at
+}
