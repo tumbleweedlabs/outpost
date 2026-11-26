@@ -1,0 +1,1078 @@
+package jobs
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+)
+
+// Pool names the isolated concurrency-capped worker pools.
+type Pool string
+
+const (
+	PoolIO          Pool = "io"
+	PoolMaintenance Pool = "maintenance"
+)
+
+// Status represents the lifecycle state of a durable job.
+type Status string
+
+const (
+	StatusQueued    Status = "queued"
+	StatusRunning   Status = "running"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed"
+	StatusCancelled Status = "cancelled"
+)
+
+const (
+	// TimestampFormat matches db.TimestampFormat (fixed-width UTC RFC 3339
+	// microsecond layout) so SQLite lexicographical timestamp comparisons are exact.
+	TimestampFormat = db.TimestampFormat
+
+	DefaultIOConcurrency          = 4
+	DefaultMaintenanceConcurrency = 2
+	DefaultLeaseDuration          = 30 * time.Second
+	DefaultBaseBackoff            = 5 * time.Second
+	DefaultMaxBackoff             = 1 * time.Hour
+	DefaultMaxAttempts            = 5
+)
+
+var (
+	// ErrJobNotFound is returned when a job does not exist or is not accessible
+	// to the requesting Workspace.
+	ErrJobNotFound = errors.New("jobs: not found")
+	// ErrInvalidPool is returned when an unknown worker pool is specified.
+	ErrInvalidPool = errors.New("jobs: invalid pool")
+	// ErrLeaseLost is returned when a worker attempts to update a job whose lease
+	// has expired or been reclaimed by another worker.
+	ErrLeaseLost = errors.New("jobs: lease lost")
+)
+
+// Job is the public representation of a row in the durable SQLite jobs table.
+type Job struct {
+	ID             string          `json:"id"`
+	WorkspaceID    string          `json:"-"`
+	Pool           Pool            `json:"pool"`
+	Kind           string          `json:"kind"`
+	DedupeKey      string          `json:"-"`
+	Payload        json.RawMessage `json:"-"`
+	Status         Status          `json:"status"`
+	Attempts       int64           `json:"attempts"`
+	MaxAttempts    int64           `json:"max_attempts"`
+	RunAt          time.Time       `json:"run_at"`
+	LeaseOwner     string          `json:"-"`
+	LeaseExpiresAt *time.Time      `json:"-"`
+	Progress       json.RawMessage `json:"progress,omitempty"`
+	LastError      *string         `json:"last_error,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+// EnqueueInput specifies parameters for creating a durable job.
+type EnqueueInput struct {
+	WorkspaceID string
+	Pool        Pool
+	Kind        string
+	DedupeKey   string
+	Payload     json.RawMessage
+	MaxAttempts int
+	RunAt       time.Time
+}
+
+// RunContext supplies job metadata and progress reporting to a job handler.
+type RunContext struct {
+	Job            Job
+	UpdateProgress func(ctx context.Context, progress json.RawMessage) error
+}
+
+// HandlerFunc executes a single claimed job attempt.
+type HandlerFunc func(ctx context.Context, rc RunContext) error
+
+// PeriodicSpec configures a clock-driven recurring job enqueued into a pool.
+type PeriodicSpec struct {
+	Kind        string
+	Pool        Pool
+	Interval    time.Duration
+	DedupeKey   string
+	Payload     json.RawMessage
+	MaxAttempts int
+}
+
+// Options configures a durable job Manager.
+type Options struct {
+	Store                  *db.Store
+	Clock                  clock.Clock
+	Logger                 *slog.Logger
+	IOConcurrency          int
+	MaintenanceConcurrency int
+	LeaseDuration          time.Duration
+	BaseBackoff            time.Duration
+	MaxBackoff             time.Duration
+	OwnerPrefix            string
+}
+
+type handlerEntry struct {
+	pool Pool
+	fn   HandlerFunc
+}
+
+type poolState struct {
+	pool        Pool
+	concurrency int
+	wakeCh      chan struct{}
+}
+
+// Manager owns the SQLite durable jobs queue, isolated worker pools, lease
+// recovery, retry backoff, and clock-driven periodic schedulers.
+type Manager struct {
+	store         *db.Store
+	clock         clock.Clock
+	logger        *slog.Logger
+	leaseDuration time.Duration
+	baseBackoff   time.Duration
+	maxBackoff    time.Duration
+	ownerPrefix   string
+
+	mu                sync.RWMutex
+	handlers          map[string]handlerEntry
+	periodics         []PeriodicSpec
+	periodicsByDedupe map[string]PeriodicSpec
+	onJobUpdated      func(Job)
+	started           bool
+	pools             map[Pool]*poolState
+
+	stopClaimCh chan struct{}
+	execCtx     context.Context
+	execCancel  context.CancelFunc
+
+	dispatcherWG sync.WaitGroup
+	jobWG        sync.WaitGroup
+}
+
+// NewManager constructs a Manager without starting background goroutines yet.
+// Register handlers and periodic jobs, then call Start(ctx).
+func NewManager(opts Options) (*Manager, error) {
+	if opts.Store == nil {
+		return nil, errors.New("jobs: db store is required")
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ioConc := opts.IOConcurrency
+	if ioConc <= 0 {
+		ioConc = DefaultIOConcurrency
+	}
+	maintConc := opts.MaintenanceConcurrency
+	if maintConc <= 0 {
+		maintConc = DefaultMaintenanceConcurrency
+	}
+	leaseDur := opts.LeaseDuration
+	if leaseDur <= 0 {
+		leaseDur = DefaultLeaseDuration
+	}
+	baseBackoff := opts.BaseBackoff
+	if baseBackoff <= 0 {
+		baseBackoff = DefaultBaseBackoff
+	}
+	maxBackoff := opts.MaxBackoff
+	if maxBackoff <= 0 {
+		maxBackoff = DefaultMaxBackoff
+	}
+	ownerPrefix := opts.OwnerPrefix
+	if ownerPrefix == "" {
+		ownerPrefix = id.MustNew(id.PrefixJob)
+	}
+
+	return &Manager{
+		store:             opts.Store,
+		clock:             clk,
+		logger:            logger,
+		leaseDuration:     leaseDur,
+		baseBackoff:       baseBackoff,
+		maxBackoff:        maxBackoff,
+		ownerPrefix:       ownerPrefix,
+		handlers:          make(map[string]handlerEntry),
+		periodicsByDedupe: make(map[string]PeriodicSpec),
+		pools: map[Pool]*poolState{
+			PoolIO: {
+				pool:        PoolIO,
+				concurrency: ioConc,
+				wakeCh:      make(chan struct{}, 1),
+			},
+			PoolMaintenance: {
+				pool:        PoolMaintenance,
+				concurrency: maintConc,
+				wakeCh:      make(chan struct{}, 1),
+			},
+		},
+	}, nil
+}
+
+// SetOnJobUpdated registers a callback invoked whenever a Workspace-scoped job
+// changes state or progress (used to emit SSE job.updated events).
+func (m *Manager) SetOnJobUpdated(fn func(Job)) {
+	m.mu.Lock()
+	m.onJobUpdated = fn
+	m.mu.Unlock()
+}
+
+// Register binds a job kind to its default worker pool and handler function.
+func (m *Manager) Register(kind string, pool Pool, fn HandlerFunc) error {
+	if kind == "" {
+		return errors.New("jobs: kind is required")
+	}
+	if fn == nil {
+		return errors.New("jobs: handler function is required")
+	}
+	if _, ok := m.pools[pool]; !ok {
+		return fmt.Errorf("%w: %q", ErrInvalidPool, pool)
+	}
+	m.mu.Lock()
+	m.handlers[kind] = handlerEntry{pool: pool, fn: fn}
+	m.mu.Unlock()
+	return nil
+}
+
+// SchedulePeriodic registers a durable recurring job. On Start (and after each
+// terminal execution), the Manager ensures a durable SQLite row exists with
+// RunAt = now + Interval under spec.DedupeKey so restarts or host suspends never
+// reset the countdown or starve periodic work.
+func (m *Manager) SchedulePeriodic(spec PeriodicSpec) error {
+	if spec.Kind == "" {
+		return errors.New("jobs: periodic kind is required")
+	}
+	if spec.Interval <= 0 {
+		return errors.New("jobs: periodic interval must be > 0")
+	}
+	if spec.Pool == "" {
+		spec.Pool = PoolMaintenance
+	}
+	if _, ok := m.pools[spec.Pool]; !ok {
+		return fmt.Errorf("%w: %q", ErrInvalidPool, spec.Pool)
+	}
+	if spec.DedupeKey == "" {
+		spec.DedupeKey = "periodic:" + spec.Kind
+	}
+
+	m.mu.Lock()
+	started := m.started
+	m.periodics = append(m.periodics, spec)
+	m.periodicsByDedupe[spec.DedupeKey] = spec
+	m.mu.Unlock()
+
+	if started {
+		if err := m.ensurePeriodicScheduled(context.Background(), spec); err != nil {
+			return fmt.Errorf("jobs: schedule periodic %q: %w", spec.Kind, err)
+		}
+	}
+	return nil
+}
+
+// Start ensures durable rows exist for all registered periodic jobs and launches
+// the isolated worker pool dispatchers.
+func (m *Manager) Start(ctx context.Context) error {
+	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return nil
+	}
+	m.started = true
+	m.stopClaimCh = make(chan struct{})
+	m.execCtx, m.execCancel = context.WithCancel(context.Background())
+	periodics := append([]PeriodicSpec(nil), m.periodics...)
+	m.mu.Unlock()
+
+	schedCtx := ctx
+	if schedCtx == nil {
+		schedCtx = context.Background()
+	}
+	for _, spec := range periodics {
+		if err := m.ensurePeriodicScheduled(schedCtx, spec); err != nil {
+			m.stopClaiming()
+			m.execCancel()
+			m.mu.Lock()
+			m.started = false
+			m.mu.Unlock()
+			return fmt.Errorf("jobs: schedule periodic %q: %w", spec.Kind, err)
+		}
+	}
+
+	for _, ps := range m.pools {
+		m.dispatcherWG.Add(1)
+		go m.runPoolDispatcher(ps)
+	}
+
+	// If caller cancels the Start context, stop claiming new work cleanly.
+	if ctx != nil && ctx.Done() != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				m.stopClaiming()
+			case <-m.stopClaimCh:
+			}
+		}()
+	}
+
+	return nil
+}
+
+// Shutdown stops claiming new jobs and waits for in-flight jobs to drain until
+// ctx expires. If ctx expires before all jobs finish, running handlers are
+// canceled without mutating their DB status so their leases expire and recover
+// cleanly after a restart.
+func (m *Manager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	if !m.started {
+		m.mu.Unlock()
+		return nil
+	}
+	m.mu.Unlock()
+
+	m.stopClaiming()
+	m.dispatcherWG.Wait()
+
+	drained := make(chan struct{})
+	go func() {
+		m.jobWG.Wait()
+		close(drained)
+	}()
+
+	var err error
+	select {
+	case <-drained:
+		m.execCancel()
+	case <-ctx.Done():
+		err = ctx.Err()
+		// Abort running handlers cleanly so no goroutines leak under -race,
+		// while leaving their SQLite leases intact for crash recovery.
+		m.execCancel()
+		<-drained
+	}
+
+	m.mu.Lock()
+	m.started = false
+	m.mu.Unlock()
+	return err
+}
+
+// Abort simulates an abrupt worker crash during shutdown: stops dispatchers and
+// cancels in-flight handlers immediately without draining or releasing leases.
+func (m *Manager) Abort() {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = m.Shutdown(ctx)
+}
+
+// Enqueue persists a durable job in SQLite and wakes its worker pool.
+// If DedupeKey is non-empty and an active (queued or running) job with that
+// key already exists, the existing job is returned without creating a duplicate.
+func (m *Manager) Enqueue(ctx context.Context, in EnqueueInput) (Job, error) {
+	if in.Kind == "" {
+		return Job{}, errors.New("jobs: kind is required")
+	}
+
+	pool := in.Pool
+	if pool == "" {
+		m.mu.RLock()
+		if h, ok := m.handlers[in.Kind]; ok {
+			pool = h.pool
+		}
+		m.mu.RUnlock()
+		if pool == "" {
+			pool = PoolIO
+		}
+	}
+	if _, ok := m.pools[pool]; !ok {
+		return Job{}, fmt.Errorf("%w: %q", ErrInvalidPool, pool)
+	}
+
+	maxAttempts := in.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = DefaultMaxAttempts
+	}
+	payload := "{}"
+	if len(in.Payload) > 0 {
+		payload = string(in.Payload)
+	}
+
+	now := m.clock.Now().UTC()
+	runAt := in.RunAt.UTC()
+	if in.RunAt.IsZero() {
+		runAt = now
+	}
+
+	var result Job
+	var created bool
+
+	err := m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if in.DedupeKey != "" {
+			existing, err := q.GetActiveJobByDedupeKey(ctx, sqlcgen.GetActiveJobByDedupeKeyParams{
+				Column1:   in.WorkspaceID,
+				DedupeKey: sql.NullString{String: in.DedupeKey, Valid: true},
+			})
+			if err == nil {
+				j, perr := jobFromRow(existing)
+				if perr != nil {
+					return perr
+				}
+				result = j
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("jobs: check active dedupe_key: %w", err)
+			}
+		}
+
+		jobID, err := id.New(id.PrefixJob)
+		if err != nil {
+			return fmt.Errorf("jobs: generate id: %w", err)
+		}
+		nowStr := now.Format(TimestampFormat)
+		row, err := q.InsertJob(ctx, sqlcgen.InsertJobParams{
+			ID:          jobID,
+			WorkspaceID: nullString(in.WorkspaceID),
+			Pool:        string(pool),
+			Kind:        in.Kind,
+			DedupeKey:   nullString(in.DedupeKey),
+			PayloadJson: payload,
+			Status:      string(StatusQueued),
+			Attempts:    0,
+			MaxAttempts: int64(maxAttempts),
+			RunAt:       runAt.Format(TimestampFormat),
+			CreatedAt:   nowStr,
+			UpdatedAt:   nowStr,
+		})
+		if err != nil {
+			return fmt.Errorf("jobs: insert job: %w", err)
+		}
+		j, err := jobFromRow(row)
+		if err != nil {
+			return err
+		}
+		result = j
+		created = true
+		return nil
+	})
+	if err != nil {
+		return Job{}, err
+	}
+
+	if created {
+		m.wakePool(pool)
+		m.notifyUpdated(result)
+	}
+	return result, nil
+}
+
+// GetJob returns a job by ID without workspace filtering (internal/admin use).
+func (m *Manager) GetJob(ctx context.Context, jobID string) (Job, error) {
+	if !id.IsValid(id.PrefixJob, jobID) {
+		return Job{}, ErrJobNotFound
+	}
+	row, err := m.store.Queries().GetJobByID(ctx, jobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, ErrJobNotFound
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: get job: %w", err)
+	}
+	return jobFromRow(row)
+}
+
+// GetJobForWorkspace returns a job strictly scoped to workspaceID.
+// Invalid IDs, unknown jobs, Instance-wide jobs, and jobs belonging to other
+// Workspaces all return ErrJobNotFound (HTTP 404).
+func (m *Manager) GetJobForWorkspace(ctx context.Context, jobID, workspaceID string) (Job, error) {
+	if workspaceID == "" || !id.IsValid(id.PrefixJob, jobID) {
+		return Job{}, ErrJobNotFound
+	}
+	row, err := m.store.Queries().GetJobByIDAndWorkspace(ctx, sqlcgen.GetJobByIDAndWorkspaceParams{
+		ID:          jobID,
+		WorkspaceID: sql.NullString{String: workspaceID, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, ErrJobNotFound
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: get workspace job: %w", err)
+	}
+	return jobFromRow(row)
+}
+
+// Wake signals all worker pools to re-check for due jobs or expired leases.
+func (m *Manager) Wake() {
+	for p := range m.pools {
+		m.wakePool(p)
+	}
+}
+
+func (m *Manager) wakePool(p Pool) {
+	ps, ok := m.pools[p]
+	if !ok {
+		return
+	}
+	select {
+	case ps.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) stopClaiming() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopClaimCh == nil {
+		return
+	}
+	select {
+	case <-m.stopClaimCh:
+	default:
+		close(m.stopClaimCh)
+	}
+}
+
+func (m *Manager) ensurePeriodicScheduled(ctx context.Context, spec PeriodicSpec) error {
+	_, err := m.Enqueue(ctx, EnqueueInput{
+		Pool:        spec.Pool,
+		Kind:        spec.Kind,
+		DedupeKey:   spec.DedupeKey,
+		Payload:     spec.Payload,
+		MaxAttempts: spec.MaxAttempts,
+		RunAt:       m.clock.Now().UTC().Add(spec.Interval),
+	})
+	return err
+}
+
+func (m *Manager) reschedulePeriodicIfRegistered(job Job) {
+	if job.WorkspaceID != "" || job.DedupeKey == "" {
+		return
+	}
+	m.mu.RLock()
+	spec, ok := m.periodicsByDedupe[job.DedupeKey]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if err := m.ensurePeriodicScheduled(context.Background(), spec); err != nil {
+		m.logger.Error("reschedule periodic job failed", "kind", spec.Kind, "error", err)
+	}
+}
+
+func (m *Manager) runPoolDispatcher(ps *poolState) {
+	defer m.dispatcherWG.Done()
+
+	sem := make(chan struct{}, ps.concurrency)
+	slotFreedCh := make(chan struct{}, 1)
+
+	for {
+		select {
+		case <-m.stopClaimCh:
+			return
+		default:
+		}
+
+		// Acquire a concurrency slot before claiming a job from SQLite.
+		select {
+		case <-m.stopClaimCh:
+			return
+		case sem <- struct{}{}:
+		}
+
+		claimed, ok, err := m.claimNextJob(context.Background(), ps.pool)
+		if err != nil {
+			<-sem
+			m.logger.Error("job claim failed", "pool", ps.pool, "error", err)
+			if !m.waitErrorBackoff(ps, slotFreedCh) {
+				return
+			}
+			continue
+		}
+
+		if ok {
+			m.notifyUpdated(claimed)
+			m.jobWG.Add(1)
+			go func(job Job) {
+				defer m.jobWG.Done()
+				defer func() {
+					<-sem
+					select {
+					case slotFreedCh <- struct{}{}:
+					default:
+					}
+					m.wakePool(ps.pool)
+				}()
+				m.executeJob(job)
+			}(claimed)
+			continue
+		}
+
+		// No job claimable right now; release slot and sleep until next scheduled
+		// run_at, next lease_expires_at, or a wake signal.
+		<-sem
+
+		nextAt, hasNext, err := m.nextWakeTime(context.Background(), ps.pool)
+		if err != nil {
+			m.logger.Error("query next job wake time failed", "pool", ps.pool, "error", err)
+			if !m.waitErrorBackoff(ps, slotFreedCh) {
+				return
+			}
+			continue
+		}
+
+		if !hasNext {
+			select {
+			case <-m.stopClaimCh:
+				return
+			case <-ps.wakeCh:
+			case <-slotFreedCh:
+			}
+			continue
+		}
+
+		delay := nextAt.Sub(m.clock.Now().UTC())
+		if delay <= 0 {
+			continue
+		}
+
+		timer := m.clock.NewTimer(delay)
+		// Guard against FakeClock advancing between delay calculation and timer registration.
+		if !m.clock.Now().UTC().Before(nextAt) {
+			timer.Stop()
+			continue
+		}
+
+		select {
+		case <-m.stopClaimCh:
+			timer.Stop()
+			return
+		case <-ps.wakeCh:
+			timer.Stop()
+		case <-slotFreedCh:
+			timer.Stop()
+		case <-timer.C():
+		}
+	}
+}
+
+func (m *Manager) waitErrorBackoff(ps *poolState, slotFreedCh <-chan struct{}) bool {
+	timer := m.clock.NewTimer(time.Second)
+	select {
+	case <-m.stopClaimCh:
+		timer.Stop()
+		return false
+	case <-ps.wakeCh:
+		timer.Stop()
+		return true
+	case <-slotFreedCh:
+		timer.Stop()
+		return true
+	case <-timer.C():
+		return true
+	}
+}
+
+func (m *Manager) claimNextJob(ctx context.Context, pool Pool) (Job, bool, error) {
+	now := m.clock.Now().UTC()
+	nowStr := db.FormatTime(now)
+	leaseToken, err := id.New(id.PrefixJob)
+	if err != nil {
+		return Job{}, false, fmt.Errorf("jobs: generate lease token: %w", err)
+	}
+	leaseOwner := fmt.Sprintf("%s:%s:%s", m.ownerPrefix, pool, leaseToken)
+	leaseExpStr := db.FormatTime(now.Add(m.leaseDuration))
+
+	var claimed Job
+	var found bool
+	var expiredFailed []Job
+	var expiredRequeued []Job
+
+	err = m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		// 1. Recover any expired leases in this pool atomically before claiming.
+		failedRows, err := q.FailExpiredLeasedJobsAtMaxAttempts(ctx, sqlcgen.FailExpiredLeasedJobsAtMaxAttemptsParams{
+			UpdatedAt:      nowStr,
+			Pool:           string(pool),
+			LeaseExpiresAt: sql.NullString{String: nowStr, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("fail expired max-attempt jobs: %w", err)
+		}
+		for _, r := range failedRows {
+			if j, perr := jobFromRow(r); perr == nil {
+				expiredFailed = append(expiredFailed, j)
+			}
+		}
+
+		requeuedRows, err := q.RequeueExpiredLeasedJobs(ctx, sqlcgen.RequeueExpiredLeasedJobsParams{
+			RunAt:          nowStr,
+			UpdatedAt:      nowStr,
+			Pool:           string(pool),
+			LeaseExpiresAt: sql.NullString{String: nowStr, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("requeue expired leased jobs: %w", err)
+		}
+		for _, r := range requeuedRows {
+			if j, perr := jobFromRow(r); perr == nil {
+				expiredRequeued = append(expiredRequeued, j)
+			}
+		}
+
+		// 2. Find oldest due queued job in this pool.
+		candidate, err := q.FindNextClaimableJob(ctx, sqlcgen.FindNextClaimableJobParams{
+			Pool:  string(pool),
+			RunAt: nowStr,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("find next claimable job: %w", err)
+		}
+
+		// 3. Atomically transition queued -> running with unique per-claim lease token.
+		row, err := q.ClaimJob(ctx, sqlcgen.ClaimJobParams{
+			LeaseOwner:     sql.NullString{String: leaseOwner, Valid: true},
+			LeaseExpiresAt: sql.NullString{String: leaseExpStr, Valid: true},
+			UpdatedAt:      nowStr,
+			ID:             candidate.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("claim job %s: %w", candidate.ID, err)
+		}
+
+		j, err := jobFromRow(row)
+		if err != nil {
+			return err
+		}
+		claimed = j
+		found = true
+		return nil
+	})
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	for _, j := range expiredFailed {
+		m.notifyUpdated(j)
+		m.reschedulePeriodicIfRegistered(j)
+	}
+	for _, j := range expiredRequeued {
+		m.notifyUpdated(j)
+	}
+	return claimed, found, nil
+}
+
+func (m *Manager) nextWakeTime(ctx context.Context, pool Pool) (time.Time, bool, error) {
+	q := m.store.Queries()
+	nextQueued, err := q.GetNextQueuedRunAt(ctx, string(pool))
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	nextLease, err := q.GetNextLeaseExpiryAt(ctx, string(pool))
+	if err != nil {
+		return time.Time{}, false, err
+	}
+
+	var earliest time.Time
+	var hasEarliest bool
+	for _, raw := range []string{nextQueued, nextLease} {
+		if raw == "" {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			continue
+		}
+		ts = ts.UTC()
+		if !hasEarliest || ts.Before(earliest) {
+			earliest = ts
+			hasEarliest = true
+		}
+	}
+	return earliest, hasEarliest, nil
+}
+
+func (m *Manager) executeJob(job Job) {
+	m.mu.RLock()
+	entry, ok := m.handlers[job.Kind]
+	m.mu.RUnlock()
+
+	if !ok {
+		m.finishFailed(job, fmt.Errorf("no registered handler for job kind %q", job.Kind))
+		return
+	}
+
+	// Renew lease periodically while this job is actively executing.
+	hbDone := make(chan struct{})
+	var hbWG sync.WaitGroup
+	hbInterval := m.leaseDuration / 3
+	if hbInterval > 0 {
+		hbWG.Add(1)
+		go func() {
+			defer hbWG.Done()
+			ticker := m.clock.NewTicker(hbInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbDone:
+					return
+				case <-m.execCtx.Done():
+					return
+				case <-ticker.C():
+					if m.execCtx.Err() != nil {
+						return
+					}
+					now := m.clock.Now().UTC()
+					_, _ = m.store.WriteQueries().RenewJobLease(context.Background(), sqlcgen.RenewJobLeaseParams{
+						LeaseExpiresAt: sql.NullString{String: now.Add(m.leaseDuration).Format(TimestampFormat), Valid: true},
+						UpdatedAt:      now.Format(TimestampFormat),
+						ID:             job.ID,
+						LeaseOwner:     sql.NullString{String: job.LeaseOwner, Valid: true},
+					})
+				}
+			}
+		}()
+	}
+
+	rc := RunContext{
+		Job: job,
+		UpdateProgress: func(ctx context.Context, progress json.RawMessage) error {
+			if m.execCtx.Err() != nil {
+				return m.execCtx.Err()
+			}
+			now := m.clock.Now().UTC()
+			affected, err := m.store.WriteQueries().UpdateJobProgress(ctx, sqlcgen.UpdateJobProgressParams{
+				ProgressJson: sql.NullString{String: string(progress), Valid: len(progress) > 0},
+				UpdatedAt:    db.FormatTime(now),
+				ID:           job.ID,
+				LeaseOwner:   sql.NullString{String: job.LeaseOwner, Valid: true},
+			})
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				return ErrLeaseLost
+			}
+			updated := job
+			updated.Progress = progress
+			updated.UpdatedAt = now
+			m.notifyUpdated(updated)
+			return nil
+		},
+	}
+
+	runErr := m.invokeHandlerSafely(entry.fn, rc)
+	close(hbDone)
+	hbWG.Wait()
+
+	// If the Manager was forcibly aborted (shutdown drain timed out / simulated
+	// crash), exit without updating the DB row so the lease remains for recovery.
+	if m.execCtx.Err() != nil {
+		return
+	}
+
+	if runErr == nil {
+		now := m.clock.Now().UTC()
+		affected, err := m.store.WriteQueries().CompleteJob(context.Background(), sqlcgen.CompleteJobParams{
+			UpdatedAt:  db.FormatTime(now),
+			ID:         job.ID,
+			LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+		})
+		if err != nil {
+			m.logger.Error("complete job failed", "job_id", job.ID, "error", err)
+			return
+		}
+		if affected == 0 {
+			m.logger.Warn("job lease lost before completion", "job_id", job.ID, "kind", job.Kind)
+			return
+		}
+		job.Status = StatusSucceeded
+		job.LastError = nil
+		job.LeaseOwner = ""
+		job.LeaseExpiresAt = nil
+		job.UpdatedAt = now
+		m.notifyUpdated(job)
+		m.reschedulePeriodicIfRegistered(job)
+		return
+	}
+
+	if job.Attempts < job.MaxAttempts {
+		backoff := m.computeBackoff(job.Attempts)
+		now := m.clock.Now().UTC()
+		nextRun := now.Add(backoff)
+		errMsg := runErr.Error()
+		affected, err := m.store.WriteQueries().RetryJob(context.Background(), sqlcgen.RetryJobParams{
+			RunAt:      db.FormatTime(nextRun),
+			LastError:  sql.NullString{String: errMsg, Valid: true},
+			UpdatedAt:  db.FormatTime(now),
+			ID:         job.ID,
+			LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+		})
+		if err != nil {
+			m.logger.Error("retry job update failed", "job_id", job.ID, "error", err)
+			return
+		}
+		if affected == 0 {
+			m.logger.Warn("job lease lost before retry", "job_id", job.ID, "kind", job.Kind)
+			return
+		}
+		job.Status = StatusQueued
+		job.RunAt = nextRun
+		job.LastError = &errMsg
+		job.LeaseOwner = ""
+		job.LeaseExpiresAt = nil
+		job.UpdatedAt = now
+		m.notifyUpdated(job)
+		m.wakePool(job.Pool)
+		return
+	}
+
+	m.finishFailed(job, runErr)
+}
+
+func (m *Manager) finishFailed(job Job, runErr error) {
+	now := m.clock.Now().UTC()
+	errMsg := runErr.Error()
+	affected, err := m.store.WriteQueries().FailJob(context.Background(), sqlcgen.FailJobParams{
+		LastError:  sql.NullString{String: errMsg, Valid: true},
+		UpdatedAt:  db.FormatTime(now),
+		ID:         job.ID,
+		LeaseOwner: sql.NullString{String: job.LeaseOwner, Valid: true},
+	})
+	if err != nil {
+		m.logger.Error("fail job update failed", "job_id", job.ID, "error", err)
+		return
+	}
+	if affected == 0 {
+		m.logger.Warn("job lease lost before fail", "job_id", job.ID, "kind", job.Kind)
+		return
+	}
+	job.Status = StatusFailed
+	job.LastError = &errMsg
+	job.LeaseOwner = ""
+	job.LeaseExpiresAt = nil
+	job.UpdatedAt = now
+	m.notifyUpdated(job)
+	m.reschedulePeriodicIfRegistered(job)
+}
+
+func (m *Manager) invokeHandlerSafely(fn HandlerFunc, rc RunContext) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("job handler panicked: %v", rec)
+		}
+	}()
+	return fn(m.execCtx, rc)
+}
+
+func (m *Manager) computeBackoff(attempt int64) time.Duration {
+	d := m.baseBackoff
+	if attempt > 1 {
+		shift := attempt - 1
+		if shift > 20 {
+			shift = 20
+		}
+		d = m.baseBackoff << shift
+		if d <= 0 || d > m.maxBackoff {
+			d = m.maxBackoff
+		}
+	}
+	// Apply +/-20% jitter so many failing jobs do not retry in lockstep.
+	jittered := time.Duration(float64(d) * (0.8 + rand.Float64()*0.4))
+	if jittered > m.maxBackoff {
+		jittered = m.maxBackoff
+	}
+	if jittered <= 0 {
+		return d
+	}
+	return jittered
+}
+
+func (m *Manager) notifyUpdated(job Job) {
+	if job.WorkspaceID == "" {
+		return
+	}
+	m.mu.RLock()
+	fn := m.onJobUpdated
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(job)
+	}
+}
+
+func jobFromRow(r sqlcgen.Job) (Job, error) {
+	runAt, err := time.Parse(time.RFC3339Nano, r.RunAt)
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: parse run_at %q: %w", r.RunAt, err)
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: parse created_at %q: %w", r.CreatedAt, err)
+	}
+	updatedAt, err := time.Parse(time.RFC3339Nano, r.UpdatedAt)
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: parse updated_at %q: %w", r.UpdatedAt, err)
+	}
+	var leaseExp *time.Time
+	if r.LeaseExpiresAt.Valid && r.LeaseExpiresAt.String != "" {
+		ts, err := time.Parse(time.RFC3339Nano, r.LeaseExpiresAt.String)
+		if err != nil {
+			return Job{}, fmt.Errorf("jobs: parse lease_expires_at %q: %w", r.LeaseExpiresAt.String, err)
+		}
+		utc := ts.UTC()
+		leaseExp = &utc
+	}
+	var progress json.RawMessage
+	if r.ProgressJson.Valid && r.ProgressJson.String != "" {
+		progress = json.RawMessage(r.ProgressJson.String)
+	}
+	var lastErr *string
+	if r.LastError.Valid {
+		s := r.LastError.String
+		lastErr = &s
+	}
+	return Job{
+		ID:             r.ID,
+		WorkspaceID:    r.WorkspaceID.String,
+		Pool:           Pool(r.Pool),
+		Kind:           r.Kind,
+		DedupeKey:      r.DedupeKey.String,
+		Payload:        json.RawMessage(r.PayloadJson),
+		Status:         Status(r.Status),
+		Attempts:       r.Attempts,
+		MaxAttempts:    r.MaxAttempts,
+		RunAt:          runAt.UTC(),
+		LeaseOwner:     r.LeaseOwner.String,
+		LeaseExpiresAt: leaseExp,
+		Progress:       progress,
+		LastError:      lastErr,
+		CreatedAt:      createdAt.UTC(),
+		UpdatedAt:      updatedAt.UTC(),
+	}, nil
+}
+
+func nullString(s string) sql.NullString {
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
+}
