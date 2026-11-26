@@ -93,12 +93,18 @@ export { expect };
 
 export async function blockExternalRequests(context: BrowserContext, origin: string) {
   const externalRequests: string[] = [];
+  // Playwright routes the first request of a redirect chain only.
+  context.on('request', (request) => {
+    const url = new URL(request.url());
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin) {
+      externalRequests.push(url.origin);
+    }
+  });
   await context.route(/^https?:\/\//, async (route) => {
     const url = new URL(route.request().url());
     if (url.origin === origin) {
       await route.continue();
     } else {
-      externalRequests.push(url.origin);
       await route.abort();
     }
   });

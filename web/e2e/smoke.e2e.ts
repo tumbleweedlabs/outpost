@@ -4,7 +4,7 @@ import { blockExternalRequests, expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
 
 const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
-const member = { email: 'member@example.test', password: 'outpost smoke member password' };
+const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
 
 // Outpost accepts the adjacent time steps. Use the next step for login so the
 // enrollment code isn't reused and the smoke never has to wait for a rollover.
@@ -67,13 +67,13 @@ test('first-run setup and TOTP sign-in through the embedded SPA', async ({ page,
 
 test('isolated Workspaces and shell behavior on deep-link reload', async ({ page, context, browser, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  await post(context, origin, '/admin/users', member);
+  await post(context, origin, '/admin/users', regularUser);
 
-  // Give the member a separate cookie jar and separate localStorage.
-  const memberContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+  // Give the second User a separate cookie jar and localStorage.
+  const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
   try {
-    const externalRequests = await blockExternalRequests(memberContext, origin);
-    await post(memberContext, origin, '/auth/login', { identifier: member.email, password: member.password });
+    const externalRequests = await blockExternalRequests(userContext, origin);
+    await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
 
     await page.goto('/settings');
     await expect(page.getByTestId('admin-nav')).toBeVisible();
@@ -84,21 +84,18 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     }
 
     const adminProfile = await profile(page);
-    const memberPage = await memberContext.newPage();
-    await memberPage.goto('/settings');
-    await expect(memberPage.getByTestId('appearance-theme')).toHaveValue('graphite');
-    await expect(memberPage.getByTestId('admin-nav')).toHaveCount(0);
-    const otherUser = await profile(memberPage);
+    const userPage = await userContext.newPage();
+    await userPage.goto('/settings');
+    await expect(userPage.getByTestId('appearance-theme')).toHaveValue('graphite');
+    await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
+    const otherUser = await profile(userPage);
     expect(adminProfile).toMatchObject({ email: admin.email, is_admin: true });
-    expect(otherUser).toMatchObject({ email: member.email, is_admin: false });
+    expect(otherUser).toMatchObject({ email: regularUser.email, is_admin: false });
     expect(otherUser.workspace_id).not.toBe(adminProfile.workspace_id);
 
     const path = '/api/v1/me/app-passwords';
-    const label = 'Private member DAV credential';
-    const credential = await post<{ id: string }>(memberContext, origin, '/me/app-passwords', { label });
-    const memberList = await memberContext.request.get(path);
-    await expect(memberList).toBeOK();
-    expect((await memberList.json()).items).toEqual([expect.objectContaining({ id: credential.id, label })]);
+    const label = 'Private User App Password';
+    const credential = await post<{ id: string }>(userContext, origin, '/me/app-passwords', { label });
 
     const adminList = await page.request.get(path);
     await expect(adminList).toBeOK();
@@ -107,7 +104,11 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
       headers: { Origin: origin },
     });
     expect(crossWorkspace.status()).toBe(404);
-    const preferences = await memberContext.request.get('/api/v1/me/preferences');
+    const userAppPasswords = await userContext.request.get(path);
+    await expect(userAppPasswords).toBeOK();
+    expect((await userAppPasswords.json()).items).toEqual([expect.objectContaining({ id: credential.id, label })]);
+
+    const preferences = await userContext.request.get('/api/v1/me/preferences');
     await expect(preferences).toBeOK();
     expect(await preferences.json()).toMatchObject({ theme: 'graphite', mode: 'system', surface: 'inset' });
 
@@ -131,8 +132,11 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     expect(await page.evaluate(() => Reflect.get(window, 'appearanceAtDOMContentLoaded'))).toEqual(appearance);
     await expect(page).toHaveURL(origin + '/notes');
     await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
-    expect(externalRequests, 'Member browser requests must stay on the Outpost origin').toEqual([]);
+    const adminPreferences = await page.request.get('/api/v1/me/preferences');
+    await expect(adminPreferences).toBeOK();
+    expect(await adminPreferences.json()).toMatchObject(appearance);
+    expect(externalRequests, 'Second User browser requests must stay on the Outpost origin').toEqual([]);
   } finally {
-    await memberContext.close();
+    await userContext.close();
   }
 });

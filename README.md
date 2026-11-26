@@ -49,8 +49,8 @@ make oasdiff BASE=origin/master
 ```
 
 `make test-smoke` builds the pure-Go binary with the production SPA and uses a
-fresh temporary data directory and loopback port for each smoke test. Playwright
-blocks browser requests to external origins. Failed runs retain a trace and
+fresh temporary data directory and loopback port for each smoke test. The smoke
+tests fail if Chromium requests another HTTP origin. Failed runs retain a trace and
 Outpost process logs in `web/test-results/`. The PR workflow runs these checks
 with Chromium and treats the OpenAPI breaking-change report as informational.
 
