@@ -40,6 +40,10 @@ _Avoid_: DAV password, sync password, API key
 The underlying plain-file storage location (local filesystem or S3-compatible bucket) backing Drive and Notes for an Instance or Workspace.
 _Avoid_: Vault, blob store, filesystem driver
 
+**Note Folder**:
+A Drive folder inside a Workspace registered to appear as a top-level section in Notes.
+_Avoid_: Vault, notebook
+
 **Calendar**:
 A collection of events inside a User's Workspace, either hosted locally by Outpost, synced from a Sync Connection, or subscribed via a read-only `.ics` feed URL.
 _Avoid_: Event store, schedule, feed
