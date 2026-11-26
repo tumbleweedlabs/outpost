@@ -1,18 +1,12 @@
 package web
 
-import (
-	"embed"
-	"io/fs"
-)
+import "io/fs"
 
-//go:embed all:dist
-var embeddedDist embed.FS
-
-// DistFS returns the embedded static SPA filesystem rooted at dist/.
+// DistFS returns the embedded static SPA filesystem.
 func DistFS() fs.FS {
-	sub, err := fs.Sub(embeddedDist, "dist")
+	dist, err := fs.Sub(embeddedDist, distDir)
 	if err != nil {
-		panic("web: missing embedded dist directory: " + err.Error())
+		panic("web: missing embedded SPA: " + err.Error())
 	}
-	return sub
+	return dist
 }

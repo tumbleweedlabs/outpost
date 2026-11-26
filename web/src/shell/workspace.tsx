@@ -1,0 +1,142 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
+import { Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
+import { useCallback, useEffect, useRef } from 'react';
+import { apiClient } from '../api/client';
+import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
+import { applyAppearance } from '../appearance/use-appearance';
+import { useWorkspaceEvents } from '../realtime/use-workspace-events';
+import { validateNext } from '../routing/next';
+import { shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
+import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
+import { pillars } from './pillars';
+import { Rail } from './rail';
+import { useShellState } from './state';
+import type { components } from '../api/schema';
+
+type User = components['schemas']['UserProfileResponse'];
+
+export function Workspace() {
+  const { data: user } = useQuery(profileQuery);
+  const navigate = useNavigate();
+  const href = useLocation({ select: (location) => location.href });
+  const lastWorkspaceURL = useRef(href);
+  useEffect(() => {
+    if (user) lastWorkspaceURL.current = href;
+  }, [user, href]);
+  useEffect(() => {
+    if (user === null) {
+      void navigate({ to: '/login', search: { next: validateNext(lastWorkspaceURL.current) }, replace: true });
+    }
+  }, [user, navigate]);
+
+  if (!user) return null;
+  return <WorkspaceChrome key={user.id} user={user} />;
+}
+
+function WorkspaceChrome({ user }: { user: User }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const path = useLocation({ select: (location) => location.pathname });
+  const currentPillar = pillars.find((pillar) => pillar.path === path);
+  const status = useWorkspaceEvents(user.id);
+  const { data: prefs } = useQuery(preferencesQuery(user.id));
+  const sidebarOpen = useShellState((s) => s.sidebarOpen);
+  const overlay = useShellState((s) => s.overlay);
+  const setOverlay = useShellState((s) => s.setOverlay);
+  const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
+  const toggleRail = useShellState((s) => s.toggleRail);
+
+  useEffect(() => {
+    if (prefs) applyAppearance({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface });
+  }, [prefs]);
+  useEffect(() => {
+    const page = currentPillar?.title ?? (path === '/admin' ? 'Admin' : 'User Settings');
+    document.title = page + ' | Outpost';
+  }, [currentPillar, path]);
+  useEffect(() => () => setOverlay(null), [setOverlay]);
+
+  const onAction = useCallback((action: ShortcutActionId) => {
+    const target = pillars.find((pillar) => pillar.action === action);
+    if (target) {
+      void navigate({ to: target.path });
+      return;
+    }
+    switch (action) {
+      case 'palette.open': setOverlay('palette'); break;
+      case 'shell.cheatSheet': setOverlay('shortcuts'); break;
+      case 'shell.toggleRail': toggleRail(); break;
+      case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
+      case 'shell.focusFilter':
+        if (currentPillar) {
+          setSidebarOpen(true);
+          requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
+        }
+        break;
+      case 'nav.settings': void navigate({ to: '/settings' }); break;
+    }
+  }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
+  useShortcuts(onAction, overlay !== null);
+
+  const signOutForm = useRef<HTMLFormElement>(null);
+  const signOut = useMutation({
+    mutationFn: async () => {
+      const instance = await queryClient.ensureQueryData(instanceQuery);
+      if (instance.oidc.available) {
+        // A browser form follows the provider's logout redirect as a navigation.
+        // For a 204, the revoked session will be detected by the event stream.
+        signOutForm.current?.requestSubmit();
+        return false;
+      }
+      const { response } = await apiClient.POST('/api/v1/auth/logout', { redirect: 'manual' });
+      if (!response.ok && response.status !== 401) {
+        throw new Error('Could not sign out. Try again.');
+      }
+      return true;
+    },
+    onSuccess: (sessionEnded) => {
+      if (sessionEnded) return endSession(queryClient, user.id);
+    },
+  });
+
+  const entries: PaletteEntry[] = pillars.map(({ path, title, icon, action }) => ({
+    id: path, label: title, icon, kind: 'navigation', run: () => onAction(action),
+    binding: shortcutBinding(action),
+  }));
+  entries.push({
+    id: 'settings', label: 'User Settings', icon: Settings, kind: 'navigation', binding: shortcutBinding('nav.settings'),
+    run: () => onAction('nav.settings'),
+  });
+  if (user.is_admin) {
+    entries.push({ id: 'admin', label: 'Admin', icon: Shield, kind: 'navigation', run: () => { void navigate({ to: '/admin' }); } });
+  }
+  if (currentPillar) {
+    entries.push({
+      id: 'sidebar', label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', icon: PanelLeft, kind: 'command', binding: shortcutBinding('shell.toggleSidebar'),
+      run: () => onAction('shell.toggleSidebar'),
+    });
+  }
+  entries.push(
+    { id: 'rail', label: 'Toggle navigation rail', icon: PanelLeftClose, kind: 'command', binding: shortcutBinding('shell.toggleRail'), run: toggleRail },
+    { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, kind: 'command', binding: shortcutBinding('shell.cheatSheet'), run: () => setOverlay('shortcuts') },
+  );
+
+  return (
+    <div className="workspace" data-testid="workspace-shell">
+      <a className="skip-link" href="#workspace-main">Skip to main content</a>
+      <Rail userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
+        signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+      <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+      <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+        <Outlet />
+        {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+        <div role="status" className="connection-notice" data-testid="connection-status">
+          {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+        </div>
+      </main>
+      {overlay === 'palette' && <CommandPalette entries={entries} close={() => setOverlay(null)} />}
+      {overlay === 'shortcuts' && <ShortcutGuide close={() => setOverlay(null)} />}
+    </div>
+  );
+}
