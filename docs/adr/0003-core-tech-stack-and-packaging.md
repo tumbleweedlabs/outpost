@@ -1,0 +1,56 @@
+---
+status: accepted
+---
+
+# Core Tech Stack, Database, Background Runtime, and Self-Hosted Packaging
+
+Outpost will be built as a **pure-Go (`CGO_ENABLED=0`) single-binary backend** (`chi` + `huma` OpenAPI 3.1) embedding a **React + TypeScript + Vite SPA** via `embed.FS`, backed by a **single Instance-wide SQLite database (`outpost.db`, WAL + FTS5)** accessed via `sqlc` and embedded `goose` migrations, with **in-process Go workers, a SQLite-backed durable job queue, and per-User SSE** (zero external DB or broker daemons). Outpost will ship as both a **standalone static binary** and a **batteries-included multi-arch OCI/Docker image** that bundles optional CLI media tools under strict process isolation.
+
+## Summary of Architecture
+
+- **Backend language & runtime (Go, `CGO_ENABLED=0`)**:
+  - Go delivers low idle RAM (~20–40 MB), sub-second startup, native goroutines for persistent IMAP `IDLE` and external sync loops, single-binary cross-compilation (`linux/amd64`, `linux/arm64`, `darwin/arm64`), and the strongest combined permissive ecosystem across Mail (`emersion/go-imap` v2, `wneessen/go-mail`, `knadh/go-pop3`, `emersion/go-message`/`enmime`, `goldmark`, `bluemonday`) and embedded CalDAV/CardDAV (`emersion/go-webdav`, MIT).
+  - Building with `CGO_ENABLED=0` avoids cross-C toolchains and host libc/shared-library coupling while naturally enforcing [ADR-0001](0001-open-source-license.md)'s process-isolation boundary: heavy or GPL/LGPL media tools (`ffmpeg`, `vipsthumbnail`, etc.) run strictly as optional CLI subprocesses (isolating both licenses and native codec crashes/OOMs), while pure-Go codecs handle common web images in-process and browser `PDF.js` handles PDF previews client-side.
+- **Database, topology & SQL layer (Single SQLite `outpost.db` + `sqlc` + `goose`)**:
+  - **SQLite only** in MVP via pure-Go `modernc.org/sqlite` (BSD-3-Clause, WAL + FTS5) — zero external database server, trivial backups (`VACUUM INTO`), and built-in **FTS5** for per-pillar and unified cross-pillar search.
+  - **Single Instance-wide database (`outpost.db`)** with all `Workspace`-owned rows scoped by `workspace_id` and enforced foreign keys (`ON DELETE CASCADE`), keeping migrations, `Share Link` lookups, and backups atomic while preserving a 1:1 relational schema should PostgreSQL support ever be added post-MVP.
+  - **Mandatory SQLite hygiene from day one**: `journal_mode=WAL`, `busy_timeout`, `foreign_keys=ON`, a dedicated **single-connection writer pool** strictly separate from a concurrent **reader pool**, and small batched commits for Mail/DAV sync workloads.
+  - **Queries & migrations**: Hand-written SQL compiled with **`sqlc`** (MIT, compile-time typed Go codegen; `database/sql` escape hatches allowed for dynamic search queries) and versioned `.sql` migrations embedded via `embed.FS` and executed automatically on startup with **`goose`** (MIT). Before applying any pending migration on startup, Outpost takes an **automatic pre-migration backup** of `outpost.db` so failed upgrades can be rolled back cleanly.
+- **Frontend framework & serving model (React + TypeScript + Vite SPA embedded in Go)**:
+  - Static **React + TypeScript + Vite SPA** embedded into the Go binary via `embed.FS` (zero Node.js runtime in production), naturally enforcing the **API-first for future native apps** constraint because the web UI is simply client #1 of the HTTP API.
+  - **Local development**: Vite dev server proxies `/api` (and DAV/event endpoints) to Go for instant HMR without recompiling Go.
+  - **Production serving**: Go serves immutable long-cache headers on Vite hashed assets, `index.html` SPA fallback for unknown non-API/non-DAV paths (preserving deep links on reload), and lightweight `<meta>` tag injection into `index.html` on `Share Link` routes for chat/link previews without introducing SSR.
+- **HTTP router & API contract (`chi` + `huma` OpenAPI 3.1)**:
+  - Built entirely on standard `net/http` (`chi` router, MIT) so all HTTP surfaces coexist cleanly on one server.
+  - **`huma`** (MIT) powers structured JSON endpoints under `/api/v1`, generating an always-in-sync **OpenAPI 3.1** specification from Go structs with request validation and RFC 9457 Problem Details errors. From this spec, the web SPA generates a strictly typed TypeScript client (`openapi-typescript`), and future native desktop/mobile apps (Swift/Kotlin/Rust) can generate SDKs from the same contract.
+  - **Raw `chi` `net/http` handlers** mount directly alongside Huma for streaming Drive file uploads and HTTP Range downloads, SSE streams, embedded CalDAV/CardDAV (`emersion/go-webdav` custom DAV methods), and static SPA assets — avoiding marshaling overhead on large binary streams.
+- **Background jobs, sync supervisors & realtime updates (In-process Go + SQLite queue + SSE)**:
+  - Zero external broker (no Redis/NATS): all background work runs inside the single `outpost` process under one graceful-shutdown `context.Context`, sharing the in-process SQLite single-writer pool without cross-process lock contention.
+  - **Long-lived supervisors**: Per-`Mail Account` IMAP `IDLE` connections (active `User`s), adaptive Mail/POP3 and external CalDAV/CardDAV/Google polling schedulers, and local `Storage Backend` external-edit watchers.
+  - **SQLite-backed durable job table (`jobs`)**: Deduplicated, retryable jobs with crash-recovery leases dispatched to **isolated concurrency-capped worker pools** (separating I/O sync/indexing from CPU/memory-heavy media preview subprocesses so bulk uploads never starve Mail sync or OOM modest hardware).
+  - **Per-`User` SSE (`/api/v1/events`)**: In-process event bus pushes lightweight invalidation and sync-status events to connected browsers and future native clients, with reconnect catch-up over standard REST endpoints.
+- **Self-hosted deployment packaging & configuration**:
+  - **Standalone static binary (`outpost`)** published for `linux/amd64`, `linux/arm64`, and `darwin/arm64`: zero runtime dependencies out of the box, auto-detecting optional host media CLI tools on `PATH` and degrading gracefully if absent.
+  - **Official multi-arch OCI/Docker image (`linux/amd64`, `linux/arm64`, non-root)**: bundles the static `outpost` binary plus distro-packaged optional media CLI tools (exact toolset finalized in Drive preview design; never `--enable-nonfree`, with automated `NOTICE` and Corresponding Source pointers per [ADR-0001](0001-open-source-license.md)), accompanied by reference `docker-compose.yml` and `systemd` unit files.
+  - **Data directory & configuration**: Single default `OUTPOST_DATA_DIR` containing `outpost.db`, pre-migration backups, auto-generated Master Key fallback (per [ADR-0002](0002-multi-user-auth-and-credential-encryption.md)), preview cache, and default local `Storage Backend` (individually overrideable). Configured via `OUTPOST_*` environment variables overriding an optional `outpost.toml` config file, with built-in CLI subcommands (`outpost serve`, `outpost backup`, `outpost doctor`, `outpost keys rotate`, plus break-glass Admin commands).
+
+## Considered Options
+
+- **TypeScript / Node.js (or Bun) backend**: Offers full-stack TS and turnkey `ImapFlow` (`QRESYNC`), but lacks a unified embeddable CalDAV/CardDAV server library (forcing a custom server or PHP/Python sidecar), carries higher idle V8 memory, and has rougher static single-binary packaging.
+- **Rust backend**: Peak runtime efficiency and strong MIME/sanitization crates, but lacks mature permissive CalDAV/CardDAV server and IMAP4rev2/POP3 client crates, slowing five-pillar MVP delivery.
+- **PostgreSQL-only or dual SQLite+PostgreSQL in MVP**: PostgreSQL-only breaks zero-dependency single-binary self-hosting; supporting both SQLite and PostgreSQL in MVP doubles SQL dialects, migrations, full-text search (`FTS5` vs. `tsvector`), and CI matrices before v1.
+- **Per-`Workspace` SQLite databases**: Isolates per-`User` write locks, but introduces multi-DB connection lifecycle management, fan-out migrations across N files, cross-DB `Share Link` routing complexity, and schema divergence from future PostgreSQL support.
+- **CGO-enabled Go binary (`mattn/go-sqlite3` + in-process `libvips`)**: Slightly faster raw C SQLite microbenchmarks, but complicates cross-compilation, couples binaries to host shared libraries, and exposes the whole `Instance` process to C memory crashes in native media codecs.
+- **Svelte 5 / SolidJS / Go+HTMX frontend**: Svelte and Solid have smaller productivity-UI ecosystems and contributor pools than React; Go+HTMX fits poorly with CodeMirror 6 Live Preview, interactive calendar/drive surfaces, and strict API-first separation.
+- **Spec-first OpenAPI (`oapi-codegen`) or ConnectRPC (Protobuf)**: Hand-maintaining large OpenAPI YAML files slows MVP iteration compared to `huma`, while ConnectRPC adds `.proto`/`buf` toolchain overhead and still requires plain HTTP endpoints for Drive streaming, `Share Link`s, and DAV.
+- **External broker (Redis/NATS) or separate worker process**: Redis/NATS adds a mandatory external daemon to every self-hosted `Instance`; a separate worker process sharing `outpost.db` breaks Go's in-process single-writer SQLite pool and complicates SSE push.
+- **Go ORM (`GORM` / `Ent`)**: Fights SQLite `FTS5` virtual tables, pragmas, `VACUUM INTO`, and strict reader/writer pool separation.
+- **Minimal binary-only OCI image or Docker-only distribution**: A binary-only container breaks out-of-the-box video/exotic previews in Docker, while Docker-only unnecessarily excludes lightweight bare-metal/`systemd` self-hosters.
+
+## Consequences
+
+- **Single-node MVP scaling boundary**: SQLite + in-process workers target personal, household, and small-team self-hosted `Instance`s on a single node. Keeping SQL isolated behind clean repository boundaries and single-DB `workspace_id` scoping preserves a clean post-MVP path to optional PostgreSQL + external broker if multi-node deployments are ever needed.
+- **Write discipline in every pillar**: All background sync and indexing code (Mail, CalDAV/CardDAV, Drive/Notes watcher, FTS5) must route writes exclusively through the dedicated writer pool in short batched transactions to prevent `SQLITE_BUSY`.
+- **Two-language repo with single contract**: Backend (Go) and frontend (TypeScript) are bridged by Huma's generated OpenAPI 3.1 schema and `openapi-typescript`, keeping CI type-checked end-to-end while directly benefiting future native desktop and mobile clients.
+- **Graceful preview degradation on bare metal**: Bare-metal binary deployments work out of the box without installing media tools; `outpost doctor` should clearly report which optional CLI tools (`ffmpeg`, etc.) are detected and which preview types are enabled.
+- **Pre-migration backup hygiene**: Automatic pre-migration backups make upgrades safe for self-hosters; retention/pruning policy for backup files should be finalized in the Instance administration and backup/restore ticket.
