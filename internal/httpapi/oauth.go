@@ -15,7 +15,7 @@ import (
 
 func registerOAuthRoutes(root chi.Router, deps Dependencies) {
 	root.Get(auth.OAuthAuthorizePath, func(w http.ResponseWriter, r *http.Request) {
-		oauthNoStore(w)
+		authFlowNoStore(w)
 		svc := routeAuthService(deps)
 		if svc == nil {
 			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
@@ -33,12 +33,17 @@ func registerOAuthRoutes(root chi.Router, deps Dependencies) {
 			return
 		}
 		state := query.Get("state")
-		if query.Get("response_type") != "code" {
+		switch query.Get("response_type") {
+		case "":
+			oauthRedirect(w, r, redirect, state, "error", "invalid_request")
+			return
+		case "code":
+		default:
 			oauthRedirect(w, r, redirect, state, "error", "unsupported_response_type")
 			return
 		}
 		challenge := query.Get("code_challenge")
-		if query.Get("code_challenge_method") != "S256" || !auth.ValidOAuthChallenge(challenge) {
+		if query.Get("code_challenge_method") != "S256" || !auth.ValidOpaqueToken(challenge) {
 			oauthRedirect(w, r, redirect, state, "error", "invalid_request")
 			return
 		}
@@ -54,18 +59,50 @@ func registerOAuthRoutes(root chi.Router, deps Dependencies) {
 			http.Redirect(w, r, "/login?"+url.Values{"next": {next}}.Encode(), http.StatusFound)
 			return
 		}
-		code, err := svc.IssueOAuthCode(r.Context(), p, auth.OAuthAuthorization{
-			ClientID: clientID, RedirectURI: redirect, Challenge: challenge, Scopes: scopes,
+		approval, err := svc.BeginOAuthApproval(r.Context(), p, auth.OAuthAuthorization{
+			ClientID: clientID, RedirectURI: redirect, Challenge: challenge, Scopes: scopes, State: state,
 		})
-		if errors.Is(err, auth.ErrAdminRequired) || errors.Is(err, authctx.ErrUnauthenticated) {
-			oauthRedirect(w, r, redirect, state, "error", "access_denied")
-			return
-		}
 		if err != nil {
 			oauthRedirect(w, r, redirect, state, "error", "server_error")
 			return
 		}
-		oauthRedirect(w, r, redirect, state, "code", code)
+		writeOAuthConsent(w, approval, clientID, scopes)
+	})
+	root.Post(auth.OAuthAuthorizePath, func(w http.ResponseWriter, r *http.Request) {
+		authFlowNoStore(w)
+		svc := routeAuthService(deps)
+		if svc == nil {
+			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
+			return
+		}
+		p, err := svc.AuthenticateSession(r.Context(), r)
+		if err != nil {
+			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, err))
+			return
+		}
+		if problem := verifyCookieCSRF(r, deps.Config); problem != nil {
+			WriteProblem(w, r, problem)
+			return
+		}
+		form := oauthPostedForm(w, r)
+		decision := form.Get("decision")
+		if decision != "allow" && decision != "deny" {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		result, err := svc.FinishOAuthApproval(r.Context(), p, form.Get("approval"), decision == "allow")
+		switch {
+		case errors.Is(err, auth.ErrOAuthGrant):
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request")
+		case errors.Is(err, auth.ErrStepUpRequired), errors.Is(err, auth.ErrAdminRequired), errors.Is(err, authctx.ErrUnauthenticated):
+			oauthRedirect(w, r, result.RedirectURI, result.State, "error", "access_denied")
+		case err != nil:
+			writeOAuthError(w, http.StatusInternalServerError, "server_error")
+		case decision == "deny":
+			oauthRedirect(w, r, result.RedirectURI, result.State, "error", "access_denied")
+		default:
+			oauthRedirect(w, r, result.RedirectURI, result.State, "code", result.Code)
+		}
 	})
 
 	root.Post(auth.OAuthTokenPath, oauthFormHandler(deps, func(ctx context.Context, svc *auth.Service, form url.Values) (any, error) {
@@ -109,23 +146,22 @@ func (e oauthRequestError) Error() string { return string(e) }
 
 func oauthFormHandler(deps Dependencies, handle func(context.Context, *auth.Service, url.Values) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		oauthNoStore(w)
+		authFlowNoStore(w)
 		svc := routeAuthService(deps)
 		if svc == nil {
 			writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
-		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if mediaType != "application/x-www-form-urlencoded" || r.ParseForm() != nil || !singleFormValues(r.PostForm) {
+		form := oauthPostedForm(w, r)
+		if form == nil {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
-		if r.Header.Get("Authorization") != "" || r.PostForm.Has("client_secret") || !svc.OAuthClientRegistered(r.Context(), r.PostForm.Get("client_id")) {
+		if r.Header.Get("Authorization") != "" || form.Has("client_secret") || !svc.OAuthClientRegistered(r.Context(), form.Get("client_id")) {
 			writeOAuthError(w, http.StatusBadRequest, "invalid_client")
 			return
 		}
-		body, err := handle(r.Context(), svc, r.PostForm)
+		body, err := handle(r.Context(), svc, form)
 		if err != nil {
 			status, code := oauthError(err)
 			writeOAuthError(w, status, code)
@@ -137,6 +173,15 @@ func oauthFormHandler(deps Dependencies, handle func(context.Context, *auth.Serv
 		}
 		writeJSON(w, http.StatusOK, body)
 	}
+}
+
+func oauthPostedForm(w http.ResponseWriter, r *http.Request) url.Values {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/x-www-form-urlencoded" || r.ParseForm() != nil || !singleFormValues(r.PostForm) {
+		return nil
+	}
+	return r.PostForm
 }
 
 func singleFormValues(values url.Values) bool {
@@ -166,7 +211,7 @@ func oauthError(err error) (int, string) {
 	}
 }
 
-func oauthNoStore(w http.ResponseWriter) {
+func authFlowNoStore(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -182,5 +227,9 @@ func oauthRedirect(w http.ResponseWriter, r *http.Request, redirect, state, key,
 		query.Set("state", state)
 	}
 	// Registered callback URIs have no existing query or fragment.
-	http.Redirect(w, r, redirect+"?"+query.Encode(), http.StatusFound)
+	status := http.StatusFound
+	if r.Method == http.MethodPost {
+		status = http.StatusSeeOther
+	}
+	http.Redirect(w, r, redirect+"?"+query.Encode(), status)
 }

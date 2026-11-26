@@ -1,6 +1,18 @@
 -- name: GetOAuthClient :one
 SELECT * FROM oauth_clients WHERE id = ?;
 
+-- name: InsertOAuthApproval :exec
+INSERT INTO oauth_approvals (approval_hash, client_id, session_id, redirect_uri, challenge, scopes, state, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: TakeOAuthApproval :one
+DELETE FROM oauth_approvals
+WHERE approval_hash = ? AND session_id = ? AND expires_at > sqlc.arg(now)
+RETURNING *;
+
+-- name: DeleteExpiredOAuthApprovals :execrows
+DELETE FROM oauth_approvals WHERE expires_at <= ?;
+
 -- name: InsertOAuthCode :exec
 INSERT INTO oauth_auth_codes (code_hash, client_id, session_id, redirect_uri, challenge, scopes, expires_at)
 VALUES (?, ?, ?, ?, ?, ?, ?);

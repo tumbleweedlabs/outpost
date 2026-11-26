@@ -112,6 +112,15 @@ func (s *Service) UpdateOIDCSettings(ctx context.Context, p *authctx.Principal, 
 		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
+		if next.AuthLoginMode == "oidc_only" && (current.AuthLoginMode != "oidc_only" || current.OIDC.Issuer != next.OIDC.Issuer) {
+			linked, err := q.HasLinkedOIDCAdmin(ctx, next.OIDC.Issuer)
+			if err != nil {
+				return err
+			}
+			if !linked {
+				return fmt.Errorf("%w: link an active Admin to this issuer before enabling OIDC-only login", ErrValidation)
+			}
+		}
 		if len(changes) == 0 {
 			return nil
 		}

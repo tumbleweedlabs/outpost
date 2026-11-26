@@ -10,6 +10,12 @@ RETURNING *;
 -- name: DeleteExpiredOIDCFlows :execrows
 DELETE FROM oidc_flows WHERE expires_at <= ?;
 
+-- name: HasLinkedOIDCAdmin :one
+SELECT EXISTS (
+    SELECT 1 FROM user_oidc_identities i JOIN users u ON u.id = i.user_id
+    WHERE i.issuer = ? AND u.is_admin = 1 AND u.status = 'active'
+);
+
 -- name: FindOIDCIdentity :one
 SELECT * FROM user_oidc_identities WHERE issuer = ? AND subject = ?;
 

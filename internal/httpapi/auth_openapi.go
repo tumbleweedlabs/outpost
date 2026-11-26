@@ -41,7 +41,17 @@ func registerAuthProtocolOperations(api huma.API) {
 			authQuery("scope", "Space-separated scopes. Defaults to workspace:read.", false),
 			authQuery("state", "Client-generated value echoed in the redirect.", false),
 		},
-		Responses: map[string]*huma.Response{"302": redirect, "400": oauthError, "503": oauthError, "500": oauthError},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Browser approval form", Content: map[string]*huma.MediaType{"text/html": {Schema: &huma.Schema{Type: "string"}}}},
+			"302": redirect, "400": oauthError, "503": oauthError, "500": oauthError,
+		},
+	})
+	oas.AddOperation(&huma.Operation{
+		OperationID: "oauthApprove", Method: http.MethodPost, Path: auth.OAuthAuthorizePath, Tags: []string{"OAuth"},
+		Summary:     "Approve or deny the authorization request in the browser",
+		Security:    []map[string][]string{{"sessionCookie": {}}},
+		RequestBody: oauthFormSchema([]string{"approval", "decision"}, "approval", "decision"),
+		Responses:   map[string]*huma.Response{"303": redirect, "400": oauthError, "401": problem, "403": problem, "503": oauthError, "500": oauthError},
 	})
 	oas.AddOperation(&huma.Operation{
 		OperationID: "oauthToken", Method: http.MethodPost, Path: auth.OAuthTokenPath, Tags: []string{"OAuth"},
@@ -63,7 +73,7 @@ func registerAuthProtocolOperations(api huma.API) {
 		OperationID: "startOIDCLogin", Method: http.MethodGet, Path: auth.OIDCStartPath, Tags: []string{"Auth"},
 		Summary:    "Start external OIDC sign-in",
 		Parameters: []*huma.Param{authQuery("next", "Same-origin path to resume on success.", false)},
-		Responses:  map[string]*huma.Response{"302": redirect, "400": problem, "403": problem, "422": problem, "502": problem},
+		Responses:  map[string]*huma.Response{"302": redirect, "400": problem, "403": problem, "422": problem, "500": problem, "502": problem, "503": problem},
 	})
 	oas.AddOperation(&huma.Operation{
 		OperationID: "completeOIDCFlow", Method: http.MethodGet, Path: auth.OIDCCallbackPath, Tags: []string{"Auth"},
@@ -73,7 +83,7 @@ func registerAuthProtocolOperations(api huma.API) {
 			authQuery("code", "Provider-issued authorization code.", false),
 			authQuery("error", "Provider error returned in place of code.", false),
 		},
-		Responses: map[string]*huma.Response{"302": redirect, "400": problem, "401": problem, "403": problem, "409": problem, "502": problem},
+		Responses: map[string]*huma.Response{"302": redirect, "400": problem, "401": problem, "403": problem, "409": problem, "500": problem, "502": problem, "503": problem},
 	})
 }
 

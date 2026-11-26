@@ -718,6 +718,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*LoginResult, error
 
 // CompleteMFALogin finishes a two-step TOTP or recovery-code login challenge.
 func (s *Service) CompleteMFALogin(ctx context.Context, in CompleteMFAInput) (*LoginResult, error) {
+	if !s.cfgFn().BuiltInLoginEnabled() {
+		return nil, ErrLoginModeDisabled
+	}
 	if strings.TrimSpace(in.MFAToken) == "" {
 		return nil, fmt.Errorf("%w: mfa_token is required", ErrValidation)
 	}
@@ -783,6 +786,14 @@ func (s *Service) CompleteMFALogin(ctx context.Context, in CompleteMFAInput) (*L
 		clientIP:     in.ClientIP,
 		userAgent:    in.UserAgent,
 	})
+}
+
+func (s *Service) requireBuiltInLogin(ctx context.Context, q *sqlcgen.Queries) error {
+	mode, err := s.liveAuthSetting(ctx, q, "auth.login_mode")
+	if err == nil && mode == "oidc_only" {
+		return ErrLoginModeDisabled
+	}
+	return err
 }
 
 type mfaLoginRequest struct {
@@ -930,6 +941,9 @@ func (s *Service) createMFAChallenge(
 	now := s.clock.Now().UTC()
 	exp := now.Add(MFAChallengeTTL)
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.requireBuiltInLogin(ctx, q); err != nil {
+			return err
+		}
 		if err := requireCurrentCredentials(ctx, q, userRec.ID, userRec.AuthGeneration); err != nil {
 			return err
 		}
@@ -975,6 +989,9 @@ func (s *Service) verifyMFAAndCreateSession(ctx context.Context, req mfaLoginReq
 
 	var createdSess Session
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.requireBuiltInLogin(ctx, q); err != nil {
+			return err
+		}
 		if err := requireCurrentCredentials(ctx, q, req.user.ID, req.user.AuthGeneration); err != nil {
 			return err
 		}
@@ -1054,6 +1071,9 @@ func (s *Service) issueSessionForUser(
 
 	var createdSess Session
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.requireBuiltInLogin(ctx, q); err != nil {
+			return err
+		}
 		if err := requireCurrentCredentials(ctx, q, userRec.ID, userRec.AuthGeneration); err != nil {
 			return err
 		}
@@ -1129,6 +1149,9 @@ func (s *Service) Logout(ctx context.Context, userID, workspaceID, sessionID, cl
 // StepUp re-authenticates the User on their current session and refreshes the
 // 15-minute step-up re-authentication window.
 func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, error) {
+	if !s.cfgFn().BuiltInLoginEnabled() {
+		return nil, ErrLoginModeDisabled
+	}
 	if in.Password == "" {
 		return nil, fmt.Errorf("%w: password is required", ErrValidation)
 	}
@@ -1185,6 +1208,9 @@ func (s *Service) StepUp(ctx context.Context, in StepUpInput) (*StepUpResult, er
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.requireBuiltInLogin(ctx, q); err != nil {
+			return err
+		}
 		if err := requireCurrentCredentials(ctx, q, userRec.ID, userRec.AuthGeneration); err != nil {
 			return err
 		}
@@ -1698,7 +1724,7 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 		}
 		total = n1 + n2 + n3
 		for _, prune := range []func(context.Context, string) (int64, error){
-			q.DeleteExpiredOAuthCodes, q.DeleteExpiredOAuthAccess, q.DeleteExpiredOAuthFamilies, q.DeleteExpiredOIDCFlows,
+			q.DeleteExpiredOAuthApprovals, q.DeleteExpiredOAuthCodes, q.DeleteExpiredOAuthAccess, q.DeleteExpiredOAuthFamilies, q.DeleteExpiredOIDCFlows,
 		} {
 			n, err := prune(ctx, nowStr)
 			if err != nil {

@@ -37,6 +37,18 @@ INSERT INTO oauth_clients (id, redirect_uri, loopback) VALUES
     ('outpost-desktop', 'http://127.0.0.1/oauth/callback', 1),
     ('outpost-mobile', 'com.tumbleweedlabs.outpost:/oauth/callback', 0);
 
+CREATE TABLE oauth_approvals (
+    approval_hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(id),
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    state TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX idx_oauth_approvals_expiry ON oauth_approvals(expires_at);
+
 CREATE TABLE oauth_auth_codes (
     code_hash TEXT PRIMARY KEY,
     client_id TEXT NOT NULL REFERENCES oauth_clients(id),
@@ -78,6 +90,7 @@ CREATE INDEX idx_oauth_tokens_rotation ON oauth_tokens(rotated_at) WHERE retry_e
 DROP TABLE oauth_tokens;
 DROP TABLE oauth_families;
 DROP TABLE oauth_auth_codes;
+DROP TABLE oauth_approvals;
 DROP TABLE oauth_clients;
 DROP TABLE oidc_sessions;
 DROP TABLE oidc_flows;
