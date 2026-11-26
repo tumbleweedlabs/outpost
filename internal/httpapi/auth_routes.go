@@ -125,9 +125,11 @@ type completeMFAInput struct {
 }
 
 type logoutOutput struct {
-	SetCookie    []string `header:"Set-Cookie"`
-	Location     string   `header:"Location"`
-	CacheControl string   `header:"Cache-Control"`
+	Status         int
+	SetCookie      []string `header:"Set-Cookie"`
+	Location       string   `header:"Location"`
+	CacheControl   string   `header:"Cache-Control"`
+	ReferrerPolicy string   `header:"Referrer-Policy"`
 }
 
 type stepUpRequestBody struct {
@@ -345,10 +347,14 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		Method:        http.MethodPost,
 		Path:          "/api/v1/auth/logout",
 		DefaultStatus: http.StatusNoContent,
-		Summary:       "Sign out and revoke the current credentials",
-		Description:   "Revokes the current web session or OAuth token family and disconnects its SSE streams. OIDC browser sessions may return a provider sign-out URL in Location.",
-		Tags:          []string{"Auth"},
-		Security:      authenticatedSecurity,
+		Responses: map[string]*huma.Response{
+			"303": {Description: "Local logout completed. Continue to the provider's end-session endpoint.",
+				Headers: map[string]*huma.Header{"Location": {Schema: &huma.Schema{Type: "string"}}}},
+		},
+		Summary:     "Sign out and revoke the current credentials",
+		Description: "Revokes the current web session or OAuth token family and disconnects its SSE streams. OIDC browser sessions may return a provider sign-out URL in Location.",
+		Tags:        []string{"Auth"},
+		Security:    authenticatedSecurity,
 	}, func(ctx context.Context, _ *struct{}) (*logoutOutput, error) {
 		svc, err := resolveAuth(ctx)
 		if err != nil {
@@ -363,7 +369,7 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 			if err := svc.LogoutOAuth(ctx, principal, ci.IP); err != nil {
 				return nil, mapAuthError(ctx, deps.Logger, err)
 			}
-			return &logoutOutput{CacheControl: "no-store"}, nil
+			return &logoutOutput{Status: http.StatusNoContent, CacheControl: "no-store"}, nil
 		}
 		location := svc.OIDCLogoutURL(ctx, principal.TokenID)
 		if principal.AuthKind == authctx.AuthKindSession && principal.TokenID != "" {
@@ -371,9 +377,14 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 				return nil, mapAuthError(ctx, deps.Logger, err)
 			}
 		}
+		status := http.StatusNoContent
+		if location != "" {
+			status = http.StatusSeeOther
+		}
 		return &logoutOutput{
+			Status:    status,
 			SetCookie: []string{buildClearSessionCookie(deps.Config()).String()},
-			Location:  location, CacheControl: "no-store",
+			Location:  location, CacheControl: "no-store", ReferrerPolicy: "no-referrer",
 		}, nil
 	})
 

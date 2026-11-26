@@ -40,7 +40,7 @@ var (
 )
 
 type OAuthAuthorization struct {
-	ClientID, RedirectURI, Challenge, Scopes string
+	ClientID, RedirectURI, Challenge, Scopes, State string
 }
 
 type OAuthTokens struct {
@@ -87,7 +87,7 @@ func (s *Service) CheckOAuthRedirect(ctx context.Context, clientID, redirect str
 	return nil
 }
 
-func ValidOAuthChallenge(challenge string) bool {
+func ValidOpaqueToken(challenge string) bool {
 	digest, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
 	return err == nil && len(digest) == sha256.Size && len(challenge) == 43
 }
@@ -116,25 +116,61 @@ func hasOAuthScope(scopes, scope string) bool {
 	return strings.Contains(" "+scopes+" ", " "+scope+" ")
 }
 
-func (s *Service) IssueOAuthCode(ctx context.Context, p *authctx.Principal, input OAuthAuthorization) (string, error) {
-	if p.AuthKind != authctx.AuthKindSession {
+func (s *Service) BeginOAuthApproval(ctx context.Context, p *authctx.Principal, input OAuthAuthorization) (string, error) {
+	if p == nil || p.AuthKind != authctx.AuthKindSession {
 		return "", authctx.ErrUnauthenticated
 	}
 	raw, err := generateOpaqueToken(32)
 	if err != nil {
 		return "", err
 	}
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if err := s.AuthorizeMutation(ctx, q, p, hasOAuthScope(input.Scopes, ScopeAdmin), false); err != nil {
+	err = s.store.WriteQueries().InsertOAuthApproval(ctx, sqlcgen.InsertOAuthApprovalParams{
+		ApprovalHash: hashOpaqueToken("oauth.approval", raw), ClientID: input.ClientID, SessionID: p.TokenID,
+		RedirectUri: input.RedirectURI, Challenge: input.Challenge, Scopes: input.Scopes, State: input.State,
+		ExpiresAt: db.FormatTime(s.clock.Now().Add(codeLifetime)),
+	})
+	return raw, err
+}
+
+type OAuthApprovalResult struct {
+	RedirectURI, State, Code string
+}
+
+func (s *Service) FinishOAuthApproval(ctx context.Context, p *authctx.Principal, raw string, approved bool) (OAuthApprovalResult, error) {
+	var result OAuthApprovalResult
+	if !ValidOpaqueToken(raw) || p.AuthKind != authctx.AuthKindSession {
+		return result, ErrOAuthGrant
+	}
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		now := s.clock.Now()
+		approval, err := q.TakeOAuthApproval(ctx, sqlcgen.TakeOAuthApprovalParams{
+			ApprovalHash: hashOpaqueToken("oauth.approval", raw), SessionID: p.TokenID, Now: db.FormatTime(now),
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrOAuthGrant
+		}
+		if err != nil {
+			return err
+		}
+		result.RedirectURI, result.State = approval.RedirectUri, approval.State
+		if !approved {
+			return nil
+		}
+		admin := hasOAuthScope(approval.Scopes, ScopeAdmin)
+		if err := s.AuthorizeMutation(ctx, q, p, admin, admin); err != nil {
+			return err
+		}
+		result.Code, err = generateOpaqueToken(32)
+		if err != nil {
 			return err
 		}
 		return q.InsertOAuthCode(ctx, sqlcgen.InsertOAuthCodeParams{
-			CodeHash: hashOpaqueToken("oauth.code", raw), ClientID: input.ClientID, SessionID: p.TokenID,
-			RedirectUri: input.RedirectURI, Challenge: input.Challenge, Scopes: input.Scopes,
-			ExpiresAt: db.FormatTime(s.clock.Now().Add(codeLifetime)),
+			CodeHash: hashOpaqueToken("oauth.code", result.Code), ClientID: approval.ClientID, SessionID: p.TokenID,
+			RedirectUri: approval.RedirectUri, Challenge: approval.Challenge, Scopes: approval.Scopes,
+			ExpiresAt: db.FormatTime(now.Add(codeLifetime)),
 		})
 	})
-	return raw, err
+	return result, err
 }
 
 func validVerifier(verifier string) bool {
@@ -151,7 +187,7 @@ func validVerifier(verifier string) bool {
 
 func (s *Service) ExchangeOAuthCode(ctx context.Context, clientID, redirect, rawCode, verifier string) (OAuthTokens, error) {
 	var tokens OAuthTokens
-	if !ValidOAuthChallenge(rawCode) || !validVerifier(verifier) {
+	if !ValidOpaqueToken(rawCode) || !validVerifier(verifier) {
 		return tokens, ErrOAuthGrant
 	}
 	digest := sha256.Sum256([]byte(verifier))
@@ -239,7 +275,7 @@ func mintOAuthTokens(ctx context.Context, q *sqlcgen.Queries, now time.Time, fam
 func (s *Service) RefreshOAuth(ctx context.Context, clientID, raw, requested string) (OAuthTokens, error) {
 	var out OAuthTokens
 	var revoked string
-	if !ValidOAuthChallenge(raw) {
+	if !ValidOpaqueToken(raw) {
 		return out, ErrOAuthGrant
 	}
 	if requested != "" {
@@ -262,12 +298,16 @@ func (s *Service) RefreshOAuth(ctx context.Context, clientID, raw, requested str
 		if row.ClientID != clientID {
 			return ErrOAuthGrant
 		}
+		expired := row.IdleExpiresAt <= db.FormatTime(now) || row.AbsoluteExpiresAt <= db.FormatTime(now)
 		if row.RotatedAt.Valid {
 			rotatedAt, err := parseTimestamp(row.RotatedAt.String)
 			if err != nil {
 				return err
 			}
-			if now.Before(rotatedAt.Add(refreshGrace)) && row.RetryEnvelope.Valid {
+			if now.Before(rotatedAt.Add(refreshGrace)) {
+				if expired || !row.RetryEnvelope.Valid {
+					return ErrOAuthGrant
+				}
 				plain, err := s.crypto.DecryptForInstance(ctx, hash, retryPurpose, row.RetryEnvelope.String)
 				if err != nil {
 					return err
@@ -291,7 +331,7 @@ func (s *Service) RefreshOAuth(ctx context.Context, clientID, raw, requested str
 			})
 		}
 
-		if row.IdleExpiresAt <= db.FormatTime(now) || row.AbsoluteExpiresAt <= db.FormatTime(now) {
+		if expired {
 			return ErrOAuthGrant
 		}
 		scopes := row.Scopes
@@ -346,7 +386,7 @@ func oauthScopeSubset(requested, granted string) bool {
 }
 
 func (s *Service) authenticateOAuth(ctx context.Context, raw string) (*authctx.Principal, error) {
-	if !ValidOAuthChallenge(raw) {
+	if !ValidOpaqueToken(raw) {
 		return nil, authctx.ErrUnauthenticated
 	}
 	hash := hashOpaqueToken("oauth.access", raw)

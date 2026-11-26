@@ -98,6 +98,20 @@ func (q *Queries) GetOIDCSession(ctx context.Context, sessionID string) (OidcSes
 	return i, err
 }
 
+const hasLinkedOIDCAdmin = `-- name: HasLinkedOIDCAdmin :one
+SELECT EXISTS (
+    SELECT 1 FROM user_oidc_identities i JOIN users u ON u.id = i.user_id
+    WHERE i.issuer = ? AND u.is_admin = 1 AND u.status = 'active'
+)
+`
+
+func (q *Queries) HasLinkedOIDCAdmin(ctx context.Context, issuer string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasLinkedOIDCAdmin, issuer)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertOIDCFlow = `-- name: InsertOIDCFlow :exec
 INSERT INTO oidc_flows (state_hash, browser_hash, config_hash, nonce, verifier, purpose, session_id, next_url, expires_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)

@@ -108,6 +108,17 @@ type MfaChallenge struct {
 	ConsumedAt sql.NullString `json:"consumed_at"`
 }
 
+type OauthApproval struct {
+	ApprovalHash string `json:"approval_hash"`
+	ClientID     string `json:"client_id"`
+	SessionID    string `json:"session_id"`
+	RedirectUri  string `json:"redirect_uri"`
+	Challenge    string `json:"challenge"`
+	Scopes       string `json:"scopes"`
+	State        string `json:"state"`
+	ExpiresAt    string `json:"expires_at"`
+}
+
 type OauthAuthCode struct {
 	CodeHash    string         `json:"code_hash"`
 	ClientID    string         `json:"client_id"`

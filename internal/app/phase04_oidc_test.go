@@ -283,12 +283,24 @@ func TestOIDCPoliciesAndOIDCOnlyStepUp(t *testing.T) {
 	operator := map[string]any{"sub": "operator", "email": "admin@other.example.test", "email_verified": true, "groups": []string{"members", "operators"}}
 	resp, body = idp.finish(t, ti, idp.start(t, ti, oidcStart, nil), nil, operator)
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
-	member := oidcProfile(t, ti, findCookie(resp, auth.SessionCookieName))
+	memberSession := findCookie(resp, auth.SessionCookieName)
+	member := oidcProfile(t, ti, memberSession)
 	if member.IsAdmin || member.Email != operator["email"] || member.ID == owner.ID {
 		t.Fatalf("unexpected JIT profile: %#v", member)
 	}
 
+	secret := enrollOAuthTOTP(t, ti, admin)
+	pendingMFA, _ := startOAuthPasswordLogin(t, ti, password)
+	ti.Clock.Advance(30 * time.Second)
 	updateOIDC(t, ti, admin, map[string]any{"sync_admin_groups": true, "rp_initiated_logout": true, "login_mode": "oidc_only"})
+	complete := map[string]string{"mfa_token": pendingMFA, "code": oauthTOTPCode(t, ti, secret)}
+	resp, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login/totp", complete, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "login_mode_disabled")
+	resp, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/step-up",
+		map[string]string{"password": password}, admin, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "login_mode_disabled")
+	resp, body = oauthBrowserSubmit(t, ti, "/api/v1/auth/logout", memberSession, nil, ti.URL)
+	assertAccountStatus(t, resp, body, http.StatusSeeOther, "")
 	meta := fetchMeta(t, ti)
 	if !meta.OIDC.Available || meta.OIDC.StartEndpoint != ti.Instance.Config().PublicURL+oidcStart ||
 		len(meta.LoginModes) != 1 || meta.LoginModes[0] != "oidc" {
@@ -332,22 +344,39 @@ func TestOIDCPoliciesAndOIDCOnlyStepUp(t *testing.T) {
 	assertAccountStatus(t, resp, body, http.StatusUnauthorized, "oidc_invalid_identity")
 	stepUp = idp.start(t, ti, "/api/v1/auth/oidc/step-up", oidcSession)
 	operator["auth_time"] = ti.Clock.Now().Unix()
+	ti.Clock.Advance(2 * time.Minute)
 	resp, body = idp.finish(t, ti, stepUp, oidcSession, operator)
 	assertAccountStatus(t, resp, body, http.StatusFound, "")
 	updateOIDC(t, ti, oidcSession, map[string]any{"display_name": "Enterprise SSO"})
 	resp, body = doJSONReq(t, ti, http.MethodDelete, oidcLink, nil, oidcSession, sameOriginHeaders(ti))
 	assertAccountStatus(t, resp, body, http.StatusConflict, "oidc_login_method_required")
 
-	resp, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/logout", nil, oidcSession, sameOriginHeaders(ti))
-	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	ti.Clock.Advance(13 * time.Minute)
+	resp, body = doJSONReq(t, ti, http.MethodPatch, oidcSettings, map[string]any{"display_name": "Stale SSO"}, oidcSession, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "step_up_required")
+
+	resp, body = oauthBrowserSubmit(t, ti, "/api/v1/auth/logout", oidcSession, nil, ti.URL)
+	assertAccountStatus(t, resp, body, http.StatusSeeOther, "")
 	loc, err := resp.Location()
 	if err != nil || loc.Host != login.url.Host || loc.Path != "/logout" ||
 		loc.Query().Get("post_logout_redirect_uri") != ti.Instance.Config().PublicURL+"/login" ||
 		strings.Count(loc.Query().Get("id_token_hint"), ".") != 2 {
 		t.Fatal("logout did not return a valid provider sign-out URL")
 	}
-	resp, body = doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, nil, bearer(tokens.Access))
-	assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
+	logoutClient := *idp.server.Client()
+	logoutClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	providerResp, err := logoutClient.Get(loc.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = providerResp.Body.Close()
+	if providerResp.StatusCode != http.StatusFound || providerResp.Header.Get("Location") != ti.Instance.Config().PublicURL+"/login" {
+		t.Fatal("provider logout did not return to the Instance")
+	}
+	tokenStatus, rejected := oauthPost(t, ti, "token", refreshForm(tokens.Refresh))
+	if tokenStatus != http.StatusBadRequest || rejected.Error != "invalid_grant" {
+		t.Fatal("browser logout left an OAuth family refreshable")
+	}
 
 	operator["groups"] = []string{"members"}
 	resp, body = idp.finish(t, ti, idp.start(t, ti, oidcStart, nil), nil, operator)
@@ -366,8 +395,12 @@ func TestOIDCRejectsInvalidCallbacksAndIssuerChanges(t *testing.T) {
 		map[string]any{"login_mode": "hybrid", "issuer": "http://localhost:1234", "client_id": "outpost"}, admin, sameOriginHeaders(ti))
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
 
-	updateOIDC(t, ti, admin, map[string]any{"login_mode": "hybrid", "issuer": idp.server.URL,
-		"client_id": "outpost", "client_secret": oidcClientSecret})
+	initial := map[string]any{"login_mode": "oidc_only", "issuer": idp.server.URL,
+		"client_id": "outpost", "client_secret": oidcClientSecret}
+	resp, body = doJSONReq(t, ti, http.MethodPatch, oidcSettings, initial, admin, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+	initial["login_mode"] = "hybrid"
+	updateOIDC(t, ti, admin, initial)
 	meta := fetchMeta(t, ti)
 	if !meta.OIDC.Available || len(meta.LoginModes) != 2 {
 		t.Fatalf("hybrid discovery: %#v", meta)

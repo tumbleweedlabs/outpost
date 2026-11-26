@@ -49,7 +49,7 @@ type oidcStartOutput struct {
 
 func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI huma.API, deps Dependencies) {
 	root.Get(auth.OIDCStartPath, func(w http.ResponseWriter, r *http.Request) {
-		oauthNoStore(w)
+		authFlowNoStore(w)
 		svc := routeAuthService(deps)
 		if svc == nil {
 			WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "auth service unavailable"))
@@ -70,7 +70,7 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 	})
 
 	root.Get(auth.OIDCCallbackPath, func(w http.ResponseWriter, r *http.Request) {
-		oauthNoStore(w)
+		authFlowNoStore(w)
 		svc := routeAuthService(deps)
 		if svc == nil {
 			WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "auth service unavailable"))
@@ -78,7 +78,7 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 		}
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		state := query.Get("state")
-		if err != nil || !singleFormValues(query) || !auth.ValidOAuthChallenge(state) {
+		if err != nil || !singleFormValues(query) || !auth.ValidOpaqueToken(state) {
 			WriteProblem(w, r, mapAuthError(r.Context(), deps.Logger, auth.ErrOIDCFlow))
 			return
 		}

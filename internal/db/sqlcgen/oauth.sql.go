@@ -34,6 +34,18 @@ func (q *Queries) DeleteExpiredOAuthAccess(ctx context.Context, expiresAt string
 	return result.RowsAffected()
 }
 
+const deleteExpiredOAuthApprovals = `-- name: DeleteExpiredOAuthApprovals :execrows
+DELETE FROM oauth_approvals WHERE expires_at <= ?
+`
+
+func (q *Queries) DeleteExpiredOAuthApprovals(ctx context.Context, expiresAt string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredOAuthApprovals, expiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteExpiredOAuthCodes = `-- name: DeleteExpiredOAuthCodes :execrows
 DELETE FROM oauth_auth_codes WHERE expires_at <= ?
 `
@@ -260,6 +272,36 @@ func (q *Queries) GetOAuthCredential(ctx context.Context, arg GetOAuthCredential
 	return i, err
 }
 
+const insertOAuthApproval = `-- name: InsertOAuthApproval :exec
+INSERT INTO oauth_approvals (approval_hash, client_id, session_id, redirect_uri, challenge, scopes, state, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertOAuthApprovalParams struct {
+	ApprovalHash string `json:"approval_hash"`
+	ClientID     string `json:"client_id"`
+	SessionID    string `json:"session_id"`
+	RedirectUri  string `json:"redirect_uri"`
+	Challenge    string `json:"challenge"`
+	Scopes       string `json:"scopes"`
+	State        string `json:"state"`
+	ExpiresAt    string `json:"expires_at"`
+}
+
+func (q *Queries) InsertOAuthApproval(ctx context.Context, arg InsertOAuthApprovalParams) error {
+	_, err := q.db.ExecContext(ctx, insertOAuthApproval,
+		arg.ApprovalHash,
+		arg.ClientID,
+		arg.SessionID,
+		arg.RedirectUri,
+		arg.Challenge,
+		arg.Scopes,
+		arg.State,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const insertOAuthCode = `-- name: InsertOAuthCode :exec
 INSERT INTO oauth_auth_codes (code_hash, client_id, session_id, redirect_uri, challenge, scopes, expires_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -365,6 +407,34 @@ type RotateOAuthRefreshParams struct {
 func (q *Queries) RotateOAuthRefresh(ctx context.Context, arg RotateOAuthRefreshParams) error {
 	_, err := q.db.ExecContext(ctx, rotateOAuthRefresh, arg.RotatedAt, arg.RetryEnvelope, arg.TokenHash)
 	return err
+}
+
+const takeOAuthApproval = `-- name: TakeOAuthApproval :one
+DELETE FROM oauth_approvals
+WHERE approval_hash = ? AND session_id = ? AND expires_at > ?3
+RETURNING approval_hash, client_id, session_id, redirect_uri, challenge, scopes, state, expires_at
+`
+
+type TakeOAuthApprovalParams struct {
+	ApprovalHash string `json:"approval_hash"`
+	SessionID    string `json:"session_id"`
+	Now          string `json:"now"`
+}
+
+func (q *Queries) TakeOAuthApproval(ctx context.Context, arg TakeOAuthApprovalParams) (OauthApproval, error) {
+	row := q.db.QueryRowContext(ctx, takeOAuthApproval, arg.ApprovalHash, arg.SessionID, arg.Now)
+	var i OauthApproval
+	err := row.Scan(
+		&i.ApprovalHash,
+		&i.ClientID,
+		&i.SessionID,
+		&i.RedirectUri,
+		&i.Challenge,
+		&i.Scopes,
+		&i.State,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const touchOAuthFamily = `-- name: TouchOAuthFamily :exec

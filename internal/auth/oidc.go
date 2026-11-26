@@ -113,7 +113,7 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 }
 
 func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResult, error) {
-	if !ValidOAuthChallenge(input.State) || !ValidOAuthChallenge(input.BrowserToken) {
+	if !ValidOpaqueToken(input.State) || !ValidOpaqueToken(input.BrowserToken) {
 		return OIDCResult{}, ErrOIDCFlow
 	}
 	flow, err := s.store.WriteQueries().TakeOIDCFlow(ctx, sqlcgen.TakeOIDCFlowParams{
@@ -161,7 +161,7 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 			now.Sub(authenticatedAt) < StepUpWindow {
 			prepared.stepUpAt = nullStr(db.FormatTime(authenticatedAt))
 		}
-		if cfg.OIDC.RPInitiatedLogout && provider.endSessionEndpoint != "" {
+		if provider.endSessionEndpoint != "" {
 			logoutHint, err = s.crypto.EncryptForInstance(ctx, prepared.id, oidcLogoutHintPurpose, []byte(raw))
 			if err != nil {
 				return OIDCResult{}, err
@@ -242,8 +242,11 @@ func (s *Service) finishOIDCStepUp(ctx context.Context, q *sqlcgen.Queries, cfg 
 	if err := syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now); err != nil {
 		return err
 	}
+	if authenticatedAt.After(now) {
+		authenticatedAt = now
+	}
 	nowStr := db.FormatTime(now)
-	if err := q.UpdateSessionStepUp(ctx, sqlcgen.UpdateSessionStepUpParams{ID: p.TokenID, StepUpAt: nullStr(nowStr)}); err != nil {
+	if err := q.UpdateSessionStepUp(ctx, sqlcgen.UpdateSessionStepUpParams{ID: p.TokenID, StepUpAt: nullStr(db.FormatTime(authenticatedAt))}); err != nil {
 		return err
 	}
 	return insertAuditLog(ctx, q, nowStr, auditEntry{

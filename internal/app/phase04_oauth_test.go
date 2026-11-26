@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -81,6 +83,24 @@ func oauthNavigate(t *testing.T, ti *testutil.TestInstance, path string, cookies
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
 	}
+	return oauthBrowserRequest(t, ti, req)
+}
+
+func oauthBrowserSubmit(t *testing.T, ti *testutil.TestInstance, path string, session *http.Cookie,
+	form url.Values, origin string) (*http.Response, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ti.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(session)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	return oauthBrowserRequest(t, ti, req)
+}
+
+func oauthBrowserRequest(t *testing.T, ti *testutil.TestInstance, req *http.Request) (*http.Response, []byte) {
+	t.Helper()
 	client := *ti.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
@@ -106,9 +126,10 @@ func redirectValues(t *testing.T, resp *http.Response) url.Values {
 
 func oauthCode(t *testing.T, ti *testutil.TestInstance, session *http.Cookie, scopes string) url.Values {
 	t.Helper()
-	resp, body := oauthNavigate(t, ti, "/api/v1/oauth/authorize?"+oauthAuthorization(scopes).Encode(), session)
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("authorize status %d: %s", resp.StatusCode, body)
+	form := oauthApproval(t, ti, session, "/api/v1/oauth/authorize?"+oauthAuthorization(scopes).Encode())
+	resp, body := oauthBrowserSubmit(t, ti, "/api/v1/oauth/authorize", session, form, ti.URL)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("approve status %d: %s", resp.StatusCode, body)
 	}
 	query := redirectValues(t, resp)
 	if query.Get("state") != "client-state" || query.Get("code") == "" {
@@ -118,6 +139,19 @@ func oauthCode(t *testing.T, ti *testutil.TestInstance, session *http.Cookie, sc
 		"grant_type": {"authorization_code"}, "client_id": {"outpost-desktop"}, "redirect_uri": {oauthRedirect},
 		"code": {query.Get("code")}, "code_verifier": {oauthVerifier},
 	}
+}
+
+var oauthApprovalInput = regexp.MustCompile(`name="approval" value="([A-Za-z0-9_-]{43})"`)
+
+func oauthApproval(t *testing.T, ti *testutil.TestInstance, session *http.Cookie, path string) url.Values {
+	t.Helper()
+	resp, body := oauthNavigate(t, ti, path, session)
+	match := oauthApprovalInput.FindSubmatch(body)
+	if resp.StatusCode != http.StatusOK || len(match) != 2 || resp.Header.Get("Location") != "" ||
+		resp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("authorization should show approval instead of issuing a code, got status %d", resp.StatusCode)
+	}
+	return url.Values{"approval": {string(match[1])}, "decision": {"allow"}}
 }
 
 func oauthPost(t *testing.T, ti *testutil.TestInstance, endpoint string, form url.Values) (int, oauthTestTokens) {
@@ -321,4 +355,103 @@ func TestOAuthRejectsUnregisteredRedirectAndRevokesTokens(t *testing.T) {
 	}
 	resp, body := doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, nil, bearer(tokens.Access))
 	assertAccountStatus(t, resp, body, http.StatusUnauthorized, "unauthenticated")
+}
+
+func TestOAuthConsentRequiresSameOriginAndConsumesApproval(t *testing.T) {
+	t.Parallel()
+	ti := testutil.NewTestInstance(t)
+	_, session := setupAdminHTTP(t, ti, "admin@example.test", "admin", "correct horse battery staple")
+	const endpoint = "/api/v1/oauth/authorize"
+	path := endpoint + "?" + oauthAuthorization("workspace:read").Encode()
+	form := oauthApproval(t, ti, session, path)
+	resp, body := oauthBrowserSubmit(t, ti, endpoint, session, form, "https://other.example.test")
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "csrf_failed")
+	form.Set("decision", "deny")
+	resp, body = oauthBrowserSubmit(t, ti, endpoint, session, form, ti.URL)
+	assertAccountStatus(t, resp, body, http.StatusSeeOther, "")
+	if q := redirectValues(t, resp); q.Get("error") != "access_denied" || q.Get("code") != "" {
+		t.Fatal("denied approval returned an unexpected redirect")
+	}
+	form.Set("decision", "allow")
+	resp, body = oauthBrowserSubmit(t, ti, endpoint, session, form, ti.URL)
+	assertAccountStatus(t, resp, body, http.StatusBadRequest, "")
+
+	ti.Clock.Advance(15 * time.Minute)
+	form = oauthApproval(t, ti, session, endpoint+"?"+oauthAuthorization("workspace:read admin").Encode())
+	resp, body = oauthBrowserSubmit(t, ti, endpoint, session, form, ti.URL)
+	assertAccountStatus(t, resp, body, http.StatusSeeOther, "")
+	if q := redirectValues(t, resp); q.Get("error") != "access_denied" || q.Get("code") != "" {
+		t.Fatal("Admin approval accepted a stale session")
+	}
+}
+
+func TestOAuthAuthorizationResumesAfterPasswordAndTOTP(t *testing.T) {
+	t.Parallel()
+	ti := testutil.NewTestInstance(t)
+	const password = "correct horse battery staple"
+	_, session := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)
+	secret := enrollOAuthTOTP(t, ti, session)
+	mfa, next := startOAuthPasswordLogin(t, ti, password)
+	ti.Clock.Advance(30 * time.Second)
+	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login/totp",
+		map[string]string{"mfa_token": mfa, "code": oauthTOTPCode(t, ti, secret)}, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	var login struct {
+		RedirectTo string `json:"redirect_to"`
+	}
+	if err := json.Unmarshal(body, &login); err != nil || login.RedirectTo != next {
+		t.Fatal("TOTP login did not return the original OAuth authorization request")
+	}
+	session = findCookie(resp, auth.SessionCookieName)
+	if session == nil {
+		t.Fatal("TOTP login did not issue a session")
+	}
+	status, tokens := oauthPost(t, ti, "token", oauthCode(t, ti, session, "workspace:read"))
+	if status != http.StatusOK || tokens.Access == "" {
+		t.Fatalf("TOTP OAuth exchange status %d error %q", status, tokens.Error)
+	}
+}
+
+func enrollOAuthTOTP(t *testing.T, ti *testutil.TestInstance, session *http.Cookie) string {
+	t.Helper()
+	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/me/security/totp/enroll", nil, session, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	var enrollment struct{ Secret string }
+	if err := json.Unmarshal(body, &enrollment); err != nil || enrollment.Secret == "" {
+		t.Fatal("TOTP enrollment did not return a secret")
+	}
+	resp, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/me/security/totp/confirm",
+		map[string]string{"code": oauthTOTPCode(t, ti, enrollment.Secret)}, session, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	return enrollment.Secret
+}
+
+func oauthTOTPCode(t *testing.T, ti *testutil.TestInstance, secret string) string {
+	t.Helper()
+	code, err := auth.ComputeTOTPCode(secret, ti.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func startOAuthPasswordLogin(t *testing.T, ti *testutil.TestInstance, password string) (string, string) {
+	t.Helper()
+	requested := "/api/v1/oauth/authorize?" + oauthAuthorization("workspace:read").Encode()
+	resp, _ := oauthNavigate(t, ti, requested)
+	next := redirectValues(t, resp).Get("next")
+	if next != requested {
+		t.Fatal("OAuth browser handoff lost the authorization request")
+	}
+	resp, body := doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"identifier": "admin", "password": password, "next": next}, nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	var challenge struct {
+		Token    string `json:"mfa_token"`
+		Required bool   `json:"mfa_required"`
+	}
+	if err := json.Unmarshal(body, &challenge); err != nil || !challenge.Required || challenge.Token == "" {
+		t.Fatal("password login did not return a pending MFA challenge")
+	}
+	return challenge.Token, next
 }
