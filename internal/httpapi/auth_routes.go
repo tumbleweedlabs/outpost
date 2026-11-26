@@ -125,7 +125,11 @@ type completeMFAInput struct {
 }
 
 type logoutOutput struct {
-	SetCookie []string `header:"Set-Cookie"`
+	Status         int
+	SetCookie      []string `header:"Set-Cookie"`
+	Location       string   `header:"Location"`
+	CacheControl   string   `header:"Cache-Control"`
+	ReferrerPolicy string   `header:"Referrer-Policy"`
 }
 
 type stepUpRequestBody struct {
@@ -343,10 +347,14 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		Method:        http.MethodPost,
 		Path:          "/api/v1/auth/logout",
 		DefaultStatus: http.StatusNoContent,
-		Summary:       "Sign out and revoke the current web session",
-		Description:   "Revokes the caller's server-side web session, clears the session cookie, and disconnects active SSE streams bound to that session.",
-		Tags:          []string{"Auth"},
-		Security:      authenticatedSecurity,
+		Responses: map[string]*huma.Response{
+			"303": {Description: "Local logout completed. Continue to the provider's end-session endpoint.",
+				Headers: map[string]*huma.Header{"Location": {Schema: &huma.Schema{Type: "string"}}}},
+		},
+		Summary:     "Sign out and revoke the current credentials",
+		Description: "Revokes the current web session or OAuth token family and disconnects its SSE streams. OIDC browser sessions may return a provider sign-out URL in Location.",
+		Tags:        []string{"Auth"},
+		Security:    authenticatedSecurity,
 	}, func(ctx context.Context, _ *struct{}) (*logoutOutput, error) {
 		svc, err := resolveAuth(ctx)
 		if err != nil {
@@ -357,13 +365,26 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 			return nil, err
 		}
 		ci := ClientInfoFromContext(ctx)
+		if principal.AuthKind == authctx.AuthKindOAuthBearer {
+			if err := svc.LogoutOAuth(ctx, principal, ci.IP); err != nil {
+				return nil, mapAuthError(ctx, deps.Logger, err)
+			}
+			return &logoutOutput{Status: http.StatusNoContent, CacheControl: "no-store"}, nil
+		}
+		location := svc.OIDCLogoutURL(ctx, principal.TokenID)
 		if principal.AuthKind == authctx.AuthKindSession && principal.TokenID != "" {
 			if err := svc.Logout(ctx, principal.UserID, principal.WorkspaceID, principal.TokenID, ci.IP); err != nil {
 				return nil, mapAuthError(ctx, deps.Logger, err)
 			}
 		}
+		status := http.StatusNoContent
+		if location != "" {
+			status = http.StatusSeeOther
+		}
 		return &logoutOutput{
+			Status:    status,
 			SetCookie: []string{buildClearSessionCookie(deps.Config()).String()},
+			Location:  location, CacheControl: "no-store", ReferrerPolicy: "no-referrer",
 		}, nil
 	})
 
@@ -810,6 +831,22 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusForbidden, "step_up_required", err.Error())
 	case errors.Is(err, config.ErrSettingLocked):
 		p = NewProblem(http.StatusConflict, "managed_by_config", err.Error())
+	case errors.Is(err, auth.ErrOIDCDisabled):
+		p = NewProblem(http.StatusForbidden, "oidc_disabled", err.Error())
+	case errors.Is(err, auth.ErrOIDCProvider):
+		p = NewProblem(http.StatusBadGateway, "oidc_provider_unavailable", err.Error())
+	case errors.Is(err, auth.ErrOIDCFlow):
+		p = NewProblem(http.StatusBadRequest, "oidc_invalid_request", err.Error())
+	case errors.Is(err, auth.ErrOIDCIdentity):
+		p = NewProblem(http.StatusUnauthorized, "oidc_invalid_identity", err.Error())
+	case errors.Is(err, auth.ErrOIDCUnlinked):
+		p = NewProblem(http.StatusForbidden, "oidc_identity_unlinked", err.Error())
+	case errors.Is(err, auth.ErrOIDCDisallowed):
+		p = NewProblem(http.StatusForbidden, "oidc_access_denied", err.Error())
+	case errors.Is(err, auth.ErrOIDCConflict):
+		p = NewProblem(http.StatusConflict, "oidc_identity_conflict", err.Error())
+	case errors.Is(err, auth.ErrOIDCUnlinkLast):
+		p = NewProblem(http.StatusConflict, "oidc_login_method_required", err.Error())
 	case errors.Is(err, auth.ErrAlreadyExists):
 		p = NewProblem(http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, auth.ErrLastAdmin):

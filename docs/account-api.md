@@ -1,6 +1,6 @@
 # Phase 0 account API and recovery
 
-Generate the full OpenAPI contract with `outpost openapi dump`. Web session mutations require the same-origin CSRF headers used by the existing session API. Sensitive mutations also require a session verified within the last 15 minutes by sign-in or `POST /api/v1/auth/step-up`.
+Generate the full OpenAPI contract with `outpost openapi dump`. Web session mutations require the same-origin CSRF headers used by the existing session API. Sensitive mutations also require a session verified within the last 15 minutes by a fresh sign-in, password step-up at `POST /api/v1/auth/step-up` or the OIDC step-up flow below.
 
 | Route | Behavior |
 | --- | --- |
@@ -10,17 +10,44 @@ Generate the full OpenAPI contract with `outpost openapi dump`. Web session muta
 | `GET/POST /api/v1/me/app-passwords` | Page through credentials or generate a DAV App Password. Creation requires step-up and returns the secret with the label and `read_write` (default) or `read_only` access. |
 | `PATCH/DELETE /api/v1/me/app-passwords/{id}` | Rename or revoke a User's own App Password. The DAV verifier accepts username or email and records successful use. |
 | `GET/POST /api/v1/admin/users` | Page through Users (optionally with `search`) or create a User and Workspace directly. |
-| `PATCH/DELETE /api/v1/admin/users/{id}` | Change the Admin role or suspension status, or delete the User, Workspace metadata and wrapped DEK. Audit history follows the Instance retention policy. At least one active Admin is required. Suspension revokes web sessions and App Passwords and disconnects open event streams. |
+| `PATCH/DELETE /api/v1/admin/users/{id}` | Change the Admin role or suspension status, or delete the User, Workspace metadata and wrapped DEK. Audit history follows the Instance retention policy. At least one active Admin is required. Suspension revokes web sessions, OAuth token families and App Passwords and disconnects open event streams. |
 | `GET/POST /api/v1/admin/invites` | Page through invites or issue a 72-hour link for an email address. `DELETE /api/v1/admin/invites/{id}` revokes a pending invite. |
 | `POST /api/v1/admin/users/{id}/reset-links` | Issue a one-hour, single-use `password` or `totp` reset link. Issuing a replacement invalidates the previous link of that kind. |
 | `POST /api/v1/auth/register` | Redeem an `invite_token` with a new password and optional username/display name. The invite supplies the email. Registration by email without an invite requires open registration. |
 | `POST /api/v1/auth/reset/{kind}` | Redeem a `token` and, for a password reset, supply the new `password`. Successful recovery revokes prior credentials and sessions. |
-| `GET/PATCH /api/v1/admin/settings` | Read setting values and their source, lock and restart metadata. Editable settings include the Instance name, registration policy and web session durations. Environment and TOML overrides retain precedence. |
+| `GET/PATCH /api/v1/admin/settings` | Read setting values and their source, lock and restart metadata. Editable settings include the Instance name, registration policy and web session and OAuth refresh durations. Environment and TOML overrides retain precedence. |
 | `GET /api/v1/admin/master-key/backup-notice` | Read the warning for the current auto-generated Master Key. `POST` to the same route with `/confirm` appended records backup confirmation and dismisses the warning. |
 
 Creation of an App Password or invite accepts an optional `Idempotency-Key`. Supply a UUID. An authorized retry with the same key and exact request body replays the original success response for 24 hours, even after the step-up window has expired. Reusing the key with different body bytes returns 422. Retry replies that contain credentials are encrypted at rest. Paginated lists use `limit` and the previous page's `next_cursor`.
 
 Links use the configured public URL and carry tokens in URL fragments. Browser forms are tracked in #35. An API client reads the fragment and sends the token in the JSON request body. Invites and resets require no SMTP configuration.
+
+## External OpenID Connect
+
+Register `<PUBLIC_URL>/api/v1/auth/oidc/callback` with the provider. Admins read and update provider configuration at `GET/PATCH /api/v1/admin/settings/oidc`. Updates require step-up. Set the exact HTTPS `issuer`, the `client_id` and, for a confidential client, its `client_secret`. Outpost encrypts the secret under the Instance DEK before writing it to SQLite. An empty secret clears it and an omitted secret preserves it. When changing the issuer or client ID, explicitly replace or clear any existing secret.
+
+`login_mode` accepts `built_in` (default), `hybrid` or `oidc_only`. Switching to OIDC-only using the Admin API requires an active Admin with a binding for the configured issuer. Verify that Admin’s external sign-in under the intended group policy first. Configuration can also come from TOML under `[auth.oidc]` or `OUTPOST_OIDC_*` environment variables. Set the mode with `auth.login_mode` or `OUTPOST_AUTH_LOGIN_MODE`. The Admin API reports config-managed fields by name.
+
+- The public `GET /api/v1/meta` reports available login modes and the provider's display label and sign-in endpoint. Browser navigation to `/api/v1/auth/oidc/start?next=/notes` starts sign-in and resumes the local path on success.
+- `GET /api/v1/me/oidc` lists the signed-in User's bindings. `POST /api/v1/me/oidc/link` returns `authorization_url` and sets a short-lived browser cookie. Navigate to the returned URL to confirm the provider identity. `DELETE /api/v1/me/oidc` unlinks the current provider. Pass `issuer` to remove an old binding explicitly. These mutations require step-up. The active binding must remain if it is the User's only enabled sign-in method.
+- `POST /api/v1/auth/oidc/step-up` returns an `authorization_url` that asks the provider for fresh authentication. The callback must prove the same bound identity and recent authentication. The link and step-up endpoints accept a same-origin `next` query parameter.
+- Outpost looks up identities by the exact issuer and subject. `auto_link_email` and `jit_provisioning` are off by default. Either path requires `email_verified: true`, and JIT creates a new User only when the email is unused. `allowed_groups` requires at least one exact group match. Enable `sync_admin_groups` to grant or remove Admin based on `admin_groups`. Sync preserves the last active Admin.
+- Logout revokes the local session by default. If `rp_initiated_logout` is enabled and the provider advertises an end-session endpoint, `POST /api/v1/auth/logout` redirects the browser to the provider with HTTP 303 after local revocation. Use a same-origin form POST to follow this redirect. Register `<PUBLIC_URL>/login` as the provider's post-logout redirect.
+
+## Native clients and OAuth 2.0 PKCE
+
+`GET /api/v1/meta` advertises the authorization, token and revocation URLs. Open the authorization URL in the system browser with `response_type=code`, the registered `client_id` and `redirect_uri`, a random client `state`, and an S256 `code_challenge`. The browser uses Outpost's normal sign-in methods and asks the User to approve the requested permissions. Approving `admin` requires a fresh step-up. The callback echoes `state` and returns a single-use code that expires after five minutes. The signed-out flow resumes through `/login?next=…`; the browser sign-in UI is tracked in [#35](https://github.com/tumbleweedlabs/outpost/issues/35). The first-party registrations are:
+
+| Client ID | Callback |
+| --- | --- |
+| `outpost-desktop` | `http://127.0.0.1:<port>/oauth/callback` where the app chooses its loopback listener port |
+| `outpost-mobile` | `com.tumbleweedlabs.outpost:/oauth/callback` |
+
+POST URL-encoded forms to the token endpoint. OAuth protocol failures use the standard OAuth JSON `error` field or a redirect with OAuth query parameters. The authenticated API uses Problem Details. An `authorization_code` grant requires `client_id`, `redirect_uri`, `code` and the original `code_verifier`. A `refresh_token` grant requires `client_id` and the current `refresh_token`. Neither grant uses a client secret. Requested refresh scopes may only narrow the grant.
+
+Send the 15-minute opaque access token in `Authorization: Bearer <token>`. `workspace:read` is the default and covers read routes and `GET /api/v1/events`. `workspace:write` covers Workspace writes. `admin` requires the User to be an Admin, and sensitive actions still require browser step-up. `dav` is reserved for DAV routes. Request `offline_access` for a refresh token.
+
+Refresh tokens rotate and expire after 30 days idle or 90 days total by default. Configure the defaults with `auth.refresh_idle_days` / `auth.refresh_max_days` or `OUTPOST_AUTH_REFRESH_IDLE_DAYS` / `OUTPOST_AUTH_REFRESH_MAX_DAYS`. A retry within 20 seconds returns the same replacement pair. Reuse after that window revokes the full family. POST `client_id` and `token` to the revocation endpoint or call `POST /api/v1/auth/logout` with the Bearer token to revoke its family. Explicit browser logout also revokes grants authorized by that session. The event stream sends `auth.expired` at access-token expiry and closes immediately on revocation.
 
 ## Offline Admin recovery
 

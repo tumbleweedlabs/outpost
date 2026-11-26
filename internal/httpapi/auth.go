@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -29,6 +30,12 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator, c
 				return nil, csrfProb
 			}
 		}
+		if scope := requiredBearerScope(r); principal.AuthKind == authctx.AuthKindOAuthBearer && scope != "" && !principal.HasScope(scope) {
+			p := NewProblem(http.StatusForbidden, "insufficient_scope", "the OAuth token lacks the required scope").
+				WithHeader("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+scope+`"`)
+			p.RequestID = logging.RequestIDFromContext(r.Context())
+			return nil, p
+		}
 		return principal, nil
 	}
 
@@ -42,6 +49,10 @@ func authenticateRequest(r *http.Request, authFn func() authctx.Authenticator, c
 
 	p := NewProblem(http.StatusUnauthorized, "unauthenticated", "authentication required")
 	p.RequestID = reqID
+	p.WithHeader("WWW-Authenticate", "Bearer")
+	if fields := strings.Fields(r.Header.Get("Authorization")); len(fields) > 0 && strings.EqualFold(fields[0], "Bearer") {
+		p.WithHeader("WWW-Authenticate", `Bearer error="invalid_token"`)
+	}
 	return nil, p
 }
 
@@ -95,5 +106,20 @@ func humaStepUpMiddleware(api huma.API, clk clock.Clock) func(ctx huma.Context, 
 			return
 		}
 		next(ctx)
+	}
+}
+
+func requiredBearerScope(r *http.Request) string {
+	if r.URL.Path == "/api/v1/auth/logout" {
+		return ""
+	}
+	if r.URL.Path == "/api/v1/admin" || strings.HasPrefix(r.URL.Path, "/api/v1/admin/") {
+		return auth.ScopeAdmin
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return auth.ScopeRead
+	default:
+		return auth.ScopeWrite
 	}
 }

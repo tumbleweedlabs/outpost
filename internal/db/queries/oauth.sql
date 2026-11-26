@@ -1,0 +1,79 @@
+-- name: GetOAuthClient :one
+SELECT * FROM oauth_clients WHERE id = ?;
+
+-- name: InsertOAuthApproval :exec
+INSERT INTO oauth_approvals (approval_hash, client_id, session_id, redirect_uri, challenge, scopes, state, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: TakeOAuthApproval :one
+DELETE FROM oauth_approvals
+WHERE approval_hash = ? AND session_id = ? AND expires_at > sqlc.arg(now)
+RETURNING *;
+
+-- name: DeleteExpiredOAuthApprovals :execrows
+DELETE FROM oauth_approvals WHERE expires_at <= ?;
+
+-- name: InsertOAuthCode :exec
+INSERT INTO oauth_auth_codes (code_hash, client_id, session_id, redirect_uri, challenge, scopes, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetOAuthCode :one
+SELECT c.*, s.user_id, s.workspace_id
+FROM oauth_auth_codes c JOIN sessions s ON s.id = c.session_id
+WHERE c.code_hash = ?;
+
+-- name: MarkOAuthCodeUsed :exec
+UPDATE oauth_auth_codes SET family_id = ? WHERE code_hash = ?;
+
+-- name: InsertOAuthFamily :exec
+INSERT INTO oauth_families (id, client_id, user_id, session_id, idle_expires_at, absolute_expires_at)
+VALUES (?, ?, ?, ?, ?, ?);
+
+-- name: InsertOAuthToken :exec
+INSERT INTO oauth_tokens (token_hash, family_id, kind, expires_at, scopes) VALUES (?, ?, ?, ?, ?);
+
+-- name: GetOAuthCredential :one
+SELECT t.*, f.client_id, f.user_id, f.idle_expires_at, f.absolute_expires_at,
+    u.is_admin, w.id AS workspace_id
+FROM oauth_tokens t
+JOIN oauth_families f ON f.id = t.family_id
+JOIN users u ON u.id = f.user_id AND u.status = 'active'
+JOIN workspaces w ON w.user_id = u.id
+WHERE t.token_hash = ? AND t.kind = ?;
+
+-- name: RotateOAuthRefresh :exec
+UPDATE oauth_tokens SET rotated_at = ?, retry_envelope = ?
+WHERE token_hash = ?;
+
+-- name: TouchOAuthFamily :exec
+UPDATE oauth_families SET idle_expires_at = ? WHERE id = ?;
+
+-- name: DeleteOAuthFamily :exec
+DELETE FROM oauth_families WHERE id = ?;
+
+-- name: DeleteOAuthFamiliesForSession :many
+DELETE FROM oauth_families WHERE session_id = ? AND user_id = ? RETURNING id;
+
+-- name: DeleteOtherOAuthFamiliesForUser :many
+DELETE FROM oauth_families WHERE user_id = ? AND session_id != ? RETURNING id;
+
+-- name: DeleteOAuthFamiliesForUser :exec
+DELETE FROM oauth_families WHERE user_id = ?;
+
+-- name: DeleteExpiredOAuthCodes :execrows
+DELETE FROM oauth_auth_codes WHERE expires_at <= ?;
+
+-- name: DeleteExpiredOAuthAccess :execrows
+DELETE FROM oauth_tokens WHERE kind = 'access' AND expires_at <= ?;
+
+-- name: DeleteExpiredOAuthFamilies :execrows
+DELETE FROM oauth_families WHERE idle_expires_at <= ?
+AND NOT EXISTS (SELECT 1 FROM oauth_tokens WHERE family_id = oauth_families.id AND kind = 'access');
+
+-- name: ClearOAuthRetryEnvelopes :execrows
+UPDATE oauth_tokens SET retry_envelope = NULL WHERE rotated_at <= ? AND retry_envelope IS NOT NULL;
+
+-- name: FindOAuthTokenFamily :one
+SELECT f.id FROM oauth_tokens t JOIN oauth_families f ON f.id = t.family_id
+WHERE f.client_id = sqlc.arg(client_id)
+    AND (t.token_hash = sqlc.arg(access_hash) OR t.token_hash = sqlc.arg(refresh_hash));

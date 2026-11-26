@@ -17,6 +17,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/google/uuid"
 
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
@@ -40,6 +42,11 @@ func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Cont
 		svc, principal, err := accountService(ctx, deps)
 		if err != nil {
 			WriteProblem(w, r, err.(*Problem))
+			return
+		}
+		// A committed step-up-gated response can contain a credential.
+		if stepUp && principal.AuthKind != authctx.AuthKindSession {
+			WriteProblem(w, r, NewProblem(http.StatusForbidden, "step_up_required", auth.ErrStepUpRequired.Error()))
 			return
 		}
 		if deps.Store == nil || deps.Crypto == nil {

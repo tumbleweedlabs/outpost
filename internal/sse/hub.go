@@ -184,9 +184,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	streamCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	revocationID := principal.TokenID
+	if principal.OAuthFamilyID != "" {
+		revocationID = principal.OAuthFamilyID
+	}
 	sub := &subscriber{
 		workspaceID: principal.WorkspaceID,
-		tokenID:     principal.TokenID,
+		tokenID:     revocationID,
 		pillars:     pillarSet,
 		send:        make(chan outboundMessage, h.bufferSize),
 		done:        streamCtx.Done(),
