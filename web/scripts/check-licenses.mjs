@@ -3,6 +3,7 @@ import { build } from 'vite';
 
 // ADR-0001. Anything outside this set needs an explicit license review.
 // OFL-1.1 covers the fonts distributed with their bundled attribution.
+// MPL-2.0 requires corresponding source links for minified browser assets.
 const allowed = new Set(['Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'MIT', 'OFL-1.1']);
 const fileName = 'third-party-licenses.json';
 const output = await build({
