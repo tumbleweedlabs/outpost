@@ -3,11 +3,12 @@ import {
   ChevronsUpDown, Compass, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings, Shield,
 } from 'lucide-react';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
-import { shortcutBinding, shortcutLabel } from '../shortcuts/registry';
+import { shortcutLabel } from '../shortcuts/registry';
 import { pillars } from './pillars';
 import { useShellState } from './state';
 
 interface RailProps {
+  paletteBinding: string;
   userName: string;
   email: string;
   isAdmin: boolean;
@@ -15,7 +16,7 @@ interface RailProps {
   signOut: () => void;
 }
 
-export function Rail({ userName, email, isAdmin, signingOut, signOut }: RailProps) {
+export function Rail({ paletteBinding, userName, email, isAdmin, signingOut, signOut }: RailProps) {
   const expanded = useShellState((s) => s.railExpanded);
   const toggleRail = useShellState((s) => s.toggleRail);
   const setOverlay = useShellState((s) => s.setOverlay);
@@ -37,7 +38,7 @@ export function Rail({ userName, email, isAdmin, signingOut, signOut }: RailProp
         data-testid="command-trigger" aria-label="Search and commands" onClick={() => setOverlay('palette')}>
         <Search size={18} aria-hidden="true" />
         <span className="rail-label">Search</span>
-        <kbd className="rail-key">{shortcutLabel(shortcutBinding('palette.open'))}</kbd>
+        <kbd className="rail-key">{shortcutLabel(paletteBinding)}</kbd>
       </button>
       <nav className="rail-pillars" aria-label="Workspace navigation">
         {pillars.map(({ path, title, icon: Icon }) => (
