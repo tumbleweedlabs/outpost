@@ -16,25 +16,25 @@ export interface ShortcutDefinition {
   label: string;
   scope: 'Global' | 'Shell' | 'Navigation';
   description: string;
-  defaultBinding: string;
+  binding: string;
 }
 
 export const shortcuts: readonly ShortcutDefinition[] = [
-  { id: 'palette.open', label: 'Search and commands', scope: 'Global', description: 'Open the command palette', defaultBinding: 'mod+k' },
-  { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', defaultBinding: '?' },
-  { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the pillar sidebar', defaultBinding: '[' },
-  { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', defaultBinding: '\\' },
-  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus the current pillar’s filter', defaultBinding: '/' },
-  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', defaultBinding: 'g e' },
-  { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', defaultBinding: 'g d' },
-  { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', defaultBinding: 'g n' },
-  { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', defaultBinding: 'g c' },
-  { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', defaultBinding: 'g k' },
-  { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', defaultBinding: 'g s' },
+  { id: 'palette.open', label: 'Search and commands', scope: 'Global', description: 'Open the command palette', binding: 'mod+k' },
+  { id: 'shell.cheatSheet', label: 'Keyboard shortcuts', scope: 'Global', description: 'Open the shortcut guide', binding: '?' },
+  { id: 'shell.toggleSidebar', label: 'Toggle sidebar', scope: 'Shell', description: 'Show or hide the pillar sidebar', binding: '[' },
+  { id: 'shell.toggleRail', label: 'Toggle navigation rail', scope: 'Shell', description: 'Show or hide navigation labels', binding: '\\' },
+  { id: 'shell.focusFilter', label: 'Focus filter', scope: 'Shell', description: 'Focus the current pillar’s filter', binding: '/' },
+  { id: 'nav.email', label: 'Go to Mail', scope: 'Navigation', description: 'Open Mail', binding: 'g e' },
+  { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'g d' },
+  { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'g n' },
+  { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'g c' },
+  { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
+  { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
 ];
 
-export function shortcutBinding(action: ShortcutActionId): string {
-  return shortcuts.find(({ id }) => id === action)?.defaultBinding ?? '';
+export function shortcutBinding(action: ShortcutActionId, definitions = shortcuts): string {
+  return definitions.find(({ id }) => id === action)?.binding ?? '';
 }
 
 const modifiers = ['mod', 'ctrl', 'meta', 'alt', 'shift'];
@@ -71,9 +71,46 @@ export function bindingConflicts(a: string, b: string): boolean {
   return shorter.every((stroke, index) => equivalentStroke(stroke, longer[index]!));
 }
 
+// Keep essential keyboard navigation and common browser/system actions available.
+const reservedKey = /^(?:tab|escape|enter|space|f[1-9]|f1[0-2])$/u;
+const browserShortcut = /^(?:mod|ctrl|meta)\+(?:shift\+)?(?:[0-9]|l|n|q|r|t|w|tab)$/u;
+
+function isReserved(stroke: string) {
+  const key = stroke.split('+').at(-1)!;
+  return reservedKey.test(key) || browserShortcut.test(stroke)
+    || stroke === 'alt+arrowleft' || stroke === 'alt+arrowright';
+}
+
+export function configuredShortcuts(overrides?: Record<string, string>): readonly ShortcutDefinition[] {
+  if (!overrides) return shortcuts;
+  return shortcuts.map((definition) => {
+    const binding = parseBinding(overrides[definition.id] ?? '');
+    return binding && !binding.some(isReserved) ? { ...definition, binding: binding.join(' ') } : definition;
+  });
+}
+
+export function validateBindings(overrides: Partial<Record<ShortcutActionId, string>>) {
+  const errors: Partial<Record<ShortcutActionId, string>> = {};
+  const definitions = shortcuts.map((definition) => ({
+    ...definition, binding: overrides[definition.id] ?? definition.binding,
+  }));
+  for (const definition of definitions) {
+    const strokes = parseBinding(definition.binding);
+    if (!strokes) {
+      errors[definition.id] = 'Enter a key or a two-key chord.';
+    } else if (strokes.some(isReserved)) {
+      errors[definition.id] = 'This key combination is reserved for the browser or system.';
+    } else {
+      const conflict = definitions.find((other) => other.id !== definition.id && bindingConflicts(definition.binding, other.binding));
+      if (conflict) errors[definition.id] = 'Conflicts with “' + conflict.label + '”.';
+    }
+  }
+  return errors;
+}
+
 export function createShortcutMatcher(definitions: readonly ShortcutDefinition[]) {
-  const bindings = definitions.flatMap(({ id, defaultBinding }) => {
-    const strokes = parseBinding(defaultBinding);
+  const bindings = definitions.flatMap(({ id, binding }) => {
+    const strokes = parseBinding(binding);
     return strokes ? [{ id, first: strokes[0]!, second: strokes[1] }] : [];
   });
   let pending: { stroke: string; expiresAt: number } | undefined;

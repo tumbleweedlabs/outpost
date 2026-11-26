@@ -1,0 +1,101 @@
+import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { apiClient } from '../api/client';
+import { instanceQuery } from '../api/queries';
+import { requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { ActionError, Field, SelectField, submit, SubmitButton, useAction, value } from '../account/controls';
+import { useStepUp } from '../account/step-up';
+
+type Patch = components['schemas']['GeneralSettingsPatch'];
+type Setting = components['schemas']['GeneralSetting'];
+
+const lifetimes = [
+  ['session_idle_days', 'Session idle lifetime (days)'],
+  ['session_max_days', 'Session maximum lifetime (days)'],
+  ['refresh_idle_days', 'Refresh token idle lifetime (days)'],
+  ['refresh_max_days', 'Refresh token maximum lifetime (days)'],
+] as const;
+
+const readOnlyLabels: Record<string, string> = {
+  'server.public_url': 'Public URL',
+  'api.docs_enabled': 'API documentation',
+  'auth.login_mode': 'Login mode',
+};
+
+function lockHint(setting?: Setting) {
+  if (setting?.managed_by_config) return 'Managed by config';
+  if (setting?.locked) return 'Read only';
+  return undefined;
+}
+
+export function General({ userID }: { userID: string }) {
+  const endpoint = '/api/v1/admin/settings' as const;
+  const queryKey = ['admin', 'general', userID];
+  const queryClient = useQueryClient();
+  const { data } = useSuspenseQuery({
+    queryKey, queryFn: async ({ signal }) => requireData(await apiClient.GET(endpoint, { signal })),
+  });
+  const settings = new Map(data.settings?.map((setting) => [setting.key, setting]));
+  const name = settings.get('instance.name');
+  const registration = settings.get('auth.registration_mode');
+  const action = useAction();
+  const stepUp = useStepUp();
+  const [saved, setSaved] = useState(false);
+  const editable = [name, registration, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
+    .some((setting) => setting && !setting.locked && !setting.managed_by_config);
+
+  return (
+    <section className="settings-group" aria-labelledby="general-title" data-testid="admin-general">
+      <h2 id="general-title">General settings</h2>
+      <form key={data.etag} className="account-form" method="post" aria-labelledby="general-title" onSubmit={submit((form) => {
+        setSaved(false);
+        const patch: Patch = {};
+        const instanceName = value(form, 'instance_name').trim();
+        const mode = value(form, 'registration_mode');
+        if (form.has('instance_name') && instanceName !== name?.value) patch.instance_name = instanceName;
+        if ((mode === 'open' || mode === 'invite_only') && mode !== registration?.value) patch.registration_mode = mode;
+        for (const [key] of lifetimes) {
+          const days = Number(value(form, key));
+          if (form.has(key) && days !== settings.get('auth.' + key)?.value) patch[key] = days;
+        }
+        if (!Object.keys(patch).length) return;
+        void action.run(() => stepUp(async () => {
+          const updated = requireData(await apiClient.PATCH(endpoint, { body: patch }));
+          await queryClient.cancelQueries({ queryKey });
+          queryClient.setQueryData(queryKey, updated);
+          await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
+          setSaved(true);
+        }));
+      })}>
+        {name && <Field label="Instance name" name="instance_name" defaultValue={String(name.value)}
+          disabled={Boolean(lockHint(name))} hint={lockHint(name)} maxLength={128} required />}
+        {registration && <SelectField label="Registration" name="registration_mode" defaultValue={String(registration.value)}
+          disabled={Boolean(lockHint(registration))} hint={lockHint(registration)}>
+          <option value="invite_only">Invite only</option>
+          <option value="open">Open registration</option>
+        </SelectField>}
+        {lifetimes.map(([key, label]) => {
+          const setting = settings.get('auth.' + key);
+          return setting && <Field key={key} label={label} name={key} type="number" min={1} required
+            defaultValue={String(setting.value)} disabled={Boolean(lockHint(setting))} hint={lockHint(setting)} />;
+        })}
+        {editable && <SubmitButton pending={action.pending}>Save general settings</SubmitButton>}
+        <ActionError error={action.error} />
+        {saved && <p role="status">General settings saved.</p>}
+      </form>
+      <dl className="profile-details">
+        {Object.entries(readOnlyLabels).map(([key, label]) => {
+          const setting = settings.get(key);
+          return setting && <div key={key}>
+            <dt>{label}</dt>
+            <dd>{typeof setting.value === 'boolean' ? (setting.value ? 'Enabled' : 'Disabled') : String(setting.value)}
+              {setting.managed_by_config && <small className="config-lock">Managed by config</small>}
+              {key === 'auth.login_mode' && !setting.managed_by_config && <small className="config-lock">Edit under OIDC</small>}
+            </dd>
+          </div>;
+        })}
+      </dl>
+    </section>
+  );
+}
