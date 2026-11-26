@@ -3,7 +3,7 @@ import { Combobox } from '@base-ui/react/combobox';
 import { ArrowUpRight, Command, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Dialog } from '../components/ui/dialog';
-import { shortcutLabel, shortcuts } from '../shortcuts/registry';
+import { shortcutLabel, type ShortcutDefinition } from '../shortcuts/registry';
 
 export interface PaletteEntry {
   id: string;
@@ -55,7 +55,7 @@ export function CommandPalette({ entries, close }: { entries: PaletteEntry[]; cl
   );
 }
 
-export function ShortcutGuide({ close }: { close: () => void }) {
+export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcuts: readonly ShortcutDefinition[] }) {
   const groups = ['Global', 'Shell', 'Navigation'] as const;
   return (
     <Dialog title="Keyboard shortcuts" testID="shortcut-guide" close={close}>
@@ -67,7 +67,7 @@ export function ShortcutGuide({ close }: { close: () => void }) {
               {shortcuts.filter((entry) => entry.scope === scope).map((entry) => (
                 <div className="shortcut-row" key={entry.id}>
                   <dt>{entry.label}</dt>
-                  <dd><kbd>{shortcutLabel(entry.defaultBinding)}</kbd></dd>
+                  <dd><kbd>{shortcutLabel(entry.binding)}</kbd></dd>
                 </div>
               ))}
             </dl>

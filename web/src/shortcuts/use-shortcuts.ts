@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { createShortcutMatcher, keyboardStroke, shortcuts, type ShortcutActionId } from './registry';
+import { createShortcutMatcher, keyboardStroke, type ShortcutActionId, type ShortcutDefinition } from './registry';
 
 function isEditing(target: EventTarget | undefined) {
   return target instanceof HTMLElement && (
@@ -8,13 +8,17 @@ function isEditing(target: EventTarget | undefined) {
   );
 }
 
-export function useShortcuts(onAction: (action: ShortcutActionId) => void, paused: boolean) {
+export function useShortcuts(onAction: (action: ShortcutActionId) => void, paused: boolean, definitions: readonly ShortcutDefinition[]) {
   useEffect(() => {
     if (paused) return;
-    const matcher = createShortcutMatcher(shortcuts);
+    const matcher = createShortcutMatcher(definitions);
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState('AltGraph')) return;
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
+      if (document.querySelector('dialog:modal')) {
+        matcher.reset();
+        return;
+      }
       const stroke = keyboardStroke(event);
       const editing = isEditing(event.composedPath()[0]);
       if (editing) {
@@ -39,5 +43,5 @@ export function useShortcuts(onAction: (action: ShortcutActionId) => void, pause
       window.removeEventListener('blur', matcher.reset);
       document.removeEventListener('focusin', matcher.reset);
     };
-  }, [onAction, paused]);
+  }, [onAction, paused, definitions]);
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bindingConflicts, createShortcutMatcher, parseBinding, shortcuts } from './registry';
+import { bindingConflicts, configuredShortcuts, createShortcutMatcher, parseBinding, shortcuts, validateBindings } from './registry';
 
 describe('workspace shortcuts', () => {
   it('normalizes modifiers and parses two sequential strokes', () => {
@@ -16,6 +16,23 @@ describe('workspace shortcuts', () => {
     expect(bindingConflicts('mod+k', 'ctrl+k')).toBe(true);
     expect(bindingConflicts('mod+k', 'meta+k')).toBe(true);
     expect(bindingConflicts('x', 'shift+x')).toBe(false);
+  });
+
+  it('uses a saved binding in the workspace and keeps defaults for missing bindings', () => {
+    const definitions = configuredShortcuts({ 'nav.notes': 'j n', 'nav.drive': 'invalid' });
+    const matcher = createShortcutMatcher(definitions);
+    matcher.press('j', 0);
+    expect(matcher.press('n', 250)).toEqual({ action: 'nav.notes' });
+    matcher.press('g', 300);
+    expect(matcher.press('n', 500)).toBeNull();
+    matcher.press('g', 600);
+    expect(matcher.press('d', 800)).toEqual({ action: 'nav.drive' });
+  });
+
+  it('reports conflicts against effective defaults and rejects unusable key combinations', () => {
+    expect(validateBindings({ 'nav.notes': 'g' })['nav.notes']).toMatch(/conflicts with/i);
+    expect(validateBindings({ 'nav.notes': 'mod+w' })['nav.notes']).toMatch(/browser or system/i);
+    expect(validateBindings({ 'nav.notes': 'j n' })).toEqual({});
   });
 
   it('matches the registry chord only within the chord window', () => {
