@@ -12,6 +12,11 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
 
+### Frontend standards (`modern-web-guidance`)
+
+- **Consult `modern-web-guidance` first**: For any HTML, CSS, DOM, or client-side web UI work (modals/dialogs/popovers, forms, validation, theming/dark mode, layout, container queries, scrollbars, accessibility, animations, dates/timezones, performance), search and retrieve the relevant guides via the `modern-web-guidance` skill (`npx -y modern-web-guidance@latest search "<query>"` → `retrieve "<id>"`) *before* writing code or adding JS libraries. Do **not** run `legacy-scan` on routine feature/fix work (reserve it for explicit codebase modernization audits).
+- **Browser support policy**: Outpost targets modern Chromium-based browsers (Chrome, Brave, Edge, Arc, Vivaldi, Chromium — see `ADR-0008`). **Baseline Widely Available** and Chromium-supported **Newly Available** web platform features are safe without heavy polyfills; prefer native platform primitives and lightweight graceful degradation over external JS polyfill libraries.
+
 ## Asking questions
 
 When asking the user to make a design or architecture decision (including grilling rounds):
