@@ -108,6 +108,72 @@ type MfaChallenge struct {
 	ConsumedAt sql.NullString `json:"consumed_at"`
 }
 
+type OauthApproval struct {
+	ApprovalHash string `json:"approval_hash"`
+	ClientID     string `json:"client_id"`
+	SessionID    string `json:"session_id"`
+	RedirectUri  string `json:"redirect_uri"`
+	Challenge    string `json:"challenge"`
+	Scopes       string `json:"scopes"`
+	State        string `json:"state"`
+	ExpiresAt    string `json:"expires_at"`
+}
+
+type OauthAuthCode struct {
+	CodeHash    string         `json:"code_hash"`
+	ClientID    string         `json:"client_id"`
+	SessionID   string         `json:"session_id"`
+	RedirectUri string         `json:"redirect_uri"`
+	Challenge   string         `json:"challenge"`
+	Scopes      string         `json:"scopes"`
+	ExpiresAt   string         `json:"expires_at"`
+	FamilyID    sql.NullString `json:"family_id"`
+}
+
+type OauthClient struct {
+	ID          string `json:"id"`
+	RedirectUri string `json:"redirect_uri"`
+	Loopback    int64  `json:"loopback"`
+}
+
+type OauthFamily struct {
+	ID                string `json:"id"`
+	ClientID          string `json:"client_id"`
+	UserID            string `json:"user_id"`
+	SessionID         string `json:"session_id"`
+	IdleExpiresAt     string `json:"idle_expires_at"`
+	AbsoluteExpiresAt string `json:"absolute_expires_at"`
+}
+
+type OauthToken struct {
+	TokenHash     string         `json:"token_hash"`
+	FamilyID      string         `json:"family_id"`
+	Kind          string         `json:"kind"`
+	Scopes        string         `json:"scopes"`
+	ExpiresAt     string         `json:"expires_at"`
+	RotatedAt     sql.NullString `json:"rotated_at"`
+	RetryEnvelope sql.NullString `json:"retry_envelope"`
+}
+
+type OidcFlow struct {
+	StateHash   string         `json:"state_hash"`
+	BrowserHash string         `json:"browser_hash"`
+	ConfigHash  string         `json:"config_hash"`
+	Nonce       string         `json:"nonce"`
+	Verifier    string         `json:"verifier"`
+	Purpose     string         `json:"purpose"`
+	SessionID   sql.NullString `json:"session_id"`
+	NextUrl     string         `json:"next_url"`
+	ExpiresAt   string         `json:"expires_at"`
+}
+
+type OidcSession struct {
+	SessionID          string `json:"session_id"`
+	ConfigHash         string `json:"config_hash"`
+	EndSessionEndpoint string `json:"end_session_endpoint"`
+	IDTokenEnvelope    string `json:"id_token_envelope"`
+}
+
 type Session struct {
 	ID                string         `json:"id"`
 	UserID            string         `json:"user_id"`
@@ -139,6 +205,12 @@ type User struct {
 	CreatedAt                  string         `json:"created_at"`
 	UpdatedAt                  string         `json:"updated_at"`
 	AuthGeneration             int64          `json:"auth_generation"`
+}
+
+type UserOidcIdentity struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+	UserID  string `json:"user_id"`
 }
 
 type UserPreference struct {

@@ -69,8 +69,15 @@ type MetaResponseBody struct {
 	Initialized         bool      `json:"initialized" doc:"True once initial Admin setup has been completed."`
 	LoginModes          []string  `json:"login_modes" doc:"Enabled login modes (built_in, oidc)."`
 	RegistrationMode    string    `json:"registration_mode" enum:"invite_only,open" doc:"Instance registration policy (invite_only or open)."`
+	OIDC                OIDCMeta  `json:"oidc" doc:"External OIDC availability and public display metadata."`
 	OAuth               OAuthMeta `json:"oauth" doc:"OAuth 2.0 PKCE discovery endpoints."`
 	InsecureHTTPWarning bool      `json:"insecure_http_warning" doc:"True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host."`
+}
+
+type OIDCMeta struct {
+	Available     bool   `json:"available" doc:"True when the Instance has enabled and configured OIDC sign-in."`
+	DisplayName   string `json:"display_name,omitempty" doc:"Provider label displayed by the sign-in UI."`
+	StartEndpoint string `json:"start_endpoint,omitempty" doc:"Browser navigation endpoint to begin OIDC sign-in."`
 }
 
 type metaOutput struct {
@@ -223,7 +230,15 @@ func NewRouter(deps Dependencies) (*Router, error) {
 			instanceName = cur.InstanceName
 			insecureWarn = cur.IsNonLoopbackHTTP()
 			loginModes = cur.EnabledLoginModes()
+			if !initialized && cur.OIDCEnabled() {
+				// External sign-in starts only after first-run setup.
+				loginModes = loginModes[:len(loginModes)-1]
+			}
 			registrationMode = cur.AuthRegistrationMode
+		}
+		oidcMeta := OIDCMeta{}
+		if initialized && cur != nil && cur.OIDCEnabled() {
+			oidcMeta = OIDCMeta{Available: true, DisplayName: cur.OIDC.DisplayName, StartEndpoint: baseURL + auth.OIDCStartPath}
 		}
 		return &metaOutput{
 			Body: MetaResponseBody{
@@ -233,11 +248,12 @@ func NewRouter(deps Dependencies) (*Router, error) {
 				MinClientAPIVersion: version.MinClientAPIVersion,
 				Initialized:         initialized,
 				LoginModes:          loginModes,
+				OIDC:                oidcMeta,
 				RegistrationMode:    registrationMode,
 				OAuth: OAuthMeta{
-					AuthorizationEndpoint: baseURL + "/api/v1/oauth/authorize",
-					TokenEndpoint:         baseURL + "/api/v1/oauth/token",
-					RevocationEndpoint:    baseURL + "/api/v1/oauth/revoke",
+					AuthorizationEndpoint: baseURL + auth.OAuthAuthorizePath,
+					TokenEndpoint:         baseURL + auth.OAuthTokenPath,
+					RevocationEndpoint:    baseURL + auth.OAuthRevokePath,
 				},
 				InsecureHTTPWarning: insecureWarn,
 			},
@@ -250,6 +266,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	stepUpAPI := huma.NewGroup(authedAPI)
 	stepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
 
+	registerOAuthRoutes(root, deps)
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerPreferences(authedAPI, deps)
 	registerAppPasswords(authedAPI, deps)
@@ -261,6 +278,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAdminUsers(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
 	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
+	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
 
 	huma.Register(authedAPI, huma.Operation{
 		OperationID: "getJob",
@@ -403,6 +421,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		hub.ServeHTTP(w, r)
 	})
 	registerSSEOpenAPISchemas(api)
+	registerAuthProtocolOperations(api)
 
 	// Return RFC 9457 Problem Details for wrong HTTP methods on /api/* routes.
 	root.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
