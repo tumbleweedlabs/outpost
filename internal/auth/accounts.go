@@ -324,7 +324,7 @@ func revokeAccountCredentials(ctx context.Context, q *sqlcgen.Queries, userID, w
 		return err
 	}
 	for _, revoke := range []func(context.Context, string) error{
-		q.DeleteUserAppPasswords, q.DeleteUserMFAChallenges, q.DeleteUserResetLinks,
+		q.DeleteUserAppPasswords, q.DeleteUserMFAChallenges, q.DeleteUserResetLinks, q.DeleteOAuthFamiliesForUser,
 	} {
 		if err := revoke(ctx, userID); err != nil {
 			return err

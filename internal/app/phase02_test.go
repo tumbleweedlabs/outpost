@@ -467,7 +467,7 @@ func TestSSEEndpointEndToEndThroughInstance(t *testing.T) {
 	bearerExp := start.Add(15 * time.Minute)
 	auth := testHeaderAuthenticator(map[string]*authctx.Principal{
 		"alice-session": {UserID: "usr_alice", WorkspaceID: "ws_alice", AuthKind: authctx.AuthKindSession, TokenID: "ses_alice"},
-		"alice-bearer":  {UserID: "usr_alice", WorkspaceID: "ws_alice", AuthKind: authctx.AuthKindOAuthBearer, TokenID: "tok_alice", ExpiresAt: &bearerExp},
+		"alice-bearer":  {UserID: "usr_alice", WorkspaceID: "ws_alice", AuthKind: authctx.AuthKindOAuthBearer, TokenID: "tok_alice", ExpiresAt: &bearerExp, Scopes: []string{"workspace:read"}},
 		"bob-session":   {UserID: "usr_bob", WorkspaceID: "ws_bob", AuthKind: authctx.AuthKindSession, TokenID: "ses_bob"},
 	})
 

@@ -1,0 +1,483 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+)
+
+const (
+	OIDCStartPath         = "/api/v1/auth/oidc/start"
+	OIDCCallbackPath      = "/api/v1/auth/oidc/callback"
+	OIDCStateCookiePrefix = "outpost_oidc_"
+	oidcFlowLifetime      = 5 * time.Minute
+	oidcLogoutHintPurpose = "oidc.logout_id_token"
+)
+
+type OIDCPurpose string
+
+const (
+	OIDCLogin  OIDCPurpose = "login"
+	OIDCLink   OIDCPurpose = "link"
+	OIDCStepUp OIDCPurpose = "step_up"
+)
+
+type OIDCStart struct {
+	URL, State, BrowserToken string
+	ExpiresAt                time.Time
+}
+
+type OIDCCallback struct {
+	State, BrowserToken, Code, ClientIP, UserAgent string
+	Principal                                      *authctx.Principal
+}
+
+type OIDCResult struct {
+	RedirectTo string
+	Session    *LoginResult
+}
+
+func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx.Principal, next string) (OIDCStart, error) {
+	cfg := s.cfgFn()
+	if !cfg.OIDCEnabled() || !s.IsInitialized(ctx) {
+		return OIDCStart{}, ErrOIDCDisabled
+	}
+	switch purpose {
+	case OIDCLogin:
+	case OIDCLink, OIDCStepUp:
+		if p == nil || p.AuthKind != authctx.AuthKindSession {
+			return OIDCStart{}, authctx.ErrUnauthenticated
+		}
+		if err := s.AuthorizeMutation(ctx, s.store.Queries(), p, false, purpose == OIDCLink); err != nil {
+			return OIDCStart{}, err
+		}
+	default:
+		return OIDCStart{}, ErrOIDCFlow
+	}
+	next, err := ValidateNextRedirect(next)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	provider, err := s.discoverOIDC(ctx, cfg.OIDC.Issuer)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	state, err := generateOpaqueToken(32)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	browserToken, err := generateOpaqueToken(32)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	nonce, err := generateOpaqueToken(32)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	verifier, err := generateOpaqueToken(32)
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	expires := s.clock.Now().Add(oidcFlowLifetime)
+	var sessionID sql.NullString
+	if p != nil {
+		sessionID = nullStr(p.TokenID)
+	}
+	err = s.store.WriteQueries().InsertOIDCFlow(ctx, sqlcgen.InsertOIDCFlowParams{
+		StateHash: hashOpaqueToken("oidc.state", state), BrowserHash: hashOpaqueToken("oidc.browser", browserToken),
+		ConfigHash: oidcConfigHash(cfg), Nonce: nonce, Verifier: verifier,
+		Purpose: string(purpose), SessionID: sessionID, NextUrl: next, ExpiresAt: db.FormatTime(expires),
+	})
+	if err != nil {
+		return OIDCStart{}, err
+	}
+	client := provider.client(cfg, "")
+	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
+	if purpose == OIDCStepUp {
+		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	}
+	return OIDCStart{URL: client.AuthCodeURL(state, options...), State: state, BrowserToken: browserToken, ExpiresAt: expires}, nil
+}
+
+func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResult, error) {
+	if !ValidOAuthChallenge(input.State) || !ValidOAuthChallenge(input.BrowserToken) {
+		return OIDCResult{}, ErrOIDCFlow
+	}
+	flow, err := s.store.WriteQueries().TakeOIDCFlow(ctx, sqlcgen.TakeOIDCFlowParams{
+		StateHash: hashOpaqueToken("oidc.state", input.State), BrowserHash: hashOpaqueToken("oidc.browser", input.BrowserToken),
+		Now: db.FormatTime(s.clock.Now()),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return OIDCResult{}, ErrOIDCFlow
+	}
+	if err != nil {
+		return OIDCResult{}, err
+	}
+	cfg := s.cfgFn()
+	if input.Code == "" || !cfg.OIDCEnabled() || flow.ConfigHash != oidcConfigHash(cfg) {
+		return OIDCResult{}, ErrOIDCFlow
+	}
+	purpose := OIDCPurpose(flow.Purpose)
+	p := input.Principal
+	if purpose != OIDCLogin && (p == nil || p.AuthKind != authctx.AuthKindSession || p.TokenID != flow.SessionID.String) {
+		return OIDCResult{}, ErrOIDCFlow
+	}
+	provider, err := s.discoverOIDC(ctx, cfg.OIDC.Issuer)
+	if err != nil {
+		return OIDCResult{}, err
+	}
+	token, claims, raw, err := s.exchangeOIDC(ctx, provider, cfg, input.Code, flow)
+	if err != nil {
+		return OIDCResult{}, err
+	}
+	if len(cfg.OIDC.AllowedGroups) > 0 && !oidcGroupsMatch(cfg.OIDC.AllowedGroups, claims.Groups) {
+		return OIDCResult{}, ErrOIDCDisallowed
+	}
+	result := OIDCResult{RedirectTo: flow.NextUrl}
+	now := s.clock.Now().UTC()
+	var prepared *preparedSession
+	var logoutHint string
+	if purpose == OIDCLogin {
+		prepared, err = s.prepareSession(now, input.ClientIP, input.UserAgent)
+		if err != nil {
+			return OIDCResult{}, err
+		}
+		// An existing IdP SSO session does not establish fresh authentication.
+		prepared.stepUpAt = sql.NullString{}
+		if authenticatedAt := time.Unix(claims.AuthTime, 0); claims.AuthTime > 0 && !authenticatedAt.After(now) &&
+			now.Sub(authenticatedAt) < StepUpWindow {
+			prepared.stepUpAt = nullStr(db.FormatTime(authenticatedAt))
+		}
+		if cfg.OIDC.RPInitiatedLogout && provider.endSessionEndpoint != "" {
+			logoutHint, err = s.crypto.EncryptForInstance(ctx, prepared.id, oidcLogoutHintPurpose, []byte(raw))
+			if err != nil {
+				return OIDCResult{}, err
+			}
+		}
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	if flow.ConfigHash != oidcConfigHash(s.cfgFn()) {
+		return OIDCResult{}, ErrOIDCFlow
+	}
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		switch purpose {
+		case OIDCLink:
+			if err := s.AuthorizeMutation(ctx, q, p, false, true); err != nil {
+				return err
+			}
+			return bindOIDCIdentity(ctx, q, p.UserID, p.WorkspaceID, token.Issuer, token.Subject, input.ClientIP, now)
+		case OIDCStepUp:
+			return s.finishOIDCStepUp(ctx, q, cfg, p, flow, token, claims, input.ClientIP)
+		case OIDCLogin:
+			user, err := s.resolveOIDCUser(ctx, q, cfg, token, claims, input.ClientIP, now)
+			if err != nil {
+				return err
+			}
+			session, err := createSessionInTx(ctx, q, user.ID, user.WorkspaceID, prepared)
+			if err != nil {
+				return err
+			}
+			if logoutHint != "" {
+				if err := q.InsertOIDCSession(ctx, sqlcgen.InsertOIDCSessionParams{
+					SessionID: session.ID, ConfigHash: oidcProviderHash(cfg),
+					EndSessionEndpoint: provider.endSessionEndpoint, IDTokenEnvelope: logoutHint,
+				}); err != nil {
+					return err
+				}
+			}
+			profile := user.toPublic()
+			result.Session = &LoginResult{User: &profile, Session: &session, SessionToken: prepared.rawToken,
+				SessionExpires: prepared.absExp, RedirectTo: flow.NextUrl}
+			return insertAuditLog(ctx, q, prepared.nowStr, auditEntry{
+				WorkspaceID: user.WorkspaceID, ActorType: "user", ActorID: user.ID, ClientIP: input.ClientIP,
+				Action: "auth.login", TargetType: "session", TargetID: session.ID, Metadata: map[string]any{"method": "oidc"},
+			})
+		default:
+			return ErrOIDCFlow
+		}
+	})
+	return result, err
+}
+
+func (s *Service) finishOIDCStepUp(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, p *authctx.Principal,
+	flow sqlcgen.OidcFlow, token *oidc.IDToken, claims oidcClaims, clientIP string) error {
+	now := s.clock.Now()
+	expires, err := parseTimestamp(flow.ExpiresAt)
+	if err != nil {
+		return err
+	}
+	authenticatedAt := time.Unix(claims.AuthTime, 0)
+	if authenticatedAt.Before(expires.Add(-oidcFlowLifetime).Truncate(time.Second)) || authenticatedAt.After(now.Add(10*time.Second)) ||
+		now.Sub(authenticatedAt) >= StepUpWindow {
+		return ErrOIDCIdentity
+	}
+	if err := s.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+		return err
+	}
+	identity, err := q.FindOIDCIdentity(ctx, sqlcgen.FindOIDCIdentityParams{Issuer: token.Issuer, Subject: token.Subject})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && identity.UserID != p.UserID) {
+		return ErrOIDCUnlinked
+	}
+	if err != nil {
+		return err
+	}
+	user, err := findAccount(ctx, q, p.UserID)
+	if err != nil {
+		return err
+	}
+	if err := syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now); err != nil {
+		return err
+	}
+	nowStr := db.FormatTime(now)
+	if err := q.UpdateSessionStepUp(ctx, sqlcgen.UpdateSessionStepUpParams{ID: p.TokenID, StepUpAt: nullStr(nowStr)}); err != nil {
+		return err
+	}
+	return insertAuditLog(ctx, q, nowStr, auditEntry{
+		WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
+		Action: "auth.step_up", TargetType: "session", TargetID: p.TokenID, Metadata: map[string]any{"method": "oidc"},
+	})
+}
+
+func (s *Service) resolveOIDCUser(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config,
+	token *oidc.IDToken, claims oidcClaims, clientIP string, now time.Time) (userRecord, error) {
+	identity, err := q.FindOIDCIdentity(ctx, sqlcgen.FindOIDCIdentityParams{Issuer: token.Issuer, Subject: token.Subject})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return userRecord{}, err
+	}
+	userID := identity.UserID
+	if userID == "" {
+		userID, err = s.bindUnrecognizedOIDCUser(ctx, q, cfg, token, claims, clientIP, now)
+		if err != nil {
+			return userRecord{}, err
+		}
+	}
+	user, err := findAccount(ctx, q, userID)
+	if err != nil {
+		return userRecord{}, err
+	}
+	if user.Status != "active" {
+		return userRecord{}, ErrUserSuspended
+	}
+	err = syncOIDCAdmin(ctx, q, cfg, &user, claims.Groups, clientIP, now)
+	return user, err
+}
+
+func (s *Service) bindUnrecognizedOIDCUser(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config,
+	token *oidc.IDToken, claims oidcClaims, clientIP string, now time.Time) (string, error) {
+	if (!cfg.OIDC.AutoLinkEmail && !cfg.OIDC.JITProvisioning) || claims.EmailVerified == nil || !*claims.EmailVerified {
+		return "", ErrOIDCUnlinked
+	}
+	email, err := normalizeAndValidateEmail(claims.Email)
+	if err != nil {
+		return "", ErrOIDCUnlinked
+	}
+	existingID, err := q.FindUserIDByEmail(ctx, email)
+	var userID, workspaceID string
+	switch {
+	case err == nil:
+		if !cfg.OIDC.AutoLinkEmail {
+			return "", ErrOIDCUnlinked
+		}
+		user, err := findAccount(ctx, q, existingID)
+		if err != nil {
+			return "", err
+		}
+		if user.Status != "active" {
+			return "", ErrUserSuspended
+		}
+		userID, workspaceID = user.ID, user.WorkspaceID
+	case errors.Is(err, sql.ErrNoRows):
+		if !cfg.OIDC.JITProvisioning {
+			return "", ErrOIDCUnlinked
+		}
+		name := strings.TrimSpace(claims.Name)
+		if len(name) > 128 {
+			name = ""
+		}
+		user, err := s.insertAccount(ctx, q, preparedAccount{email: email, displayName: name}, db.FormatTime(now))
+		if errors.Is(err, ErrAlreadyExists) {
+			// Different verified addresses may share the same username stem.
+			suffix, genErr := newInternalID("oidc")
+			if genErr != nil {
+				return "", genErr
+			}
+			user, err = s.insertAccount(ctx, q, preparedAccount{email: email, displayName: name, username: suffix}, db.FormatTime(now))
+		}
+		if err != nil {
+			return "", err
+		}
+		userID, workspaceID = user.ID, user.WorkspaceID
+		if err := insertAuditLog(ctx, q, db.FormatTime(now), auditEntry{
+			WorkspaceID: workspaceID, ActorType: "user", ActorID: userID, ClientIP: clientIP,
+			Action: "auth.oidc_provisioned", TargetType: "user", TargetID: userID,
+		}); err != nil {
+			return "", err
+		}
+	default:
+		return "", err
+	}
+	return userID, bindOIDCIdentity(ctx, q, userID, workspaceID, token.Issuer, token.Subject, clientIP, now)
+}
+
+func bindOIDCIdentity(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID, issuer, subject, clientIP string, now time.Time) error {
+	identity, err := q.FindOIDCIdentity(ctx, sqlcgen.FindOIDCIdentityParams{Issuer: issuer, Subject: subject})
+	if err == nil {
+		if identity.UserID == userID {
+			return nil
+		}
+		return ErrOIDCConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = q.FindOIDCIdentityForUser(ctx, sqlcgen.FindOIDCIdentityForUserParams{Issuer: issuer, UserID: userID})
+	if err == nil {
+		return ErrOIDCConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := q.InsertOIDCIdentity(ctx, sqlcgen.InsertOIDCIdentityParams{Issuer: issuer, Subject: subject, UserID: userID}); err != nil {
+		return err
+	}
+	return insertAuditLog(ctx, q, db.FormatTime(now), auditEntry{
+		WorkspaceID: workspaceID, ActorType: "user", ActorID: userID, ClientIP: clientIP,
+		Action: "auth.oidc_linked", TargetType: "user", TargetID: userID,
+	})
+}
+
+func oidcGroupsMatch(configured, actual []string) bool {
+	for _, group := range configured {
+		if slices.Contains(actual, group) {
+			return true
+		}
+	}
+	return false
+}
+
+func syncOIDCAdmin(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, user *userRecord, groups []string, clientIP string, now time.Time) error {
+	if !cfg.OIDC.SyncAdminGroups {
+		return nil
+	}
+	admin := oidcGroupsMatch(cfg.OIDC.AdminGroups, groups)
+	if user.IsAdmin == admin {
+		return nil
+	}
+	if !admin {
+		if err := protectLastAdmin(ctx, q, *user); err != nil {
+			return err
+		}
+	}
+	var flag int64
+	if admin {
+		flag = 1
+	}
+	at := db.FormatTime(now)
+	if err := q.UpdateOIDCAdmin(ctx, sqlcgen.UpdateOIDCAdminParams{ID: user.ID, IsAdmin: flag, UpdatedAt: at}); err != nil {
+		return err
+	}
+	user.IsAdmin, user.UpdatedAt = admin, at
+	return insertAuditLog(ctx, q, at, auditEntry{
+		WorkspaceID: user.WorkspaceID, ActorType: "user", ActorID: user.ID, ClientIP: clientIP,
+		Action: "auth.oidc_admin_synced", TargetType: "user", TargetID: user.ID, Metadata: map[string]any{"is_admin": admin},
+	})
+}
+
+type OIDCIdentity struct {
+	Issuer  string `json:"issuer"`
+	Subject string `json:"subject"`
+}
+
+func (s *Service) OIDCIdentities(ctx context.Context, p *authctx.Principal) ([]OIDCIdentity, error) {
+	if p.AuthKind != authctx.AuthKindSession {
+		return nil, authctx.ErrUnauthenticated
+	}
+	rows, err := s.store.Queries().ListOIDCIdentitiesForUser(ctx, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OIDCIdentity, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, OIDCIdentity{Issuer: row.Issuer, Subject: row.Subject})
+	}
+	return out, nil
+}
+
+func (s *Service) UnlinkOIDC(ctx context.Context, p *authctx.Principal, issuer, clientIP string) error {
+	if p.AuthKind != authctx.AuthKindSession {
+		return authctx.ErrUnauthenticated
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	cfg := s.cfgFn()
+	if issuer == "" {
+		issuer = cfg.OIDC.Issuer
+	}
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := s.AuthorizeMutation(ctx, q, p, false, true); err != nil {
+			return err
+		}
+		user, err := q.GetUserWithWorkspaceByID(ctx, p.UserID)
+		if err != nil {
+			return err
+		}
+		if issuer == cfg.OIDC.Issuer && (!cfg.BuiltInLoginEnabled() || !user.PasswordHash.Valid || user.PasswordHash.String == "") {
+			return ErrOIDCUnlinkLast
+		}
+		n, err := q.DeleteOIDCIdentity(ctx, sqlcgen.DeleteOIDCIdentityParams{Issuer: issuer, UserID: p.UserID})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return insertAuditLog(ctx, q, db.FormatTime(s.clock.Now()), auditEntry{
+			WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID, ClientIP: clientIP,
+			Action: "auth.oidc_unlinked", TargetType: "user", TargetID: p.UserID,
+		})
+	})
+}
+
+func (s *Service) OIDCLogoutURL(ctx context.Context, sessionID string) string {
+	cfg := s.cfgFn()
+	if !cfg.OIDCEnabled() || !cfg.OIDC.RPInitiatedLogout {
+		return ""
+	}
+	row, err := s.store.Queries().GetOIDCSession(ctx, sessionID)
+	if err != nil || row.ConfigHash != oidcProviderHash(cfg) {
+		return ""
+	}
+	hint, err := s.crypto.DecryptForInstance(ctx, sessionID, oidcLogoutHintPurpose, row.IDTokenEnvelope)
+	if err != nil || !validOIDCEndpoint(row.EndSessionEndpoint) {
+		return ""
+	}
+	destination, _ := url.Parse(row.EndSessionEndpoint)
+	query := destination.Query()
+	query.Set("id_token_hint", string(hint))
+	query.Set("post_logout_redirect_uri", cfg.PublicURL+"/login")
+	destination.RawQuery = query.Encode()
+	return destination.String()
+}
+
+func oidcProviderHash(cfg *config.Config) string {
+	return hashOpaqueToken("oidc.provider", cfg.OIDC.Issuer+"\x00"+cfg.OIDC.ClientID)
+}
+
+func oidcConfigHash(cfg *config.Config) string {
+	data, _ := json.Marshal(cfg.OIDC)
+	return hashOpaqueToken("oidc.config", cfg.AuthLoginMode+"\x00"+cfg.PublicURL+"\x00"+string(data))
+}

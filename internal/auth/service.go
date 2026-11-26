@@ -90,6 +90,7 @@ type Options struct {
 	OnSessionRevoked    func(sessionID string)
 	OnWorkspaceRevoked  func(workspaceID string)
 	OnPreferenceChanged func(wsync.Change)
+	OIDCHTTPClient      *http.Client
 }
 
 // User represents a public-safe view of an Outpost User.
@@ -237,6 +238,7 @@ type Service struct {
 	onSessionRevoked    func(sessionID string)
 	onWorkspaceRevoked  func(workspaceID string)
 	onPreferenceChanged func(wsync.Change)
+	oidcHTTPClient      *http.Client
 	settingsMu          sync.Mutex
 
 	dummyHashOnce sync.Once
@@ -282,6 +284,7 @@ func NewService(opts Options) (*Service, error) {
 		onSessionRevoked:    opts.OnSessionRevoked,
 		onWorkspaceRevoked:  opts.OnWorkspaceRevoked,
 		onPreferenceChanged: opts.OnPreferenceChanged,
+		oidcHTTPClient:      oidcHTTPClient(opts.OIDCHTTPClient),
 	}, nil
 }
 
@@ -324,8 +327,20 @@ func (s *Service) StepUpExpiresAt(principal *authctx.Principal) *time.Time {
 	return &exp
 }
 
-// Authenticate implements authctx.Authenticator for server-side web session cookies.
+// Authenticate accepts either an explicit OAuth Bearer credential or a web session.
 func (s *Service) Authenticate(ctx context.Context, r *http.Request) (*authctx.Principal, error) {
+	if values := r.Header.Values("Authorization"); len(values) != 0 {
+		fields := strings.Fields(values[0])
+		if len(values) != 1 || len(fields) != 2 || !strings.EqualFold(fields[0], "Bearer") {
+			return nil, authctx.ErrUnauthenticated
+		}
+		return s.authenticateOAuth(ctx, fields[1])
+	}
+	return s.AuthenticateSession(ctx, r)
+}
+
+// AuthenticateSession accepts only the browser session cookie.
+func (s *Service) AuthenticateSession(ctx context.Context, r *http.Request) (*authctx.Principal, error) {
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		return nil, authctx.ErrUnauthenticated
@@ -794,6 +809,7 @@ type preparedSession struct {
 	absExp   time.Time
 	clientIP string
 	ua       string
+	stepUpAt sql.NullString
 }
 
 func (s *Service) prepareSession(now time.Time, clientIP, userAgent string) (*preparedSession, error) {
@@ -814,6 +830,7 @@ func (s *Service) prepareSession(now time.Time, clientIP, userAgent string) (*pr
 		absExp:   now.Add(maxDur),
 		clientIP: strings.TrimSpace(clientIP),
 		ua:       sanitizeUserAgent(userAgent),
+		stepUpAt: nullStr(db.FormatTime(now)),
 	}, nil
 }
 
@@ -829,7 +846,7 @@ func createSessionInTx(ctx context.Context, q *sqlcgen.Queries, userID, workspac
 		LastSeenAt:        ps.nowStr,
 		IdleExpiresAt:     db.FormatTime(ps.idleExp),
 		AbsoluteExpiresAt: db.FormatTime(ps.absExp),
-		StepUpAt:          sql.NullString{String: ps.nowStr, Valid: true},
+		StepUpAt:          ps.stepUpAt,
 	})
 	if err != nil {
 		return Session{}, err
@@ -1075,6 +1092,7 @@ func (s *Service) issueSessionForUser(
 // that session, and writes an audit_logs entry.
 func (s *Service) Logout(ctx context.Context, userID, workspaceID, sessionID, clientIP string) error {
 	nowStr := db.FormatTime(s.clock.Now())
+	var families []string
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if _, rerr := q.RevokeSessionByIDForUser(ctx, sqlcgen.RevokeSessionByIDForUserParams{
 			RevokedAt: sql.NullString{String: nowStr, Valid: true},
@@ -1082,6 +1100,11 @@ func (s *Service) Logout(ctx context.Context, userID, workspaceID, sessionID, cl
 			UserID:    userID,
 		}); rerr != nil {
 			return rerr
+		}
+		var err error
+		families, err = q.DeleteOAuthFamiliesForSession(ctx, sqlcgen.DeleteOAuthFamiliesForSessionParams{SessionID: sessionID, UserID: userID})
+		if err != nil {
+			return err
 		}
 		return insertAuditLog(ctx, q, nowStr, auditEntry{
 			WorkspaceID: workspaceID,
@@ -1096,8 +1119,9 @@ func (s *Service) Logout(ctx context.Context, userID, workspaceID, sessionID, cl
 	if err != nil {
 		return err
 	}
-	if s.onSessionRevoked != nil && sessionID != "" {
-		s.onSessionRevoked(sessionID)
+	s.disconnectCredential(sessionID)
+	for _, family := range families {
+		s.disconnectCredential(family)
 	}
 	return nil
 }
@@ -1243,7 +1267,7 @@ func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) er
 	}
 
 	nowStr := db.FormatTime(s.clock.Now())
-	var revokedIDs []string
+	var revokedIDs, revokedFamilies []string
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := requireCurrentCredentials(ctx, q, in.UserID, uRow.AuthGeneration); err != nil {
 			return err
@@ -1280,6 +1304,12 @@ func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) er
 				return lerr
 			}
 			revokedIDs = ids
+			revokedFamilies, lerr = q.DeleteOtherOAuthFamiliesForUser(ctx, sqlcgen.DeleteOtherOAuthFamiliesForUserParams{
+				UserID: in.UserID, SessionID: in.SessionID,
+			})
+			if lerr != nil {
+				return lerr
+			}
 			if _, rerr := q.RevokeOtherSessionsForUser(ctx, sqlcgen.RevokeOtherSessionsForUserParams{
 				RevokedAt: sql.NullString{String: nowStr, Valid: true},
 				UserID:    in.UserID,
@@ -1304,10 +1334,11 @@ func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) er
 		return err
 	}
 
-	if s.onSessionRevoked != nil {
-		for _, sid := range revokedIDs {
-			s.onSessionRevoked(sid)
-		}
+	for _, sid := range revokedIDs {
+		s.disconnectCredential(sid)
+	}
+	for _, family := range revokedFamilies {
+		s.disconnectCredential(family)
 	}
 	return nil
 }
@@ -1560,6 +1591,7 @@ func (s *Service) RevokeSession(ctx context.Context, userID, workspaceID, sessio
 		return ErrNotFound
 	}
 	nowStr := db.FormatTime(s.clock.Now())
+	var families []string
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		n, rerr := q.RevokeSessionByIDForUser(ctx, sqlcgen.RevokeSessionByIDForUserParams{
 			RevokedAt: sql.NullString{String: nowStr, Valid: true},
@@ -1571,6 +1603,11 @@ func (s *Service) RevokeSession(ctx context.Context, userID, workspaceID, sessio
 		}
 		if n == 0 {
 			return ErrNotFound
+		}
+		var err error
+		families, err = q.DeleteOAuthFamiliesForSession(ctx, sqlcgen.DeleteOAuthFamiliesForSessionParams{SessionID: sessionID, UserID: userID})
+		if err != nil {
+			return err
 		}
 		return insertAuditLog(ctx, q, nowStr, auditEntry{
 			WorkspaceID: workspaceID,
@@ -1585,8 +1622,9 @@ func (s *Service) RevokeSession(ctx context.Context, userID, workspaceID, sessio
 	if err != nil {
 		return err
 	}
-	if s.onSessionRevoked != nil {
-		s.onSessionRevoked(sessionID)
+	s.disconnectCredential(sessionID)
+	for _, family := range families {
+		s.disconnectCredential(family)
 	}
 	return nil
 }
@@ -1655,7 +1693,21 @@ func (s *Service) PruneExpiredAuthState(ctx context.Context) (int64, error) {
 			return err
 		}
 		n3, err := q.DeleteExpiredResetLinks(ctx, nowStr)
+		if err != nil {
+			return err
+		}
 		total = n1 + n2 + n3
+		for _, prune := range []func(context.Context, string) (int64, error){
+			q.DeleteExpiredOAuthCodes, q.DeleteExpiredOAuthAccess, q.DeleteExpiredOAuthFamilies, q.DeleteExpiredOIDCFlows,
+		} {
+			n, err := prune(ctx, nowStr)
+			if err != nil {
+				return err
+			}
+			total += n
+		}
+		n, err := q.ClearOAuthRetryEnvelopes(ctx, nullStr(db.FormatTime(s.clock.Now().Add(-refreshGrace))))
+		total += n
 		return err
 	})
 	return total, err

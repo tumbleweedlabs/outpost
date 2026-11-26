@@ -280,13 +280,14 @@ func (i *Instance) Start(ctx context.Context) error {
 	syncSvc.SetOnChange(sseHub.PublishChange)
 
 	authSvc, err := auth.NewService(auth.Options{
-		Store:        store,
-		Crypto:       cryptoSvc,
-		Clock:        i.clock,
-		Config:       i.Config,
-		ReloadConfig: i.ReloadConfig,
-		ApplyConfig:  i.cfg.Store,
-		Logger:       i.logger,
+		Store:          store,
+		Crypto:         cryptoSvc,
+		Clock:          i.clock,
+		Config:         i.Config,
+		ReloadConfig:   i.ReloadConfig,
+		ApplyConfig:    i.cfg.Store,
+		OIDCHTTPClient: i.oidcHTTPClient,
+		Logger:         i.logger,
 		Argon2Params: auth.Argon2Params{
 			Memory:      i.argon2.Memory,
 			Iterations:  i.argon2.Iterations,
