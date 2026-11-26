@@ -1,0 +1,550 @@
+package sse
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	EventItemChanged    = "item.changed"
+	EventJobUpdated     = "job.updated"
+	EventSyncStatus     = "sync.status"
+	EventAuthExpired    = "auth.expired"
+	EventResyncRequired = "resync.required"
+
+	DefaultPingInterval = 25 * time.Second
+	DefaultBufferSize   = 64
+	DefaultMaxReplay    = 200
+)
+
+// ItemChangedEvent is the thin-signal SSE payload for event: item.changed.
+type ItemChangedEvent struct {
+	Seq          int64   `json:"seq" doc:"Monotonic workspace_changes sequence number matching SSE id."`
+	Pillar       string  `json:"pillar" doc:"Pillar owning the changed resource."`
+	ResourceType string  `json:"resource_type" doc:"Resource kind within the pillar."`
+	ResourceID   string  `json:"resource_id" doc:"Type-prefixed UUIDv7 resource identifier."`
+	ParentID     *string `json:"parent_id,omitempty" doc:"Optional parent resource identifier."`
+	ETag         *string `json:"etag,omitempty" doc:"Opaque resource ETag after the change."`
+	Op           string  `json:"op" enum:"upsert,delete" doc:"Change operation (upsert or delete)."`
+}
+
+// JobUpdatedEvent is the operational SSE payload for event: job.updated.
+type JobUpdatedEvent struct {
+	JobID     string          `json:"job_id" doc:"Type-prefixed job identifier (job_...)."`
+	Kind      string          `json:"kind" doc:"Job kind."`
+	Status    string          `json:"status" enum:"queued,running,succeeded,failed,cancelled" doc:"Current job lifecycle status."`
+	Progress  json.RawMessage `json:"progress,omitempty" doc:"Optional JSON progress payload."`
+	LastError *string         `json:"last_error,omitempty" doc:"Optional error summary when retrying or failed."`
+}
+
+// SyncStatusEvent is the operational SSE payload for event: sync.status.
+type SyncStatusEvent struct {
+	Pillar       string `json:"pillar" doc:"Pillar reporting sync status."`
+	ConnectionID string `json:"connection_id,omitempty" doc:"Optional Mail Account or Sync Connection ID."`
+	State        string `json:"state" doc:"Sync status state (syncing, idle, auth_error, error)."`
+	Detail       string `json:"detail,omitempty" doc:"Optional short human-readable status message."`
+}
+
+// AuthExpiredEvent is emitted right before closing an SSE stream whose Bearer
+// access token has expired so clients can refresh cleanly instead of blind-retrying 401.
+type AuthExpiredEvent struct {
+	Reason string `json:"reason" doc:"Reason the stream closed due to credential expiration."`
+}
+
+// ResyncRequiredEvent is emitted on reconnect when Last-Event-ID cannot be
+// replayed incrementally (expired past retention horizon or gap exceeds replay cap).
+type ResyncRequiredEvent struct {
+	Reason    string `json:"reason" doc:"Why incremental replay could not be performed (cursor_expired, gap_too_large, invalid_last_event_id)."`
+	LatestSeq int64  `json:"latest_seq" doc:"Latest known workspace_changes sequence number."`
+}
+
+// Replayer reads historical workspace_changes entries for SSE Last-Event-ID catch-up.
+type Replayer interface {
+	ReplayChanges(ctx context.Context, workspaceID string, since int64, pillars []string, maxReplay int) (wsync.ReplayResult, error)
+}
+
+// HubOptions configures the per-User thin-signal SSE Hub.
+type HubOptions struct {
+	Clock        clock.Clock
+	Logger       *slog.Logger
+	Replayer     Replayer
+	PingInterval time.Duration
+	BufferSize   int
+	MaxReplay    int
+}
+
+type outboundMessage struct {
+	seq   int64 // >0 for item.changed events (used to deduplicate replay overlap)
+	frame []byte
+}
+
+type subscriber struct {
+	workspaceID string
+	tokenID     string
+	pillars     map[string]struct{} // empty => all pillars
+	send        chan outboundMessage
+	done        chan struct{}
+	closeOnce   sync.Once
+}
+
+func (s *subscriber) disconnect() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
+}
+
+func (s *subscriber) matchesPillar(pillar string) bool {
+	if len(s.pillars) == 0 {
+		return true
+	}
+	_, ok := s.pillars[pillar]
+	return ok
+}
+
+// Hub fans out thin Workspace signals and operational events over per-User SSE
+// streams with bounded send buffers, clock-driven pings and token expiry,
+// Last-Event-ID replay, targeted disconnect, and clean shutdown.
+type Hub struct {
+	clock        clock.Clock
+	logger       *slog.Logger
+	replayer     Replayer
+	pingInterval time.Duration
+	bufferSize   int
+	maxReplay    int
+
+	mu          sync.RWMutex
+	closed      bool
+	byWorkspace map[string]map[*subscriber]struct{}
+	byToken     map[string]map[*subscriber]struct{}
+	totalConns  int
+
+	activeWG sync.WaitGroup
+}
+
+// NewHub constructs an SSE Hub.
+func NewHub(opts HubOptions) *Hub {
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	pingInterval := opts.PingInterval
+	if pingInterval <= 0 {
+		pingInterval = DefaultPingInterval
+	}
+	bufSize := opts.BufferSize
+	if bufSize <= 0 {
+		bufSize = DefaultBufferSize
+	}
+	maxReplay := opts.MaxReplay
+	if maxReplay <= 0 {
+		maxReplay = DefaultMaxReplay
+	}
+	return &Hub{
+		clock:        clk,
+		logger:       logger,
+		replayer:     opts.Replayer,
+		pingInterval: pingInterval,
+		bufferSize:   bufSize,
+		maxReplay:    maxReplay,
+		byWorkspace:  make(map[string]map[*subscriber]struct{}),
+		byToken:      make(map[string]map[*subscriber]struct{}),
+	}
+}
+
+// ServeHTTP streams Server-Sent Events for the authenticated Principal in r.Context().
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	principal, ok := authctx.FromContext(r.Context())
+	if !ok || principal == nil || principal.WorkspaceID == "" {
+		http.Error(w, "unauthenticated", http.StatusUnauthorized)
+		return
+	}
+
+	pillarsList, pillarSet := parsePillarsQuery(r.URL.Query().Get("pillars"))
+
+	sub := &subscriber{
+		workspaceID: principal.WorkspaceID,
+		tokenID:     principal.TokenID,
+		pillars:     pillarSet,
+		send:        make(chan outboundMessage, h.bufferSize),
+		done:        make(chan struct{}),
+	}
+
+	if !h.register(sub) {
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	h.activeWG.Add(1)
+	defer func() {
+		h.unregister(sub)
+		h.activeWG.Done()
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	// If token is already expired on connect, emit auth.expired immediately and close.
+	var expiryTimer clock.Timer
+	var expiryCh <-chan time.Time
+	if principal.ExpiresAt != nil {
+		exp := principal.ExpiresAt.UTC()
+		remaining := exp.Sub(h.clock.Now().UTC())
+		if remaining <= 0 {
+			_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+			return
+		}
+		expiryTimer = h.clock.NewTimer(remaining)
+		defer expiryTimer.Stop()
+		if !h.clock.Now().UTC().Before(exp) {
+			_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+			return
+		}
+		expiryCh = expiryTimer.C()
+	}
+
+	// Replay Last-Event-ID gap (if supplied) after registering so live events are buffered.
+	var replayedUpToSeq int64
+	if rawLastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); rawLastID != "" {
+		since, err := strconv.ParseInt(rawLastID, 10, 64)
+		if err != nil || since < 0 {
+			if err := writeAndFlush(w, rc, formatEvent("", EventResyncRequired, ResyncRequiredEvent{
+				Reason: "invalid_last_event_id",
+			})); err != nil {
+				return
+			}
+		} else if h.replayer != nil {
+			replay, err := h.replayer.ReplayChanges(r.Context(), principal.WorkspaceID, since, pillarsList, h.maxReplay)
+			if err != nil {
+				h.logger.ErrorContext(r.Context(), "sse replay failed", "workspace_id", principal.WorkspaceID, "error", err)
+				return
+			}
+			if replay.ResyncRequired {
+				if err := writeAndFlush(w, rc, formatEvent("", EventResyncRequired, ResyncRequiredEvent{
+					Reason:    replay.ResyncReason,
+					LatestSeq: replay.LatestSeq,
+				})); err != nil {
+					return
+				}
+			} else {
+				for _, ch := range replay.Items {
+					if err := writeAndFlush(w, rc, formatItemChanged(ch)); err != nil {
+						return
+					}
+					if ch.Seq > replayedUpToSeq {
+						replayedUpToSeq = ch.Seq
+					}
+				}
+			}
+		}
+	}
+
+	pingTicker := h.clock.NewTicker(h.pingInterval)
+	defer pingTicker.Stop()
+
+	for {
+		// Prioritize forced disconnect / shutdown / client cancel over buffered events.
+		select {
+		case <-sub.done:
+			return
+		case <-r.Context().Done():
+			return
+		default:
+		}
+
+		select {
+		case <-sub.done:
+			return
+		case <-r.Context().Done():
+			return
+		case <-expiryCh:
+			_ = writeAndFlush(w, rc, formatEvent("", EventAuthExpired, AuthExpiredEvent{Reason: "token_expired"}))
+			return
+		case <-pingTicker.C():
+			if err := writeAndFlush(w, rc, []byte(": ping\n\n")); err != nil {
+				return
+			}
+		case msg := <-sub.send:
+			if msg.seq > 0 && msg.seq <= replayedUpToSeq {
+				continue
+			}
+			if err := writeAndFlush(w, rc, msg.frame); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// PublishChange fans out a committed workspace_changes entry as a thin item.changed event.
+func (h *Hub) PublishChange(ch wsync.Change) {
+	if ch.WorkspaceID == "" {
+		return
+	}
+	msg := outboundMessage{
+		seq:   ch.Seq,
+		frame: formatItemChanged(ch),
+	}
+	h.deliver(ch.WorkspaceID, ch.Pillar, msg)
+}
+
+// PublishJobUpdated fans out a job status/progress change to the owning Workspace.
+func (h *Hub) PublishJobUpdated(job jobs.Job) {
+	if job.WorkspaceID == "" {
+		return
+	}
+	ev := JobUpdatedEvent{
+		JobID:     job.ID,
+		Kind:      job.Kind,
+		Status:    string(job.Status),
+		Progress:  job.Progress,
+		LastError: job.LastError,
+	}
+	h.deliver(job.WorkspaceID, "", outboundMessage{
+		frame: formatEvent("", EventJobUpdated, ev),
+	})
+}
+
+// PublishSyncStatus fans out an operational sync.status event to a Workspace.
+func (h *Hub) PublishSyncStatus(workspaceID string, ev SyncStatusEvent) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "", outboundMessage{
+		frame: formatEvent("", EventSyncStatus, ev),
+	})
+}
+
+// DisconnectWorkspace immediately terminates all active SSE streams for workspaceID.
+func (h *Hub) DisconnectWorkspace(workspaceID string) {
+	h.mu.Lock()
+	subs := h.byWorkspace[workspaceID]
+	var toDisconnect []*subscriber
+	for sub := range subs {
+		toDisconnect = append(toDisconnect, sub)
+	}
+	for _, sub := range toDisconnect {
+		h.removeLocked(sub)
+	}
+	h.mu.Unlock()
+
+	for _, sub := range toDisconnect {
+		sub.disconnect()
+	}
+}
+
+// DisconnectToken immediately terminates all active SSE streams authenticated
+// with tokenID (session ID or OAuth access token ID).
+func (h *Hub) DisconnectToken(tokenID string) {
+	if tokenID == "" {
+		return
+	}
+	h.mu.Lock()
+	subs := h.byToken[tokenID]
+	var toDisconnect []*subscriber
+	for sub := range subs {
+		toDisconnect = append(toDisconnect, sub)
+	}
+	for _, sub := range toDisconnect {
+		h.removeLocked(sub)
+	}
+	h.mu.Unlock()
+
+	for _, sub := range toDisconnect {
+		sub.disconnect()
+	}
+}
+
+// Shutdown rejects new SSE streams, disconnects all active streams cleanly,
+// and waits for all handler goroutines to exit.
+func (h *Hub) Shutdown() {
+	h.mu.Lock()
+	h.closed = true
+	var toDisconnect []*subscriber
+	for _, subs := range h.byWorkspace {
+		for sub := range subs {
+			toDisconnect = append(toDisconnect, sub)
+		}
+	}
+	for _, sub := range toDisconnect {
+		h.removeLocked(sub)
+	}
+	h.mu.Unlock()
+
+	for _, sub := range toDisconnect {
+		sub.disconnect()
+	}
+	h.activeWG.Wait()
+}
+
+// ActiveConnections returns the total number of currently connected SSE streams.
+func (h *Hub) ActiveConnections() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.totalConns
+}
+
+// WorkspaceConnections returns the number of currently connected SSE streams for workspaceID.
+func (h *Hub) WorkspaceConnections(workspaceID string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.byWorkspace[workspaceID])
+}
+
+func (h *Hub) register(sub *subscriber) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	wsSet := h.byWorkspace[sub.workspaceID]
+	if wsSet == nil {
+		wsSet = make(map[*subscriber]struct{})
+		h.byWorkspace[sub.workspaceID] = wsSet
+	}
+	wsSet[sub] = struct{}{}
+
+	if sub.tokenID != "" {
+		tokSet := h.byToken[sub.tokenID]
+		if tokSet == nil {
+			tokSet = make(map[*subscriber]struct{})
+			h.byToken[sub.tokenID] = tokSet
+		}
+		tokSet[sub] = struct{}{}
+	}
+	h.totalConns++
+	return true
+}
+
+func (h *Hub) unregister(sub *subscriber) {
+	h.mu.Lock()
+	h.removeLocked(sub)
+	h.mu.Unlock()
+	sub.disconnect()
+}
+
+func (h *Hub) removeLocked(sub *subscriber) {
+	wsSet := h.byWorkspace[sub.workspaceID]
+	if wsSet != nil {
+		if _, exists := wsSet[sub]; exists {
+			delete(wsSet, sub)
+			h.totalConns--
+			if len(wsSet) == 0 {
+				delete(h.byWorkspace, sub.workspaceID)
+			}
+		}
+	}
+	if sub.tokenID != "" {
+		if tokSet := h.byToken[sub.tokenID]; tokSet != nil {
+			delete(tokSet, sub)
+			if len(tokSet) == 0 {
+				delete(h.byToken, sub.tokenID)
+			}
+		}
+	}
+}
+
+func (h *Hub) deliver(workspaceID, pillar string, msg outboundMessage) {
+	h.mu.Lock()
+	wsSet := h.byWorkspace[workspaceID]
+	if len(wsSet) == 0 {
+		h.mu.Unlock()
+		return
+	}
+
+	var stalled []*subscriber
+	for sub := range wsSet {
+		if pillar != "" && !sub.matchesPillar(pillar) {
+			continue
+		}
+		select {
+		case sub.send <- msg:
+		default:
+			stalled = append(stalled, sub)
+		}
+	}
+	for _, sub := range stalled {
+		h.removeLocked(sub)
+	}
+	h.mu.Unlock()
+
+	for _, sub := range stalled {
+		sub.disconnect()
+	}
+}
+
+func formatItemChanged(ch wsync.Change) []byte {
+	payload := ItemChangedEvent{
+		Seq:          ch.Seq,
+		Pillar:       ch.Pillar,
+		ResourceType: ch.ResourceType,
+		ResourceID:   ch.ResourceID,
+		ParentID:     ch.ParentID,
+		ETag:         ch.ETag,
+		Op:           string(ch.Op),
+	}
+	return formatEvent(strconv.FormatInt(ch.Seq, 10), EventItemChanged, payload)
+}
+
+func formatEvent(eventID, eventName string, payload any) []byte {
+	data, _ := json.Marshal(payload)
+	var b strings.Builder
+	if eventID != "" {
+		fmt.Fprintf(&b, "id: %s\n", eventID)
+	}
+	fmt.Fprintf(&b, "event: %s\n", eventName)
+	fmt.Fprintf(&b, "data: %s\n\n", data)
+	return []byte(b.String())
+}
+
+func writeAndFlush(w io.Writer, rc *http.ResponseController, data []byte) error {
+	if _, err := w.Write(data); err != nil {
+		return err
+	}
+	return rc.Flush()
+}
+
+func parsePillarsQuery(raw string) ([]string, map[string]struct{}) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	list := make([]string, 0, len(parts))
+	set := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if _, dup := set[p]; dup {
+			continue
+		}
+		set[p] = struct{}{}
+		list = append(list, p)
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	return list, set
+}

@@ -1,0 +1,392 @@
+package sse_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+type sseFrame struct {
+	ID      string
+	Event   string
+	Data    string
+	Comment string
+}
+
+func readNextFrame(t *testing.T, r *bufio.Reader) (sseFrame, error) {
+	t.Helper()
+	var frame sseFrame
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return frame, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if frame.ID != "" || frame.Event != "" || frame.Data != "" || frame.Comment != "" {
+				return frame, nil
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			frame.Comment = strings.TrimSpace(strings.TrimPrefix(line, ":"))
+		} else if strings.HasPrefix(line, "id:") {
+			frame.ID = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+		} else if strings.HasPrefix(line, "event:") {
+			frame.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			frame.Data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		}
+	}
+}
+
+func newTestSSEServer(t *testing.T, opts sse.HubOptions, principalFn func(*http.Request) *authctx.Principal) (*sse.Hub, *httptest.Server) {
+	t.Helper()
+	hub := sse.NewHub(opts)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := principalFn(r)
+		if p != nil {
+			r = r.WithContext(authctx.WithPrincipal(r.Context(), p))
+		}
+		hub.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		hub.Shutdown()
+		srv.Close()
+	})
+	return hub, srv
+}
+
+func waitUntil(t *testing.T, fn func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestSSEHeadersPingThinEventsAndPillarFiltering(t *testing.T) {
+	t.Parallel()
+
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	hub, srv := newTestSSEServer(t, sse.HubOptions{Clock: fc}, func(r *http.Request) *authctx.Principal {
+		ws := r.Header.Get("X-Workspace")
+		return &authctx.Principal{
+			UserID:      "usr_" + ws,
+			WorkspaceID: ws,
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_" + ws,
+		}
+	})
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"?pillars=notes", nil)
+	req.Header.Set("X-Workspace", "ws_a")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET SSE: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want no-cache", cc)
+	}
+	if xab := resp.Header.Get("X-Accel-Buffering"); xab != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no", xab)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+
+	// Wait until the 25s ping ticker is registered, then advance FakeClock by 25s.
+	waitUntil(t, func() bool { return fc.ActiveTimers() >= 1 }, "ping ticker registration")
+	fc.Advance(25 * time.Second)
+
+	pingFrame, err := readNextFrame(t, reader)
+	if err != nil {
+		t.Fatalf("read ping frame: %v", err)
+	}
+	if pingFrame.Comment != "ping" {
+		t.Fatalf("expected ': ping' comment, got %+v", pingFrame)
+	}
+
+	// Publish changes: mail (filtered out), ws_b notes (wrong workspace), ws_a notes (delivered).
+	hub.PublishChange(wsync.Change{Seq: 1, WorkspaceID: "ws_a", Pillar: "mail", ResourceType: "message", ResourceID: "msg_1", Op: wsync.OpUpsert})
+	hub.PublishChange(wsync.Change{Seq: 2, WorkspaceID: "ws_b", Pillar: "notes", ResourceType: "note", ResourceID: "itm_b", Op: wsync.OpUpsert})
+	etag := "v1"
+	hub.PublishChange(wsync.Change{Seq: 3, WorkspaceID: "ws_a", Pillar: "notes", ResourceType: "note", ResourceID: "itm_a", Op: wsync.OpUpsert, ETag: &etag})
+
+	evFrame, err := readNextFrame(t, reader)
+	if err != nil {
+		t.Fatalf("read item.changed frame: %v", err)
+	}
+	if evFrame.ID != "3" || evFrame.Event != sse.EventItemChanged {
+		t.Fatalf("unexpected item.changed frame: %+v", evFrame)
+	}
+	var payload sse.ItemChangedEvent
+	if err := json.Unmarshal([]byte(evFrame.Data), &payload); err != nil {
+		t.Fatalf("unmarshal item.changed: %v", err)
+	}
+	if payload.Seq != 3 || payload.Pillar != "notes" || payload.ResourceID != "itm_a" || payload.ETag == nil || *payload.ETag != "v1" {
+		t.Fatalf("unexpected item.changed payload: %+v", payload)
+	}
+
+	// Operational events (job.updated & sync.status) are delivered regardless of pillar filter.
+	hub.PublishJobUpdated(jobs.Job{ID: "job_1", WorkspaceID: "ws_a", Kind: "drive.move", Status: jobs.StatusRunning})
+	jobFrame, err := readNextFrame(t, reader)
+	if err != nil {
+		t.Fatalf("read job.updated: %v", err)
+	}
+	if jobFrame.Event != sse.EventJobUpdated {
+		t.Fatalf("expected job.updated, got %+v", jobFrame)
+	}
+}
+
+func TestSSELastEventIDReplayAndResyncRequired(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	fc := clock.NewFake(time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC))
+	store, err := db.Open(ctx, db.OpenOptions{DataDir: t.TempDir(), Clock: fc})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("db.Migrate: %v", err)
+	}
+	syncSvc := wsync.NewService(store, fc)
+
+	_, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock:     fc,
+		Replayer:  syncSvc,
+		MaxReplay: 3, // small cap to test >maxReplay cleanly
+	}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{UserID: "usr_1", WorkspaceID: "ws_1", AuthKind: authctx.AuthKindSession, TokenID: "ses_1"}
+	})
+
+	// Seed 5 changes.
+	var seqs []int64
+	for i := 0; i < 5; i++ {
+		ch, err := syncSvc.AppendChange(ctx, wsync.AppendInput{
+			WorkspaceID:  "ws_1",
+			Pillar:       "notes",
+			ResourceType: "note",
+			ResourceID:   "itm_" + strconv.Itoa(i),
+			Op:           wsync.OpUpsert,
+		})
+		if err != nil {
+			t.Fatalf("AppendChange(%d): %v", i, err)
+		}
+		seqs = append(seqs, ch.Seq)
+	}
+
+	// 1. Short gap (Last-Event-ID = seqs[2], 2 events missing <= MaxReplay 3) -> replays seqs[3], seqs[4].
+	reqShort, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	reqShort.Header.Set("Last-Event-ID", strconv.FormatInt(seqs[2], 10))
+	respShort, err := srv.Client().Do(reqShort)
+	if err != nil {
+		t.Fatalf("GET short replay: %v", err)
+	}
+	rShort := bufio.NewReader(respShort.Body)
+	f1, err := readNextFrame(t, rShort)
+	if err != nil || f1.ID != strconv.FormatInt(seqs[3], 10) || f1.Event != sse.EventItemChanged {
+		t.Fatalf("replay frame 1 = (%+v, %v), want id=%d", f1, err, seqs[3])
+	}
+	f2, err := readNextFrame(t, rShort)
+	if err != nil || f2.ID != strconv.FormatInt(seqs[4], 10) || f2.Event != sse.EventItemChanged {
+		t.Fatalf("replay frame 2 = (%+v, %v), want id=%d", f2, err, seqs[4])
+	}
+	_ = respShort.Body.Close()
+
+	// 2. Large gap (Last-Event-ID = 0, 5 events > MaxReplay 3) -> emits resync.required (gap_too_large).
+	reqLarge, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	reqLarge.Header.Set("Last-Event-ID", "0")
+	respLarge, err := srv.Client().Do(reqLarge)
+	if err != nil {
+		t.Fatalf("GET large replay: %v", err)
+	}
+	fLarge, err := readNextFrame(t, bufio.NewReader(respLarge.Body))
+	_ = respLarge.Body.Close()
+	if err != nil || fLarge.Event != sse.EventResyncRequired {
+		t.Fatalf("large gap frame = (%+v, %v), want resync.required", fLarge, err)
+	}
+	var resyncLarge sse.ResyncRequiredEvent
+	if err := json.Unmarshal([]byte(fLarge.Data), &resyncLarge); err != nil || resyncLarge.Reason != "gap_too_large" {
+		t.Fatalf("unexpected resyncLarge: %+v (%v)", resyncLarge, err)
+	}
+
+	// 3. Expired cursor after pruning -> emits resync.required (cursor_expired).
+	fc.Advance(31 * 24 * time.Hour)
+	if _, err := syncSvc.PruneBefore(ctx, fc.Now().Add(-30*24*time.Hour)); err != nil {
+		t.Fatalf("PruneBefore: %v", err)
+	}
+	reqExp, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	reqExp.Header.Set("Last-Event-ID", strconv.FormatInt(seqs[0], 10))
+	respExp, err := srv.Client().Do(reqExp)
+	if err != nil {
+		t.Fatalf("GET expired replay: %v", err)
+	}
+	fExp, err := readNextFrame(t, bufio.NewReader(respExp.Body))
+	_ = respExp.Body.Close()
+	if err != nil || fExp.Event != sse.EventResyncRequired {
+		t.Fatalf("expired frame = (%+v, %v), want resync.required", fExp, err)
+	}
+	var resyncExp sse.ResyncRequiredEvent
+	if err := json.Unmarshal([]byte(fExp.Data), &resyncExp); err != nil || resyncExp.Reason != "cursor_expired" {
+		t.Fatalf("unexpected resyncExp: %+v (%v)", resyncExp, err)
+	}
+}
+
+func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	fc := clock.NewFake(start)
+	exp := start.Add(15 * time.Minute)
+
+	hub, srv := newTestSSEServer(t, sse.HubOptions{
+		Clock:      fc,
+		BufferSize: 2, // tiny bounded buffer to deterministically trigger stalled-consumer disconnect
+	}, func(r *http.Request) *authctx.Principal {
+		mode := r.URL.Query().Get("mode")
+		p := &authctx.Principal{
+			UserID:      "usr_1",
+			WorkspaceID: "ws_1",
+			AuthKind:    authctx.AuthKindOAuthBearer,
+			TokenID:     "tok_" + mode,
+		}
+		if mode == "expiring" {
+			p.ExpiresAt = &exp
+		}
+		return p
+	})
+
+	// 1. Bearer token expiry emits auth.expired and closes stream.
+	respExp, err := srv.Client().Get(srv.URL + "?mode=expiring")
+	if err != nil {
+		t.Fatalf("GET expiring: %v", err)
+	}
+	waitUntil(t, func() bool { return fc.ActiveTimers() >= 2 }, "expiry timer + ping ticker")
+	fc.Advance(15 * time.Minute)
+
+	rExp := bufio.NewReader(respExp.Body)
+	var sawAuthExpired bool
+	for {
+		f, err := readNextFrame(t, rExp)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read expiring stream: %v", err)
+		}
+		if f.Event == sse.EventAuthExpired {
+			sawAuthExpired = true
+		}
+	}
+	_ = respExp.Body.Close()
+	if !sawAuthExpired {
+		t.Fatal("expected auth.expired event before stream closed")
+	}
+
+	// 2. Targeted DisconnectToken disconnects only the matching stream.
+	respTokA, err := srv.Client().Get(srv.URL + "?mode=tokA")
+	if err != nil {
+		t.Fatalf("GET tokA: %v", err)
+	}
+	defer respTokA.Body.Close()
+	respTokB, err := srv.Client().Get(srv.URL + "?mode=tokB")
+	if err != nil {
+		t.Fatalf("GET tokB: %v", err)
+	}
+	defer respTokB.Body.Close()
+
+	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_1") == 2 }, "2 active connections")
+	hub.DisconnectToken("tok_tokA")
+	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_1") == 1 }, "tokA disconnected while tokB stays")
+
+	// 3. Stalled consumer whose bounded send buffer fills is disconnected cleanly.
+	// Use a blocking ResponseWriter directly via hub.ServeHTTP so the write blocks deterministically.
+	blockWrite := make(chan struct{})
+	inWrite := make(chan struct{})
+	bw := &blockingResponseWriter{
+		header: make(http.Header),
+		onWrite: func() {
+			select {
+			case inWrite <- struct{}{}:
+			default:
+			}
+			<-blockWrite
+		},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+		req = req.WithContext(authctx.WithPrincipal(req.Context(), &authctx.Principal{
+			UserID:      "usr_stalled",
+			WorkspaceID: "ws_stalled",
+			AuthKind:    authctx.AuthKindSession,
+			TokenID:     "ses_stalled",
+		}))
+		hub.ServeHTTP(bw, req)
+	}()
+
+	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_stalled") == 1 }, "stalled subscriber connected")
+
+	// First publish enters write and blocks; next 2 fill buffer (size 2); 4th overflows and disconnects.
+	for i := int64(1); i <= 5; i++ {
+		hub.PublishChange(wsync.Change{
+			Seq:          i,
+			WorkspaceID:  "ws_stalled",
+			Pillar:       "notes",
+			ResourceType: "note",
+			ResourceID:   "itm_" + strconv.FormatInt(i, 10),
+			Op:           wsync.OpUpsert,
+		})
+		if i == 1 {
+			<-inWrite
+		}
+	}
+
+	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_stalled") == 0 }, "stalled subscriber evicted on buffer overflow")
+	close(blockWrite)
+	wg.Wait()
+}
+
+type blockingResponseWriter struct {
+	header  http.Header
+	status  int
+	onWrite func()
+}
+
+func (b *blockingResponseWriter) Header() http.Header         { return b.header }
+func (b *blockingResponseWriter) WriteHeader(statusCode int)  { b.status = statusCode }
+func (b *blockingResponseWriter) Flush()                      {}
+func (b *blockingResponseWriter) Write(p []byte) (int, error) { b.onWrite(); return len(p), nil }

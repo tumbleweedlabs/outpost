@@ -1,0 +1,99 @@
+package authctx
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+)
+
+// AuthKind identifies how an authenticated Principal proved its identity.
+type AuthKind string
+
+const (
+	AuthKindSession     AuthKind = "session"
+	AuthKindOAuthBearer AuthKind = "oauth_bearer"
+)
+
+// ErrUnauthenticated signals that a request carries no valid authentication credentials.
+var ErrUnauthenticated = errors.New("unauthenticated")
+
+// AuthError is an optional error interface Authenticators may implement to
+// surface a specific HTTP status code and RFC 9457 machine-readable code
+// (for example, 403 forbidden when an App Password is used on /api/v1).
+type AuthError interface {
+	error
+	HTTPStatus() int
+	ProblemCode() string
+}
+
+// Principal represents the authenticated User and auth-derived Workspace for a request.
+// Per ADR-0013, workspace_id is derived exclusively from the authenticated session or
+// OAuth 2.0 Bearer token — never from URL path segments.
+type Principal struct {
+	UserID      string
+	WorkspaceID string
+	IsAdmin     bool
+	AuthKind    AuthKind
+	TokenID     string
+	ExpiresAt   *time.Time
+	StepUpAt    *time.Time
+	Scopes      []string
+}
+
+// HasScope reports whether the Principal holds the named OAuth scope.
+// Session-authenticated Principals implicitly hold all workspace scopes.
+func (p *Principal) HasScope(scope string) bool {
+	if p == nil {
+		return false
+	}
+	if p.AuthKind == AuthKindSession {
+		return true
+	}
+	for _, s := range p.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// Authenticator authenticates an incoming HTTP request into a Principal.
+// Returning (nil, nil) or (nil, err) treats the request as unauthenticated.
+type Authenticator interface {
+	Authenticate(ctx context.Context, r *http.Request) (*Principal, error)
+}
+
+// AuthenticatorFunc adapts a plain function to the Authenticator interface.
+type AuthenticatorFunc func(ctx context.Context, r *http.Request) (*Principal, error)
+
+func (f AuthenticatorFunc) Authenticate(ctx context.Context, r *http.Request) (*Principal, error) {
+	return f(ctx, r)
+}
+
+// DenyAllAuthenticator rejects every request as unauthenticated.
+// It is the fail-closed default until session/OAuth authenticators are wired in.
+type DenyAllAuthenticator struct{}
+
+func (DenyAllAuthenticator) Authenticate(_ context.Context, _ *http.Request) (*Principal, error) {
+	return nil, ErrUnauthenticated
+}
+
+type principalCtxKey struct{}
+
+// WithPrincipal attaches p to ctx.
+func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, principalCtxKey{}, p)
+}
+
+// FromContext retrieves the authenticated Principal from ctx, if present.
+func FromContext(ctx context.Context) (*Principal, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	p, ok := ctx.Value(principalCtxKey{}).(*Principal)
+	if !ok || p == nil {
+		return nil, false
+	}
+	return p, true
+}

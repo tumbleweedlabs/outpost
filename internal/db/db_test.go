@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,22 +164,28 @@ func TestPreMigrationBackupAndFailingMigrationRollback(t *testing.T) {
 		t.Fatalf("Close(1) error = %v", err)
 	}
 
-	// Step 2: Re-open with an injected failing v2 migration that creates a table
+	// Step 2: Re-open with an injected failing future migration that creates a table
 	// and then executes invalid SQL so the transaction must roll back.
 	fc.Advance(time.Hour)
-	v1Bytes, err := db.MigrationsFS().Open("00001_initial_settings.sql")
+	failingFS := fstest.MapFS{}
+	var baseCount int
+	err = fs.WalkDir(db.MigrationsFS(), ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, readErr := fs.ReadFile(db.MigrationsFS(), path)
+		if readErr != nil {
+			return readErr
+		}
+		failingFS[path] = &fstest.MapFile{Data: data}
+		baseCount++
+		return nil
+	})
 	if err != nil {
-		t.Fatalf("open v1 migration: %v", err)
+		t.Fatalf("copy embedded migrations: %v", err)
 	}
-	v1Stat, _ := v1Bytes.Stat()
-	v1Data := make([]byte, v1Stat.Size())
-	_, _ = v1Bytes.Read(v1Data)
-	_ = v1Bytes.Close()
-
-	failingFS := fstest.MapFS{
-		"00001_initial_settings.sql": &fstest.MapFile{Data: v1Data},
-		"00002_broken_upgrade.sql": &fstest.MapFile{
-			Data: []byte(`-- +goose Up
+	failingFS["99999_broken_upgrade.sql"] = &fstest.MapFile{
+		Data: []byte(`-- +goose Up
 CREATE TABLE should_not_exist (id TEXT PRIMARY KEY);
 UPDATE instance_settings SET value = 'Corrupted Halfway' WHERE key = 'instance.name';
 THIS IS INVALID SQL TO FORCE ROLLBACK;
@@ -186,7 +193,6 @@ THIS IS INVALID SQL TO FORCE ROLLBACK;
 -- +goose Down
 DROP TABLE IF EXISTS should_not_exist;
 `),
-		},
 	}
 
 	store2, err := db.Open(ctx, db.OpenOptions{
@@ -200,7 +206,7 @@ DROP TABLE IF EXISTS should_not_exist;
 	defer store2.Close()
 
 	if err := store2.Migrate(ctx); err == nil {
-		t.Fatal("expected failing v2 migration to return an error, got nil")
+		t.Fatal("expected failing future migration to return an error, got nil")
 	}
 
 	// Verify live DB rolled back cleanly: partial table does not exist and value is intact.
@@ -220,24 +226,25 @@ DROP TABLE IF EXISTS should_not_exist;
 		t.Fatalf("instance.name after rollback = %q, want %q", got, "Before Upgrade")
 	}
 
-	// Verify pre-migration backup snapshot for v1->v2 exists, passes integrity_check,
+	// Verify pre-migration backup snapshot for baseCount->99999 exists, passes integrity_check,
 	// and contains the exact pre-migration state.
 	entries, err := os.ReadDir(store2.PreMigrationBackupDir())
 	if err != nil {
 		t.Fatalf("read pre-migration backup dir: %v", err)
 	}
-	var v1Backup string
+	expectedPrefix := fmt.Sprintf("outpost-pre-migration-v%d-", baseCount)
+	var preUpgradeBackup string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "outpost-pre-migration-v1-") && strings.HasSuffix(e.Name(), ".db") {
-			v1Backup = filepath.Join(store2.PreMigrationBackupDir(), e.Name())
+		if strings.HasPrefix(e.Name(), expectedPrefix) && strings.HasSuffix(e.Name(), ".db") {
+			preUpgradeBackup = filepath.Join(store2.PreMigrationBackupDir(), e.Name())
 			break
 		}
 	}
-	if v1Backup == "" {
-		t.Fatalf("expected v1 pre-migration backup in %s, found %v", store2.PreMigrationBackupDir(), entries)
+	if preUpgradeBackup == "" {
+		t.Fatalf("expected %s* pre-migration backup in %s, found %v", expectedPrefix, store2.PreMigrationBackupDir(), entries)
 	}
 
-	bakDB, err := sql.Open("sqlite", v1Backup)
+	bakDB, err := sql.Open("sqlite", preUpgradeBackup)
 	if err != nil {
 		t.Fatalf("open backup db: %v", err)
 	}

@@ -38,8 +38,23 @@ func TestPureGoBinaryBuildOpenAPIDumpAndServeShutdown(t *testing.T) {
 		t.Fatalf("openapi version = %v, want 3.1.0", spec["openapi"])
 	}
 	paths, _ := spec["paths"].(map[string]any)
-	if _, ok := paths["/api/v1/meta"]; !ok {
-		t.Fatalf("dumped OpenAPI spec missing /api/v1/meta: %v", paths)
+	for _, wantPath := range []string{"/api/v1/meta", "/api/v1/jobs/{id}", "/api/v1/sync/changes", "/api/v1/events"} {
+		if _, ok := paths[wantPath]; !ok {
+			t.Fatalf("dumped OpenAPI spec missing %s: %v", wantPath, paths)
+		}
+	}
+	components, _ := spec["components"].(map[string]any)
+	schemas, _ := components["schemas"].(map[string]any)
+	for _, wantSchema := range []string{
+		"SSEItemChangedEvent",
+		"SSEJobUpdatedEvent",
+		"SSESyncStatusEvent",
+		"SSEAuthExpiredEvent",
+		"SSEResyncRequiredEvent",
+	} {
+		if _, ok := schemas[wantSchema]; !ok {
+			t.Fatalf("dumped OpenAPI spec missing SSE schema %s", wantSchema)
+		}
 	}
 
 	// 2. Verify `outpost serve` boots cleanly, serves /readyz & /api/v1/meta, and shuts down gracefully on SIGTERM.
