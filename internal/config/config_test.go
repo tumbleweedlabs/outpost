@@ -144,6 +144,11 @@ func TestValidationRejectsBadInputs(t *testing.T) {
 		{Env: map[string]string{"OUTPOST_LOG_LEVEL": "verbose"}},
 		{Env: map[string]string{"OUTPOST_LOG_FORMAT": "yaml"}},
 		{Env: map[string]string{"OUTPOST_SYNC_CHANGE_LOG_RETENTION_DAYS": "0"}},
+		{Env: map[string]string{"OUTPOST_AUTH_LOGIN_MODE": "saml"}},
+		{Env: map[string]string{"OUTPOST_AUTH_REGISTRATION_MODE": "public"}},
+		{Env: map[string]string{"OUTPOST_AUTH_SESSION_IDLE_DAYS": "0"}},
+		{Env: map[string]string{"OUTPOST_AUTH_SESSION_IDLE_DAYS": "40", "OUTPOST_AUTH_SESSION_MAX_DAYS": "30"}},
+		{Env: map[string]string{"OUTPOST_BOOTSTRAP_ADMIN_EMAIL": "admin@example.com"}}, // missing password
 		{TOMLBytes: []byte("[unknown]\nfoo = 1\n")},
 	}
 

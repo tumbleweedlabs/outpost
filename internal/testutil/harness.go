@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/app"
+	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
@@ -57,6 +58,7 @@ type TestInstance struct {
 	DataDir  string
 	DB       *db.Store
 	Crypto   *crypto.Service
+	Auth     *auth.Service
 	Sync     *wsync.Service
 	Jobs     *jobs.Manager
 	SSE      *sse.Hub
@@ -240,6 +242,7 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 		DataDir:  dataDir,
 		DB:       inst.DB(),
 		Crypto:   inst.Crypto(),
+		Auth:     inst.Auth(),
 		Sync:     inst.Sync(),
 		Jobs:     inst.Jobs(),
 		SSE:      inst.SSE(),

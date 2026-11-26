@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -35,6 +36,7 @@ type Dependencies struct {
 	IsReady       func(ctx context.Context) bool
 	IsInitialized func(ctx context.Context) bool
 	Authenticator func() authctx.Authenticator
+	Auth          func() *auth.Service
 	Jobs          func() *jobs.Manager
 	Sync          func() *wsync.Service
 	SSE           func() *sse.Hub
@@ -62,6 +64,7 @@ type MetaResponseBody struct {
 	MinClientAPIVersion string    `json:"min_client_api_version" doc:"Minimum client API version supported by this Instance."`
 	Initialized         bool      `json:"initialized" doc:"True once initial Admin setup has been completed."`
 	LoginModes          []string  `json:"login_modes" doc:"Enabled login modes (built_in, oidc)."`
+	RegistrationMode    string    `json:"registration_mode" enum:"invite_only,open" doc:"Instance registration policy (invite_only or open)."`
 	OAuth               OAuthMeta `json:"oauth" doc:"OAuth 2.0 PKCE discovery endpoints."`
 	InsecureHTTPWarning bool      `json:"insecure_http_warning" doc:"True when OUTPOST_PUBLIC_URL uses http:// on a non-loopback host."`
 }
@@ -210,9 +213,13 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		}
 		instanceName := "Outpost"
 		insecureWarn := false
+		loginModes := []string{"built_in"}
+		registrationMode := "invite_only"
 		if cur != nil {
 			instanceName = cur.InstanceName
 			insecureWarn = cur.IsNonLoopbackHTTP()
+			loginModes = cur.EnabledLoginModes()
+			registrationMode = cur.AuthRegistrationMode
 		}
 		return &metaOutput{
 			Body: MetaResponseBody{
@@ -221,7 +228,8 @@ func NewRouter(deps Dependencies) (*Router, error) {
 				APIVersion:          version.APIVersion,
 				MinClientAPIVersion: version.MinClientAPIVersion,
 				Initialized:         initialized,
-				LoginModes:          []string{"built_in"},
+				LoginModes:          loginModes,
+				RegistrationMode:    registrationMode,
 				OAuth: OAuthMeta{
 					AuthorizationEndpoint: baseURL + "/api/v1/oauth/authorize",
 					TokenEndpoint:         baseURL + "/api/v1/oauth/token",
@@ -233,7 +241,12 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	})
 
 	authedAPI := huma.NewGroup(api)
-	authedAPI.UseMiddleware(humaAuthMiddleware(api, deps.Authenticator))
+	authedAPI.UseMiddleware(humaAuthMiddleware(api, deps.Authenticator, deps.Config))
+
+	stepUpAPI := huma.NewGroup(authedAPI)
+	stepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
+
+	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 
 	huma.Register(authedAPI, huma.Operation{
 		OperationID: "getJob",
@@ -364,7 +377,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	})
 
 	// Raw chi streaming endpoint for thin-signal per-User SSE + OpenAPI 3.1 documentation.
-	root.With(RequireAuthMiddleware(deps.Authenticator)).Get("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+	root.With(RequireAuthMiddleware(deps.Authenticator, deps.Config)).Get("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
 		var hub *sse.Hub
 		if deps.SSE != nil {
 			hub = deps.SSE()
