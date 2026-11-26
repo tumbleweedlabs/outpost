@@ -35,3 +35,15 @@ _Avoid_: DAV password, sync password, API key
 **Storage Backend**:
 The underlying plain-file storage location (local filesystem or S3-compatible bucket) backing Drive and Notes for an Instance or Workspace.
 _Avoid_: Vault, blob store, filesystem driver
+
+**Calendar**:
+A collection of events inside a User's Workspace, either hosted locally by Outpost, synced from a Sync Connection, or subscribed via a read-only `.ics` feed URL.
+_Avoid_: Event store, schedule, feed
+
+**Address Book**:
+A collection of contacts inside a User's Workspace, either hosted locally by Outpost or synced from a Sync Connection.
+_Avoid_: Contact list, directory, card store
+
+**Sync Connection**:
+An external calendar and/or contact provider configuration (Google, iCloud, Fastmail, or a generic CalDAV/CardDAV server) linked to a User's Workspace, storing encrypted credentials and sync preferences.
+_Avoid_: External account, provider account, integration, DAV source
