@@ -567,9 +567,15 @@ type InsertWorkspaceParams struct {
 	CreatedAt string `json:"created_at"`
 }
 
-func (q *Queries) InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams) (Workspace, error) {
+type InsertWorkspaceRow struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (q *Queries) InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams) (InsertWorkspaceRow, error) {
 	row := q.db.QueryRowContext(ctx, insertWorkspace, arg.ID, arg.UserID, arg.CreatedAt)
-	var i Workspace
+	var i InsertWorkspaceRow
 	err := row.Scan(&i.ID, &i.UserID, &i.CreatedAt)
 	return i, err
 }

@@ -267,15 +267,6 @@ func (q *Queries) RegisterNoteFolder(ctx context.Context, arg RegisterNoteFolder
 	return err
 }
 
-const rememberDriveProvisioned = `-- name: RememberDriveProvisioned :exec
-INSERT INTO drive_workspaces (workspace_id) VALUES (?)
-`
-
-func (q *Queries) RememberDriveProvisioned(ctx context.Context, workspaceID string) error {
-	_, err := q.db.ExecContext(ctx, rememberDriveProvisioned, workspaceID)
-	return err
-}
-
 const retainDriveSubtree = `-- name: RetainDriveSubtree :execrows
 UPDATE drive_items SET scan_generation = ?1
 WHERE id IN (

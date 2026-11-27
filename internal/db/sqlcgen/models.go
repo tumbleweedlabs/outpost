@@ -49,8 +49,11 @@ type DriveItem struct {
 }
 
 type DriveWorkspace struct {
-	WorkspaceID    string `json:"workspace_id"`
-	ScanGeneration int64  `json:"scan_generation"`
+	WorkspaceID             string `json:"workspace_id"`
+	ScanGeneration          int64  `json:"scan_generation"`
+	LocalRootConfiguredPath string `json:"local_root_configured_path"`
+	LocalRootPath           string `json:"local_root_path"`
+	LocalRootInode          string `json:"local_root_inode"`
 }
 
 type EncryptionKey struct {
@@ -262,9 +265,10 @@ type UserResetLink struct {
 }
 
 type Workspace struct {
-	ID        string `json:"id"`
-	UserID    string `json:"user_id"`
-	CreatedAt string `json:"created_at"`
+	ID                string `json:"id"`
+	UserID            string `json:"user_id"`
+	CreatedAt         string `json:"created_at"`
+	LocalRootOverride string `json:"local_root_override"`
 }
 
 type WorkspaceChange struct {
