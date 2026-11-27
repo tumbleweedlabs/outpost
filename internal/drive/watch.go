@@ -320,6 +320,8 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 		if ctx.Err() != nil {
 			return
 		}
+		// Search rebuilds use the canonical index and can run after a scan failure.
+		s.ensureSearchIndexCurrent(ctx, workspace.WorkspaceID)
 		watch.finish(err)
 		retryAt = outcome.retryAt
 		checked := time.Now()
@@ -361,6 +363,7 @@ func (s *Service) followS3Step(ctx context.Context, workspace sqlcgen.ListDriveW
 	if ctx.Err() != nil {
 		return false
 	}
+	s.ensureSearchIndexCurrent(ctx, workspace.WorkspaceID)
 
 	checked := s.clock.Now().UTC()
 	status := WatchStatus{Mode: "polling", State: "ready", LastChecked: &checked}

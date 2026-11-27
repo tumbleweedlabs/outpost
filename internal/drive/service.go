@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -59,6 +60,8 @@ type Service struct {
 	s3HTTPClient   *http.Client
 	clock          clock.Clock
 	sync           *wsync.Service
+	jobs           *jobs.Manager
+	searchEnabled  bool
 	logger         *slog.Logger
 
 	storageData    localDirectory
@@ -163,6 +166,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		monitors:       make(map[string]*workspaceMonitor),
 		newWatcher:     func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
 	}
+	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		if users != nil {
 			users.Close()
@@ -276,6 +280,9 @@ func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		return err
 	}
 	if target, isS3 := s.resolveS3Target(workspaceID, slug); isS3 {
+		if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {
+			return err
+		}
 		return rememberStorageBinding(ctx, q, workspaceID, target.binding())
 	}
 	if s.users == nil {
@@ -309,6 +316,9 @@ func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root,
 				return err
 			}
 		}
+	}
+	if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {
+		return err
 	}
 	return rememberStorageBinding(ctx, q, workspaceID, binding)
 }

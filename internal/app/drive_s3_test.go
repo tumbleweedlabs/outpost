@@ -11,6 +11,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -774,7 +775,7 @@ func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
 	t.Parallel()
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, "ro-bucket", "ro-bucket-2")
 	mod := time.Date(2026, 4, 6, 8, 0, 0, 0, time.UTC)
-	s3.Put("ro-bucket", "ws/doc.txt", []byte("readonly doc"), mod)
+	s3.Put("ro-bucket", "ws/ledger.txt", []byte("readonly doc"), mod)
 	s3.Put("ro-bucket-2", "other/next.txt", []byte("next bucket doc"), mod)
 
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
@@ -810,7 +811,14 @@ func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
 		t.Fatalf("unexpected local capabilities: %+v", bobCap)
 	}
 
-	doc := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "doc.txt")
+	doc := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "ledger.txt")
+	docSearch := url.Values{"q": {"ledger"}}
+	if hits := searchDrive(t, f.ti, f.aliceCookie, nil, docSearch).Items; len(hits) != 1 || hits[0].ID != doc.ID {
+		t.Fatalf("S3 file missing from Workspace search: %+v", hits)
+	}
+	if hits := searchDrive(t, f.ti, f.bobCookie, nil, docSearch).Items; len(hits) != 0 {
+		t.Fatalf("S3 search hit leaked to another Workspace: %+v", hits)
+	}
 	assertReadOnly := func(name string, res *http.Response, raw []byte) {
 		t.Helper()
 		assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
@@ -900,6 +908,9 @@ func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
 	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "next.txt")
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+doc.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	if hits := searchDrive(t, f.ti, f.aliceCookie, nil, docSearch).Items; len(hits) != 0 {
+		t.Fatalf("S3 search retained a hit from the previous binding: %+v", hits)
+	}
 
 	// Detach Alice back to local Instance default -> write capabilities restored!
 	res, raw = putWorkspaceStorageBody(t, f.ti, f.adminCookie, adminUserPath+"/"+f.alice.ID+"/storage", map[string]any{

@@ -206,7 +206,7 @@ func (s *Service) reconcileItems(
 					changes = append(changes, change)
 				}
 			}
-			return nil
+			return s.syncDriveFTSBatchTx(ctx, q, workspaceID, batch)
 		})
 		if err != nil {
 			return outcome, err
@@ -408,6 +408,7 @@ type reconciledItem struct {
 	id, parentID, kind string
 	size, modified     int64
 	created, changed   bool
+	contentChanged     bool
 	observationChanged bool
 }
 
@@ -432,6 +433,7 @@ func planReconciledItem(found foundItem, old, atPath sqlcgen.DriveItem, parentID
 	// committed bytes and visible metadata unchanged.
 	contentChanged := item.kind == "file" && (s3RowETag(old) != found.etag || (previousVersion != "" && previousVersion != version &&
 		(old.LocalVersion != previousVersion || old.ContentHash == "" || found.contentHash == "" || old.ContentHash != found.contentHash)))
+	item.contentChanged = contentChanged
 	item.changed = item.created || old.MissingSince != 0 || old.RelPath != found.relPath || old.ParentID != parentID ||
 		old.SizeBytes != item.size || old.ModifiedNs != item.modified || old.Classification != found.class || contentChanged
 	item.observationChanged = old.LocalIdentity != found.identity() || old.LocalVersion != version || old.ContentHash != found.contentHash
@@ -481,6 +483,9 @@ func (s *Service) expireDriveItem(ctx context.Context, q *sqlcgen.Queries, row s
 			return nil, err
 		}
 		changes = append(changes, extra...)
+	}
+	if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, row.ID); err != nil {
+		return nil, err
 	}
 	if err := q.DeleteDriveItem(ctx, sqlcgen.DeleteDriveItemParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return nil, err

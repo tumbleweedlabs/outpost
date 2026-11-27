@@ -596,6 +596,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Drive items in the authenticated Workspace
+         * @description Searches Drive filenames, paths, extensions, and media types inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely.
+         */
+        get: operations["searchDriveItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/trash": {
         parameters: {
             query?: never;
@@ -1517,6 +1537,24 @@ export interface components {
             shares_enabled?: boolean;
             storage_local_root?: string;
         };
+        HighlightSpan: {
+            /**
+             * Format: int64
+             * @description Exclusive Unicode code point offset.
+             */
+            end: number;
+            /**
+             * Format: int64
+             * @description Inclusive Unicode code point offset.
+             */
+            start: number;
+        };
+        HighlightedText: {
+            /** @description Sorted, non-overlapping highlight spans in Unicode code points. */
+            spans: components["schemas"]["HighlightSpan"][] | null;
+            /** @description Plain unescaped text. */
+            text: string;
+        };
         InviteCreatedOutputBody: {
             /** Format: date-time */
             created_at: string;
@@ -2146,6 +2184,41 @@ export interface components {
         SaveNoteInputBody: {
             /** @description Complete UTF-8 Markdown content to write verbatim. */
             content: string;
+        };
+        SearchHit: {
+            /** Format: date-time */
+            expires_at?: string;
+            extension?: string;
+            hidden: boolean;
+            id: string;
+            in_trash: boolean;
+            /** @enum {string} */
+            kind: "folder" | "file";
+            media_category: string;
+            media_type?: string;
+            /** Format: date-time */
+            modified_at?: string;
+            name: string;
+            name_highlight: components["schemas"]["HighlightedText"];
+            parent_id?: string;
+            path: string;
+            path_highlight: components["schemas"]["HighlightedText"];
+            /** Format: int64 */
+            size_bytes: number;
+            starred: boolean;
+        };
+        SearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["SearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total matching items in the authenticated Workspace for this search.
+             */
+            total_count: number;
         };
         SecurityActivityResponse: {
             /** @description Security event action name. */
@@ -5271,6 +5344,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchStatus"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchDriveItems: {
+        parameters: {
+            query?: {
+                /** @description Search query supporting prefix/accent-insensitive terms, "exact phrases", -exclusions, and operators (type:, ext:, folder:, in:trash, is:hidden, include:hidden, is:starred). */
+                q?: string;
+                /** @description Optional comma-separated media category or MIME type filter (folder, file, image, video, audio, pdf, document, markdown, spreadsheet, presentation, text, code, archive, other, or MIME type). */
+                type?: string;
+                /** @description Optional comma-separated file extension filter without leading dots. */
+                ext?: string;
+                /** @description Optional Workspace-relative folder path prefix. */
+                folder?: string;
+                /** @description Optional Drive folder ID scoping search to that folder subtree. */
+                folder_id?: string;
+                /** @description Search recoverable Trash items instead of active Drive items. */
+                in_trash?: boolean;
+                /** @description Include hidden dotfiles in results. External tool directories are always excluded. */
+                include_hidden?: boolean;
+                /** @description Result ordering. Defaults to relevance. */
+                sort?: "relevance" | "newest" | "oldest" | "name" | "size";
+                /** @description Opaque cursor returned by this search. Pages reflect the live index. Index updates can change relevance rankings between requests. Restart from the first page for a fresh ranking. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResults"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Internal Server Error */

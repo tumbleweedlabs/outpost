@@ -421,6 +421,19 @@ test.describe('Drive', () => {
     await expect(budget.getByText('30 days', { exact: true })).toBeVisible();
     await expect(summary).toBeVisible();
 
+    await page.keyboard.press('/');
+    const trashSearch = page.getByRole('searchbox', { name: 'Search Trash' });
+    await expect(trashSearch).toBeFocused();
+    await trashSearch.fill('bud');
+    const searchResults = page.getByRole('table', { name: 'Drive search results' });
+    await expect(searchResults.getByRole('rowheader', { name: 'Budget [draft].txt' })).toBeVisible();
+    await expect(trashSearch).toBeFocused();
+    await page.keyboard.type('get');
+    await expect(trashSearch).toHaveValue('budget');
+    await page.keyboard.press('Escape');
+    await expect(listing).toBeVisible();
+    await expect(trashSearch).toBeFocused();
+
     const directory = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
     await writeFile(join(directory, 'Budget [draft].txt'), 'newer bytes');
     await budget.getByRole('button', { name: 'Restore', exact: true }).click();
@@ -634,6 +647,90 @@ test.describe('Drive', () => {
     await page.keyboard.press('Escape');
     await expect(lightbox).toBeHidden();
     await expect(photoTrigger).toBeFocused();
+  });
+
+  test('searches Drive with slash focus, filters, sorting, safe highlights, and editor guards', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Files', 'Reports', 'Café Quarterly Report.pdf'), 'pdf bytes');
+    await writeFile(join(root, 'Files', 'Reports', 'Quarterly Draft.txt'), 'draft bytes');
+    await writeFile(join(root, 'Files', 'Reports', '<img src=x> Memo.txt'), 'memo bytes');
+    await mkdir(join(root, '.git'), { recursive: true });
+    await writeFile(join(root, '.git', 'Quarterly-internal.txt'), 'tool dir');
+
+    await page.goto('/drive');
+    const searchBox = page.getByRole('searchbox', { name: 'Search Drive', exact: true });
+    await expect(searchBox).toBeVisible();
+    await expect(searchBox).not.toBeFocused();
+
+    // Press / outside any editor to focus Drive search.
+    await page.keyboard.press('/');
+    await expect(searchBox).toBeFocused();
+
+    // Typing / inside the search input inserts "/" instead of stealing or resetting focus.
+    await page.keyboard.type('Files/Reports');
+    await expect(searchBox).toHaveValue('Files/Reports');
+    await expect(searchBox).toBeFocused();
+
+    // Verify / is also ignored inside an active contenteditable editor.
+    await page.evaluate(() => {
+      const editor = document.createElement('div');
+      editor.setAttribute('contenteditable', 'true');
+      editor.setAttribute('data-testid', 'active-editor-probe');
+      editor.tabIndex = 0;
+      document.body.append(editor);
+      editor.focus();
+    });
+    const probe = page.getByTestId('active-editor-probe');
+    await expect(probe).toBeFocused();
+    await page.keyboard.type('a/b');
+    await expect(probe).toBeFocused();
+    await expect(probe).toHaveText('a/b');
+    await expect(searchBox).not.toBeFocused();
+    await page.evaluate(() => document.querySelector('[data-testid="active-editor-probe"]')?.remove());
+
+    // Focus search via / again and run accent-insensitive + safe highlight search.
+    await page.getByRole('heading', { name: 'Search Drive', exact: true }).focus();
+    await page.keyboard.press('/');
+    await expect(searchBox).toBeFocused();
+    await searchBox.fill('cafe');
+    const results = page.getByRole('table', { name: 'Drive search results' });
+    await expect(results.getByRole('rowheader', { name: 'Café Quarterly Report.pdf' })).toBeVisible();
+    await expect(results.locator('mark').first()).toHaveText('Café');
+
+    // Verify HTML metacharacters render strictly as safe plain text with <mark> highlights.
+    await searchBox.fill('memo');
+    await expect(results.getByRole('rowheader', { name: '<img src=x> Memo.txt' })).toBeVisible();
+    await expect(results.locator('img')).toHaveCount(0);
+    await expect(results.locator('mark').first()).toHaveText('Memo');
+
+    // Exclusions + sorting + filter chips + dotfile/tool-dir rules.
+    await searchBox.fill('quarterly -draft');
+    await expect(results.getByRole('rowheader', { name: 'Café Quarterly Report.pdf' })).toBeVisible();
+    await expect(results.getByRole('rowheader', { name: 'Quarterly Draft.txt' })).toHaveCount(0);
+    await expect(results.getByRole('rowheader', { name: 'Quarterly-internal.txt' })).toHaveCount(0);
+
+    await searchBox.fill('');
+    await page.getByRole('button', { name: 'PDF', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'PDF', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(results.getByRole('rowheader', { name: 'Café Quarterly Report.pdf' })).toBeVisible();
+    await page.getByRole('button', { name: 'PDF', exact: true }).click();
+
+    // Dotfiles excluded by default, shown with Include hidden, while .git stays omitted.
+    await searchBox.fill('hidden');
+    await expect(page.getByText('No matching items found.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Include hidden', exact: true }).click();
+    await expect(results.getByRole('rowheader', { name: '.hidden.txt' })).toBeVisible();
+    await searchBox.fill('Quarterly-internal');
+    await expect(page.getByText('No matching items found.', { exact: true })).toBeVisible();
+
+    // Sort results by Name and navigate via a search hit link.
+    await page.getByRole('button', { name: 'Include hidden', exact: true }).click();
+    await searchBox.fill('quarterly');
+    await page.getByRole('combobox', { name: 'Sort results', exact: true }).selectOption('name');
+    await expect(results.getByRole('row').nth(1)).toContainText('Café Quarterly Report.pdf');
+    await results.getByRole('link', { name: 'Café Quarterly Report.pdf' }).click();
+    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
   });
 });
 
@@ -917,8 +1014,17 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await filesTable.getByRole('link', { name: 'README.md', exact: true }).click();
     await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
     await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
-    await expect(page.getByRole('link', { name: 'Back to folder' })).toBeVisible();
-    await expect(page.locator('.cm-content')).toContainText('Standalone Drive Doc');
+    await expect(editorContent).toContainText('Standalone Drive Doc');
+    await editorContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('/');
+    await expect(editorContent).toBeFocused();
+    await expect(editorContent).toContainText('/');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved', { timeout: 5_000 });
+    await page.getByRole('link', { name: 'Back to folder' }).click();
+    await page.getByRole('heading', { name: 'Files', exact: true }).focus();
+    await page.keyboard.press('/');
+    await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toBeFocused();
   });
 });
 
@@ -1104,6 +1210,13 @@ test.describe('S3-compatible storage', () => {
       const reports = userPage.getByRole('table', { name: 'Reports list' });
       await expect(reports.getByRole('cell', { name: 'Quarterly.txt', exact: true })).toBeVisible();
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
+
+      const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
+      await expect(userPage.getByRole('button', { name: 'In Trash', exact: true })).toHaveCount(0);
+      await search.fill('Quarterly');
+      await expect(userPage.getByRole('table', { name: 'Drive search results' })
+        .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
+      await search.press('Escape');
 
       await reports.getByRole('checkbox', { name: 'Select Quarterly.txt', exact: true }).check();
       const selection = userPage.getByRole('group', { name: 'Selection actions' });

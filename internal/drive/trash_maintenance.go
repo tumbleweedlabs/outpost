@@ -79,12 +79,28 @@ func (s *Service) removeTrashedIndex(ctx context.Context, row sqlcgen.DriveTrash
 	rel := itemPath(trashDirectory, row.ItemID)
 	var change wsync.Change
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		ids, err := q.ListDriveTrashedSubtreeIDs(ctx, sqlcgen.ListDriveTrashedSubtreeIDsParams{
+			Workspace: row.WorkspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, row.ItemID); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if id == row.ItemID {
+				continue
+			}
+			if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, id); err != nil {
+				return err
+			}
+		}
 		if err := q.DeleteDriveTrashedSubtree(ctx, sqlcgen.DeleteDriveTrashedSubtreeParams{
 			Workspace: row.WorkspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
 		}); err != nil {
 			return err
 		}
-		var err error
 		change, err = s.appendTrashChange(ctx, q, row, wsync.OpDelete)
 		return err
 	})
