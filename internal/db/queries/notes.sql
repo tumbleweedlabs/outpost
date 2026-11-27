@@ -1,50 +1,85 @@
 -- name: ListRegisteredNoteFolders :many
-SELECT drive_items.*
-FROM note_folders
-JOIN drive_items
-  ON drive_items.workspace_id = note_folders.workspace_id
- AND drive_items.id = note_folders.item_id
-WHERE note_folders.workspace_id = ?
-  AND drive_items.kind = 'folder'
-  AND drive_items.classification = 'visible'
-  AND drive_items.missing_since = 0
-  AND (drive_items.rel_path < '.trash/' OR drive_items.rel_path >= '.trash0')
-ORDER BY drive_items.rel_path, drive_items.id;
+SELECT d.*
+FROM active_note_folders AS nf
+JOIN drive_items AS d ON d.workspace_id = nf.workspace_id AND d.id = nf.item_id
+WHERE nf.workspace_id = ?
+ORDER BY nf.position, d.rel_path, d.id;
+
+-- name: AppendNoteFolderRegistration :exec
+INSERT INTO note_folders (workspace_id, item_id, position)
+VALUES (sqlc.arg(workspace_id), sqlc.arg(item_id), (
+    SELECT COALESCE(MAX(position) + 1, 0) FROM note_folders WHERE workspace_id = sqlc.arg(workspace_id)
+)) ON CONFLICT DO NOTHING;
+
+-- name: NoteFolderRegistrationExists :one
+SELECT EXISTS(SELECT 1 FROM note_folders WHERE workspace_id = ? AND item_id = ?);
+
+-- name: HasNoteFolderOverlap :one
+SELECT EXISTS(
+    SELECT 1 FROM visible_note_folders
+    WHERE workspace_id = sqlc.arg(workspace_id)
+      AND (
+          (rel_path >= sqlc.arg(child_start) AND rel_path < sqlc.arg(child_end))
+          OR (sqlc.arg(folder_path) >= rel_path || '/' AND sqlc.arg(folder_path) < rel_path || '0')
+      )
+);
+
+-- name: ListNoteFolderPositions :many
+SELECT item_id, position FROM active_note_folders WHERE workspace_id = ?
+ORDER BY position, rel_path, item_id;
+
+-- name: UpdateNoteFolderPosition :exec
+UPDATE note_folders SET position = ? WHERE workspace_id = ? AND item_id = ?;
+
+-- name: DeleteNoteFolderRegistration :execrows
+DELETE FROM note_folders WHERE workspace_id = ? AND item_id = ?;
+
+-- name: InsertNotePin :execrows
+INSERT INTO note_pins(workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING;
+
+-- name: DeleteNotePin :execrows
+DELETE FROM note_pins WHERE workspace_id = ? AND item_id = ?;
 
 -- name: ListNotesInRegisteredFolders :many
-SELECT i.*
-FROM drive_items AS i
-WHERE i.workspace_id = sqlc.arg(workspace_id)
-  AND i.kind = 'file'
-  AND i.classification = 'visible'
-  AND i.missing_since = 0
-  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
-  AND lower(i.name) LIKE '%.md'
-  AND EXISTS (
-      SELECT 1
-      FROM note_folders AS nf
-      JOIN drive_items AS folder
-        ON folder.workspace_id = nf.workspace_id
-       AND folder.id = nf.item_id
-      WHERE nf.workspace_id = i.workspace_id
-        AND folder.kind = 'folder'
-        AND folder.classification = 'visible'
-        AND folder.missing_since = 0
-        AND (folder.rel_path < '.trash/' OR folder.rel_path >= '.trash0')
-        AND i.rel_path >= folder.rel_path || '/'
-        AND i.rel_path < folder.rel_path || '0'
-  )
-  AND (
-      CAST(sqlc.arg(filter_prefix_start) AS TEXT) = ''
-      OR (i.rel_path >= CAST(sqlc.arg(filter_prefix_start) AS TEXT) AND i.rel_path < CAST(sqlc.arg(filter_prefix_end) AS TEXT))
-  )
-  AND (
-      CAST(sqlc.arg(has_cursor) AS INTEGER) = 0
-      OR i.modified_ns < CAST(sqlc.arg(after_modified_ns) AS INTEGER)
-      OR (
-          i.modified_ns = CAST(sqlc.arg(after_modified_ns) AS INTEGER)
-          AND (lower(i.name), i.id) > (CAST(sqlc.arg(after_name) AS TEXT), CAST(sqlc.arg(after_id) AS TEXT))
+WITH ranked_notes AS (
+    SELECT i.id,
+           CAST(EXISTS(SELECT 1 FROM note_pins AS p WHERE p.workspace_id = i.workspace_id AND p.item_id = i.id) AS INTEGER) AS pinned,
+           -- UUIDv7 item IDs sort by first indexing time and retain their order through edits and moves.
+           CAST(CASE WHEN CAST(sqlc.arg(sort_by) AS TEXT) = 'created' THEN i.id ELSE '' END AS TEXT) AS sort_created,
+           CAST(CASE WHEN CAST(sqlc.arg(sort_by) AS TEXT) = 'modified' THEN i.modified_ns ELSE 0 END AS INTEGER) AS sort_modified,
+           lower(substr(i.name, 1, length(i.name) - 3)) AS sort_name
+    FROM drive_items AS i
+    WHERE i.workspace_id = sqlc.arg(workspace_id)
+      AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
+      AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+      AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+      AND EXISTS (
+          SELECT 1 FROM active_note_folders AS folder
+          WHERE folder.workspace_id = i.workspace_id
+            AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
       )
-  )
-ORDER BY i.modified_ns DESC, lower(i.name) ASC, i.id ASC
+      AND (
+          CASE
+              WHEN CAST(sqlc.arg(direct) AS INTEGER) = 1 THEN i.parent_id = sqlc.arg(parent_id)
+              WHEN CAST(sqlc.arg(filter_prefix_start) AS TEXT) = '' THEN 1
+              ELSE i.rel_path >= CAST(sqlc.arg(filter_prefix_start) AS TEXT)
+                   AND i.rel_path < CAST(sqlc.arg(filter_prefix_end) AS TEXT)
+          END
+      )
+
+)
+SELECT sqlc.embed(drive_items), r.pinned, r.sort_modified, r.sort_name
+FROM ranked_notes AS r
+JOIN drive_items ON drive_items.id = r.id AND drive_items.workspace_id = sqlc.arg(workspace_id)
+WHERE CAST(sqlc.arg(has_cursor) AS INTEGER) = 0
+   OR (r.pinned, r.sort_created, r.sort_modified) < (
+       CAST(sqlc.arg(after_pinned) AS INTEGER), CAST(sqlc.arg(after_created) AS TEXT), CAST(sqlc.arg(after_modified) AS INTEGER)
+   )
+   OR (
+       (r.pinned, r.sort_created, r.sort_modified) = (
+           CAST(sqlc.arg(after_pinned) AS INTEGER), CAST(sqlc.arg(after_created) AS TEXT), CAST(sqlc.arg(after_modified) AS INTEGER)
+       )
+       AND (r.sort_name, r.id) > (CAST(sqlc.arg(after_name) AS TEXT), CAST(sqlc.arg(after_id) AS TEXT))
+   )
+ORDER BY r.pinned DESC, r.sort_created DESC, r.sort_modified DESC, r.sort_name ASC, r.id ASC
 LIMIT sqlc.arg(page_size);

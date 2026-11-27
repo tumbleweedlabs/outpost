@@ -3,12 +3,12 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
-import { useListing, type Item } from './listing';
+import { useListing, type Breadcrumb, type Item } from './listing';
 import { canTransferTo } from './transfer';
 
 type NameAction = { kind: 'new-folder'; parent?: string } | { kind: 'rename'; item: Item };
-type TransferAction = { kind: 'move' | 'copy'; items: Item[] };
-type OrganizeAction = NameAction | TransferAction;
+type TransferAction = { kind: 'move' | 'copy'; items: Pick<Item, 'id' | 'parent_id'>[] };
+export type OrganizeAction = NameAction | TransferAction;
 export type DriveAction = OrganizeAction | { kind: 'trash'; items: Item[] };
 
 export async function runDriveAction(action: DriveAction, value?: string) {
@@ -69,7 +69,7 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: 
       if (reason instanceof APIError && reason.code === 'drive_partial_mutation') {
         await refresh();
       }
-      setError(reason instanceof APIError ? reason.message : 'The storage operation failed. Try again.');
+      setError(reason instanceof APIError ? reason.message : reason instanceof Error ? reason.message : 'The storage operation failed. Try again.');
       setPending(false);
     }
   }
@@ -79,7 +79,10 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: 
     return (
       <Dialog title={verb + ' to folder'} testID="drive-destination" variant="account"
         initialFocus={firstPickerControl} close={() => { if (!pending) close(); }}>
-        <DestinationPicker userID={userID} action={action} verb={verb} pending={pending} error={error}
+        <DriveFolderPicker userID={userID} pending={pending} error={error} confirmLabel={verb + ' here'}
+          invalidMessage="Choose a different destination folder."
+          canBrowse={(item) => !action.items.some(({ id }) => id === item.id)}
+          canSelect={(folder, crumbs) => canTransferTo(action.items, folder, crumbs.map(({ id }) => id))}
           firstControl={firstPickerControl} close={close} submit={run} />
       </Dialog>
     );
@@ -112,8 +115,11 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: 
   );
 }
 
-function DestinationPicker({ userID, action, verb, pending, error, firstControl, close, submit }: {
-  userID: string; action: TransferAction; verb: string; pending: boolean; error: string;
+export function DriveFolderPicker({ userID, pending, error, confirmLabel, invalidMessage,
+  canBrowse, canSelect, firstControl, close, submit }: {
+  userID: string; pending: boolean; error: string; confirmLabel: string; invalidMessage: string;
+  canBrowse?: (folder: Item) => boolean;
+  canSelect: (folder: string | undefined, crumbs: Breadcrumb[]) => boolean;
   firstControl: React.RefObject<HTMLButtonElement | null>;
   close: () => void; submit: (folder?: string) => Promise<void>;
 }) {
@@ -121,8 +127,7 @@ function DestinationPicker({ userID, action, verb, pending, error, firstControl,
   const query = useListing(userID, folder, true);
   const crumbs = query.data?.pages[0]?.breadcrumbs ?? [];
   const folders = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
-  const allowed = query.isSuccess && canTransferTo(action.items, folder, crumbs.map((crumb) => crumb.id));
-  const selected = new Set(action.items.map((item) => item.id));
+  const allowed = query.isSuccess && canSelect(folder, crumbs);
   const heading = useRef<HTMLHeadingElement>(null);
 
   function navigate(next?: string) {
@@ -146,7 +151,7 @@ function DestinationPicker({ userID, action, verb, pending, error, firstControl,
         <ul className="drive-picker-folders" aria-label="Subfolders">
           {folders.map((item) => (
             <li key={item.id}>
-              <button type="button" className="drive-picker-folder" disabled={pending || selected.has(item.id)}
+              <button type="button" className="drive-picker-folder" disabled={pending || canBrowse?.(item) === false}
                 onClick={() => navigate(item.id)}>
                 <Folder size={16} aria-hidden="true" /><bdi>{item.name}</bdi><ChevronRight size={14} aria-hidden="true" />
               </button>
@@ -156,11 +161,11 @@ function DestinationPicker({ userID, action, verb, pending, error, firstControl,
       )}
       {query.hasNextPage && <button type="button" className="secondary-button" disabled={pending || query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>Load more folders</button>}
-      {query.isSuccess && !allowed && <p className="muted">Choose a different destination folder.</p>}
+      {query.isSuccess && !allowed && <p className="muted">{invalidMessage}</p>}
       {error && <p className="drive-error" role="alert">{error}</p>}
       <div className="account-actions">
         <button ref={firstControl} type="button" className="secondary-button" disabled={pending} onClick={close}>Cancel</button>
-        <button type="button" className="primary-button" disabled={pending || !allowed} onClick={() => void submit(folder)}>{verb} here</button>
+        <button type="button" className="primary-button" disabled={pending || !allowed} onClick={() => void submit(folder)}>{confirmLabel}</button>
       </div>
     </>
   );
