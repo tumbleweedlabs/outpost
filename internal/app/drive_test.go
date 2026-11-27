@@ -140,7 +140,7 @@ func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 	if got := driveItemNamed(t, nestedAfter.Items, decomposed); got.ID != note.ID {
 		t.Fatalf("same file has a different ID after restart: %q != %q", got.ID, note.ID)
 	}
-	res, raw := doJSONReq(t, after, http.MethodGet, driveItemsPath+"/"+all[1].ID, nil, cookie, nil)
+	res, raw := driveGetAfterIndex(t, after, cookie, driveItemsPath+"/"+all[1].ID)
 	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
 	for _, file := range []string{oddName, "Notes", filepath.Join("Files", "Projects", decomposed), ".DS_Store", filepath.Join(".trash", "trashed.txt"),
 		filepath.Join(".obsidian", "configuration.json"), filepath.Join(".git", "config"), filepath.Join(".stfolder", "marker")} {
@@ -543,7 +543,7 @@ func TestDriveScanFailureStaysInItsWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
-	res, raw := doJSONReq(t, restarted, http.MethodGet, driveItemsPath, nil, f.aliceCookie, nil)
+	res, raw := driveGetAfterIndex(t, restarted, f.aliceCookie, driveItemsPath)
 	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
 	if bytes.Contains(raw, []byte(bobRoot)) {
 		t.Fatal("storage error exposed a host path")
@@ -579,6 +579,95 @@ func TestDriveRecoversPublishedBytesAfterIndexFailure(t *testing.T) {
 	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
 	driveItemNamed(t, listDrive(t, restarted, f.aliceCookie, "").Items, "committed.txt")
 	assertDriveBytes(t, filepath.Join(root, "committed.txt"), []byte("complete bytes"))
+}
+
+func TestDriveServesHTTPWhileIndexing(t *testing.T) {
+	t.Parallel()
+	ti := testutil.NewTestInstance(t)
+	user, cookie := setupAdminHTTP(t, ti, "scan@example.test", "scan", isolationPassword)
+	driveFixtureFile(t, filepath.Join(ti.WorkspaceStoragePath(t, user.WorkspaceID), "from-disk.txt"), []byte("scanned later"))
+
+	// Hold SQLite's single writer connection. The scan can be scheduled
+	// and its state reported, but it cannot yet advance its generation.
+	conn, err := ti.DB.Writer().Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	startup, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := ti.Instance.Drive().StartInitialScan(startup); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	res, raw := doJSONReq(t, ti, http.MethodGet, "/healthz", nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = doJSONReq(t, ti, http.MethodGet, "/api/v1/me", nil, cookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = doJSONReq(t, ti, http.MethodGet, driveItemsPath, nil, cookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "drive_indexing")
+	if retry := res.Header.Get("Retry-After"); retry != "1" {
+		t.Fatalf("Retry-After = %q, want 1", retry)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	driveItemNamed(t, listDrive(t, ti, cookie, "").Items, "from-disk.txt")
+}
+
+func TestDriveRetainsIndexForUnreadableSubtree(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can read the directory despite its permissions")
+	}
+	ti := testutil.NewTestInstance(t)
+	user, cookie := setupAdminHTTP(t, ti, "partial@example.test", "partial", isolationPassword)
+	root := ti.WorkspaceStoragePath(t, user.WorkspaceID)
+	blocked := filepath.Join(root, "Unreadable%_")
+	neighbor := filepath.Join(root, "Unreadable%_ sibling.txt")
+	driveFixtureFile(t, filepath.Join(blocked, "keep.txt"), []byte("original"))
+	driveFixtureFile(t, neighbor, []byte("delete me"))
+	if err := ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	items := listDrive(t, ti, cookie, "").Items
+	folder := driveItemNamed(t, items, filepath.Base(blocked))
+	deleted := driveItemNamed(t, items, filepath.Base(neighbor))
+	query := "?parent_id=" + folder.ID
+	keep := driveItemNamed(t, listDrive(t, ti, cookie, query).Items, "keep.txt")
+	if err := ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(neighbor); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o750) })
+	driveFixtureFile(t, filepath.Join(root, "healthy.txt"), []byte("can still scan"))
+	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(ti.DataDir))
+	after := listDrive(t, restarted, cookie, "").Items
+	driveItemNamed(t, after, "healthy.txt")
+	if actual := driveItemNamed(t, after, folder.Name); actual.ID != folder.ID {
+		t.Fatalf("unreadable folder changed ID from %s to %s", folder.ID, actual.ID)
+	}
+	if actual := driveItemNamed(t, listDrive(t, restarted, cookie, query).Items, keep.Name); actual.ID != keep.ID {
+		t.Fatalf("unreadable descendant changed ID from %s to %s", keep.ID, actual.ID)
+	}
+	res, raw := doJSONReq(t, restarted, http.MethodGet, driveItemsPath+"/"+deleted.ID, nil, cookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	if err := os.Chmod(blocked, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(blocked, "keep.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	res, raw = doJSONReq(t, restarted, http.MethodGet, driveItemsPath+"/"+keep.ID, nil, cookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
 }
 
 func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
@@ -666,9 +755,20 @@ func assertPhaseZeroBackup(t *testing.T, ti *testutil.TestInstance, userID, slug
 	}
 }
 
+func driveGetAfterIndex(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, endpoint string) (*http.Response, []byte) {
+	t.Helper()
+	var res *http.Response
+	var raw []byte
+	waitUntilApp(t, func() bool {
+		res, raw = doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
+		return res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(raw, []byte(`"code":"drive_indexing"`))
+	}, "Drive finished indexing")
+	return res, raw
+}
+
 func listDrive(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, query string) drive.Listing {
 	t.Helper()
-	res, raw := doJSONReq(t, ti, http.MethodGet, driveItemsPath+query, nil, cookie, nil)
+	res, raw := driveGetAfterIndex(t, ti, cookie, driveItemsPath+query)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	decoded := decodeIsolation[drive.Listing](t, raw)
 	if res.Header.Get("Cache-Control") != "private, no-store" || decoded.Items == nil || decoded.Breadcrumbs == nil {

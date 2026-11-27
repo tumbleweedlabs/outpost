@@ -276,6 +276,41 @@ func (q *Queries) RememberDriveProvisioned(ctx context.Context, workspaceID stri
 	return err
 }
 
+const retainDriveSubtree = `-- name: RetainDriveSubtree :execrows
+UPDATE drive_items SET scan_generation = ?1
+WHERE id IN (
+    SELECT skipped.id FROM drive_items AS skipped
+    WHERE skipped.workspace_id = ?2
+    AND skipped.rel_path >= ?3
+    AND skipped.rel_path < ?4
+    AND (skipped.rel_path = ?3 OR skipped.rel_path >= ?5)
+    AND skipped.scan_generation < ?1
+    LIMIT 128
+)
+`
+
+type RetainDriveSubtreeParams struct {
+	ScanGeneration int64  `json:"scan_generation"`
+	Workspace      string `json:"workspace"`
+	Subtree        string `json:"subtree"`
+	SubtreeEnd     string `json:"subtree_end"`
+	ChildStart     string `json:"child_start"`
+}
+
+func (q *Queries) RetainDriveSubtree(ctx context.Context, arg RetainDriveSubtreeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retainDriveSubtree,
+		arg.ScanGeneration,
+		arg.Workspace,
+		arg.Subtree,
+		arg.SubtreeEnd,
+		arg.ChildStart,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const storageSlugExists = `-- name: StorageSlugExists :one
 SELECT EXISTS(SELECT 1 FROM users WHERE storage_slug = ?)
 `
