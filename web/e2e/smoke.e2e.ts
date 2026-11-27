@@ -380,19 +380,112 @@ test.describe('Drive', () => {
     await archive.getByRole('cell', { name: 'Budget.txt', exact: true }).dragTo(tree.getByRole('link', { name: 'Photos', exact: true }));
     await expect(archive.getByRole('cell', { name: 'Budget.txt', exact: true })).toHaveCount(0);
     await tree.getByRole('link', { name: 'Photos', exact: true }).click();
-    const photos = currentTable('Photos');
-    await expect(photos.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+    const photos = page.getByRole('list', { name: 'Photos grid' });
+    await expect(photos.getByText('Budget.txt', { exact: true })).toBeVisible();
     await page.keyboard.down('Control');
     try {
-      await photos.getByRole('cell', { name: 'Budget.txt', exact: true })
-        .dragTo(tree.getByRole('link', { name: 'Music', exact: true }));
+      await photos.getByText('Budget.txt', { exact: true }).dragTo(tree.getByRole('link', { name: 'Music', exact: true }));
     } finally {
       await page.keyboard.up('Control');
     }
     await expect(page.getByText('Items copied.', { exact: true })).toBeVisible();
-    await expect(photos.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+    await expect(photos.getByText('Budget.txt', { exact: true })).toBeVisible();
     await tree.getByRole('link', { name: 'Music', exact: true }).click();
     await expect(currentTable('Music').getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+  });
+
+  test('personalizes layouts and hidden files and inspects a starred selection', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    const sidebar = page.getByRole('navigation', { name: 'Drive folders' });
+    const display = page.getByRole('button', { name: 'Display', exact: true });
+    const openFolder = (name: string) => sidebar.getByRole('link', { name, exact: true }).click();
+    const layouts = (scope: string) => page.getByRole('group', { name: scope, exact: true });
+    const chooseLayout = async (scope: string, name: string) => {
+      await display.click();
+      await layouts(scope).getByRole('menuitemradio', { name, exact: true }).click();
+    };
+    await openFolder('Photos');
+    const photoGrid = page.getByRole('list', { name: 'Photos grid' });
+    await photoGrid.getByRole('link', { name: 'Albums', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Albums grid' })).toBeVisible();
+    await openFolder('Videos');
+    await expect(page.getByRole('list', { name: 'Videos grid' })).toBeVisible();
+    await openFolder('Photos');
+    await chooseLayout('This folder', 'List');
+    await expect(page.getByRole('table', { name: 'Photos list' })).toBeVisible();
+
+    await openFolder('Files');
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    await expect(reports.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
+    await page.keyboard.press('ControlOrMeta+.');
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
+    await expect(reports.getByRole('cell', { name: '.DS_Store', exact: true })).toHaveCount(0);
+    const hiddenFolder = reports.getByRole('link', { name: '.Project', exact: true });
+    await expect(page.getByRole('button', { name: 'Upload files' })).toBeVisible();
+    const rejectedDrop = await page.evaluateHandle(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['hidden folder drop'], 'drop.txt'));
+      return transfer;
+    });
+    await hiddenFolder.dispatchEvent('drop', { dataTransfer: rejectedDrop });
+    const activity = page.getByRole('button', { name: 'Activity & Uploads', exact: true });
+    await activity.click();
+    await expect(page.getByText('No upload activity.', { exact: true })).toBeVisible();
+    await activity.click();
+    await hiddenFolder.click();
+    await expect(page.getByRole('table', { name: '.Project list' }).getByRole('cell', { name: 'draft.txt', exact: true })).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+.');
+    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeFocused();
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
+    await page.keyboard.press('ControlOrMeta+.');
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
+    await page.reload();
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
+    await display.click();
+    const hidden = page.getByRole('menuitemcheckbox', { name: 'Show hidden files' });
+    await expect(hidden).toHaveAttribute('aria-checked', 'true');
+    await hidden.click();
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
+
+    await page.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('size');
+    await expect(reports.getByRole('row').nth(1)).toContainText('Budget [draft].txt');
+    await page.getByRole('button', { name: 'Sort descending' }).click();
+    await expect(reports.getByRole('row').nth(1)).toContainText('Summary.txt');
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    const details = page.getByRole('complementary', { name: 'Details', exact: true });
+    await expect(details).toHaveCount(0);
+    await page.setViewportSize({ width: 850, height: 750 });
+    await page.keyboard.press('i');
+    await expect(details.getByRole('heading', { name: 'Details' })).toBeFocused();
+    await expect(details.getByText('/Files/Reports/Budget [draft].txt', { exact: true })).toBeVisible();
+    await details.getByRole('button', { name: 'Close Details', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Details', exact: true })).toBeFocused();
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await page.getByRole('button', { name: 'Star selection', exact: true }).click();
+
+    await openFolder('Starred');
+    const starred = page.getByRole('table', { name: 'Starred list' });
+    await expect(starred.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
+    const star = starred.getByRole('button', { name: 'Star Summary.txt', exact: true });
+    await expect(star).toHaveAttribute('aria-pressed', 'true');
+    await star.click();
+    await expect(star).toHaveCount(0);
+    await openFolder('Recent');
+    const recent = page.getByRole('table', { name: 'Recent list' });
+    await expect(recent.getByRole('cell', { name: 'Summary.txt', exact: true })).toBeVisible();
+    await expect(recent.getByRole('cell', { name: 'Photo.txt', exact: true })).toBeVisible();
+
+    await chooseLayout('Default for other folders', 'Grid');
+    await openFolder('All Files');
+    await expect(page.getByRole('list', { name: 'All Files grid' })).toBeVisible();
+    await openFolder('Photos');
+    await page.reload();
+    await expect(page.getByRole('table', { name: 'Photos list' })).toBeVisible();
+    await chooseLayout('This folder', 'Default (Grid)');
+    await expect(page.getByRole('list', { name: 'Photos grid' })).toBeVisible();
   });
 });
 

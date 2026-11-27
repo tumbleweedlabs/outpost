@@ -33,6 +33,12 @@ type AuditLog struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+type DriveFolderLayout struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+	Layout      string `json:"layout"`
+}
+
 type DriveItem struct {
 	ID             string         `json:"id"`
 	WorkspaceID    string         `json:"workspace_id"`
@@ -50,6 +56,11 @@ type DriveItem struct {
 	LocalVersion   string         `json:"local_version"`
 	ContentHash    string         `json:"content_hash"`
 	MissingSince   int64          `json:"missing_since"`
+}
+
+type DriveStar struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
 }
 
 type DriveWorkspace struct {
