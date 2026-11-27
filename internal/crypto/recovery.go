@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -34,18 +35,12 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 			return err
 		}
 		now := db.FormatTime(time.Now())
-		readableKeyIDs := make(map[string]bool)
-		failedKeyIDs := make(map[string]bool)
 		for _, row := range rows {
 			if ring != nil {
 				dek, err := unwrapDEK(ring, row)
 				if err == nil {
 					clear(dek)
-					readableKeyIDs[row.KeyID] = true
 					continue
-				}
-				if errors.Is(err, ErrDecryptFailed) {
-					failedKeyIDs[row.KeyID] = true
 				}
 			}
 
@@ -74,41 +69,23 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 			result.DEKs++
 		}
 
-		availableKeyIDs := make(map[string]bool)
+		var availableKeyIDs []string
 		if ring != nil {
-			for _, keyID := range ring.KeyIDs() {
-				// A replacement can reuse a key ID. A successfully unwrapped
-				// DEK distinguishes a surviving key from an isolated bad wrap.
-				availableKeyIDs[keyID] = !failedKeyIDs[keyID] || readableKeyIDs[keyID]
-			}
+			availableKeyIDs = ring.KeyIDs()
 		}
-		appPasswordKeyIDs, err := q.ListAppPasswordKeyIDs(ctx)
+		result.AppPasswords, err = resetAppPasswords(ctx, q, availableKeyIDs, now)
 		if err != nil {
 			return err
-		}
-		for _, keyID := range appPasswordKeyIDs {
-			if availableKeyIDs[keyID] {
-				continue
-			}
-			n, err := q.DeleteAppPasswordsForMasterKey(ctx, keyID)
-			if err != nil {
-				return err
-			}
-			result.AppPasswords += n
 		}
 		if result.DEKs == 0 && result.AppPasswords == 0 {
 			return nil
-		}
-		auditID, err := id.New(id.PrefixAuditLog)
-		if err != nil {
-			return err
 		}
 		metadata, err := json.Marshal(result)
 		if err != nil {
 			return err
 		}
-		return q.InsertAuditLog(ctx, sqlcgen.InsertAuditLogParams{
-			ID: auditID, ActorType: "cli", ActorID: "cli", Action: "cli.keys_reset_unreadable",
+		return recordRecoveryAudit(ctx, q, sqlcgen.InsertAuditLogParams{
+			Action:     "cli.keys_reset_unreadable",
 			TargetType: sql.NullString{String: "instance", Valid: true}, MetadataJson: string(metadata), CreatedAt: now,
 		})
 	})
@@ -119,19 +96,82 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 }
 
 func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now string) (int64, error) {
-	n, err := q.ResetTOTPForLostDEK(ctx, sqlcgen.ResetTOTPForLostDEKParams{ID: userID, UpdatedAt: now})
+	user, err := q.GetUserWithWorkspaceByID(ctx, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
-	if n > 0 {
+	var n int64
+	if user.TotpEnabled != 0 || user.TotpSecretEncrypted.Valid || user.TotpPendingSecretEncrypted.Valid {
+		if err := q.DisableUserTOTP(ctx, sqlcgen.DisableUserTOTPParams{ID: userID, UpdatedAt: now}); err != nil {
+			return 0, err
+		}
 		if err := q.DeleteUserRecoveryCodes(ctx, userID); err != nil {
 			return 0, err
 		}
 		if err := q.DeleteUserMFAChallenges(ctx, userID); err != nil {
 			return 0, err
 		}
+		if err := recordRecoveryAudit(ctx, q, sqlcgen.InsertAuditLogParams{
+			WorkspaceID: sql.NullString{String: user.WorkspaceID, Valid: true}, Action: "auth.totp_reset_master_key_loss",
+			TargetType: sql.NullString{String: "user", Valid: true}, TargetID: sql.NullString{String: userID, Valid: true},
+			MetadataJson: "{}", CreatedAt: now,
+		}); err != nil {
+			return 0, err
+		}
+		n = 1
 	}
-	return n, q.InvalidateIdempotencyResponsesForUser(ctx, userID)
+	return n, q.InvalidateWorkspaceIdempotencyResponses(ctx, user.WorkspaceID)
+}
+
+func resetAppPasswords(ctx context.Context, q *sqlcgen.Queries, availableKeyIDs []string, now string) (int64, error) {
+	keyIDs, err := q.ListAppPasswordKeyIDs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var count int64
+	workspaces := make(map[string]struct{})
+	for _, keyID := range keyIDs {
+		// Wrapped DEKs cannot prove which key bytes signed an App Password.
+		// Operators assign replacement keys fresh IDs to avoid ambiguity.
+		if slices.Contains(availableKeyIDs, keyID) {
+			continue
+		}
+		affected, err := q.ListAppPasswordWorkspacesForMasterKey(ctx, keyID)
+		if err != nil {
+			return 0, err
+		}
+		n, err := q.DeleteAppPasswordsForMasterKey(ctx, keyID)
+		if err != nil {
+			return 0, err
+		}
+		count += n
+		for _, workspaceID := range affected {
+			workspaces[workspaceID] = struct{}{}
+		}
+	}
+	for workspaceID := range workspaces {
+		if err := recordRecoveryAudit(ctx, q, sqlcgen.InsertAuditLogParams{
+			WorkspaceID: sql.NullString{String: workspaceID, Valid: true}, Action: "auth.app_passwords_revoked_master_key_loss",
+			TargetType: sql.NullString{String: "app_password", Valid: true}, MetadataJson: "{}", CreatedAt: now,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return count, nil
+}
+
+func recordRecoveryAudit(ctx context.Context, q *sqlcgen.Queries, entry sqlcgen.InsertAuditLogParams) error {
+	auditID, err := id.New(id.PrefixAuditLog)
+	if err != nil {
+		return err
+	}
+	entry.ID = auditID
+	entry.ActorID = "cli"
+	entry.ActorType = "cli"
+	return q.InsertAuditLog(ctx, entry)
 }
 
 // EnsureMissingUserDEKs provisions fresh DEKs at startup for Users whose lost

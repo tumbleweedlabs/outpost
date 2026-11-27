@@ -5,21 +5,10 @@ LEFT JOIN encryption_keys k ON k.owner_id = u.id
 WHERE k.owner_id IS NULL
 ORDER BY u.id;
 
--- name: ResetTOTPForLostDEK :execrows
-UPDATE users
-SET totp_enabled = 0,
-    totp_secret_encrypted = NULL,
-    totp_pending_secret_encrypted = NULL,
-    totp_last_used_step = NULL,
-    auth_generation = auth_generation + 1,
-    updated_at = ?
-WHERE id = ?
-  AND (totp_enabled = 1 OR totp_secret_encrypted IS NOT NULL OR totp_pending_secret_encrypted IS NOT NULL);
-
--- name: InvalidateIdempotencyResponsesForUser :exec
+-- name: InvalidateWorkspaceIdempotencyResponses :exec
 UPDATE idempotency_keys
 SET response_body = x''
-WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?);
+WHERE workspace_id = ?;
 
 -- name: ClearStoredOIDCClientSecret :execrows
 DELETE FROM instance_settings
@@ -34,7 +23,14 @@ SET retry_envelope = NULL
 WHERE retry_envelope IS NOT NULL;
 
 -- name: ListAppPasswordKeyIDs :many
-SELECT DISTINCT key_id FROM app_passwords;
+SELECT DISTINCT key_id FROM app_passwords ORDER BY key_id;
+
+-- name: ListAppPasswordWorkspacesForMasterKey :many
+SELECT DISTINCT w.id
+FROM app_passwords a
+JOIN workspaces w ON w.user_id = a.user_id
+WHERE a.key_id = ?
+ORDER BY w.id;
 
 -- name: DeleteAppPasswordsForMasterKey :execrows
 DELETE FROM app_passwords WHERE key_id = ?;
