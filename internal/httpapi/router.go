@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 	"github.com/tumbleweedlabs/outpost/internal/version"
@@ -41,6 +42,7 @@ type Dependencies struct {
 	Authenticator func() authctx.Authenticator
 	Auth          func() *auth.Service
 	Drive         func() *drive.Service
+	Shares        func() *shares.Service
 	Store         func() *db.Store
 	Crypto        func() *crypto.Service
 	Jobs          func() *jobs.Manager
@@ -276,6 +278,8 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerDriveTUS(root, api, deps)
 	registerDriveDownloads(root, api, deps)
 	registerDrivePreview(root, authedAPI, api, deps)
+	registerShares(authedAPI, deps)
+	registerPublicShares(root, api, deps)
 	registerAppPasswords(authedAPI, deps)
 	registerPublicAccountRoutes(api, deps)
 	adminAPI := huma.NewGroup(authedAPI)

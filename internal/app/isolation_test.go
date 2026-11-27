@@ -17,6 +17,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -24,6 +25,7 @@ const (
 	isolationPassword = "a long test password"
 	sessionPath       = "/api/v1/me/sessions"
 	appPasswordPath   = "/api/v1/me/app-passwords"
+	sharesAPIPath     = "/api/v1/shares"
 	adminUserPath     = "/api/v1/admin/users"
 	adminInvitePath   = "/api/v1/admin/invites"
 )
@@ -150,6 +152,66 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				file := seedDownloadFile(t, f, "Trash selection.txt", "private")
 				return isolationTarget{id: file.ID, payload: trashSelection(file.ID)}
+			},
+			allowed: http.StatusNoContent,
+		},
+		{http.MethodPost, driveTrashPath + "/impact"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Trash impact.txt", "private")
+				return isolationTarget{id: file.ID, payload: trashSelection(file.ID)}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPost, sharesAPIPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Share create.txt", "private")
+				return isolationTarget{id: file.ID, payload: map[string]string{"item_id": file.ID, "label": "Private share"}}
+			},
+			allowed: http.StatusCreated,
+		},
+		{http.MethodGet, sharesAPIPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Share list.txt", "private")
+				return isolationTarget{id: file.ID}
+			},
+			queryID: "item_id",
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, sharesAPIPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share get.txt", "private").ID, "Get share")
+				return isolationTarget{id: link.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPatch, sharesAPIPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share patch.txt", "private").ID, "Before edit")
+				return isolationTarget{
+					id:      link.ID,
+					payload: map[string]string{"label": "After edit"},
+					assertUnchanged: func(t *testing.T) {
+						got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
+						if got.Label != "Before edit" {
+							t.Fatalf("denied PATCH modified Alice's Share Link: %+v", got)
+						}
+					},
+				}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodDelete, sharesAPIPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share revoke.txt", "private").ID, "Before revoke")
+				return isolationTarget{
+					id: link.ID,
+					assertUnchanged: func(t *testing.T) {
+						got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
+						if got.Status != shares.StatusActive {
+							t.Fatalf("denied DELETE revoked Alice's Share Link: %+v", got)
+						}
+					},
+				}
 			},
 			allowed: http.StatusNoContent,
 		},
@@ -420,7 +482,11 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 				}
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
-			if _, hasItemIDs := spec.Components.Schemas[bodyRef].Properties["item_ids"]; hasItemIDs {
+			bodyProps := spec.Components.Schemas[bodyRef].Properties
+			if _, hasItemIDs := bodyProps["item_ids"]; hasItemIDs {
+				hasResourceID = true
+			}
+			if _, hasItemID := bodyProps["item_id"]; hasItemID {
 				hasResourceID = true
 			}
 			if !hasResourceID {
