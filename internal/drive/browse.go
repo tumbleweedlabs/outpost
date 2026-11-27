@@ -54,8 +54,8 @@ func findVisibleItem(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemI
 }
 
 func (s *Service) Get(ctx context.Context, workspaceID, itemID string) (Item, error) {
-	if _, failed := s.unavailable.Load(workspaceID); failed {
-		return Item{}, ErrUnavailable
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return Item{}, err
 	}
 	row, err := findVisibleItem(ctx, s.store.Queries(), workspaceID, itemID)
 	return itemView(row), err
@@ -63,8 +63,8 @@ func (s *Service) Get(ctx context.Context, workspaceID, itemID string) (Item, er
 
 func (s *Service) List(ctx context.Context, workspaceID, parentID string, foldersOnly bool, rawCursor string, limit int) (Listing, error) {
 	var listing Listing
-	if _, failed := s.unavailable.Load(workspaceID); failed {
-		return listing, ErrUnavailable
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return listing, err
 	}
 	size, err := pagination.NormalizeLimit(limit)
 	if err != nil {

@@ -46,13 +46,23 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string) e
 		batch = batch[:0]
 		return err
 	}
-	err = discover(ctx, root, ".", visible, func(found foundItem) error {
-		batch = append(batch, found)
-		if len(batch) == cap(batch) {
-			return flush()
-		}
-		return nil
-	})
+	walk := discovery{
+		visit: func(found foundItem) error {
+			batch = append(batch, found)
+			if len(batch) == cap(batch) {
+				return flush()
+			}
+			return nil
+		},
+		skip: func(rel string, cause error) error {
+			if rel == "." {
+				return cause
+			}
+			s.logger.WarnContext(ctx, "Drive scan could not inspect path", "workspace_id", workspaceID, "path", rel, "error", cause)
+			return s.retainSubtree(ctx, workspaceID, generation, rel)
+		},
+	}
+	err = walk.discover(ctx, root, ".", visible)
 	if err != nil {
 		return err
 	}
@@ -82,10 +92,30 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string) e
 	}
 }
 
-func discover(ctx context.Context, root *os.Root, rel, inherited string, visit func(foundItem) error) error {
+// retainSubtree protects rows whose paths were not confirmed absent. The
+// slash-delimited range covers descendants without matching adjacent names or
+// interpreting characters in external filenames as SQL patterns.
+func (s *Service) retainSubtree(ctx context.Context, workspaceID string, generation int64, rel string) error {
+	for {
+		count, err := s.store.WriteQueries().RetainDriveSubtree(ctx, sqlcgen.RetainDriveSubtreeParams{
+			Workspace: workspaceID, ScanGeneration: generation, Subtree: rel,
+			ChildStart: rel + "/", SubtreeEnd: rel + "0",
+		})
+		if err != nil || count < indexBatchSize {
+			return err
+		}
+	}
+}
+
+type discovery struct {
+	visit func(foundItem) error
+	skip  func(string, error) error
+}
+
+func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited string) error {
 	dir, err := root.Open(".")
 	if err != nil {
-		return err
+		return d.skip(rel, err)
 	}
 	defer dir.Close()
 	for {
@@ -97,12 +127,16 @@ func discover(ctx context.Context, root *os.Root, rel, inherited string, visit f
 			if !utf8.ValidString(name) || !filepath.IsLocal(name) {
 				continue
 			}
+			childPath := itemPath(rel, name)
 			info, err := root.Lstat(name)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			if err != nil {
-				return err
+				if err := d.skip(childPath, err); err != nil {
+					return err
+				}
+				continue
 			}
 			if !info.IsDir() && !info.Mode().IsRegular() {
 				continue
@@ -111,11 +145,11 @@ func discover(ctx context.Context, root *os.Root, rel, inherited string, visit f
 			if class == protected || class == transient {
 				continue
 			}
-			found := foundItem{relPath: itemPath(rel, name), info: info, class: class}
+			found := foundItem{relPath: childPath, info: info, class: class}
 			if info.IsDir() {
-				err = discoverChild(ctx, root, found, visit)
+				err = d.discoverChild(ctx, root, found)
 			} else {
-				err = visit(found)
+				err = d.visit(found)
 			}
 			if err != nil {
 				return err
@@ -125,31 +159,31 @@ func discover(ctx context.Context, root *os.Root, rel, inherited string, visit f
 			return nil
 		}
 		if readErr != nil {
-			return readErr
+			return d.skip(rel, readErr)
 		}
 	}
 }
 
-func discoverChild(ctx context.Context, parent *os.Root, found foundItem, visit func(foundItem) error) error {
+func (d discovery) discoverChild(ctx context.Context, parent *os.Root, found foundItem) error {
 	child, err := openDirectory(parent, path.Base(found.relPath))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnsafePath) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return err
+		return d.skip(found.relPath, err)
 	}
 	defer child.Close()
 	info, err := child.Stat(".")
 	if err != nil {
-		return err
+		return d.skip(found.relPath, err)
 	}
 	if !os.SameFile(found.info, info) {
-		return nil
+		return d.skip(found.relPath, ErrUnsafePath)
 	}
-	if err := visit(found); err != nil {
+	if err := d.visit(found); err != nil {
 		return err
 	}
-	return discover(ctx, child, found.relPath, found.class, visit)
+	return d.discover(ctx, child, found.relPath, found.class)
 }
 
 func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string, generation int64, found foundItem, selfWrite bool) (sqlcgen.DriveItem, []wsync.Change, error) {

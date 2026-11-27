@@ -279,10 +279,6 @@ func (i *Instance) Start(ctx context.Context) error {
 	i.mu.Lock()
 	i.driveSvc = driveSvc
 	i.mu.Unlock()
-	if err := driveSvc.ScanExisting(ctx); err != nil {
-		_ = i.Close()
-		return fmt.Errorf("app: index local Drive storage: %w", err)
-	}
 	sseHub := sse.NewHub(sse.HubOptions{
 		Clock:      i.clock,
 		Logger:     i.logger,
@@ -412,6 +408,10 @@ func (i *Instance) Start(ctx context.Context) error {
 		return fmt.Errorf("app: start jobs manager: %w", err)
 	}
 
+	if err := driveSvc.StartInitialScan(ctx); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: schedule local Drive startup scan: %w", err)
+	}
 	i.ready.Store(true)
 	i.logger.InfoContext(ctx, "outpost instance ready",
 		"listen_addr", i.Config().ListenAddr,
