@@ -365,6 +365,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/downloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download selected files and folders as a ZIP */
+        get: operations["downloadDriveSelection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/items": {
         parameters: {
             query?: never;
@@ -455,6 +472,24 @@ export interface paths {
         head?: never;
         /** Rename a Drive folder or file */
         patch: operations["renameDriveItem"];
+        trace?: never;
+    };
+    "/api/v1/drive/items/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a file or a folder ZIP */
+        get: operations["downloadDriveItem"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** Inspect download headers */
+        head: operations["headDriveDownload"];
+        patch?: never;
         trace?: never;
     };
     "/api/v1/events": {
@@ -2896,6 +2931,109 @@ export interface operations {
             };
         };
     };
+    downloadDriveSelection: {
+        parameters: {
+            query: {
+                /** @description Repeat for distinct Workspace item IDs. Omit descendants of selected folders. */
+                item_id: string[];
+                /** @description Check live availability and archive limits. Returns 204 without starting the download. */
+                check?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded ZIP of the selection. */
+            200: {
+                headers: {
+                    /** @description ZIP is streamed without range support. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description Download check succeeded. No file bytes were sent. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listDriveItems: {
         parameters: {
             query?: {
@@ -3395,6 +3533,280 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
+            };
+        };
+    };
+    downloadDriveItem: {
+        parameters: {
+            query?: {
+                /** @description Check live availability and archive limits. Returns 204 without starting the download. */
+                check?: boolean;
+            };
+            header?: {
+                /** @description Byte ranges for a file. */
+                Range?: string;
+                /** @description Resume a range if this strong ETag still matches. Otherwise return the full file. */
+                "If-Range"?: string;
+                /** @description Return 304 if the file ETag matches. */
+                "If-None-Match"?: string;
+                /** @description Return 412 if the file ETag has changed. */
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File bytes or a bounded ZIP containing the selected folder. */
+            200: {
+                headers: {
+                    /** @description Bytes for a file, none for an archive. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of a file response in bytes. Omitted for streamed ZIPs. */
+                    "Content-Length"?: number;
+                    /** @description Strong validator for the live file version. Omitted for ZIPs. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/zip": string;
+                };
+            };
+            /** @description Download check succeeded. No file bytes were sent. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial file content. */
+            206: {
+                headers: {
+                    /** @description Bytes for a file, none for an archive. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of a file response in bytes. Omitted for streamed ZIPs. */
+                    "Content-Length"?: number;
+                    /** @description Returned byte interval for a single range. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for the live file version. Omitted for ZIPs. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "multipart/byteranges": string;
+                };
+            };
+            /** @description The file still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for the live file version. Omitted for ZIPs. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description Total size in the form bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for the live file version. Omitted for ZIPs. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    headDriveDownload: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Return 304 if the file ETag matches. */
+                "If-None-Match"?: string;
+                /** @description Return 412 if the file ETag has changed. */
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Headers for the live file or bounded ZIP. A folder is checked against archive limits. ZIP responses omit ETag and file size. */
+            200: {
+                headers: {
+                    /** @description Bytes for a file, none for an archive. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of a file response in bytes. Omitted for streamed ZIPs. */
+                    "Content-Length"?: number;
+                    /** @description Strong validator for the live file version. Omitted for ZIPs. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for the live file version. Omitted for ZIPs. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

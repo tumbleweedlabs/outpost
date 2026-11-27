@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent, ty
 import { APIError } from '../api/result';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
+import { downloadItemURL, downloadSelectionURL, DriveDownloadButton } from './download';
 import { isIndexing, useListing, type Breadcrumb, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { canTransferTo, type DropTargetProps } from './transfer';
@@ -306,9 +307,15 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
             </>}
             <button type="button" className="secondary-button" disabled={busy}
               onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>
+            {folder && crumbs.at(-1)?.id === folder &&
+              <DriveDownloadButton href={downloadItemURL(folder)} label="Download folder" setNotice={setNotice} />}
             {selectedItems.length > 0 && (
               <div className="drive-selection" role="group" aria-label="Selection actions">
                 <span role="status">{selectedItems.length} selected</span>
+                {selectedItems.length <= 100 && (
+                  <DriveDownloadButton href={singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id))}
+                    label={singleItem ? 'Download' : 'Download ZIP'} setNotice={setNotice} />
+                )}
                 {singleItem && <button type="button" className="secondary-button" disabled={busy}
                   onClick={() => open({ kind: 'rename', item: singleItem })}>Rename</button>}
                 <button type="button" className="secondary-button" disabled={busy || selectedItems.length > 100}
@@ -320,7 +327,7 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
             )}
           </div>
         )}
-        {selectedItems.length > 100 && <p role="status">Select up to 100 items to move or copy at once.</p>}
+        {selectedItems.length > 100 && <p role="status">Select up to 100 items to download, move, or copy at once.</p>}
         <p className="drive-notice" role="status">{notice}</p>
         {query.isPending && <p>Loading files…</p>}
         {indexing && <p role="status">Indexing files…</p>}

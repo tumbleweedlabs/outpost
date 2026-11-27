@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -142,6 +142,46 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
   } finally {
     await userContext.close();
   }
+});
+
+test.describe('Drive downloads', () => {
+  test.use({ driveSeed: admin, driveArchiveMaxEntries: 3 });
+
+  test('downloads a file, folder and selection through the browser', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const selection = page.getByRole('group', { name: 'Selection actions' });
+    const download = async (link: ReturnType<Page['getByRole']>, filename: string) => {
+      const started = page.waitForEvent('download');
+      await link.focus();
+      await page.keyboard.press('Enter');
+      const result = await started;
+      expect(result.suggestedFilename()).toBe(filename);
+      expect(new URL(result.url()).origin).toBe(origin);
+      return readFile(await result.path());
+    };
+
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    const file = await download(selection.getByRole('button', { name: 'Download', exact: true }), 'Budget [draft].txt');
+    expect(file.toString()).toBe('Existing test file');
+    const downloadFolder = page.getByRole('button', { name: 'Download folder' });
+    const folder = await download(downloadFolder, 'Reports.zip');
+    expect(folder.includes('Reports/Budget [draft].txt')).toBe(true);
+    expect(folder.includes('Reports/Summary.txt')).toBe(true);
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    const archive = await download(selection.getByRole('button', { name: 'Download ZIP' }), 'Drive selection.zip');
+    expect(archive.includes('Budget [draft].txt')).toBe(true);
+    expect(archive.includes('Summary.txt')).toBe(true);
+    await post(context, origin, '/drive/items/folders', {
+      parent_id: new URL(page.url()).searchParams.get('folder'), name: 'One folder too many',
+    });
+    await downloadFolder.click();
+    await expect(page.getByText('The ZIP exceeds the file, folder, or byte limit. Download a smaller selection.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
+  });
 });
 
 test.describe('Drive', () => {
