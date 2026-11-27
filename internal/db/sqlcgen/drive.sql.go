@@ -196,7 +196,7 @@ func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenPa
 }
 
 const listDriveIndex = `-- name: ListDriveIndex :many
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ?
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ? AND (rel_path < '.trash/' OR rel_path >= '.trash0')
 `
 
 func (q *Queries) ListDriveIndex(ctx context.Context, workspaceID string) ([]DriveItem, error) {

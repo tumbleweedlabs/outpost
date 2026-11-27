@@ -112,6 +112,15 @@ func Schema() []FieldSpec {
 			Description:     "Managed Workspace roots by storage slug. Use a JSON object in the environment or a TOML table. An empty path locks a Workspace to the Instance default.",
 		},
 		{
+			Key:             "drive.trash_retention_days",
+			EnvVar:          "OUTPOST_DRIVE_TRASH_RETENTION_DAYS",
+			Type:            TypeInt,
+			Default:         30,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Days newly trashed Drive items remain recoverable.",
+		},
+		{
 			Key:             "drive.archive_max_entries",
 			EnvVar:          "OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES",
 			Type:            TypeInt,
@@ -353,6 +362,7 @@ type Config struct {
 	ListenAddr                 string
 	DataDir                    string
 	StorageLocalRoot           string
+	DriveTrashRetentionDays    int
 	DriveArchiveMaxEntries     int
 	DriveArchiveMaxBytes       int64
 	PublicURL                  string
@@ -670,6 +680,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.StorageLocalRoot = val.(string)
 	case "storage.workspace_local_roots":
 		// Resolved per storage slug, including TOML entries without an env override.
+	case "drive.trash_retention_days":
+		cfg.DriveTrashRetentionDays = val.(int)
 	case "drive.archive_max_entries":
 		cfg.DriveArchiveMaxEntries = val.(int)
 	case "drive.archive_max_bytes":
@@ -734,6 +746,9 @@ func (c *Config) LocalStorageRoot() string {
 }
 
 func (c *Config) validate() error {
+	if c.DriveTrashRetentionDays < 1 || c.DriveTrashRetentionDays > 36500 {
+		return errors.New("drive.trash_retention_days must be between 1 and 36500")
+	}
 	if c.DriveArchiveMaxEntries < 1 || c.DriveArchiveMaxEntries > 100_000 {
 		return errors.New("drive.archive_max_entries must be between 1 and 100000")
 	}

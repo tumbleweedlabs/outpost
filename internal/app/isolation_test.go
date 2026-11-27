@@ -116,6 +116,46 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, driveItemsPath + "/transfer"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Transfer selection.txt", "private")
+				folder := driveCreateFolder(t, f, "", "Transfer destination", nil)
+				return isolationTarget{id: file.ID, payload: map[string]any{
+					"item_ids": []string{file.ID}, "destination_id": folder.ID, "operation": "move",
+				}}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPut, driveItemsPath + "/stars"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Star selection.txt", "private")
+				return isolationTarget{id: file.ID, payload: map[string]any{"item_ids": []string{file.ID}, "starred": true}}
+			},
+			allowed: http.StatusNoContent,
+		},
+		{http.MethodPost, driveTrashPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Trash selection.txt", "private")
+				return isolationTarget{id: file.ID, payload: trashSelection(file.ID)}
+			},
+			allowed: http.StatusNoContent,
+		},
+		{http.MethodPost, driveTrashPath + "/{id}/restore"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Restore selection.txt", "private")
+				trashDriveSelection(t, f, file.ID)
+				return isolationTarget{id: file.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodDelete, driveTrashPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Purge selection.txt", "private")
+				trashDriveSelection(t, f, file.ID)
+				return isolationTarget{id: file.ID}
+			},
+			allowed: http.StatusNoContent,
+		},
 		{http.MethodPost, driveUploadPath}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
@@ -279,15 +319,27 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 	}
 	type securityRequirements []map[string][]string
 	type operation struct {
-		Security   securityRequirements `json:"security"`
+		Security    securityRequirements `json:"security"`
+		RequestBody struct {
+			Content map[string]struct {
+				Schema struct {
+					Ref string `json:"$ref"`
+				} `json:"schema"`
+			} `json:"content"`
+		} `json:"requestBody"`
 		Parameters []struct {
 			Name string `json:"name"`
 			In   string `json:"in"`
 		} `json:"parameters"`
 	}
 	var spec struct {
-		Security securityRequirements                  `json:"security"`
-		Paths    map[string]map[string]json.RawMessage `json:"paths"`
+		Security   securityRequirements                  `json:"security"`
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
 	}
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		t.Fatalf("decode OpenAPI contract: %v", err)
@@ -307,6 +359,10 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id") {
 					hasResourceID = true
 				}
+			}
+			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
+			if _, hasItemIDs := spec.Components.Schemas[bodyRef].Properties["item_ids"]; hasItemIDs {
+				hasResourceID = true
 			}
 			if !hasResourceID {
 				continue
@@ -529,9 +585,9 @@ type isolationFixture struct {
 	adminCookie *http.Cookie
 }
 
-func newIsolationFixture(t *testing.T) isolationFixture {
+func newIsolationFixture(t *testing.T, opts ...testutil.Option) isolationFixture {
 	t.Helper()
-	f := isolationFixture{ti: testutil.NewTestInstance(t)}
+	f := isolationFixture{ti: testutil.NewTestInstance(t, opts...)}
 	f.admin, f.adminCookie = setupAdminHTTP(t, f.ti, "admin@example.test", "admin", isolationPassword)
 	f.alice = f.createUser(t, "alice")
 	f.bob = f.createUser(t, "bob")

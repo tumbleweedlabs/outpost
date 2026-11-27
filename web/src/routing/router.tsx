@@ -9,8 +9,7 @@ import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { PillarFrame } from '../shell/pillar-frame';
-import { DriveBrowser } from '../drive/browser';
-import type { DriveView } from '../drive/listing';
+import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
@@ -74,9 +73,9 @@ const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive').map((p
 const drive = createRoute({
   getParentRoute: () => workspace,
   path: '/drive',
-  validateSearch: (search: Record<string, unknown>): { folder?: string; view?: DriveView } => {
+  validateSearch: (search: Record<string, unknown>): { folder?: string; view?: DriveRouteView } => {
     if (typeof search.folder === 'string' && search.folder) return { folder: search.folder };
-    return search.view === 'recent' || search.view === 'starred' ? { view: search.view } : {};
+    return search.view === 'recent' || search.view === 'starred' || search.view === 'trash' ? { view: search.view } : {};
   },
   component: () => {
     const { folder, view } = drive.useSearch();

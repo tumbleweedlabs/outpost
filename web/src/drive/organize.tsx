@@ -1,17 +1,24 @@
 import { ArrowLeft, ChevronRight, Folder } from 'lucide-react';
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
 import { useListing, type Item } from './listing';
 import { canTransferTo } from './transfer';
 
 type NameAction = { kind: 'new-folder'; parent?: string } | { kind: 'rename'; item: Item };
 type TransferAction = { kind: 'move' | 'copy'; items: Item[] };
-export type DriveAction = NameAction | TransferAction;
+type OrganizeAction = NameAction | TransferAction;
+export type DriveAction = OrganizeAction | { kind: 'trash'; items: Item[] };
 
 export async function runDriveAction(action: DriveAction, value?: string) {
   switch (action.kind) {
+    case 'trash': {
+      checkResponse(await apiClient.POST('/api/v1/drive/trash', {
+        body: { item_ids: action.items.map((item) => item.id) },
+      }));
+      return action.items.length === 1 ? 'Item moved to Trash.' : `${action.items.length} items moved to Trash.`;
+    }
     case 'new-folder': {
       const item = requireData(await apiClient.POST('/api/v1/drive/items/folders', {
         body: { name: value!, parent_id: action.parent },
@@ -39,9 +46,9 @@ export async function runDriveAction(action: DriveAction, value?: string) {
 
 export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: {
   userID: string;
-  action: DriveAction;
+  action: OrganizeAction;
   close: () => void;
-  submit: (action: DriveAction, value?: string) => Promise<void>;
+  submit: (action: OrganizeAction, value?: string) => Promise<void>;
   refresh: () => Promise<void>;
 }) {
   const [pending, setPending] = useState(false);

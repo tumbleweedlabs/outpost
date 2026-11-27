@@ -9,11 +9,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -204,20 +202,7 @@ func uploadETag(workspaceID, rel string, info fs.FileInfo) string {
 }
 
 func numberedUploadName(name string, n int) string {
-	suffix := " (" + strconv.Itoa(n) + ")"
-	ext := path.Ext(name)
-	if len(ext) == len(name) || len(ext)+len(suffix) >= 255 {
-		ext = ""
-	}
-	stem := strings.TrimSuffix(name, ext)
-	limit := 255 - len(suffix) - len(ext)
-	if len(stem) > limit {
-		for !utf8.RuneStart(stem[limit]) {
-			limit--
-		}
-		stem = stem[:limit]
-	}
-	return stem + suffix + ext
+	return suffixedName(name, " ("+strconv.Itoa(n)+")", true)
 }
 
 func (s *Service) openUploadStaging() (*os.Root, error) {

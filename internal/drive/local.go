@@ -83,6 +83,23 @@ func equivalentName(name string) string {
 	return cases.Fold().String(norm.NFC.String(name))
 }
 
+// suffixedName leaves room for a suffix without splitting a UTF-8 character.
+func suffixedName(name, suffix string, preserveExtension bool) string {
+	ext := path.Ext(name)
+	if !preserveExtension || len(ext) == len(name) || len(ext)+len(suffix) >= 255 {
+		ext = ""
+	}
+	stem := strings.TrimSuffix(name, ext)
+	limit := 255 - len(suffix) - len(ext)
+	if len(stem) > limit {
+		for !utf8.RuneStart(stem[limit]) {
+			limit--
+		}
+		stem = stem[:limit]
+	}
+	return stem + suffix + ext
+}
+
 // openDirectory pins a single child directory, rejecting symlinks even when
 // their targets are inside the containing Root.
 func openDirectory(parent *os.Root, name string) (*os.Root, error) {

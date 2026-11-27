@@ -29,6 +29,7 @@ type foundItem struct {
 }
 
 type discovery struct {
+	exclude       map[string]struct{}
 	visit         func(foundItem) error
 	directory     func(*os.Root, string)
 	skip          func(string, error) error
@@ -54,6 +55,9 @@ func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited s
 				continue
 			}
 			childPath := itemPath(rel, name)
+			if _, skip := d.exclude[childPath]; skip {
+				continue
+			}
 			info, err := root.Lstat(name)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue

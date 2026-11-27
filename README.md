@@ -161,6 +161,20 @@ symlinks, transient files, and external tool directories and report the count
 of skipped entries. If a storage error interrupts a batch after publication
 starts, check both folders before retrying. Completed operations are visible in Drive.
 
+Select one or more items and choose **Move to Trash**. The **Trash** view shows
+each original path, total size, and remaining recovery time. **Restore** returns
+a whole item to its original location, recreating missing folders and adding a
+suffix where needed to avoid overwriting existing files. Restored items keep
+their IDs and Drive metadata, including stars. **Delete permanently** and
+**Empty Trash** require confirmation.
+
+Outpost stores trashed files inside the Workspace's `.trash/` directory and
+tracks their original paths in SQLite. The default recovery period is 30 days.
+Set `OUTPOST_DRIVE_TRASH_RETENTION_DAYS` or `trash_retention_days` in `[drive]`
+in `outpost.toml` to change the retention for newly trashed items. Outpost
+purges expired items during storage checks. Empty Trash leaves entries created
+in `.trash/` by external tools alone.
+
 ## Phase 0 verification
 
 Install the locked web dependencies and Playwright's Chromium headless shell

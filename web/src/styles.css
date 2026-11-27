@@ -242,6 +242,12 @@
   .drive-table th { @apply font-medium; background: var(--bg-subtle); }
   .drive-table td:nth-child(n+3) { @apply whitespace-nowrap; color: var(--text-secondary); }
   .drive-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
+  .drive-trash-table :is(th, td):first-child { width: auto; }
+  .drive-trash-table :is(th, td):nth-child(2) { white-space: nowrap; }
+  .drive-trash-table tbody th { background: transparent; }
+  .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
+  .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
+  .drive-trash-actions { @apply flex flex-wrap gap-2; }
   .drive-actions, .drive-selection { @apply flex w-full flex-wrap items-center gap-2; }
   .drive-actions { @apply gap-x-4; }
   .drive-watch { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; color: var(--text-secondary); }
