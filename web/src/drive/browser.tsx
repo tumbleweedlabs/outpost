@@ -13,6 +13,7 @@ import { DriveEntries, type DropTarget } from './entries';
 import { DriveLightbox } from './lightbox';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
+import { DriveSearchBar, DriveSearchResults, isDriveSearchActive, type DriveSearchParams, type DriveSearchSort } from './search';
 import { DriveShareDialog, TrashRevokeWarningDialog, type TrashImpact } from './shares';
 import { canTransferTo, type DropTargetProps } from './transfer';
 import { useDriveUploads } from './uploads';
@@ -108,9 +109,12 @@ function Breadcrumbs({ crumbs, dropTarget }: { crumbs: Breadcrumb[]; dropTarget:
   );
 }
 
-export function DriveBrowser({ userID, folder, view, file }: { userID: string; folder?: string; view?: DriveRouteView; file?: string }) {
+export function DriveBrowser({ userID, folder, view, file, search = {} }: {
+  userID: string; folder?: string; view?: DriveRouteView; file?: string; search?: DriveSearchParams;
+}) {
   const inTrash = view === 'trash';
   const editingMarkdown = !inTrash && !!file;
+  const searchActive = isDriveSearchActive(search);
   const location = view ?? folder;
   const router = useRouter();
   const prefs = useDrivePreferences(userID, folder);
@@ -126,7 +130,7 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   const showListing = query.data && !unavailable && !missing;
   const crumbs = showListing ? query.data?.pages[0]?.breadcrumbs ?? [] : [];
   const items = showListing ? query.data?.pages.flatMap((page) => page.items ?? []) ?? [] : [];
-  const label = view && !inTrash ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All Files');
+  const label = inTrash ? 'Trash' : view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All Files');
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -194,7 +198,7 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   }
 
   useShortcuts((action) => {
-    if (inTrash || editingMarkdown) return;
+    if (inTrash || editingMarkdown || searchActive) return;
     if (action === 'drive.details') toggleDetails();
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
   }, overlay !== null, prefs.shortcuts);
@@ -363,6 +367,20 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
     }
   }, [location, inTrash, query.isPending]);
 
+  function updateSearch(next: DriveSearchParams) {
+    const base = view ? { view } : folder ? { folder } : {};
+    void router.navigate({ to: '/drive', search: { ...base, ...next }, replace: true });
+  }
+
+  function clearSearch() {
+    const base = view ? { view } : folder ? { folder } : {};
+    void router.navigate({ to: '/drive', search: base, replace: true });
+  }
+
+  function updateSearchSort(nextSort: DriveSearchSort) {
+    updateSearch({ ...search, sort: nextSort === 'relevance' ? undefined : nextSort });
+  }
+
   return (
     <PillarLayout pillar={drive} sidebar={
       <nav className="drive-sidebar" aria-label="Drive folders">
@@ -375,12 +393,18 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
         </div>
       </nav>
     }>
-      {inTrash ? <DriveTrash userID={userID} title={title} /> : editingMarkdown ? (
-        <NoteEditorPane key={file!} userID={userID} itemID={file!} surface="drive" backFolder={folder} />
+      {editingMarkdown ? (
+        <NoteEditorPane key={file} userID={userID} itemID={file} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
-        {...(storageDestination ? dropTarget(folder, [...trail]) : undefined)}>
+        {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />}
-        <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
+        <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi></h2>
+        <DriveSearchBar params={search} folder={folder} inTrash={inTrash}
+          folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />
+        {searchActive ? (
+          <DriveSearchResults userID={userID} params={search} folder={folder} inTrash={inTrash}
+            onSortChange={updateSearchSort} onClear={clearSearch} />
+        ) : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
         <DriveWatch userID={userID} />
         <div className="drive-actions">
           {showListing && storageDestination && limit && <>
@@ -487,6 +511,7 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
         {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
           busy={busy} close={() => setTrashWarning(undefined)}
           confirm={() => void commitMoveToTrash(pendingTrashWarning.items)} />}
+        </>}
       </section>}
     </PillarLayout>
   );

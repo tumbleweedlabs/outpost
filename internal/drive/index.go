@@ -154,8 +154,8 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 	fingerprint := selfWriteFingerprint(found.info)
 	externalEdit := kind == "file" && strings.HasPrefix(row.SelfWrite, "v1:") && row.SelfWrite != fingerprint
-	changed := created || selfWrite || externalEdit || row.SizeBytes != size || row.ModifiedNs != modified ||
-		row.Classification != found.class || row.ParentID != parentID
+	contentChanged := selfWrite || externalEdit || row.SizeBytes != size || row.ModifiedNs != modified
+	changed := created || contentChanged || row.Classification != found.class || row.ParentID != parentID
 	if created {
 		row.ID, err = id.New(id.PrefixItem)
 		if err != nil {
@@ -185,6 +185,9 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 	if !changed {
 		return row, nil, nil
+	}
+	if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, row.Name, row.RelPath, kind, row.Classification, created, !contentChanged); err != nil {
+		return row, nil, err
 	}
 	change, err := s.appendChange(ctx, q, workspaceID, row.ID, parentID, wsync.OpUpsert)
 	return row, append(changes, change), err

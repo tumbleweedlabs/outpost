@@ -278,13 +278,22 @@ func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, q *sql
 // ReadTx executes fn inside a read-only SQLite transaction on the concurrent
 // reader pool, pinning a consistent WAL snapshot across multiple SELECT queries.
 func (s *Store) ReadTx(ctx context.Context, fn func(ctx context.Context, q *sqlcgen.Queries) error) error {
+	return s.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return fn(ctx, sqlcgen.New(tx))
+	})
+}
+
+// ReadTxSQL executes fn inside a read-only SQLite transaction on the concurrent
+// reader pool, exposing the underlying *sql.Tx for dynamic queries (such as FTS5)
+// that need a single consistent WAL snapshot.
+func (s *Store) ReadTxSQL(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("db: begin read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := fn(ctx, sqlcgen.New(tx)); err != nil {
+	if err := fn(ctx, tx); err != nil {
 		return err
 	}
 	return nil
