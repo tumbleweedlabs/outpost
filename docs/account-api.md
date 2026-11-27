@@ -22,6 +22,20 @@ Creation of an App Password or invite accepts an optional `Idempotency-Key`. Sup
 
 Links use the configured public URL and carry tokens in URL fragments. Browser forms are tracked in #35. An API client reads the fragment and sends the token in the JSON request body. Invites and resets require no SMTP configuration.
 
+## Share Link protection and activity
+
+Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
+
+| Route | Behavior |
+| --- | --- |
+| `POST /api/v1/shares` | Accepts an optional `password` of at least eight characters and at most 1,024 bytes. Accepts an optional `Idempotency-Key`. |
+| `PATCH /api/v1/shares/{id}` | Set `password` to replace protection, or set `clear_password` to remove it. Omit both to keep the current password. |
+| `POST /api/v1/public/shares/{token}/unlock` | Send the password and a same-origin `Origin` or `Sec-Fetch-Site` header. On success the server returns `204` and sets a path-scoped, HttpOnly cookie valid for 30 minutes. |
+
+Live protected links return `401 share_locked` for metadata and downloads until unlocked. Unavailable links return `404 share_unavailable`. Changing the password, suspending the owner, pausing sharing across the Instance, or restarting Outpost invalidates previous unlock cookies. Protected HTML unfurls always use generic metadata.
+
+Activity counts successful public metadata requests as views and successful full or partial GET downloads as downloads. Page unfurls, HEAD requests, and rejected requests do not count. Outpost batches counts and the most recent counted request timestamp every five seconds, and flushes pending activity on graceful shutdown. The counters contain no visitor identities or IP addresses.
+
 ## External OpenID Connect
 
 Register `<PUBLIC_URL>/api/v1/auth/oidc/callback` with the provider. Admins read and update provider configuration at `GET/PATCH /api/v1/admin/settings/oidc`. Updates require step-up. Set the exact HTTPS `issuer`, the `client_id` and, for a confidential client, its `client_secret`. Outpost encrypts the secret under the Instance DEK before writing it to SQLite. An empty secret clears it and an omitted secret preserves it. When changing the issuer or client ID, explicitly replace or clear any existing secret.
