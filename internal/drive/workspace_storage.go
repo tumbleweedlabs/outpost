@@ -242,8 +242,10 @@ func (s *Service) workspaceOverride(workspaceID, slug string) localDirectory {
 // Drive writes. authorize runs inside the writer transaction before any path
 // lookup. Once committed, the existing background scanner indexes the new root.
 func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path, nextDefault string, authorize func(context.Context, *sqlcgen.Queries) error) (WorkspaceStorage, error) {
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
+	s.storageUpdates.Lock()
+	defer s.storageUpdates.Unlock()
 
 	var slug string
 	var dir localDirectory

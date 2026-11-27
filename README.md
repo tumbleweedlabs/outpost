@@ -82,6 +82,13 @@ snapshot under `<data.dir>/backups/pre-migration/`. If a legacy file or symlink
 occupies a starter folder name, Outpost leaves it in place and seeds a
 numbered folder such as `Notes (2)`.
 
+Drive watches local directories for changes and runs a full safety check every
+15 minutes. It checks every five seconds when filesystem watches are unavailable.
+The Drive view shows the current mode, last check, and whether the check failed.
+Use **Rescan** to request a check immediately. Drive hides missing items while
+it looks for a matching move. It keeps the item ID when it can match a unique
+device and inode or file size and content hash within three seconds.
+
 Set an absolute storage root through `OUTPOST_STORAGE_LOCAL_ROOT`,
 `[storage] local_root` in `outpost.toml`, or the Admin → General setting.
 Outpost reads those sources in that order and applies storage changes at

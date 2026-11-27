@@ -99,11 +99,11 @@ func TestDriveOrganizeCommitsBytesAndStableIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before = latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	driveFixtureFile(t, source, []byte("updated\x00bytes"))
 	if err := os.Chtimes(source, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	before = latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	if err := service.ScanExisting(ctx); err != nil {
 		t.Fatal(err)
 	}
