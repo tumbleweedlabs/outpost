@@ -21,10 +21,11 @@ import (
 const indexBatchSize = 128
 
 type foundItem struct {
-	relPath     string
-	info        fs.FileInfo
-	class       string
-	contentHash string
+	relPath          string
+	info             fs.FileInfo
+	class            string
+	contentHash      string
+	preserveIdentity bool // A conditional write to an existing indexed file.
 }
 
 type discovery struct {
@@ -136,7 +137,7 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		kind, size, modified = "folder", 0, 0
 	}
 	var changes []wsync.Change
-	if !created && (selfWrite || row.Kind != kind) {
+	if !created && (selfWrite && !found.preserveIdentity || row.Kind != kind) {
 		// A successful create-only commit proves the old path was vacant.
 		// A different kind likewise cannot represent the old item.
 		deleted, err := s.expireDriveItem(ctx, q, row)
@@ -149,7 +150,7 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 	fingerprint := selfWriteFingerprint(found.info)
 	externalEdit := kind == "file" && strings.HasPrefix(row.SelfWrite, "v1:") && row.SelfWrite != fingerprint
-	changed := created || externalEdit || row.SizeBytes != size || row.ModifiedNs != modified ||
+	changed := created || selfWrite || externalEdit || row.SizeBytes != size || row.ModifiedNs != modified ||
 		row.Classification != found.class || row.ParentID != parentID
 	if created {
 		row.ID, err = id.New(id.PrefixItem)

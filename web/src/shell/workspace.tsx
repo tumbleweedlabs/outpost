@@ -7,6 +7,7 @@ import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
 import { applyAppearance } from '../appearance/use-appearance';
+import { DriveUploads } from '../drive/uploads';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
@@ -127,22 +128,24 @@ function WorkspaceChrome({ user }: { user: User }) {
 
   return (
     <StepUpProvider user={user}>
-      <div className="workspace" data-testid="workspace-shell">
-        <a className="skip-link" href="#workspace-main">Skip to main content</a>
-        <Rail paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
-          signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
-        <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
-        <main id="workspace-main" className="workspace-main" tabIndex={-1}>
-          {user.is_admin && <AdminNotices userID={user.id} />}
-          <Outlet />
-          {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
-          <div role="status" className="connection-notice" data-testid="connection-status">
-            {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
-          </div>
-        </main>
-        {overlay === 'palette' && <CommandPalette entries={entries} close={() => setOverlay(null)} />}
-        {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
-      </div>
+      <DriveUploads userID={user.id}>
+        <div className="workspace" data-testid="workspace-shell">
+          <a className="skip-link" href="#workspace-main">Skip to main content</a>
+          <Rail paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
+            signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
+          <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
+          <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+            {user.is_admin && <AdminNotices userID={user.id} />}
+            <Outlet />
+            {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+            <div role="status" className="connection-notice" data-testid="connection-status">
+              {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
+            </div>
+          </main>
+          {overlay === 'palette' && <CommandPalette entries={entries} close={() => setOverlay(null)} />}
+          {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
+        </div>
+      </DriveUploads>
     </StepUpProvider>
   );
 }

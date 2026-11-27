@@ -74,6 +74,10 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 		users.Close()
 		return nil, err
 	}
+	if err := s.reapPrivateUploads(ctx); err != nil {
+		users.Close()
+		return nil, fmt.Errorf("clean up upload staging: %w", err)
+	}
 	return s, nil
 }
 
