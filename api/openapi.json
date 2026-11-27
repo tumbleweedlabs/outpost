@@ -375,7 +375,7 @@
         "additionalProperties": false,
         "properties": {
           "expires_at": {
-            "description": "Optional UTC expiration timestamp. Omit for no expiration.",
+            "description": "Optional UTC expiration timestamp. The Instance maximum lifetime, when set, bounds omitted or later expirations.",
             "format": "date-time",
             "type": "string"
           },
@@ -684,6 +684,12 @@
           "shares_enabled": {
             "type": "boolean"
           },
+          "shares_max_lifetime_hours": {
+            "description": "Maximum Share Link lifetime in hours from creation or edit. Zero disables the cap.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "storage_local_root": {
             "maxLength": 4096,
             "type": "string"
@@ -977,6 +983,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "share_max_lifetime_hours": {
+            "description": "Maximum Share Link lifetime from creation or edit, or zero if uncapped.",
+            "format": "int64",
+            "type": "integer"
+          },
           "tus_chunk_bytes": {
             "format": "int64",
             "type": "integer"
@@ -984,7 +995,8 @@
         },
         "required": [
           "max_simple_upload_bytes",
-          "tus_chunk_bytes"
+          "tus_chunk_bytes",
+          "share_max_lifetime_hours"
         ],
         "type": "object"
       },
@@ -3624,7 +3636,7 @@
         "additionalProperties": false,
         "properties": {
           "clear_expiration": {
-            "description": "Set true to remove expiration so the link never expires.",
+            "description": "Set true to use the Instance maximum lifetime, or remove expiration if uncapped. All edits apply the current maximum.",
             "type": "boolean"
           },
           "clear_password": {
@@ -4926,6 +4938,89 @@
           }
         ],
         "summary": "Issue a single-use password or TOTP reset link",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{id}/share-links/revoke": {
+      "post": {
+        "description": "Requires recent Step-up Re-authentication. Revokes the User's existing links and unlocks without exposing Share Link or Workspace contents.",
+        "operationId": "revokeAdminUserShareLinks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Permanently revoke a User's Share Links",
         "tags": [
           "Administration"
         ]

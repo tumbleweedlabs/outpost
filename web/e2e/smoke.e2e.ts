@@ -1120,6 +1120,57 @@ test.describe('Notes and standalone Drive Markdown', () => {
 test.describe('Read-only file Share Links', () => {
   test.use({ driveSeed: admin });
 
+  test('Admin caps and revokes another User’s Share Links without viewing their files', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/admin/users', regularUser);
+    await page.goto('/admin/general');
+    const hours = page.getByLabel('Maximum Share Link lifetime (hours)', { exact: true });
+    await expect(hours).toBeVisible();
+    await hours.fill('2');
+    await page.getByRole('button', { name: 'Save general settings' }).click();
+    await expect(page.getByText('General settings saved.')).toBeVisible();
+
+    const ownerContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      await post(ownerContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      const owner = await ownerContext.newPage();
+      await owner.goto('/drive');
+      await owner.getByRole('link', { name: 'Files', exact: true }).first().click();
+      await owner.getByLabel('Files to upload').setInputFiles({
+        name: 'Private governance note.md',
+        mimeType: 'text/markdown',
+        buffer: Buffer.from('# Private governance title\n\nPrivate governance contents'),
+      });
+      const list = owner.getByRole('table', { name: 'Files list' });
+      await list.getByRole('checkbox', { name: 'Select Private governance note.md', exact: true }).check();
+      await owner.getByRole('button', { name: 'Share', exact: true }).click();
+      const shareDialog = owner.getByTestId('drive-share-dialog');
+      await expect(shareDialog.getByLabel('Expiration')).toHaveValue('never');
+      await expect(shareDialog.getByRole('option', { name: 'Instance maximum (2 hours)' })).toBeAttached();
+      await shareDialog.getByLabel('Link name (optional)').fill('Owner-only link label');
+      await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+      const shareRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Owner-only link label' });
+      await expect(shareRow).toContainText('Expires');
+      const url = new URL((await shareRow.locator('code').textContent())!.trim());
+      const download = '/api/v1/public/shares/' + url.pathname.slice(3) + '/download';
+      expect((await page.request.get(download)).status()).toBe(200);
+
+      await page.goto('/admin');
+      const user = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      await user.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
+      const confirmation = page.getByRole('dialog', { name: 'Revoke all Share Links?' });
+      await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+      await confirmation.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
+      await expect(user.getByRole('status')).toHaveText('Share Links revoked.');
+      expect((await page.request.get(download)).status()).toBe(404);
+      await expect(shareRow).toContainText('Revoked');
+      await expect(page.locator('main')).not.toContainText(/Private governance|Owner-only link label/);
+      await expect(page.locator('main')).not.toContainText(url.pathname);
+    } finally {
+      await ownerContext.close();
+    }
+  });
+
   test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 

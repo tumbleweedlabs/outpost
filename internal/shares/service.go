@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"mime"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -237,6 +238,10 @@ func (s *Service) CreateTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.P
 		}
 		expiresAt = sql.NullString{String: db.FormatTime(exp), Valid: true}
 	}
+	expiresAt, err = capExpiryTx(ctx, q, cfg, now, expiresAt)
+	if err != nil {
+		return zero, err
+	}
 
 	if _, err := id.Parse(id.PrefixItem, input.ItemID); err != nil {
 		return zero, ErrNotFound
@@ -331,7 +336,10 @@ func (s *Service) CreateTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.P
 		UpdatedAt:         now,
 	}
 	if row.ExpiresAt.Valid {
-		exp := input.ExpiresAt.UTC()
+		exp, err := parseTimestamp(row.ExpiresAt.String)
+		if err != nil {
+			return zero, err
+		}
 		link.ExpiresAt = &exp
 	}
 	return link, nil
@@ -499,6 +507,10 @@ func (s *Service) Update(ctx context.Context, p *authctx.Principal, shareID stri
 			}
 			expiresAt = sql.NullString{String: db.FormatTime(exp), Valid: true}
 		}
+		expiresAt, err = capExpiryTx(ctx, q, s.cfgFn(), now, expiresAt)
+		if err != nil {
+			return err
+		}
 
 		passwordChanged := input.Password != nil || (input.ClearPassword && row.PasswordHash.Valid)
 		if passwordChanged {
@@ -556,6 +568,36 @@ func (s *Service) Update(ctx context.Context, p *authctx.Principal, shareID stri
 	}
 	s.NotifyChange(change)
 	return s.toOwnerView(ctx, s.cfgFn(), s.clock.Now().UTC(), p.UserID, ownerRowFromGet(updatedRow)), nil
+}
+
+func capExpiryTx(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, now time.Time, expiry sql.NullString) (sql.NullString, error) {
+	if cfg == nil {
+		return expiry, nil
+	}
+	hours := cfg.SharesMaxLifetimeHours
+	setting, _ := cfg.Setting(config.SharesMaxLifetimeHoursKey)
+	if !setting.Locked {
+		// Read the committed cap inside the Share Link write transaction. The
+		// settings transaction can commit just before the runtime snapshot refreshes.
+		row, err := q.GetSetting(ctx, config.SharesMaxLifetimeHoursKey)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return sql.NullString{}, err
+		}
+		if err == nil {
+			hours, err = strconv.Atoi(strings.TrimSpace(row.Value))
+			if err != nil || hours < 0 || hours > config.MaxShareLifetimeHours {
+				return sql.NullString{}, errors.New("shares: invalid stored maximum lifetime")
+			}
+		}
+	}
+	if hours == 0 {
+		return expiry, nil
+	}
+	maxExpiry := db.FormatTime(now.Add(time.Duration(hours) * time.Hour))
+	if !expiry.Valid || expiry.String > maxExpiry {
+		return sql.NullString{String: maxExpiry, Valid: true}, nil
+	}
+	return expiry, nil
 }
 
 // Revoke permanently revokes one Share Link owned by p.WorkspaceID.
