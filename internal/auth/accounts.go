@@ -292,6 +292,11 @@ func (s *Service) DeleteUser(ctx context.Context, p *authctx.Principal, userID, 
 		if err := q.DeleteWorkspaceJobs(ctx, nullStr(workspaceID)); err != nil {
 			return err
 		}
+		if s.drive != nil {
+			if err := s.drive.DeleteWorkspaceSearchIndexTx(ctx, q, workspaceID); err != nil {
+				return err
+			}
+		}
 		if err := q.DeleteUserInvites(ctx, row.Email); err != nil {
 			return err
 		}

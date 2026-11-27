@@ -74,7 +74,8 @@ function WorkspaceChrome({ user }: { user: User }) {
       case 'shell.toggleSidebar': if (currentPillar) setSidebarOpen(!sidebarOpen); break;
       case 'shell.focusFilter':
         if (currentPillar) {
-          setSidebarOpen(true);
+          const existing = document.getElementById('pillar-filter');
+          if (!existing || existing.closest('#pillar-sidebar')) setSidebarOpen(true);
           requestAnimationFrame(() => document.getElementById('pillar-filter')?.focus());
         }
         break;

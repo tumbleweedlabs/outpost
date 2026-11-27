@@ -10,6 +10,7 @@ import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { PillarFrame } from '../shell/pillar-frame';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
+import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
@@ -71,16 +72,38 @@ const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive').map((p
   component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
 
+const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
+
 const drive = createRoute({
   getParentRoute: () => workspace,
   path: '/drive',
-  validateSearch: (search: Record<string, unknown>): { folder?: string; view?: DriveRouteView } => {
-    if (typeof search.folder === 'string' && search.folder) return { folder: search.folder };
-    return search.view === 'recent' || search.view === 'starred' || search.view === 'trash' ? { view: search.view } : {};
+  validateSearch: (search: Record<string, unknown>): ({ folder?: string; view?: DriveRouteView } & DriveSearchParams) => {
+    const out: { folder?: string; view?: DriveRouteView } & DriveSearchParams = {};
+    if (typeof search.folder === 'string' && search.folder) {
+      out.folder = search.folder;
+    } else if (search.view === 'recent' || search.view === 'starred' || search.view === 'trash') {
+      out.view = search.view;
+    }
+    if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
+    if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
+    if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
+    if (search.scope === 'folder' && out.folder) out.scope = 'folder';
+    if (search.hidden === true || search.hidden === 'true') out.hidden = true;
+    if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
+      out.sort = search.sort as DriveSearchSort;
+    }
+    return out;
   },
   component: () => {
-    const { folder, view } = drive.useSearch();
-    return <DriveBrowser userID={drive.useRouteContext().user.id} folder={folder} view={view} />;
+    const { folder, view, q, type, scope, hidden, sort } = drive.useSearch();
+    return (
+      <DriveBrowser
+        userID={drive.useRouteContext().user.id}
+        folder={folder}
+        view={view}
+        search={{ q, type, scope, hidden, sort }}
+      />
+    );
   },
 });
 

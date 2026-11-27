@@ -39,6 +39,22 @@ type DriveFolderLayout struct {
 	Layout      string `json:"layout"`
 }
 
+type DriveFt struct {
+	WsToken       string `json:"ws_token"`
+	ItemID        string `json:"item_id"`
+	Name          string `json:"name"`
+	RelPath       string `json:"rel_path"`
+	Extension     string `json:"extension"`
+	MediaCategory string `json:"media_category"`
+	BodyText      string `json:"body_text"`
+}
+
+type DriveFtsEntry struct {
+	FtsRowid    int64  `json:"fts_rowid"`
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
 type DriveItem struct {
 	ID             string         `json:"id"`
 	WorkspaceID    string         `json:"workspace_id"`
@@ -56,6 +72,12 @@ type DriveItem struct {
 	LocalVersion   string         `json:"local_version"`
 	ContentHash    string         `json:"content_hash"`
 	MissingSince   int64          `json:"missing_since"`
+}
+
+type DriveSearchState struct {
+	WorkspaceID   string `json:"workspace_id"`
+	SchemaVersion int64  `json:"schema_version"`
+	RebuiltAt     int64  `json:"rebuilt_at"`
 }
 
 type DriveStar struct {
