@@ -9,12 +9,14 @@ export type ShortcutActionId =
   | 'nav.notes'
   | 'nav.calendar'
   | 'nav.contacts'
-  | 'nav.settings';
+  | 'nav.settings'
+  | 'drive.hiddenFiles'
+  | 'drive.details';
 
 export interface ShortcutDefinition {
   id: ShortcutActionId;
   label: string;
-  scope: 'Global' | 'Shell' | 'Navigation';
+  scope: 'Global' | 'Shell' | 'Navigation' | 'Drive';
   description: string;
   binding: string;
 }
@@ -31,6 +33,8 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'g c' },
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
+  { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
+  { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
 ];
 
 export function shortcutBinding(action: ShortcutActionId, definitions = shortcuts): string {

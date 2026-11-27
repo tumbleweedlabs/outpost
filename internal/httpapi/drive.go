@@ -18,6 +18,10 @@ import (
 const driveItemsPath = "/api/v1/drive/items"
 
 type driveListInput struct {
+	View        string `query:"view" enum:"folder,recent,starred" doc:"Collection to list. Recent shows files by modification time and excludes external tool directories."`
+	Sort        string `query:"sort" enum:"name,modified,size,type" doc:"Sort within folders and files. Folders always come first."`
+	Order       string `query:"order" enum:"asc,desc" doc:"Sort direction. Modified defaults to descending."`
+	ShowHidden  bool   `query:"show_hidden" doc:"Include discovered dotfiles and tool folders. Internal Trash and transient files are always excluded."`
 	ParentID    string `query:"parent_id" doc:"Parent folder ID. Omit to list the Workspace root."`
 	FoldersOnly bool   `query:"folders_only" doc:"Return folders only for folder tree navigation."`
 	Cursor      string `query:"cursor" maxLength:"4096" doc:"Opaque cursor returned by this listing."`
@@ -29,8 +33,9 @@ type driveListOutput struct {
 	Body         drive.Listing
 }
 
-type driveItemInput struct {
-	ID string `path:"id" doc:"Type-prefixed Drive item ID."`
+type driveBrowsableItemInput struct {
+	ID         string `path:"id" doc:"Type-prefixed Drive item ID."`
+	ShowHidden bool   `query:"show_hidden" doc:"Allow an indexed item shown only when hidden files are included."`
 }
 
 type driveItemOutput struct {
@@ -74,7 +79,10 @@ func registerDrive(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		listing, err := svc.List(ctx, principal.WorkspaceID, input.ParentID, input.FoldersOnly, input.Cursor, input.Limit)
+		listing, err := svc.ListView(ctx, principal.WorkspaceID, drive.ListOptions{
+			ParentID: input.ParentID, FoldersOnly: input.FoldersOnly, Cursor: input.Cursor, Limit: input.Limit,
+			View: input.View, Sort: input.Sort, Order: input.Order, ShowHidden: input.ShowHidden,
+		})
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
@@ -83,12 +91,12 @@ func registerDrive(api huma.API, deps Dependencies) {
 
 	get := accountOperation("getDriveItem", http.MethodGet, driveItemsPath+"/{id}", "Get an item in the authenticated Workspace", "Drive")
 	get.Errors = append(get.Errors, http.StatusNotFound, http.StatusServiceUnavailable)
-	huma.Register(api, get, func(ctx context.Context, input *driveItemInput) (*driveItemOutput, error) {
+	huma.Register(api, get, func(ctx context.Context, input *driveBrowsableItemInput) (*driveItemOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		item, err := svc.Get(ctx, principal.WorkspaceID, input.ID)
+		item, err := svc.GetBrowsable(ctx, principal.WorkspaceID, input.ID, input.ShowHidden)
 		if err != nil {
 			return nil, mapDriveError(ctx, deps, err)
 		}
@@ -97,6 +105,7 @@ func registerDrive(api huma.API, deps Dependencies) {
 
 	registerDriveWatch(api, deps)
 	registerDriveMutations(api, deps)
+	registerDriveViewMutations(api, deps)
 }
 
 func registerDriveMutations(api huma.API, deps Dependencies) {
@@ -176,6 +185,10 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 	var problem *Problem
 	var sourceName *drive.TransferNameError
 	switch {
+	case errors.Is(err, authctx.ErrUnauthenticated):
+		return mapAuthError(ctx, deps.Logger, err)
+	case errors.Is(err, drive.ErrInvalidView):
+		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_drive_view", "Recent and Starred cannot be restricted to a folder or folders only")
 	case errors.Is(err, drive.ErrPartialMutation):
 		if deps.Logger != nil {
 			logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "Drive mutation partly committed", "error", err)
