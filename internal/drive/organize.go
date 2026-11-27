@@ -27,40 +27,54 @@ type TransferNameError struct {
 func (e *TransferNameError) Error() string { return e.Cause.Error() }
 func (e *TransferNameError) Unwrap() error { return e.Cause }
 
-func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName string) error {
+func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName string, reuseExisting bool) (*foundItem, error) {
 	name, err := normalizeName(rawName)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parentPath, err := m.folderPath(ctx, parentID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parent, err := m.openFolder(parentPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer parent.Close()
-	if err := requireAvailableName(parent, name); err != nil {
-		return err
+	existing, err := findEquivalentName(parent, name)
+	if err != nil {
+		return nil, err
+	}
+	if existing != "" {
+		if !reuseExisting {
+			return nil, ErrNameTaken
+		}
+		info, err := parent.Lstat(existing)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, ErrNameTaken
+		}
+		return &foundItem{relPath: itemPath(parentPath, existing), info: info, class: classify(existing, true, visible)}, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := parent.Mkdir(name, 0o750); errors.Is(err, fs.ErrExist) {
-		return ErrNameTaken
+		return nil, ErrNameTaken
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 	info, err := parent.Lstat(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.IsDir() {
-		return ErrUnsafePath
+		return nil, ErrUnsafePath
 	}
 	m.recordNew(parentPath, name, info)
-	return syncDirectory(parent)
+	return nil, syncDirectory(parent)
 }
 
 func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName string) (Item, error) {

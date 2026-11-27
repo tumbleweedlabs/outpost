@@ -46,9 +46,16 @@ type driveItemOutput struct {
 type createDriveFolderInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
 	Body           struct {
-		ParentID string `json:"parent_id,omitempty" doc:"Omit for the Workspace root."`
-		Name     string `json:"name" minLength:"1"`
+		ParentID      string `json:"parent_id,omitempty" doc:"Omit for the Workspace root."`
+		Name          string `json:"name" minLength:"1"`
+		ReuseExisting bool   `json:"reuse_existing,omitempty" doc:"Return a matching existing folder for an upload batch. A file occupying the name still conflicts."`
 	}
+}
+
+type createDriveFolderOutput struct {
+	Status       int
+	CacheControl string `header:"Cache-Control"`
+	Body         drive.Item
 }
 
 type renameDriveItemInput struct {
@@ -113,6 +120,11 @@ func registerDrive(api huma.API, deps Dependencies) {
 func registerDriveMutations(api huma.API, deps Dependencies) {
 	create := driveWriteOperation("createDriveFolder", http.MethodPost, driveItemsPath+"/folders", "Create a Drive folder")
 	create.DefaultStatus = http.StatusCreated
+	create.Responses = map[string]*huma.Response{"200": {
+		Description: "Reused an existing folder",
+		Content:     map[string]*huma.MediaType{"application/json": {Schema: registerNamedSchema[drive.Item](api.OpenAPI().Components.Schemas, "Item")}},
+		Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: huma.TypeString}}},
+	}}
 	create.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func(workspaceID string) creationWriter {
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {
@@ -123,13 +135,20 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 		}
 		return nil
 	})}
-	huma.Register(api, create, func(ctx context.Context, input *createDriveFolderInput) (*driveItemOutput, error) {
+	huma.Register(api, create, func(ctx context.Context, input *createDriveFolderInput) (*createDriveFolderOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		item, err := svc.CreateFolderTx(ctx, creationQueries(ctx), principal.WorkspaceID, input.Body.ParentID, input.Body.Name)
-		return driveWriteOutput(ctx, deps, item, err)
+		item, reused, err := svc.CreateFolderTx(ctx, creationQueries(ctx), principal.WorkspaceID, input.Body.ParentID, input.Body.Name, input.Body.ReuseExisting)
+		if err != nil {
+			return nil, mapDriveError(ctx, deps, err)
+		}
+		status := http.StatusCreated
+		if reused {
+			status = http.StatusOK
+		}
+		return &createDriveFolderOutput{Status: status, CacheControl: "private, no-store", Body: item}, nil
 	})
 
 	rename := driveWriteOperation("renameDriveItem", http.MethodPatch, driveItemsPath+"/{id}", "Rename a Drive folder or file")

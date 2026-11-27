@@ -312,6 +312,10 @@
           "parent_id": {
             "description": "Omit for the Workspace root.",
             "type": "string"
+          },
+          "reuse_existing": {
+            "description": "Return a matching existing folder for an upload batch. A file occupying the name still conflicts.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6053,6 +6057,23 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            },
+            "description": "Reused an existing folder",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "201": {
             "content": {
               "application/json": {

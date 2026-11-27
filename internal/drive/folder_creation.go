@@ -43,22 +43,34 @@ func (s *Service) WriteFolderCreation(ctx context.Context, workspaceID string, w
 	return err
 }
 
-func (s *Service) CreateFolderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, name string) (Item, error) {
+func (s *Service) CreateFolderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, name string, reuseExisting bool) (item Item, reused bool, err error) {
 	creation, _ := ctx.Value(folderCreationKey{}).(*folderCreation)
 	if creation == nil || creation.mutation != nil {
-		return Item{}, errors.New("drive: missing folder creation transaction")
+		return Item{}, false, errors.New("drive: missing folder creation transaction")
 	}
 	m, err := s.openMutation(ctx, q, workspaceID)
 	if err != nil {
-		return Item{}, err
+		return Item{}, false, err
 	}
 	creation.mutation = m
-	if err := m.createFolder(ctx, parentID, name); err != nil {
-		return Item{}, err
+	existing, err := m.createFolder(ctx, parentID, name, reuseExisting)
+	if err != nil {
+		return Item{}, false, err
+	}
+	if existing != nil {
+		// Observe an external directory that may have arrived before the scan.
+		// Keep it out of the rollback list because this request didn't create it.
+		row, changes, err := s.indexItemTx(ctx, q, workspaceID, 0, *existing, false)
+		creation.changes = changes
+		if err != nil {
+			return Item{}, false, err
+		}
+		item, err := itemWithStar(ctx, q, row)
+		return item, true, err
 	}
 	items, changes, err := s.indexMutation(ctx, q, m)
 	creation.changes = changes
-	return firstItem(items), err
+	return firstItem(items), false, err
 }
 
 func rollbackFolder(root *os.Root, created foundItem) error {

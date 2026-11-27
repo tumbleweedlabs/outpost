@@ -68,6 +68,15 @@ with different inputs returns `422`. A reported partial commit requires a
 folder refresh before retrying. Startup removes abandoned simple-upload
 staging owned by this Instance.
 
+### Folder upload batches
+
+Clients resolve each directory in a folder upload with
+`POST /api/v1/drive/items/folders` and `reuse_existing: true`. A new folder
+returns `201` and a matching live folder returns `200` with its existing ID.
+The usual portable name rules apply. A file occupying a folder name returns
+`409 already_exists`. Clients send each file to its resolved parent through
+the normal simple or resumable upload endpoint.
+
 ## Considered Options
 
 - **Bare UUIDv7 IDs (no type prefix) or separate `note_id`s + `/s/{token}/api/...`**: Bare UUIDs parse natively into `UUID` structs in Swift/Kotlin/Rust, but sacrifice instant log/URL readability and runtime type-safety across five pillars; separate `note_id`s add a fragile 1:1 mapping layer on top of Drive's `item_id`; mounting `Share Link` APIs at `/s/{token}/api/...` splits API routing across two prefixes.
