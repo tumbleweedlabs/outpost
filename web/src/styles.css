@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./appearance/palettes.css";
+@import "./notes/notes.css";
 
 @theme {
   --font-sans: "Inter Variable", system-ui, sans-serif;

@@ -244,7 +244,20 @@ func commitStagedFile(ctx context.Context, staging, parent *os.Root, stage, name
 		return nil, err
 	}
 	defer parent.Remove(sibling)
+	if srcInfo, statErr := completed.Stat(); statErr == nil {
+		_ = setStagedFileMode(parent, sibling, srcInfo.Mode().Perm())
+	}
 	return publishFile(ctx, parent, parent, sibling, name, replace)
+}
+
+func setStagedFileMode(root *os.Root, name string, mode os.FileMode) error {
+	f, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	chmodErr := f.Chmod(mode)
+	closeErr := f.Close()
+	return errors.Join(chmodErr, closeErr)
 }
 
 func stageBytes(root *os.Root, stage string, source io.Reader) error {

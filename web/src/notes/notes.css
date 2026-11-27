@@ -1,0 +1,444 @@
+@layer components {
+  .notes-sidebar {
+    @apply grid content-start gap-3;
+  }
+
+  .notes-new-button {
+    @apply w-full gap-1.5;
+  }
+
+  .notes-folder-header {
+    @apply flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wide;
+    color: var(--text-muted);
+  }
+
+  .notes-list-nav {
+    @apply grid gap-1;
+  }
+
+  .notes-list {
+    @apply grid gap-0.5;
+  }
+
+  .notes-list-link {
+    @apply flex min-h-9 min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .notes-list-link svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--text-muted);
+  }
+
+  .notes-list-text {
+    @apply grid min-w-0 flex-1;
+  }
+
+  .notes-list-text bdi {
+    overflow-wrap: anywhere;
+  }
+
+  .notes-list-text small {
+    @apply truncate text-xs;
+    color: var(--text-muted);
+  }
+
+  @media (hover: hover) {
+    .notes-list-link:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+  }
+
+  .notes-list-link[aria-current="page"] {
+    background: var(--selection-bg);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .notes-sidebar-error {
+    @apply grid justify-items-start gap-2;
+  }
+
+  .notes-editor-surface {
+    @apply flex min-h-0 flex-col overflow-hidden;
+  }
+
+  .notes-drive-bar {
+    @apply flex items-center gap-2 px-4 pt-4;
+  }
+
+  .notes-editor-status,
+  .notes-editor-message {
+    @apply grid justify-items-start gap-3 p-6 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .notes-editor-header {
+    @apply flex flex-wrap items-center justify-between gap-2 px-4 py-2.5;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .notes-editor-meta {
+    @apply flex min-w-0 flex-wrap items-center gap-3 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .notes-back-link {
+    @apply inline-flex min-h-7 items-center gap-1.5 rounded-md px-2 font-medium;
+    color: var(--accent-text);
+  }
+
+  @media (hover: hover) {
+    .notes-back-link:hover {
+      background: var(--bg-hover);
+      text-decoration: underline;
+    }
+  }
+
+  .notes-editor-path {
+    @apply text-xs;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .notes-editor-controls {
+    @apply flex flex-wrap items-center gap-3;
+  }
+
+  .notes-save-status {
+    @apply text-xs;
+    color: var(--text-muted);
+    min-inline-size: 3.5rem;
+    text-align: end;
+  }
+
+  .notes-toolbar {
+    @apply flex items-center gap-1;
+  }
+
+  .notes-mode-group {
+    @apply inline-flex items-center rounded-md p-0.5;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-mode-button {
+    min-inline-size: 3.5rem;
+    min-block-size: 1.875rem;
+    @apply inline-flex items-center justify-center rounded px-2.5 text-xs font-medium;
+    color: var(--text-secondary);
+    border: 1px solid transparent;
+  }
+
+  @media (hover: hover) {
+    .notes-mode-button:hover {
+      color: var(--text-primary);
+    }
+  }
+
+  .notes-mode-button[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--selection-border);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  @media (pointer: coarse) {
+    .notes-mode-button {
+      min-block-size: 2.5rem;
+      min-inline-size: 4rem;
+    }
+  }
+
+  .notes-conflict-banner {
+    @apply flex flex-wrap items-start gap-3 px-4 py-3 text-sm;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--status-warn);
+  }
+
+  .notes-conflict-banner > svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--status-warn);
+  }
+
+  .notes-conflict-copy {
+    @apply grid min-w-0 flex-1 gap-0.5;
+  }
+
+  .notes-conflict-copy p {
+    color: var(--text-secondary);
+  }
+
+  .notes-conflict-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .notes-conflict-actions button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .notes-copy-wrap {
+    @apply inline-flex items-center gap-2;
+  }
+
+  .notes-copy-status {
+    @apply text-xs font-medium;
+    color: var(--text-secondary);
+    opacity: 0;
+  }
+
+  .notes-copy-status[data-visible="true"] {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .notes-copy-status {
+      transition: opacity 150ms ease;
+    }
+  }
+
+  .notes-error-banner {
+    @apply flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm;
+    background: var(--bg-subtle);
+    border-block-end: 1px solid var(--status-err);
+    color: var(--status-err);
+  }
+
+  .notes-editor-column {
+    @apply mx-auto flex min-h-0 w-full max-w-[48rem] flex-1 flex-col px-5 pt-5 pb-6;
+  }
+
+  .notes-title-form {
+    @apply mb-3 grid gap-1;
+  }
+
+  .notes-title-input {
+    @apply w-full min-w-0 rounded-md bg-transparent px-1 py-1 text-2xl font-semibold tracking-tight;
+    color: var(--text-primary);
+    border: 1px solid transparent;
+  }
+
+  .notes-title-input::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+
+  .notes-title-input:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  .notes-title-input[aria-invalid="true"] {
+    border-color: var(--status-err);
+  }
+
+  .notes-title-error {
+    @apply px-1 text-xs;
+    color: var(--status-err);
+  }
+
+  .notes-editor-host {
+    @apply flex min-h-0 flex-1 flex-col;
+    min-block-size: 20rem;
+    max-block-size: calc(100dvh - 15rem);
+  }
+
+  .notes-editor-host .cm-editor {
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  .notes-editor-host .cm-editor.cm-focused {
+    outline: none;
+  }
+
+  .notes-editor-host .cm-scroller {
+    overflow: auto;
+    height: 100%;
+    overscroll-behavior: contain;
+  }
+
+  .notes-editor-host .cm-cursor,
+  .notes-editor-host .cm-dropCursor {
+    border-inline-start-color: var(--accent);
+  }
+
+  .notes-editor-host .cm-selectionBackground,
+  .notes-editor-host .cm-content ::selection {
+    background: var(--selection-bg);
+  }
+
+  .notes-editor-host .cm-activeLine {
+    background: color-mix(in srgb, var(--bg-hover) 70%, transparent);
+  }
+
+  /* Styled (Live Preview) mode typography */
+  .notes-editor-host .outpost-cm-styled .cm-scroller {
+    font-family: var(--font-sans);
+    font-size: 0.96875rem;
+    line-height: 1.7;
+  }
+
+  .notes-editor-host .outpost-cm-styled .cm-content {
+    padding: 0.25rem 0.25rem 4rem;
+  }
+
+  .notes-editor-host .cm-styled-h1 {
+    font-size: 1.55em;
+    font-weight: 700;
+    line-height: 1.3;
+    padding-block-start: 0.45em;
+  }
+
+  .notes-editor-host .cm-styled-h2 {
+    font-size: 1.3em;
+    font-weight: 650;
+    line-height: 1.35;
+    padding-block-start: 0.35em;
+  }
+
+  .notes-editor-host .cm-styled-h3 {
+    font-size: 1.125em;
+    font-weight: 650;
+    line-height: 1.4;
+  }
+
+  .notes-editor-host .cm-styled-h4,
+  .notes-editor-host .cm-styled-h5,
+  .notes-editor-host .cm-styled-h6 {
+    font-size: 1em;
+    font-weight: 650;
+  }
+
+  .notes-editor-host .cm-styled-bold {
+    font-weight: 650;
+  }
+
+  .notes-editor-host .cm-styled-italic {
+    font-style: italic;
+  }
+
+  .notes-editor-host .cm-styled-strike {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  .notes-editor-host .cm-styled-highlight {
+    background: var(--accent-soft);
+    border-radius: 0.2rem;
+    padding-inline: 0.15rem;
+  }
+
+  .notes-editor-host .cm-styled-inline-code {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.25rem;
+    padding: 0.05rem 0.3rem;
+  }
+
+  .notes-editor-host .cm-styled-wikilink {
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .notes-editor-host .cm-styled-comment {
+    color: var(--text-muted);
+    font-style: italic;
+  }
+
+  .notes-editor-host .cm-styled-frontmatter-line {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+    background: var(--bg-subtle);
+    padding-inline: 0.5rem;
+  }
+
+  .notes-editor-host .cm-styled-code-line {
+    font-family: var(--font-mono);
+    font-size: 0.84375rem;
+    background: var(--bg-code);
+    padding-inline: 0.5rem;
+  }
+
+  .notes-editor-host .cm-styled-quote-line {
+    border-inline-start: 3px solid var(--border-strong);
+    padding-inline-start: 0.75rem;
+    color: var(--text-secondary);
+  }
+
+  /* Raw Markdown mode typography */
+  .notes-editor-host .outpost-cm-raw .cm-scroller {
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    line-height: 1.65;
+  }
+
+  .notes-editor-host .outpost-cm-raw .cm-content {
+    padding: 0.25rem 0.5rem 4rem;
+  }
+
+  .notes-editor-host .outpost-cm-raw .cm-gutters {
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border-inline-end: 1px solid var(--border-hairline);
+  }
+
+  .notes-editor-host .outpost-cm-raw .cm-activeLineGutter {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  /* Native modal discard-confirmation dialog */
+  dialog.notes-confirm-dialog[open] {
+    margin: auto;
+    padding: 0;
+    inline-size: min(28rem, calc(100% - 2rem));
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  dialog.notes-confirm-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.notes-confirm-dialog::backdrop {
+    background: var(--overlay-scrim);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .notes-confirm-content {
+    @apply grid gap-3 p-5;
+  }
+
+  .notes-confirm-content h1 {
+    @apply text-base font-semibold tracking-tight;
+  }
+
+  .notes-confirm-content p {
+    @apply text-sm;
+    color: var(--text-secondary);
+  }
+
+  @media (forced-colors: active) {
+    .notes-mode-button[aria-pressed="true"] {
+      border-color: Highlight;
+      color: Highlight;
+    }
+
+    dialog.notes-confirm-dialog[open] {
+      border: 1px solid CanvasText;
+    }
+  }
+}
