@@ -72,6 +72,17 @@ folders) and 5 GiB of uncompressed files per download. Set
 Restart Outpost to apply changes. Single-file downloads support HTTP byte ranges
 and use the current ETag to validate resumes.
 
+## Drive uploads
+
+Small files upload in a single streaming request up to the advertised simple
+upload limit (default 25 MiB, max 100 MiB). Larger files automatically switch to
+tus v1.0 resumable chunked uploads (`/api/v1/uploads`) in chunks (default 16 MiB,
+max 64 MiB), recovering their saved byte offset through `HEAD` after an
+interruption and purging abandoned partial uploads after 24 hours. Set
+`OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES` and `OUTPOST_DRIVE_TUS_CHUNK_BYTES`, or
+set `max_simple_upload_bytes` and `tus_chunk_bytes` in `[drive]` in
+`outpost.toml`. Restart Outpost to apply changes.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`

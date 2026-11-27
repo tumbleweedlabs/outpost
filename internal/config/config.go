@@ -139,6 +139,24 @@ func Schema() []FieldSpec {
 			Description:     "Maximum total uncompressed file bytes in a Drive ZIP download.",
 		},
 		{
+			Key:             "drive.max_simple_upload_bytes",
+			EnvVar:          "OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES",
+			Type:            TypeInt,
+			Default:         25 * 1024 * 1024,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Maximum file size in bytes accepted by simple single-request Drive uploads before clients switch to tus resumable uploads.",
+		},
+		{
+			Key:             "drive.tus_chunk_bytes",
+			EnvVar:          "OUTPOST_DRIVE_TUS_CHUNK_BYTES",
+			Type:            TypeInt,
+			Default:         16 * 1024 * 1024,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Recommended chunk size in bytes advertised to clients for tus v1.0 resumable uploads.",
+		},
+		{
 			Key:             "server.public_url",
 			EnvVar:          "OUTPOST_PUBLIC_URL",
 			Type:            TypeString,
@@ -365,6 +383,8 @@ type Config struct {
 	DriveTrashRetentionDays    int
 	DriveArchiveMaxEntries     int
 	DriveArchiveMaxBytes       int64
+	DriveMaxSimpleUploadBytes  int64
+	DriveTUSChunkBytes         int64
 	PublicURL                  string
 	TrustedProxies             []string
 	TLSCertFile                string
@@ -686,6 +706,10 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.DriveArchiveMaxEntries = val.(int)
 	case "drive.archive_max_bytes":
 		cfg.DriveArchiveMaxBytes = int64(val.(int))
+	case "drive.max_simple_upload_bytes":
+		cfg.DriveMaxSimpleUploadBytes = int64(val.(int))
+	case "drive.tus_chunk_bytes":
+		cfg.DriveTUSChunkBytes = int64(val.(int))
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":
@@ -754,6 +778,12 @@ func (c *Config) validate() error {
 	}
 	if c.DriveArchiveMaxBytes < 1 {
 		return errors.New("drive.archive_max_bytes must be positive")
+	}
+	if c.DriveMaxSimpleUploadBytes < 1 || c.DriveMaxSimpleUploadBytes > 100*1024*1024 {
+		return errors.New("drive.max_simple_upload_bytes must be between 1 and 104857600")
+	}
+	if c.DriveTUSChunkBytes < 1 || c.DriveTUSChunkBytes > 64*1024*1024 {
+		return errors.New("drive.tus_chunk_bytes must be between 1 and 67108864")
 	}
 	if c.StorageLocalRoot != "" && (!filepath.IsAbs(c.StorageLocalRoot) || strings.ContainsRune(c.StorageLocalRoot, 0)) {
 		return errors.New("storage.local_root must be an absolute directory path")

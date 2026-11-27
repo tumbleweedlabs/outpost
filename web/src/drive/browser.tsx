@@ -14,7 +14,7 @@ import { DriveLightbox } from './lightbox';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { canTransferTo, type DropTargetProps } from './transfer';
-import { formatUploadLimit, useDriveUploads } from './uploads';
+import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
 import { DetailsInspector, DisplayControls } from './views';
 import { DriveWatch } from './watch';
@@ -339,7 +339,6 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
             <button type="button" className="secondary-button" onClick={() => filePicker.current?.click()}>
               <Upload size={16} aria-hidden="true" />Upload files
             </button>
-            <small>{formatUploadLimit(limit)} per file</small>
           </>}
           {showListing && storageDestination && <button type="button" className="secondary-button" disabled={busy}
             onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>}

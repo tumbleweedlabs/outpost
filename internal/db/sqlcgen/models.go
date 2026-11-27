@@ -75,6 +75,23 @@ type DriveTrashItem struct {
 	RestorePath     string `json:"restore_path"`
 }
 
+type DriveUploadSession struct {
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	ParentID        string `json:"parent_id"`
+	Name            string `json:"name"`
+	Collision       string `json:"collision"`
+	IfMatch         string `json:"if_match"`
+	TotalBytes      int64  `json:"total_bytes"`
+	OffsetBytes     int64  `json:"offset_bytes"`
+	StageName       string `json:"stage_name"`
+	CommittedItemID string `json:"committed_item_id"`
+	CommittedEtag   string `json:"committed_etag"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+	ExpiresAt       string `json:"expires_at"`
+}
+
 type DriveWorkspace struct {
 	WorkspaceID             string `json:"workspace_id"`
 	ScanGeneration          int64  `json:"scan_generation"`

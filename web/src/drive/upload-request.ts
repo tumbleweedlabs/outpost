@@ -8,10 +8,10 @@ export type CollisionChoice = 'keep_both' | 'replace' | 'skip';
 export type UploadAttempt = { key: string; policy?: Exclude<CollisionChoice, 'skip'>; etag?: string };
 export type UploadProgress = { bytes: number; bytesPerSecond: number };
 
-type UploadOutcome =
+export type UploadOutcome =
   | { kind: 'success'; result: Result }
   | { kind: 'collision'; conflict: Collision }
-  | { kind: 'error'; detail: string; retryable: boolean };
+  | { kind: 'error'; detail: string; retryable: boolean; resetSession?: boolean };
 
 export function uploadAttempt(policy?: UploadAttempt['policy'], etag?: string): UploadAttempt {
   // getRandomValues also works for self-hosted Instances served over HTTP.
