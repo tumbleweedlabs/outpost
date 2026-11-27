@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/tumbleweedlabs/outpost/internal/logging"
@@ -22,6 +23,8 @@ import (
 const (
 	publicSharesBasePath     = "/api/v1/public/shares/{token}"
 	publicShareDownloadPath  = publicSharesBasePath + "/download"
+	publicShareUnlockPath    = publicSharesBasePath + "/unlock"
+	publicShareUnlockCookie  = "outpost_share_unlock"
 	publicSharesTag          = "Public Shares"
 	publicShareCacheControl  = "private, no-store"
 	publicShareReferrer      = "no-referrer"
@@ -30,7 +33,8 @@ const (
 )
 
 type publicShareInput struct {
-	Token string `path:"token" doc:"Opaque 128-bit Share Link token."`
+	Token  string `path:"token" doc:"Opaque 128-bit Share Link token."`
+	Unlock string `cookie:"outpost_share_unlock" required:"false" doc:"Unlock cookie for a password-protected Share Link."`
 }
 
 type publicShareOutput struct {
@@ -41,6 +45,17 @@ type publicShareOutput struct {
 	Body                shares.PublicShare
 }
 
+type unlockShareInput struct {
+	Token string `path:"token" doc:"Opaque 128-bit Share Link token."`
+	Body  struct {
+		Password string `json:"password" writeOnly:"true" doc:"Password set by the Share Link owner."`
+	}
+}
+
+type unlockShareOutput struct {
+	Cookie string `header:"Set-Cookie"`
+}
+
 func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 	// Public JSON metadata endpoint under /api/v1/public/shares/{token}.
 	getOp := huma.Operation{
@@ -48,20 +63,21 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 		Method:      http.MethodGet,
 		Path:        publicSharesBasePath,
 		Summary:     "Read public Share Link metadata",
-		Description: "Resolves an opaque Share Link token against live storage without authentication. Invalid, expired, revoked, trashed, missing, suspended-owner, or paused links all return the same generic 404 response.",
+		Description: "Resolves an opaque Share Link token against live storage without an account. Password-protected links require an unlock cookie. Invalid, expired, revoked, trashed, missing, suspended-owner, or paused links all return the same generic 404 response.",
 		Tags:        []string{publicSharesTag},
 		Security:    []map[string][]string{},
-		Errors:      []int{http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError},
+		Errors:      []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError},
 	}
 	huma.Register(api, getOp, func(ctx context.Context, input *publicShareInput) (*publicShareOutput, error) {
 		svc := resolveSharesService(deps)
 		if svc == nil {
 			return nil, publicUnavailableProblem(ctx)
 		}
-		resolved, err := svc.ResolvePublic(ctx, input.Token, ClientInfoFromContext(ctx).IP)
+		resolved, err := svc.ResolvePublic(ctx, input.Token, ClientInfoFromContext(ctx).IP, input.Unlock)
 		if err != nil {
 			return nil, mapPublicShareProblem(ctx, deps, err)
 		}
+		svc.RecordView(resolved.ShareID)
 		return &publicShareOutput{
 			CacheControl:        publicShareCacheControl,
 			ReferrerPolicy:      publicShareReferrer,
@@ -69,6 +85,51 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 			XContentTypeOptions: "nosniff",
 			Body:                resolved.Share,
 		}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:   "unlockPublicShare",
+		Method:        http.MethodPost,
+		Path:          publicShareUnlockPath,
+		Summary:       "Unlock a password-protected Share Link",
+		Description:   "Verifies the password and sets a short-lived, path-scoped HttpOnly cookie. Send a same-origin Origin or Sec-Fetch-Site header.",
+		Tags:          []string{publicSharesTag},
+		Security:      []map[string][]string{},
+		DefaultStatus: http.StatusNoContent,
+		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError},
+		MaxBodyBytes:  16 * 1024,
+		Middlewares: huma.Middlewares{func(hc huma.Context, next func(huma.Context)) {
+			r, w := humachi.Unwrap(hc)
+			setPublicSharePrivacyHeaders(w)
+			if p := verifyCookieCSRF(r, deps.Config); p != nil {
+				WriteProblem(w, r, p)
+				return
+			}
+			next(hc)
+		}},
+	}, func(ctx context.Context, input *unlockShareInput) (*unlockShareOutput, error) {
+		svc := resolveSharesService(deps)
+		if svc == nil {
+			return nil, publicUnavailableProblem(ctx)
+		}
+		client := ClientInfoFromContext(ctx)
+		grant, err := svc.UnlockPublic(ctx, input.Token, client.IP, input.Body.Password)
+		if err != nil {
+			return nil, mapPublicShareProblem(ctx, deps, err)
+		}
+		secure := client.Scheme == "https"
+		if deps.Config != nil {
+			if cfg := deps.Config(); cfg != nil {
+				secure = secure || cfg.IsHTTPS()
+			}
+		}
+		cookie := http.Cookie{
+			Name: publicShareUnlockCookie, Value: grant,
+			Path:     strings.Replace(publicSharesBasePath, "{token}", input.Token, 1),
+			HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
+			MaxAge: int(shares.UnlockLifetime.Seconds()),
+		}
+		return &unlockShareOutput{Cookie: cookie.String()}, nil
 	})
 
 	// Raw chi streaming download endpoint with Range passthrough and attachment isolation.
@@ -79,14 +140,21 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 			writePublicShareProblem(w, r, publicUnavailableProblem(r.Context()))
 			return
 		}
-		_, content, err := svc.OpenPublicDownload(r.Context(), chi.URLParam(r, "token"), ClientInfoFromContext(r.Context()).IP)
+		var unlock string
+		if cookie, err := r.Cookie(publicShareUnlockCookie); err == nil {
+			unlock = cookie.Value
+		}
+		resolved, content, err := svc.OpenPublicDownload(r.Context(), chi.URLParam(r, "token"), ClientInfoFromContext(r.Context()).IP, unlock)
 		if err != nil {
 			writePublicShareProblem(w, r, mapPublicShareProblem(r.Context(), deps, err))
 			return
 		}
 		defer content.Reader.Close()
 		setAttachmentHeaders(w, content.Name, "application/octet-stream")
-		serveByteContent(w, r, content)
+		status := serveByteContent(w, r, content)
+		if r.Method == http.MethodGet && (status == http.StatusOK || status == http.StatusPartialContent) {
+			svc.RecordDownload(resolved.ShareID)
+		}
 	}
 	root.Get(publicShareDownloadPath, downloadHandler)
 	root.Head(publicShareDownloadPath, downloadHandler)
@@ -135,18 +203,6 @@ func publicUnavailableProblem(ctx context.Context) *Problem {
 }
 
 func mapPublicShareProblem(ctx context.Context, deps Dependencies, err error) *Problem {
-	var rlErr *shares.RateLimitedError
-	if errors.As(err, &rlErr) {
-		p := mapSharesError(ctx, deps, err).
-			WithHeader("Referrer-Policy", publicShareReferrer).
-			WithHeader("X-Robots-Tag", publicShareRobots).
-			WithHeader("Cache-Control", publicShareCacheControl).
-			WithHeader("X-Content-Type-Options", "nosniff")
-		return p
-	}
-	if errors.Is(err, shares.ErrUnavailable) {
-		return publicUnavailableProblem(ctx)
-	}
 	return mapSharesError(ctx, deps, err).
 		WithHeader("Referrer-Policy", publicShareReferrer).
 		WithHeader("X-Robots-Tag", publicShareRobots).
@@ -368,6 +424,7 @@ func documentPublicShareDownload(api huma.API) {
 		"X-Robots-Tag":            header("noindex, nofollow."),
 	}
 	tokenParam := &huma.Param{Name: "token", In: "path", Required: true, Schema: stringType, Description: "Opaque 128-bit Share Link token."}
+	unlockParam := &huma.Param{Name: publicShareUnlockCookie, In: "cookie", Schema: stringType, Description: "Unlock cookie for a password-protected Share Link."}
 	ifNoneMatch := &huma.Param{Name: "If-None-Match", In: "header", Description: "Return 304 if the file ETag matches.", Schema: stringType}
 	ifMatch := &huma.Param{Name: "If-Match", In: "header", Description: "Return 412 if the file ETag has changed.", Schema: stringType}
 
@@ -395,7 +452,7 @@ func documentPublicShareDownload(api huma.API) {
 
 	getOp := addOp("downloadPublicShare", http.MethodGet, "Download a publicly shared file",
 		[]*huma.Param{
-			tokenParam,
+			tokenParam, unlockParam,
 			{Name: "Range", In: "header", Description: "Optional byte ranges.", Schema: stringType},
 			{Name: "If-Range", In: "header", Description: "Resume a range if this strong ETag still matches.", Schema: stringType},
 			ifNoneMatch, ifMatch,
@@ -405,7 +462,7 @@ func documentPublicShareDownload(api huma.API) {
 			Headers:     headers,
 			Content:     map[string]*huma.MediaType{"application/octet-stream": binary},
 		},
-		http.StatusNotFound, http.StatusPreconditionFailed, http.StatusRequestedRangeNotSatisfiable, http.StatusTooManyRequests, http.StatusInternalServerError,
+		http.StatusUnauthorized, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusRequestedRangeNotSatisfiable, http.StatusTooManyRequests, http.StatusInternalServerError,
 	)
 	getOp.Responses["206"] = &huma.Response{
 		Description: "Partial file content.",
@@ -418,9 +475,9 @@ func documentPublicShareDownload(api huma.API) {
 	}
 
 	headOp := addOp("headPublicShareDownload", http.MethodHead, "Inspect public Share Link download headers",
-		[]*huma.Param{tokenParam, ifNoneMatch, ifMatch},
+		[]*huma.Param{tokenParam, unlockParam, ifNoneMatch, ifMatch},
 		&huma.Response{Description: "Headers for the live shared file.", Headers: headers},
-		http.StatusNotFound, http.StatusPreconditionFailed, http.StatusTooManyRequests, http.StatusInternalServerError,
+		http.StatusUnauthorized, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusTooManyRequests, http.StatusInternalServerError,
 	)
 	headOp.Responses["304"] = getOp.Responses["304"]
 }

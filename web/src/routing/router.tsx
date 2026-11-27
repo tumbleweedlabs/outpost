@@ -106,7 +106,7 @@ const drive = createRoute({
     if (typeof search.file === 'string' && search.file) {
       return { ...out, file: search.file };
     }
-    if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash')) {
+    if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
       out.view = search.view;
     }
     if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;

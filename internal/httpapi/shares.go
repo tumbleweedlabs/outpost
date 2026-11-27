@@ -27,6 +27,7 @@ type createShareLinkInput struct {
 	Body           struct {
 		ItemID    string     `json:"item_id" minLength:"1" doc:"Type-prefixed Drive file identifier (itm_...)."`
 		Label     string     `json:"label,omitempty" maxLength:"128" doc:"Optional human-readable label for this Share Link."`
+		Password  *string    `json:"password,omitempty" writeOnly:"true" doc:"Optional Share Link password, at least 8 characters and at most 1024 bytes."`
 		ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"Optional UTC expiration timestamp. Omit for no expiration."`
 	}
 }
@@ -58,6 +59,8 @@ type updateShareLinkInput struct {
 		Label           *string    `json:"label,omitempty" maxLength:"128" doc:"Optional updated label."`
 		ExpiresAt       *time.Time `json:"expires_at,omitempty" doc:"Optional updated UTC expiration timestamp."`
 		ClearExpiration bool       `json:"clear_expiration,omitempty" doc:"Set true to remove expiration so the link never expires."`
+		Password        *string    `json:"password,omitempty" writeOnly:"true" doc:"Set or replace the Share Link password."`
+		ClearPassword   bool       `json:"clear_password,omitempty" doc:"Set true to allow access without a password."`
 	}
 }
 
@@ -76,14 +79,14 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 	createOp := accountOperation("createShareLink", http.MethodPost, sharesPath, "Create a read-only Share Link for a Drive file", sharesTag)
 	createOp.DefaultStatus = http.StatusCreated
 	createOp.Errors = append(createOp.Errors, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	createOp.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func(_ string) creationWriter {
+	createOp.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{protectRequestHash: true, writer: func(_ string) creationWriter {
 		if deps.Shares != nil {
 			if svc := deps.Shares(); svc != nil {
 				return svc.WriteCreation
 			}
 		}
 		return nil
-	})}
+	}})}
 	huma.Register(authedAPI, createOp, func(ctx context.Context, input *createShareLinkInput) (*shareLinkOutput, error) {
 		svc, principal, err := sharesRequest(ctx, deps)
 		if err != nil {
@@ -92,6 +95,7 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 		link, err := svc.CreateTx(ctx, creationQueries(ctx), principal, shares.CreateInput{
 			ItemID:    input.Body.ItemID,
 			Label:     input.Body.Label,
+			Password:  input.Body.Password,
 			ExpiresAt: input.Body.ExpiresAt,
 		}, ClientInfoFromContext(ctx).IP)
 		if err != nil {
@@ -144,6 +148,8 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 			Label:           input.Body.Label,
 			ExpiresAt:       input.Body.ExpiresAt,
 			ClearExpiration: input.Body.ClearExpiration,
+			Password:        input.Body.Password,
+			ClearPassword:   input.Body.ClearPassword,
 		}, ClientInfoFromContext(ctx).IP)
 		if err != nil {
 			return nil, mapSharesError(ctx, deps, err)
@@ -215,6 +221,8 @@ func mapSharesError(ctx context.Context, deps Dependencies, err error) *Problem 
 		p = NewProblem(http.StatusForbidden, "sharing_paused", "Sharing is currently paused by an Instance Admin.")
 	case errors.Is(err, shares.ErrNotFound):
 		p = NewProblem(http.StatusNotFound, "not_found", "Share Link or Drive item not found")
+	case errors.Is(err, shares.ErrLocked):
+		p = NewProblem(http.StatusUnauthorized, "share_locked", "Enter the correct password to unlock this Share Link")
 	case errors.Is(err, shares.ErrUnavailable):
 		p = NewProblem(http.StatusNotFound, "share_unavailable", "This link is no longer available")
 	case errors.Is(err, shares.ErrShareRevoked):

@@ -119,7 +119,7 @@ func RequestIDMiddleware(logger *slog.Logger, nowFn func() time.Time) func(http.
 				logger.InfoContext(ctx, "http request",
 					"request_id", reqID,
 					"method", r.Method,
-					"path", r.URL.Path,
+					"path", requestLogPath(r.URL.Path),
 					"status", sw.status,
 					"bytes", sw.bytes,
 					"duration_ms", nowFn().Sub(start).Milliseconds(),
@@ -127,6 +127,25 @@ func RequestIDMiddleware(logger *slog.Logger, nowFn func() time.Time) func(http.
 			}
 		})
 	}
+}
+
+// Share Link URLs are bearer credentials. Keep route names in access logs
+// without recording the token that authorized a public visit.
+func requestLogPath(path string) string {
+	for _, prefix := range []string{"/s/", "/api/v1/public/shares/"} {
+		suffix, share := strings.CutPrefix(path, prefix)
+		if !share || suffix == "" {
+			continue
+		}
+		_, operation, _ := strings.Cut(suffix, "/")
+		switch operation {
+		case "download", "unlock":
+			return prefix + RedactedValue + "/" + operation
+		default:
+			return prefix + RedactedValue
+		}
+	}
+	return path
 }
 
 type statusWriter struct {

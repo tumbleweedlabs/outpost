@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -275,22 +276,6 @@ func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T)
 	}
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token2, nil, nil, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-
-	// Fail closed if password_hash is present before #77 unlock exists: JSON/download return 404 and /s serves generic unfurl only.
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "UPDATE share_links SET password_hash = 'locked' WHERE id = ?", link2.ID); err != nil {
-		t.Fatal(err)
-	}
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token2, nil, nil, nil)
-	assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
-	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token2+"/download", nil, nil, nil)
-	assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
-	res, lockedHTML := doJSONReq(t, f.ti, http.MethodGet, "/s/"+token2, nil, nil, nil)
-	if res.StatusCode != http.StatusOK || strings.Contains(string(lockedHTML), report.Name) || !strings.Contains(string(lockedHTML), "Shared via Outpost") {
-		t.Fatalf("locked /s unfurl leaked filename or wrong status=%d: %s", res.StatusCode, lockedHTML)
-	}
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "UPDATE share_links SET password_hash = NULL WHERE id = ?", link2.ID); err != nil {
-		t.Fatal(err)
-	}
 
 	// Revoke link2 independently; revoked link cannot be edited and returns generic 404.
 	res, raw = doJSONReq(t, f.ti, http.MethodDelete, sharesAPIPath+"/"+link2.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
@@ -621,4 +606,269 @@ func TestShareLinksInstancePauseAndRateLimits(t *testing.T) {
 	res, raw = doJSONReq(t, locked.ti, http.MethodPatch, "/api/v1/admin/settings",
 		map[string]any{"shares_enabled": true}, locked.adminCookie, sameOriginHeaders(locked.ti))
 	assertAccountStatus(t, res, raw, http.StatusConflict, "managed_by_config")
+}
+
+func TestProtectedShareUnlockAndPasswordChanges(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	file := seedDownloadFile(t, f, "Private report.txt", "recipient payload")
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+		"item_id": file.ID, "password": "initial share password",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	link := decodeIsolation[shares.ShareLink](t, raw)
+	if !strings.Contains(string(raw), `"password_protected":true`) || strings.Contains(string(raw), "initial share password") {
+		t.Fatalf("expected protection flag and no password: %s", raw)
+	}
+	token := extractShareToken(t, link.URL)
+	public := "/api/v1/public/shares/" + token
+
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public, nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusUnauthorized, "share_locked")
+	assertPublicSharePrivacyHeaders(t, res)
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/download", nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusUnauthorized, "share_locked")
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, public+"/unlock", map[string]string{"password": "incorrect"}, nil, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusUnauthorized, "share_locked")
+	if len(res.Cookies()) != 0 {
+		t.Fatal("incorrect password issued an unlock cookie")
+	}
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, public+"/unlock", map[string]string{"password": "initial share password"}, nil, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+	assertPublicSharePrivacyHeaders(t, res)
+	cookies := res.Cookies()
+	if len(cookies) != 1 || cookies[0].Path != public || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].MaxAge <= 0 || cookies[0].Secure {
+		t.Fatalf("unexpected unlock cookie attributes: %v", res.Header.Values("Set-Cookie"))
+	}
+	unlock := cookies[0]
+
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public, nil, unlock, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if decoded := decodeIsolation[shares.PublicShare](t, raw); decoded.Name != file.Name {
+		t.Fatalf("unlocked file = %q, want %q", decoded.Name, file.Name)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/download", nil, unlock, map[string]string{"Range": "bytes=0-8"})
+	assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+	if string(raw) != "recipient" {
+		t.Fatalf("unlocked range = %q", raw)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/s/"+token, nil, unlock, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if strings.Contains(string(raw), file.Name) || !strings.Contains(string(raw), "Shared via Outpost") {
+		t.Fatal("protected page should emit only a generic unfurl")
+	}
+
+	owner := sharesAPIPath + "/" + link.ID
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, owner, map[string]string{"label": "New label"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public, nil, unlock, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, owner, map[string]string{"password": "replacement password"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if updated := decodeIsolation[shares.ShareLink](t, raw); updated.URL != link.URL {
+		t.Fatal("password change rotated the Share Link")
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/download", nil, unlock, nil)
+	assertAccountStatus(t, res, raw, http.StatusUnauthorized, "share_locked")
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, owner, map[string]bool{"clear_password": true}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public, nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+}
+
+func TestShareActivityBatchesSuccessfulRecipientRequests(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	file := seedDownloadFile(t, f, "Activity.txt", "tracked bytes")
+	link := createShareLinkForTest(t, f, file.ID, "Activity")
+	token := extractShareToken(t, link.URL)
+	public := "/api/v1/public/shares/" + token
+
+	for _, op := range []struct {
+		method, path, byteRange string
+		status                  int
+	}{
+		{http.MethodGet, "/s/" + token, "", http.StatusOK},
+		{http.MethodGet, public, "", http.StatusOK},
+		{http.MethodHead, public + "/download", "", http.StatusOK},
+		{http.MethodGet, public + "/download", "bytes=200-300", http.StatusRequestedRangeNotSatisfiable},
+		{http.MethodGet, public + "/download", "", http.StatusOK},
+	} {
+		headers := map[string]string{}
+		if op.byteRange != "" {
+			headers["Range"] = op.byteRange
+		}
+		res, raw := doJSONReq(t, f.ti, op.method, op.path, nil, nil, headers)
+		assertAccountStatus(t, res, raw, op.status, "")
+	}
+	counters := func(query string) map[string]any {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, sharesAPIPath+query, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		rows := decodeIsolation[pagination.Page[map[string]any]](t, raw).Items
+		if len(rows) != 1 {
+			t.Fatalf("expected one owner Share Link, got %v", rows)
+		}
+		return rows[0]
+	}
+	if row := counters(""); row["view_count"] != float64(0) || row["download_count"] != float64(0) || row["last_accessed_at"] != nil {
+		t.Fatalf("expected activity buffered before flush, got %v", row)
+	}
+
+	accessed := f.ti.Clock.Now().UTC().Format(time.RFC3339Nano)
+	f.ti.Clock.Advance(time.Minute)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		row := counters("")
+		if row["view_count"] == float64(1) && row["download_count"] == float64(1) && row["last_accessed_at"] == accessed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected one view and one download after flush, got %v", row)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if row := counters("?item_id=" + file.ID); row["view_count"] != float64(1) || row["download_count"] != float64(1) || row["last_accessed_at"] != accessed {
+		t.Fatalf("item Share Links should report the same activity as Shared, got %v", row)
+	}
+	if other := listShareLinksForTest(t, f.ti, f.bobCookie, ""); len(other.Items) != 0 {
+		t.Fatal("recipient activity crossed the Workspace boundary")
+	}
+}
+
+func TestShareUnlocksExpireAndStayInvalidAfterPolicyChanges(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32"}))
+	file := seedDownloadFile(t, f, "Policy report.txt", "private file")
+	password := map[string]string{"password": "policy share password"}
+	create := func() string {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+			"item_id": file.ID, "password": password["password"],
+		}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, raw, http.StatusCreated, "")
+		return extractShareToken(t, decodeIsolation[shares.ShareLink](t, raw).URL)
+	}
+	token := create()
+	sibling := create()
+	public := "/api/v1/public/shares/" + token
+	download := public + "/download"
+	unlock := func(secure bool) *http.Cookie {
+		t.Helper()
+		headers := sameOriginHeaders(f.ti)
+		if secure {
+			headers["X-Forwarded-Proto"] = "https"
+			headers["Origin"] = strings.Replace(headers["Origin"], "http:", "https:", 1)
+		}
+		res, raw := doJSONReq(t, f.ti, http.MethodPost, public+"/unlock", password, nil, headers)
+		assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+		cookies := res.Cookies()
+		if len(cookies) != 1 || cookies[0].Secure != secure {
+			t.Fatalf("unexpected Secure policy on unlock cookie: %v", res.Header.Values("Set-Cookie"))
+		}
+		return cookies[0]
+	}
+	assertLocked := func(path string, cookie *http.Cookie) {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusUnauthorized, "share_locked")
+	}
+	assertLive := func(cookie *http.Cookie) {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, download, nil, cookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+	}
+
+	cookie := unlock(true)
+	assertLive(cookie)
+	assertLocked("/api/v1/public/shares/"+sibling, cookie)
+	tampered := *cookie
+	tampered.Value += "x"
+	assertLocked(download, &tampered)
+
+	f.ti.Clock.Advance(31 * time.Minute)
+	assertLocked(download, cookie)
+	cookie = unlock(false)
+
+	// Reauthenticate after advancing the fake clock beyond the Admin step-up window.
+	f.adminCookie = loginAccount(t, f.ti, "admin", isolationPassword)
+	for _, enabled := range []bool{false, true} {
+		res, raw := doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/admin/settings",
+			map[string]bool{"shares_enabled": enabled}, f.adminCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		if !enabled {
+			assertPublicUnavailable(t, f.ti, token)
+			res, raw := doJSONReq(t, f.ti, http.MethodPost, public+"/unlock", password, nil, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
+		}
+	}
+	assertLocked(download, cookie)
+	cookie = unlock(false)
+	assertLive(cookie)
+
+	for _, ownerStatus := range []string{"suspended", "active"} {
+		res, raw := doJSONReq(t, f.ti, http.MethodPatch, adminUserPath+"/"+f.alice.ID,
+			map[string]string{"status": ownerStatus}, f.adminCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		if ownerStatus == "suspended" {
+			res, raw := doJSONReq(t, f.ti, http.MethodGet, download, nil, cookie, nil)
+			assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
+		}
+	}
+	assertLocked(download, cookie)
+	assertLive(unlock(false))
+}
+
+func TestSharePasswordAttemptLimitsAndLogs(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32"}))
+	file := seedDownloadFile(t, f, "Attempts.txt", "private file")
+	headers := sameOriginHeaders(f.ti)
+	headers["Idempotency-Key"] = "b32b4901-bc20-43ff-9a6b-1e523bc26c2b"
+	create := map[string]string{"item_id": file.ID, "password": "attempt limits password"}
+	res, initial := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, create, f.aliceCookie, headers)
+	assertAccountStatus(t, res, initial, http.StatusCreated, "")
+	res, replay := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, create, f.aliceCookie, headers)
+	assertAccountStatus(t, res, replay, http.StatusCreated, "")
+	if !bytes.Equal(initial, replay) {
+		t.Fatal("idempotent protected Share Link was not replayed")
+	}
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath,
+		map[string]string{"item_id": file.ID, "password": "different valid password"}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "idempotency_key_reused")
+
+	token := extractShareToken(t, decodeIsolation[shares.ShareLink](t, initial).URL)
+	endpoint := "/api/v1/public/shares/" + token + "/unlock"
+	visit := func(ip, password string, status int, code string) {
+		t.Helper()
+		headers := sameOriginHeaders(f.ti)
+		headers["X-Forwarded-For"] = ip
+		res, raw := doJSONReq(t, f.ti, http.MethodPost, endpoint, map[string]string{"password": password}, nil, headers)
+		assertAccountStatus(t, res, raw, status, code)
+		if status == http.StatusTooManyRequests && res.Header.Get("Retry-After") == "" {
+			t.Fatal("missing Retry-After on throttled password attempt")
+		}
+	}
+	const visitorIP = "203.0.113.177"
+	const wrong = "wrong share password"
+	for range 6 {
+		visit(visitorIP, wrong, http.StatusUnauthorized, "share_locked")
+	}
+	visit(visitorIP, create["password"], http.StatusTooManyRequests, "rate_limited")
+	for i := 1; i <= 14; i++ {
+		visit(fmt.Sprintf("203.0.113.%d", i), wrong, http.StatusUnauthorized, "share_locked")
+	}
+	visit("203.0.113.29", create["password"], http.StatusTooManyRequests, "rate_limited")
+	f.ti.Clock.Advance(time.Minute + time.Second)
+	visit(visitorIP, create["password"], http.StatusNoContent, "")
+
+	for _, secret := range []string{token, create["password"], wrong, visitorIP} {
+		if strings.Contains(f.ti.Logs.String(), secret) {
+			t.Fatal("public Share Link request logs disclosed a credential or visitor IP")
+		}
+	}
 }
