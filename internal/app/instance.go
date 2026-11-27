@@ -262,6 +262,10 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: ensure instance DEK: %w", err)
 	}
+	if err := cryptoSvc.EnsureMissingUserDEKs(ctx); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: provision missing User DEKs: %w", err)
+	}
 
 	syncSvc := wsync.NewService(store, i.clock)
 	sseHub := sse.NewHub(sse.HubOptions{

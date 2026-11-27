@@ -108,6 +108,9 @@ func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Cont
 					if row.RequestHash != hash {
 						return NewProblem(http.StatusUnprocessableEntity, "idempotency_key_reused", "Idempotency-Key was already used with a different request body")
 					}
+					if len(row.ResponseBody) == 0 {
+						return NewProblem(http.StatusConflict, "idempotency_response_unavailable", "The request completed, but its saved response could not be recovered")
+					}
 					if err := json.Unmarshal([]byte(row.ResponseHeadersJson), &replayHeaders); err != nil {
 						return err
 					}

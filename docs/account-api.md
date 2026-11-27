@@ -60,3 +60,22 @@ outpost admin disable-totp --user admin@example.com
 ```
 
 Pass `--config outpost.toml` to the relevant command when using a config file. `enable-hybrid` changes a SQLite-managed OIDC-only setting to hybrid. If the setting is managed by the environment or TOML, update that source to `hybrid`. Password reset and TOTP disablement target an active Admin and revoke existing credentials. Successful recovery writes an audit event with actor `cli`.
+
+## Instance Master Key recovery
+
+Outpost refuses to start if it cannot unwrap its stored data encryption keys (DEKs). Restore the original `master.key` or add the missing key to the configured key ring if you have a backup. That recovers the encrypted credentials.
+
+If the key is permanently lost, stop Outpost and back up `outpost.db`. Make every surviving key available in the key ring. Replace a missing or damaged explicitly configured key source with a valid one, or remove its configuration to use the `master.key` fallback. Move a damaged fallback file aside before using that fallback. Run the recovery command with the same data directory and configuration you will use for `outpost serve`.
+
+```sh
+outpost keys reset-unreadable --config outpost.toml --confirm
+```
+
+Omit `--config` if you do not use a config file. The command permanently discards the unreadable wrapped DEKs and the ciphertext they protect. It preserves readable DEKs, Users, password hashes, OIDC identity bindings, Workspaces, Drive, and Notes. On restart, Outpost creates replacement DEKs and generates a new `master.key` if the fallback file is absent.
+
+- Users with a lost TOTP secret sign in with their existing password and re-enroll TOTP. The reset also clears pending enrollments and invalidates affected recovery codes and MFA challenges.
+- App Passwords signed with lost keys must be reissued. App Passwords signed with surviving keys still work.
+- If the reset removes the SQLite-stored OIDC client secret, supply it again through `OUTPOST_OIDC_CLIENT_SECRET` or `[auth.oidc].client_secret` before restarting an Instance that depends on it for sign-in. Admins with working sign-in can also re-enter it in the Admin UI. Use the offline Admin commands above if you need to regain built-in Admin access in OIDC-only mode.
+- An affected idempotent creation may have completed before recovery. An exact retry returns 409 `idempotency_response_unavailable` until the original key expires. Check the existing resource before submitting a new request.
+
+The command reports counts and records a redacted audit event when it changes credentials.

@@ -30,7 +30,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		printUsage(stderr)
-		return errors.New("missing command (expected 'serve', 'bootstrap', 'admin', or 'openapi dump')")
+		return errors.New("missing command")
 	}
 
 	switch args[0] {
@@ -40,6 +40,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runBootstrap(args[1:], stdout)
 	case "admin":
 		return runAdmin(args[1:], os.Stdin, stdout)
+	case "keys":
+		return runKeys(args[1:], stdout, stderr)
 	case "openapi":
 		return runOpenAPI(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -218,4 +220,5 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  outpost admin enable-hybrid [--config outpost.toml]")
 	fmt.Fprintln(w, "  outpost admin reset-password [--config outpost.toml] --user <email or username> < password-file")
 	fmt.Fprintln(w, "  outpost admin disable-totp [--config outpost.toml] --user <email or username>")
+	fmt.Fprintln(w, "  outpost keys reset-unreadable [--config outpost.toml] --confirm")
 }
