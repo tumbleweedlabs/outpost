@@ -16,10 +16,16 @@ const drive = pillars.find((pillar) => pillar.path === '/drive')!;
 const modifiedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const sizeFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
+function isIndexing(error: unknown) {
+  return error instanceof APIError && error.code === 'drive_indexing';
+}
+
 function useListing(userID: string, folder: string | undefined, foldersOnly: boolean) {
   return useInfiniteQuery<Listing, Error, InfiniteData<Listing>, QueryKey, string | undefined>({
     queryKey: ['drive', userID, folder ?? null, foldersOnly],
     initialPageParam: undefined,
+    retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
     queryFn: async ({ signal, pageParam }): Promise<Listing> => requireData(await apiClient.GET('/api/v1/drive/items', {
       signal,
@@ -62,19 +68,20 @@ function FolderNode({ userID, item, trail }: { userID: string; item: Item; trail
 
 function FolderBranch({ userID, parent, trail }: { userID: string; parent?: string; trail: Set<string> }) {
   const query = useListing(userID, parent, true);
+  const indexing = isIndexing(query.error);
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   return (
     <>
-      {query.isPending && <p className="drive-tree-status">Loading folders…</p>}
+      {(query.isPending || indexing) && <p className="drive-tree-status">Loading folders…</p>}
       {items.length > 0 && (
         <ul className="drive-tree-list">
           {items.map((item) => <FolderNode key={item.id} userID={userID} item={item} trail={trail} />)}
         </ul>
       )}
       {query.data && items.length === 0 && <p className="drive-tree-status">No subfolders</p>}
-      {query.isError && <p className="drive-tree-status" role="status">Could not load folders.</p>}
+      {query.isError && !indexing && <p className="drive-tree-status" role="status">Could not load folders.</p>}
       {query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
-      {query.isError && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>}
+      {query.isError && !indexing && !query.data && <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>}
     </>
   );
 }
@@ -132,6 +139,7 @@ function FileList({ items, label }: { items: Item[]; label: string }) {
 
 export function DriveBrowser({ userID, folder }: { userID: string; folder?: string }) {
   const query = useListing(userID, folder, false);
+  const indexing = isIndexing(query.error);
   const crumbs = query.data?.pages[0]?.breadcrumbs ?? [];
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const label = crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All Files');
@@ -156,7 +164,8 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
         <Breadcrumbs crumbs={crumbs} />
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
         {query.isPending && <p>Loading files…</p>}
-        {query.isError && !query.data && (
+        {indexing && <p role="status">Indexing files…</p>}
+        {query.isError && !indexing && !query.data && (
           <>
             <p role="status">{query.error instanceof APIError && query.error.status === 404
               ? 'This folder is no longer available.' : 'Could not load files.'}</p>

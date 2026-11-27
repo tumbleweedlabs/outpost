@@ -84,6 +84,9 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 	switch {
 	case errors.Is(err, drive.ErrNotFound):
 		problem = NewProblem(http.StatusNotFound, "not_found", "Drive item not found")
+	case errors.Is(err, drive.ErrIndexing):
+		problem = NewProblem(http.StatusServiceUnavailable, "drive_indexing", "Drive is indexing this Workspace").
+			WithHeader("Retry-After", "1")
 	case errors.Is(err, drive.ErrUnavailable):
 		problem = NewProblem(http.StatusServiceUnavailable, "storage_unavailable", "Drive storage is unavailable")
 	case errors.Is(err, pagination.ErrInvalidCursor):

@@ -55,3 +55,15 @@ DELETE FROM drive_items WHERE workspace_id = ? AND id = ?;
 -- name: AdvanceDriveScan :one
 UPDATE drive_workspaces SET scan_generation = scan_generation + 1 WHERE workspace_id = ?
 RETURNING scan_generation;
+
+-- name: RetainDriveSubtree :execrows
+UPDATE drive_items SET scan_generation = sqlc.arg(scan_generation)
+WHERE id IN (
+    SELECT skipped.id FROM drive_items AS skipped
+    WHERE skipped.workspace_id = sqlc.arg(workspace)
+    AND skipped.rel_path >= sqlc.arg(subtree)
+    AND skipped.rel_path < sqlc.arg(subtree_end)
+    AND (skipped.rel_path = sqlc.arg(subtree) OR skipped.rel_path >= sqlc.arg(child_start))
+    AND skipped.scan_generation < sqlc.arg(scan_generation)
+    LIMIT 128
+);
