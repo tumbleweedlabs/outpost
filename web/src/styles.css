@@ -154,7 +154,8 @@
   .upload-entry small, .drive-actions small { color: var(--text-secondary); }
   .upload-error { color: var(--status-err); }
   .upload-collision { @apply grid gap-2; }
-  .upload-collision-actions { @apply flex flex-wrap gap-2; }
+  .upload-collision-actions, .upload-entry-actions { @apply flex flex-wrap gap-2; }
+  .upload-entry-actions:empty { display: none; }
 
   .workspace-heading {
     @apply flex min-h-14 shrink-0 items-center gap-3 px-4;

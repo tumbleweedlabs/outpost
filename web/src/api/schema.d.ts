@@ -1086,6 +1086,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a tus v1.0 resumable upload session
+         * @description Creates a Workspace-scoped tus v1.0 upload session staged privately outside the Workspace. Upload-Metadata carries base64-encoded filename (required), optional parent_id, and optional collision (keep_both or replace). Send If-Match when replacing and an optional UUID Idempotency-Key for safe create retries.
+         */
+        post: operations["createUpload"];
+        delete?: never;
+        /** Discover tus v1.0 resumable upload capabilities */
+        options: operations["optionsUploads"];
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uploads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Cancel and remove an incomplete tus upload session
+         * @description Terminates an incomplete Workspace-scoped tus upload session and immediately removes its private staged bytes.
+         */
+        delete: operations["deleteUpload"];
+        options?: never;
+        /**
+         * Recover the saved byte offset of a tus upload session
+         * @description Returns the persisted byte offset and total length for a Workspace-scoped tus upload session so clients can resume after an interruption.
+         */
+        head: operations["headUpload"];
+        /**
+         * Append a byte chunk to a tus upload session
+         * @description Streams application/offset+octet-stream bytes at the expected Upload-Offset. Commits atomically into the Workspace via the shared Drive mutation path once the final byte arrives.
+         */
+        patch: operations["patchUpload"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6133,6 +6182,607 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createUpload: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description tus protocol version (must be 1.0.0). */
+                "Tus-Resumable": string;
+                /** @description Total size of the file in bytes. */
+                "Upload-Length": number;
+                /** @description Comma-separated base64 tus metadata pairs including filename and optional parent_id and collision. */
+                "Upload-Metadata": string;
+                /** @description One strong ETag required when replacing an existing file. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Upload session created. */
+            201: {
+                headers: {
+                    /** @description Relative URL of the created upload session (/api/v1/uploads/upl_...). */
+                    Location?: string;
+                    /** @description tus protocol version (1.0.0). */
+                    "Tus-Resumable"?: string;
+                    /** @description RFC 7231 expiration timestamp for abandoned partial uploads (24 hours from last activity). */
+                    "Upload-Expires"?: string;
+                    /** @description Current persisted byte offset. */
+                    "Upload-Offset"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** @description Stable snake_case machine-readable error code. */
+                        code: string;
+                        /** @description Human-readable explanation without internal stack/SQL leaks. */
+                        detail?: string;
+                        /** @description Field-level validation errors for 422 responses. */
+                        errors?: components["schemas"]["FieldError"][] | null;
+                        /** @description Live strong ETag, when the destination is a replaceable file. */
+                        etag?: string;
+                        existing_name?: string;
+                        /** @description Correlation ID for the failing request. */
+                        request_id?: string;
+                        /**
+                         * Format: int64
+                         * @description HTTP status code.
+                         */
+                        status: number;
+                        /** @description Short HTTP status summary. */
+                        title: string;
+                        /** @description URI identifying the error class. */
+                        type: string;
+                        /** Format: date-time */
+                        updated_at?: string;
+                    };
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    /** @description Supported tus protocol versions (1.0.0). */
+                    "Tus-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** @description Stable snake_case machine-readable error code. */
+                        code: string;
+                        /** @description Human-readable explanation without internal stack/SQL leaks. */
+                        detail?: string;
+                        /** @description Field-level validation errors for 422 responses. */
+                        errors?: components["schemas"]["FieldError"][] | null;
+                        /** @description Live strong ETag, when the destination is a replaceable file. */
+                        etag?: string;
+                        existing_name?: string;
+                        /** @description Correlation ID for the failing request. */
+                        request_id?: string;
+                        /**
+                         * Format: int64
+                         * @description HTTP status code.
+                         */
+                        status: number;
+                        /** @description Short HTTP status summary. */
+                        title: string;
+                        /** @description URI identifying the error class. */
+                        type: string;
+                        /** Format: date-time */
+                        updated_at?: string;
+                    };
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    optionsUploads: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description tus server capabilities. */
+            204: {
+                headers: {
+                    /** @description Supported tus extensions (creation,termination,expiration). */
+                    "Tus-Extension"?: string;
+                    /** @description tus protocol version (1.0.0). */
+                    "Tus-Resumable"?: string;
+                    /** @description Supported tus protocol versions (1.0.0). */
+                    "Tus-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteUpload: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description tus protocol version (must be 1.0.0). */
+                "Tus-Resumable": string;
+            };
+            path: {
+                /** @description Type-prefixed upload session identifier (upl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Upload session terminated. */
+            204: {
+                headers: {
+                    /** @description tus protocol version (1.0.0). */
+                    "Tus-Resumable"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    /** @description Supported tus protocol versions (1.0.0). */
+                    "Tus-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** @description Stable snake_case machine-readable error code. */
+                        code: string;
+                        /** @description Human-readable explanation without internal stack/SQL leaks. */
+                        detail?: string;
+                        /** @description Field-level validation errors for 422 responses. */
+                        errors?: components["schemas"]["FieldError"][] | null;
+                        /** @description Live strong ETag, when the destination is a replaceable file. */
+                        etag?: string;
+                        existing_name?: string;
+                        /** @description Correlation ID for the failing request. */
+                        request_id?: string;
+                        /**
+                         * Format: int64
+                         * @description HTTP status code.
+                         */
+                        status: number;
+                        /** @description Short HTTP status summary. */
+                        title: string;
+                        /** @description URI identifying the error class. */
+                        type: string;
+                        /** Format: date-time */
+                        updated_at?: string;
+                    };
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    headUpload: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description tus protocol version (must be 1.0.0). */
+                "Tus-Resumable": string;
+            };
+            path: {
+                /** @description Type-prefixed upload session identifier (upl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Upload session status headers. */
+            200: {
+                headers: {
+                    /** @description no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    /** @description tus protocol version (1.0.0). */
+                    "Tus-Resumable"?: string;
+                    /** @description RFC 7231 expiration timestamp for abandoned partial uploads (24 hours from last activity). */
+                    "Upload-Expires"?: string;
+                    /** @description Declared total size of the file in bytes. */
+                    "Upload-Length"?: number;
+                    /** @description Current persisted byte offset. */
+                    "Upload-Offset"?: number;
+                    /** @description Type-prefixed Drive item ID (itm_...) set when the final chunk commits. */
+                    "X-Outpost-Item-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    /** @description Supported tus protocol versions (1.0.0). */
+                    "Tus-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patchUpload: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description tus protocol version (must be 1.0.0). */
+                "Tus-Resumable": string;
+                /** @description Expected current byte offset. */
+                "Upload-Offset": number;
+            };
+            path: {
+                /** @description Type-prefixed upload session identifier (upl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/offset+octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Chunk persisted; when Upload-Offset equals Upload-Length the file was committed atomically. */
+            204: {
+                headers: {
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    /** @description tus protocol version (1.0.0). */
+                    "Tus-Resumable"?: string;
+                    /** @description RFC 7231 expiration timestamp for abandoned partial uploads (24 hours from last activity). */
+                    "Upload-Expires"?: string;
+                    /** @description Current persisted byte offset. */
+                    "Upload-Offset"?: number;
+                    /** @description Type-prefixed Drive item ID (itm_...) set when the final chunk commits. */
+                    "X-Outpost-Item-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** @description Stable snake_case machine-readable error code. */
+                        code: string;
+                        /** @description Human-readable explanation without internal stack/SQL leaks. */
+                        detail?: string;
+                        /** @description Field-level validation errors for 422 responses. */
+                        errors?: components["schemas"]["FieldError"][] | null;
+                        /** @description Live strong ETag, when the destination is a replaceable file. */
+                        etag?: string;
+                        existing_name?: string;
+                        /** @description Correlation ID for the failing request. */
+                        request_id?: string;
+                        /**
+                         * Format: int64
+                         * @description HTTP status code.
+                         */
+                        status: number;
+                        /** @description Short HTTP status summary. */
+                        title: string;
+                        /** @description URI identifying the error class. */
+                        type: string;
+                        /** Format: date-time */
+                        updated_at?: string;
+                    };
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    /** @description Strong ETag of the committed or conflicting Drive file. */
+                    ETag?: string;
+                    /** @description Supported tus protocol versions (1.0.0). */
+                    "Tus-Version"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": {
+                        /** @description Stable snake_case machine-readable error code. */
+                        code: string;
+                        /** @description Human-readable explanation without internal stack/SQL leaks. */
+                        detail?: string;
+                        /** @description Field-level validation errors for 422 responses. */
+                        errors?: components["schemas"]["FieldError"][] | null;
+                        /** @description Live strong ETag, when the destination is a replaceable file. */
+                        etag?: string;
+                        existing_name?: string;
+                        /** @description Correlation ID for the failing request. */
+                        request_id?: string;
+                        /**
+                         * Format: int64
+                         * @description HTTP status code.
+                         */
+                        status: number;
+                        /** @description Short HTTP status summary. */
+                        title: string;
+                        /** @description URI identifying the error class. */
+                        type: string;
+                        /** Format: date-time */
+                        updated_at?: string;
+                    };
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

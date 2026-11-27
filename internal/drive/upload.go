@@ -18,7 +18,11 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
-const MaxSimpleUploadBytes = 25 << 20
+const (
+	MaxSimpleUploadBytes = 25 << 20
+	DefaultTUSChunkBytes = 16 << 20
+	TUSUploadTTL         = 24 * time.Hour
+)
 
 // UploadResult includes the live version immediately after publication.
 type UploadResult struct {
@@ -101,7 +105,7 @@ func (s *Service) CommitFile(ctx context.Context, workspaceID, parentID, rawName
 			return err
 		}
 		defer parent.Close()
-		etag, err = m.commitFile(ctx, staging, parent, parentPath, stage, name, options)
+		etag, err = m.commitFile(ctx, staging, parent, parentPath, stage, stage, name, options)
 		if etag != "" && options.Remember != nil {
 			m.finalize = func(ctx context.Context, q *sqlcgen.Queries, items []Item) error {
 				return options.Remember(ctx, q, UploadResult{Item: firstItem(items), ETag: etag})
@@ -115,7 +119,7 @@ func (s *Service) CommitFile(ctx context.Context, workspaceID, parentID, rawName
 	return UploadResult{Item: firstItem(items), ETag: etag}, err
 }
 
-func (m *storageMutation) commitFile(ctx context.Context, staging, parent *os.Root, parentPath, stage, name string, options FileCommitOptions) (string, error) {
+func (m *storageMutation) commitFile(ctx context.Context, staging, parent *os.Root, parentPath, stage, sibling, name string, options FileCommitOptions) (string, error) {
 	target := name
 	var validateReplace func() error
 	preserve := false
@@ -150,7 +154,7 @@ func (m *storageMutation) commitFile(ctx context.Context, staging, parent *os.Ro
 	}
 
 	for n := 1; ; n++ {
-		info, err := commitStagedFile(ctx, staging, parent, stage, target, stage, validateReplace)
+		info, err := commitStagedFile(ctx, staging, parent, stage, target, sibling, validateReplace)
 		if info != nil {
 			rel := itemPath(parentPath, target)
 			m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
@@ -240,12 +244,14 @@ func (s *Service) reapPrivateUploads(ctx context.Context) error {
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
 		}
 	}
+	_, err = s.PruneExpiredUploads(ctx)
+	return err
 }
 
 func (s *Service) reapLocalStage(parent *os.Root, name string, info fs.FileInfo) error {

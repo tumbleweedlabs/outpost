@@ -372,6 +372,29 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: schedule auth pruning job: %w", err)
 	}
+	if err := jobsMgr.Register("maintenance.prune_abandoned_uploads", jobs.PoolMaintenance, func(jctx context.Context, _ jobs.RunContext) error {
+		pruned, perr := driveSvc.PruneExpiredUploads(jctx)
+		if perr != nil {
+			return fmt.Errorf("prune abandoned uploads: %w", perr)
+		}
+		if pruned > 0 {
+			i.logger.InfoContext(jctx, "pruned abandoned tus uploads", "deleted", pruned)
+		}
+		return nil
+	}); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register upload pruning job: %w", err)
+	}
+	if err := jobsMgr.SchedulePeriodic(jobs.PeriodicSpec{
+		Kind:        "maintenance.prune_abandoned_uploads",
+		Pool:        jobs.PoolMaintenance,
+		Interval:    time.Hour,
+		DedupeKey:   "hourly:maintenance.prune_abandoned_uploads",
+		MaxAttempts: 3,
+	}); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: schedule upload pruning job: %w", err)
+	}
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
