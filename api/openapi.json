@@ -345,6 +345,120 @@
         ],
         "type": "object"
       },
+      "DriveUploadConflictProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Stable snake_case machine-readable error code.",
+            "type": "string"
+          },
+          "detail": {
+            "description": "Human-readable explanation without internal stack/SQL leaks.",
+            "type": "string"
+          },
+          "errors": {
+            "description": "Field-level validation errors for 422 responses.",
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "etag": {
+            "description": "Live strong ETag, when the destination is a replaceable file.",
+            "type": "string"
+          },
+          "existing_name": {
+            "type": "string"
+          },
+          "request_id": {
+            "description": "Correlation ID for the failing request.",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Short HTTP status summary.",
+            "type": "string"
+          },
+          "type": {
+            "description": "URI identifying the error class.",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "type": "object"
+      },
+      "DriveUploadResult": {
+        "additionalProperties": false,
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "hidden": {
+            "description": "Item is shown only when hidden files are included.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Stable type-prefixed Drive item ID.",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "folder",
+              "file"
+            ],
+            "type": "string"
+          },
+          "modified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Parent folder ID. Omitted for items at the root.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Workspace-relative item path.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "etag",
+          "id",
+          "name",
+          "kind",
+          "size_bytes",
+          "path",
+          "starred",
+          "hidden"
+        ],
+        "type": "object"
+      },
       "FeaturesStruct": {
         "additionalProperties": false,
         "properties": {
@@ -4830,6 +4944,253 @@
           }
         ],
         "summary": "Move or copy Drive items in the authenticated Workspace",
+        "tags": [
+          "Drive"
+        ]
+      }
+    },
+    "/api/v1/drive/items/upload": {
+      "post": {
+        "description": "Streams file bytes up to the advertised simple upload limit. Create-only by default. Use keep_both to choose a numbered name or send the live ETag in If-Match to replace the existing file. A UUID Idempotency-Key safely replays a successful result for 24 hours.",
+        "operationId": "uploadDriveFile",
+        "parameters": [
+          {
+            "description": "Filename, without directories.",
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Destination folder ID. Omit for the Workspace root.",
+            "in": "query",
+            "name": "parent_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Use keep_both or replace. Omit for create-only or send If-Match to replace.",
+            "in": "query",
+            "name": "collision",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "One strong ETag from an upload result or a collision response. Required with replace.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUploadResult"
+                }
+              }
+            },
+            "description": "File replaced",
+            "headers": {
+              "ETag": {
+                "description": "The current strong file ETag.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUploadResult"
+                }
+              }
+            },
+            "description": "File created",
+            "headers": {
+              "ETag": {
+                "description": "The current strong file ETag.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUploadConflictProblem"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "ETag": {
+                "description": "The current strong file ETag.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUploadConflictProblem"
+                }
+              }
+            },
+            "description": "Precondition Failed",
+            "headers": {
+              "ETag": {
+                "description": "The current strong file ETag.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Upload a small Drive file",
         "tags": [
           "Drive"
         ]

@@ -20,9 +20,19 @@ export function DriveEntries({
   items, label, layout, sort, order, selected, select, toggleStar, starsPending,
   startDrag, endDrag, dropTarget, ancestors, renderName,
 }: EntryProps) {
+  function rejectDrop(event: DragEvent) {
+    // A drop over an unwritable folder must not fall through to the containing folder.
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'none';
+  }
+
   function entryProps(item: Item) {
+    const folderTarget = item.kind === 'folder'
+      ? (item.hidden ? { onDragOver: rejectDrop, onDrop: rejectDrop } : dropTarget(item.id, ancestors))
+      : {};
     return {
-      ...(item.kind === 'folder' && !item.hidden ? dropTarget(item.id, ancestors) : {}),
+      ...folderTarget,
       draggable: !item.hidden,
       'data-selected': selected.has(item.id) || undefined,
       onDragStart: (event: DragEvent) => startDrag(event, item),
