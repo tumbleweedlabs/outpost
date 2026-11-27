@@ -149,7 +149,7 @@ func TestDriveScanDoesNotBlockAnotherWorkspaceMutation(t *testing.T) {
 	created := make(chan error, 1)
 	go func() {
 		created <- service.WriteFolderCreation(ctx, bob.WorkspaceID, func(ctx context.Context, q *sqlcgen.Queries) error {
-			_, err := service.CreateFolderTx(ctx, q, bob.WorkspaceID, "", "Independent")
+			_, _, err := service.CreateFolderTx(ctx, q, bob.WorkspaceID, "", "Independent", false)
 			return err
 		})
 	}()

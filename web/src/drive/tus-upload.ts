@@ -69,6 +69,7 @@ function outcomeFromProblem(status: number, problem: ProblemPayload | null): Upl
   return {
     kind: 'error',
     detail: problem?.detail ?? 'The upload could not be confirmed. Try again.',
+    httpStatus: status,
     retryable: problem?.code !== 'drive_partial_mutation' &&
       (status < 400 || status >= 500 || status === 429),
   };

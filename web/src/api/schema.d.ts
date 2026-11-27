@@ -1470,6 +1470,8 @@ export interface components {
             name: string;
             /** @description Omit for the Workspace root. */
             parent_id?: string;
+            /** @description Return a matching existing folder for an upload batch. A file occupying the name still conflicts. */
+            reuse_existing?: boolean;
         };
         CreateInviteInputBody: {
             /** Format: email */
@@ -4227,6 +4229,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Reused an existing folder */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
