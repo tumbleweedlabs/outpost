@@ -1,0 +1,26 @@
+import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import { apiClient } from '../api/client';
+import { APIError, requireData } from '../api/result';
+import type { components } from '../api/schema';
+
+export type Item = components['schemas']['Item'];
+type Listing = components['schemas']['Listing'];
+export type Breadcrumb = components['schemas']['Breadcrumb'];
+
+export function isIndexing(error: unknown) {
+  return error instanceof APIError && error.code === 'drive_indexing';
+}
+
+export function useListing(userID: string, folder: string | undefined, foldersOnly: boolean) {
+  return useInfiniteQuery<Listing, Error, InfiniteData<Listing>, QueryKey, string | undefined>({
+    queryKey: ['drive', userID, folder ?? null, foldersOnly],
+    initialPageParam: undefined,
+    retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    queryFn: async ({ signal, pageParam }): Promise<Listing> => requireData(await apiClient.GET('/api/v1/drive/items', {
+      signal,
+      params: { query: { parent_id: folder, folders_only: foldersOnly, cursor: pageParam } },
+    })),
+  });
+}

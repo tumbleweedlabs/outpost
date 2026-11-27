@@ -15,7 +15,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -130,6 +129,10 @@ func openRelativeDirectory(root *os.Root, rel string) (*os.Root, error) {
 // findEquivalentName preserves external spelling and detects case or Unicode
 // normalization collisions on filesystems with case-sensitive lookup.
 func findEquivalentName(parent *os.Root, name string) (string, error) {
+	return findEquivalentNameExcept(parent, name, "")
+}
+
+func findEquivalentNameExcept(parent *os.Root, name, except string) (string, error) {
 	dir, err := parent.Open(".")
 	if err != nil {
 		return "", err
@@ -140,6 +143,9 @@ func findEquivalentName(parent *os.Root, name string) (string, error) {
 	for {
 		entries, err := dir.Readdirnames(128)
 		for _, entry := range entries {
+			if entry == except {
+				continue
+			}
 			if entry == name {
 				return entry, nil
 			}
@@ -190,18 +196,21 @@ func ensureFolder(parent *os.Root, raw string) (string, fs.FileInfo, bool, error
 	}
 }
 
-// commitNewFile stages the stream outside the Workspace. On a different
-// filesystem it copies the completed stage to a transient sibling first.
 func commitNewFile(ctx context.Context, staging, parent *os.Root, name string, source io.Reader) (fs.FileInfo, error) {
 	if err := requireAvailableName(parent, name); err != nil {
 		return nil, err
 	}
-	stage, err := stageBytes(staging, source)
+	stage, err := stageBytes(staging, cancelableCopy{ctx: ctx, input: source})
 	if err != nil {
 		return nil, err
 	}
 	defer staging.Remove(stage)
+	return commitStagedFile(ctx, staging, parent, stage, name)
+}
 
+// commitStagedFile publishes bytes from a private stage. On a different
+// filesystem it copies the completed stage to a transient sibling first.
+func commitStagedFile(ctx context.Context, staging, parent *os.Root, stage, name string) (fs.FileInfo, error) {
 	info, err := publishFile(ctx, staging, parent, stage, name)
 	if !errors.Is(err, unix.EXDEV) {
 		return info, err
@@ -214,7 +223,7 @@ func commitNewFile(ctx context.Context, staging, parent *os.Root, name string, s
 		return nil, err
 	}
 	defer completed.Close()
-	sibling, err := stageBytes(parent, completed)
+	sibling, err := stageBytes(parent, cancelableCopy{ctx: ctx, input: completed})
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +232,7 @@ func commitNewFile(ctx context.Context, staging, parent *os.Root, name string, s
 }
 
 func stageBytes(root *os.Root, source io.Reader) (string, error) {
-	stage := ".outpost." + uuid.NewString() + ".tmp"
+	stage := temporaryName()
 	file, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
 		return "", err

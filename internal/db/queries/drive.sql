@@ -64,3 +64,14 @@ WHERE id IN (
     AND skipped.scan_generation < sqlc.arg(scan_generation)
     LIMIT 128
 );
+
+-- name: ListDriveSubtree :many
+SELECT * FROM drive_items
+WHERE workspace_id = sqlc.arg(workspace)
+AND (rel_path = sqlc.arg(root_path) OR (rel_path >= sqlc.arg(child_start) AND rel_path < sqlc.arg(child_end)))
+ORDER BY rel_path;
+
+-- name: RelocateDriveItem :exec
+UPDATE drive_items
+SET rel_path = ?, parent_id = ?, name = ?, size_bytes = ?, modified_ns = ?, classification = ?, self_write = ?
+WHERE workspace_id = ? AND id = ?;

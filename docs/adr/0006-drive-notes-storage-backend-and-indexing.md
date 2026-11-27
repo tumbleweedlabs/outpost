@@ -36,6 +36,28 @@ Outpost maps each **User**'s **Workspace** onto plain, human-readable files and 
   - Outpost-initiated creates/renames enforce cross-OS-safe filenames (disallowing `\ : * ? " < > |`, normalizing Unicode to `NFC`, and preventing case-only collisions like `Notes.md` vs. `notes.md`) for smooth Syncthing/Obsidian sync across Windows/macOS/Linux, while pre-existing external files with unusual names on Linux/S3 remain safely readable and browsable.
   - Optional **Admin**-configurable per-**Workspace** storage quota (unlimited by default), computed from the SQLite index; blocks new Outpost uploads when exceeded while still accurately counting external writes.
 
+## Local mutation commit
+
+The Drive service stages incoming bytes in the Instance data directory before
+taking the mutation lock. It resolves the live Workspace root and destination
+folder under that lock, publishes completed bytes, and records index rows and
+Workspace changes together in SQLite. It signals SSE after commit. The same
+lock covers scans and is the entry point for live reconciliation. Exclusive
+publication protects an existing filesystem entry, and name validation
+also checks the live directory for case-folded and NFC-equivalent spellings.
+
+A self-write marker describes the committed entry at its indexed path. On
+local storage the marker includes device, inode, size, mtime, and ctime.
+A reconciler can match that observed state under the mutation lock and still
+recognize a later edit at the same path. A move remaps the existing subtree
+and keeps every indexed identity. A copy indexes fresh identities. A batch
+preflights the selection before publishing, and indexes each completed item
+if an unexpected filesystem error interrupts the batch. Copies stage on the
+destination filesystem outside the lock and revalidate the Workspace, source
+and destination before publication. Startup removes abandoned Outpost copy
+stages. An index failure after publication triggers a Workspace scan before
+Drive resumes normal service.
+
 ## Considered Options
 
 - **Instance-wide Storage Backend only (no per-Workspace overrides)**: Simpler configuration, but forces self-hosters with an existing local Syncthing or Obsidian folder to relocate or bind-mount it into the Instance root.
