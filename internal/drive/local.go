@@ -200,18 +200,18 @@ func commitNewFile(ctx context.Context, staging, parent *os.Root, name string, s
 	if err := requireAvailableName(parent, name); err != nil {
 		return nil, err
 	}
-	stage, err := stageBytes(staging, cancelableCopy{ctx: ctx, input: source})
-	if err != nil {
+	stage := temporaryName()
+	if err := stageBytes(staging, stage, cancelableCopy{ctx: ctx, input: source}); err != nil {
 		return nil, err
 	}
 	defer staging.Remove(stage)
-	return commitStagedFile(ctx, staging, parent, stage, name)
+	return commitStagedFile(ctx, staging, parent, stage, name, temporaryName(), nil)
 }
 
 // commitStagedFile publishes bytes from a private stage. On a different
 // filesystem it copies the completed stage to a transient sibling first.
-func commitStagedFile(ctx context.Context, staging, parent *os.Root, stage, name string) (fs.FileInfo, error) {
-	info, err := publishFile(ctx, staging, parent, stage, name)
+func commitStagedFile(ctx context.Context, staging, parent *os.Root, stage, name, sibling string, replace func() error) (fs.FileInfo, error) {
+	info, err := publishFile(ctx, staging, parent, stage, name, replace)
 	if !errors.Is(err, unix.EXDEV) {
 		return info, err
 	}
@@ -223,19 +223,17 @@ func commitStagedFile(ctx context.Context, staging, parent *os.Root, stage, name
 		return nil, err
 	}
 	defer completed.Close()
-	sibling, err := stageBytes(parent, cancelableCopy{ctx: ctx, input: completed})
-	if err != nil {
+	if err := stageBytes(parent, sibling, cancelableCopy{ctx: ctx, input: completed}); err != nil {
 		return nil, err
 	}
 	defer parent.Remove(sibling)
-	return publishFile(ctx, parent, parent, sibling, name)
+	return publishFile(ctx, parent, parent, sibling, name, replace)
 }
 
-func stageBytes(root *os.Root, source io.Reader) (string, error) {
-	stage := temporaryName()
+func stageBytes(root *os.Root, stage string, source io.Reader) error {
 	file, err := root.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
 	if err != nil {
-		return "", err
+		return err
 	}
 	_, copyErr := io.Copy(file, source)
 	var syncErr error
@@ -244,17 +242,14 @@ func stageBytes(root *os.Root, source io.Reader) (string, error) {
 	}
 	if err := errors.Join(copyErr, syncErr, file.Close()); err != nil {
 		_ = root.Remove(stage)
-		return "", err
+		return err
 	}
-	return stage, nil
+	return nil
 }
 
 // publishFile returns a FileInfo once the final name has been attached, even
 // when directory sync fails. The caller must still index visible bytes.
-func publishFile(ctx context.Context, staging, parent *os.Root, stage, name string) (fs.FileInfo, error) {
-	if err := requireAvailableName(parent, name); err != nil {
-		return nil, err
-	}
+func publishFile(ctx context.Context, staging, parent *os.Root, stage, name string, replace func() error) (fs.FileInfo, error) {
 	info, err := staging.Lstat(stage)
 	if err != nil {
 		return nil, err
@@ -275,11 +270,25 @@ func publishFile(ctx context.Context, staging, parent *os.Root, stage, name stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	err = renameNoReplace(int(from.Fd()), stage, int(to.Fd()), name)
-	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
-		// Some local filesystems lack an exclusive rename. A hard link still
-		// attaches the complete staged file without replacing an existing name.
-		err = unix.Linkat(int(from.Fd()), stage, int(to.Fd()), name, 0)
+	var unlinkErr error
+	if replace != nil {
+		if err = replace(); err != nil {
+			return nil, err
+		}
+		err = unix.Renameat(int(from.Fd()), stage, int(to.Fd()), name)
+	} else {
+		if err := requireAvailableName(parent, name); err != nil {
+			return nil, err
+		}
+		err = renameNoReplace(int(from.Fd()), stage, int(to.Fd()), name)
+		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
+			// Unlink the stage before taking the fingerprint. Unlinking a hard
+			// link changes ctime and would otherwise look like an external edit.
+			err = unix.Linkat(int(from.Fd()), stage, int(to.Fd()), name, 0)
+			if err == nil {
+				unlinkErr = staging.Remove(stage)
+			}
+		}
 	}
 	if errors.Is(err, fs.ErrExist) {
 		return nil, ErrNameTaken
@@ -289,12 +298,12 @@ func publishFile(ctx context.Context, staging, parent *os.Root, stage, name stri
 	}
 	committed, err := parent.Lstat(name)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(ErrPartialMutation, err)
 	}
 	if !os.SameFile(info, committed) {
-		return nil, ErrUnsafePath
+		return nil, errors.Join(ErrPartialMutation, ErrUnsafePath)
 	}
-	return committed, to.Sync()
+	return committed, errors.Join(unlinkErr, to.Sync())
 }
 
 func requireAvailableName(parent *os.Root, name string) error {

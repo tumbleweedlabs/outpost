@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ type isolationOperation struct {
 type isolationTarget struct {
 	id              string
 	payload         any
+	query           url.Values
 	assertUnchanged func(*testing.T)
 }
 
@@ -106,6 +108,22 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				}
 			},
 			allowed: http.StatusOK,
+		},
+		{http.MethodPost, driveUploadPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+				return isolationTarget{
+					id: folder.ID, query: url.Values{"name": {"private-upload.txt"}},
+					payload: rawRequestBody{contentType: "application/octet-stream", bytes: []byte("private bytes")},
+					assertUnchanged: func(t *testing.T) {
+						if items := listDrive(t, f.ti, f.aliceCookie, "?parent_id="+folder.ID).Items; len(items) != 0 {
+							t.Fatalf("denied uploads changed the private folder: %+v", items)
+						}
+					},
+				}
+			},
+			queryID: "parent_id",
+			allowed: http.StatusCreated,
 		},
 		{http.MethodDelete, sessionPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
@@ -208,8 +226,15 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				t.Fatal("expected an existing resource ID")
 			}
 			path := strings.ReplaceAll(operation.path, "{id}", target.id)
+			query := target.query
+			if query == nil {
+				query = make(url.Values)
+			}
 			if test.queryID != "" {
-				path += "?" + test.queryID + "=" + target.id
+				query.Set(test.queryID, target.id)
+			}
+			if len(query) != 0 {
+				path += "?" + query.Encode()
 			}
 			check := func(cookie *http.Cookie, status int, code string) {
 				t.Helper()

@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ChevronDown, ChevronRight, File, Folder, FolderOpen, FolderPlus } from 'lucide-react';
+import { ChevronDown, ChevronRight, File, Folder, FolderOpen, FolderPlus, Upload } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { APIError } from '../api/result';
 import { PillarLayout } from '../shell/pillar-frame';
@@ -9,6 +9,7 @@ import { downloadItemURL, downloadSelectionURL, DriveDownloadButton } from './do
 import { isIndexing, useListing, type Breadcrumb, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { canTransferTo, type DropTargetProps } from './transfer';
+import { formatUploadLimit, useDriveUploads } from './uploads';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
 const modifiedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -161,6 +162,8 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
   const label = crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All Files');
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const { enqueue, limit, loading: uploadsLoading } = useDriveUploads();
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ folder?: string; ids: Set<string>; anchor?: string }>({ ids: new Set() });
   const selected = selection.folder === folder ? selection.ids : new Set<string>();
@@ -222,20 +225,41 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
       return event.dataTransfer.types.includes('application/x-outpost-drive-items') &&
         canTransferTo(dragItems.current, destination, ancestors);
     }
+    function hasFiles(event: DragEvent) {
+      return event.dataTransfer.types.includes('Files');
+    }
     return {
       'data-drive-drop': dropHighlight === key || undefined,
       onDragOver: (event) => {
-        if (!accepts(event)) return;
+        const external = hasFiles(event);
+        if (!external && !accepts(event)) return;
         event.preventDefault();
         event.stopPropagation();
-        event.dataTransfer.dropEffect = operation(event);
-        setDropHighlight(key);
+        event.dataTransfer.dropEffect = external ? 'copy' : operation(event);
+        if (!external || limit) setDropHighlight(key);
       },
       onDragLeave: (event) => {
         if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
         setDropHighlight((current) => current === key ? undefined : current);
       },
       onDrop: (event) => {
+        if (hasFiles(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          setDropHighlight(undefined);
+          if (!limit) {
+            setNotice(uploadsLoading ? 'Upload availability is still loading. Try again in a moment.' : 'Uploads are currently unavailable.');
+            return;
+          }
+          const entries = Array.from(event.dataTransfer.items).filter((item) => item.kind === 'file');
+          const directories = entries.filter((item) => item.webkitGetAsEntry?.()?.isDirectory);
+          const files = directories.length
+            ? entries.filter((item) => !directories.includes(item)).flatMap((item) => item.getAsFile() ?? [])
+            : Array.from(event.dataTransfer.files);
+          setNotice(directories.length ? 'Choose individual files to upload.' : '');
+          enqueue(files, destination);
+          return;
+        }
         if (!accepts(event)) return;
         event.preventDefault();
         event.stopPropagation();
@@ -266,11 +290,21 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
         <FolderBranch userID={userID} trail={trail} dropTarget={dropTarget} />
       </nav>
     }>
-      <section className="work-surface drive-browser" aria-labelledby="drive-folder-title">
+      <section className="work-surface drive-browser" aria-labelledby="drive-folder-title" {...dropTarget(folder, [...trail])}>
         <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
         {query.data && (
           <div className="drive-actions">
+            {limit && <>
+              <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
+                enqueue(Array.from(event.currentTarget.files ?? []), folder);
+                event.currentTarget.value = '';
+              }} />
+              <button type="button" className="secondary-button" onClick={() => filePicker.current?.click()}>
+                <Upload size={16} aria-hidden="true" />Upload files
+              </button>
+              <small>{formatUploadLimit(limit)} per file</small>
+            </>}
             <button type="button" className="secondary-button" disabled={busy}
               onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>
             {folder && crumbs.at(-1)?.id === folder &&
