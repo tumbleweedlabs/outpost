@@ -234,8 +234,8 @@ func TestMultiKeyRingRotationAndStartupVerification(t *testing.T) {
 	if !strings.Contains(err.Error(), "OUTPOST_MASTER_KEY") || !strings.Contains(err.Error(), "master.key") {
 		t.Fatalf("expected actionable recovery guidance in error, got: %v", err)
 	}
-	if strings.Contains(err.Error(), "reset-unreadable") {
-		t.Fatalf("mismatch error must not reference unimplemented CLI command, got: %v", err)
+	if !strings.Contains(err.Error(), "outpost keys reset-unreadable") {
+		t.Fatalf("mismatch error must mention the recovery command, got: %v", err)
 	}
 }
 

@@ -29,6 +29,7 @@ Outpost supports multi-user Instances with a simple two-role model (boolean **Ad
   - Envelope AEAD encryption (**XChaCha20-Poly1305** preferred for 192-bit random nonces; AES-256-GCM as acceptable equivalent; versioned algorithm + `key_id`): **per-User 256-bit DEK** (for `Mail Account` and external calendar/contact sync credentials) + **Instance 256-bit DEK** (for OIDC `client_secret` and optional Instance SMTP relay secret), with AEAD Associated Data binding `(user_id, record_id, purpose)`.
   - **Instance Master Key** supplied via `OUTPOST_MASTER_KEY` or `OUTPOST_MASTER_KEY_FILE` (multi-key ring during rotation). If unset on first boot, Outpost auto-generates a `0600` key file in the Instance data directory with a prominent startup log and Admin UI backup warning.
   - Zero-downtime rotation via `outpost keys rotate` CLI re-wrapping DEKs from the old key ID to the new one.
+  - Startup fails fast if the configured Master Key is missing or cannot unwrap a stored DEK. Restore the original key to recover its credentials. If it is permanently lost, stop Outpost and run [`outpost keys reset-unreadable --confirm`](../account-api.md#instance-master-key-recovery) with the remaining keys available. The command removes unreadable wrapped DEKs and their dependent ciphertext in one audited transaction. Startup then provisions fresh DEKs for affected owners.
 
 ## Considered Options
 
@@ -36,11 +37,11 @@ Outpost supports multi-user Instances with a simple two-role model (boolean **Ad
 - **Stateless JWT access tokens**: Rejected in favor of opaque access tokens because self-hosted Instances have low request concurrency where cached/indexed lookups take sub-millisecond time while guaranteeing immediate revocation on `User` suspension or device logout.
 - **Allowing primary login passwords on CalDAV/CardDAV**: Rejected because it breaks for OIDC-only and TOTP-enabled `User`s and prevents revoking a lost device without rotating the primary login password.
 - **Argon2id hashing for App Passwords**: Rejected because DAV sync clients fire bursts of HTTP Basic requests; ≥128-bit random secrets verified via keyed HMAC-SHA256 resist brute force without taxing low-power self-hosted hardware.
-- **Mandatory SMTP for invites/resets or fail-fast Master Key**: Rejected to preserve zero-config `docker compose up` ergonomics while still supporting production secret injection and optional SMTP relay.
+- **Mandatory SMTP for invites/resets or operator-supplied Master Key on first boot**: Rejected to preserve zero-config `docker compose up` while supporting production secret injection and optional SMTP relay.
 
 ## Consequences
 
 - **Cryptographic shredding on User deletion**: Destroying a `User`'s wrapped DEK immediately renders all their saved external credentials undecryptable, while leaving the Admin free to retain or purge plain Drive/Notes files on the `Storage Backend`.
-- **Non-destructive Master Key loss boundary**: Losing the Instance Master Key never locks out Outpost login or damages Drive/Notes files; `User`s only need to re-authenticate saved `Mail Account` / external sync credentials and re-issue App Passwords (and the Admin re-enters OIDC/SMTP secrets if configured).
+- **Non-destructive Master Key loss boundary**: The offline reset preserves Users, password hashes, OIDC identity bindings, Workspaces, Drive, Notes, and credentials protected by still-readable DEKs. Affected Users re-enroll TOTP and reissue App Passwords whose signing keys were lost. The operator restores any required OIDC client secret from the provider. Future storage for Mail Account, Sync Connection, and SMTP credentials must clear the corresponding unreadable secrets while preserving account and Workspace data.
 - **Uniform future native client auth**: Desktop and mobile apps authenticate through one browser-based OAuth 2.0 PKCE flow regardless of whether an Instance uses built-in passwords, TOTP MFA, or OIDC-only login.
 - **Deferred scope**: Passkeys/WebAuthn and Personal Access Tokens (PATs) are explicitly deferred post-MVP (PATs tracked as a separate enhancement issue).
