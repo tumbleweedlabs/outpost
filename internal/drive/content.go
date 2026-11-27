@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -21,21 +22,27 @@ var ErrContentChanged = errors.New("drive: content changed during read")
 // and must close it. Authorization for the Workspace and item stays with the
 // caller, so previews and Share Links can apply their own access policies.
 type Content struct {
-	Name   string
-	Size   int64
-	ETag   string
-	Reader io.ReadSeekCloser
+	ID         string
+	Name       string
+	Path       string
+	Size       int64
+	ModifiedAt time.Time
+	ETag       string
+	Reader     io.ReadSeekCloser
 }
 
 func (s *Service) OpenContent(ctx context.Context, workspaceID, itemID string) (*Content, error) {
+	return s.OpenBrowsableContent(ctx, workspaceID, itemID, false)
+}
+
+func (s *Service) OpenBrowsableContent(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Content, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
-	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
+	root, row, err := s.resolveBrowsableReadItem(ctx, workspaceID, itemID, showHidden)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	row := rows[0]
 	if row.Kind != "file" {
 		return nil, ErrNotFound
 	}
@@ -45,7 +52,8 @@ func (s *Service) OpenContent(ctx context.Context, workspaceID, itemID string) (
 	}
 	version := selfWriteFingerprint(info)
 	return &Content{
-		Name: row.Name, Size: info.Size(), ETag: contentETag(version),
+		ID: row.ID, Name: row.Name, Path: row.RelPath, Size: info.Size(),
+		ModifiedAt: info.ModTime().UTC(), ETag: contentETag(version),
 		Reader: &contentReader{section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version},
 	}, nil
 }
@@ -63,11 +71,29 @@ func (r *contentReader) Read(p []byte) (int, error) {
 	}
 	// Drop this chunk if an external in-place edit changed the file after
 	// it was opened. A resumed range must never mix two file versions.
-	info, statErr := r.file.Stat()
-	if statErr != nil || selfWriteFingerprint(info) != r.version {
-		return 0, errors.Join(ErrContentChanged, statErr)
+	if err := r.checkVersion(); err != nil {
+		return 0, err
 	}
 	return n, err
+}
+
+func (r *contentReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.section.ReadAt(p, off)
+	if n == 0 {
+		return n, err
+	}
+	if verr := r.checkVersion(); verr != nil {
+		return 0, verr
+	}
+	return n, err
+}
+
+func (r *contentReader) checkVersion() error {
+	info, statErr := r.file.Stat()
+	if statErr != nil || selfWriteFingerprint(info) != r.version {
+		return errors.Join(ErrContentChanged, statErr)
+	}
+	return nil
 }
 
 func (r *contentReader) Seek(offset int64, whence int) (int64, error) {
@@ -102,6 +128,22 @@ func (s *Service) resolveReadItems(ctx context.Context, workspaceID string, ids 
 		err = ErrUnavailable
 	}
 	return root, rows, err
+}
+
+func (s *Service) resolveBrowsableReadItem(ctx context.Context, workspaceID, itemID string, showHidden bool) (*os.Root, sqlcgen.DriveItem, error) {
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return nil, sqlcgen.DriveItem{}, err
+	}
+	q := s.store.Queries()
+	row, err := findBrowsableItem(ctx, q, workspaceID, itemID, showHidden)
+	if err != nil {
+		return nil, sqlcgen.DriveItem{}, err
+	}
+	root, err := s.openWorkspaceStorage(ctx, q, workspaceID)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnsafePath) {
+		err = ErrUnavailable
+	}
+	return root, row, err
 }
 
 func openIndexedParent(root *os.Root, row sqlcgen.DriveItem) (*os.Root, error) {

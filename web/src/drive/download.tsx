@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { APIError, checkResponse } from '../api/result';
 
-export function downloadItemURL(id: string) {
-  return '/api/v1/drive/items/' + encodeURIComponent(id) + '/download';
+export function downloadItemURL(id: string, showHidden = false) {
+  const base = '/api/v1/drive/items/' + encodeURIComponent(id) + '/download';
+  return showHidden ? base + '?show_hidden=true' : base;
+}
+
+export function contentItemURL(id: string, showHidden = false) {
+  const base = '/api/v1/drive/items/' + encodeURIComponent(id) + '/content';
+  return showHidden ? base + '?show_hidden=true' : base;
 }
 
 export function downloadSelectionURL(ids: string[]) {

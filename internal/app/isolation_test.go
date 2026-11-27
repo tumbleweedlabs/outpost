@@ -96,6 +96,18 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			target:  driveDownloadIsolationTarget,
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, driveItemsPath + "/{id}/metadata"}: {
+			target:  driveDownloadIsolationTarget,
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, driveItemsPath + "/{id}/content"}: {
+			target:  driveDownloadIsolationTarget,
+			allowed: http.StatusOK,
+		},
+		{http.MethodHead, driveItemsPath + "/{id}/content"}: {
+			target:  driveDownloadIsolationTarget,
+			allowed: http.StatusOK,
+		},
 		{http.MethodGet, "/api/v1/drive/downloads"}: {
 			target:  driveDownloadIsolationTarget,
 			queryID: "item_id",
