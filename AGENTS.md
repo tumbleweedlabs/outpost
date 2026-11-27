@@ -15,12 +15,26 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agent
 ### Branch, worktree & PR workflow
 
 - **One ticket per isolated worktree & PR**: Implement each ticket in its own isolated git worktree on a dedicated branch (`feat/<issue>-<slug>`) branched from `origin/master`. Do not stack multiple tickets onto a shared long-lived branch in the main checkout.
-- **Merge as tickets finish**: Open a single-ticket PR referencing only `Closes #<issue>` (plus `Part of #<parent>` when applicable—never `Closes` on umbrella specs or unfinished sibling tickets), review/verify it, and merge into `master` on completion so blocked child issues unlock cleanly.
+- **Merge as tickets finish**: Open a single-ticket PR referencing only `Closes #<issue>` (plus `Part of #<parent>` when applicable—never `Closes` on umbrella specs or unfinished sibling tickets), verify it, and merge into `master` on completion so blocked child issues unlock cleanly. The ticket's one Opus 5.5 review comes before this commit (see "Ticket review").
 - **Umbrella specs**: Once a spec issue is decomposed into leaf tickets, remove `ready-for-agent` from the parent spec so only actionable leaf tickets carry it.
+
+### Ticket review (one Opus 5.5 pass)
+
+Each ticket gets exactly **one** review, by Claude Opus 5.5 (`claude-opus-5-5`). It happens after the work passes local verification and before you commit the final state, push, or open the PR.
+
+1. **Request it once.** Start one fresh review delegate on Opus 5.5. In T3 Code that means `delegate_task` with the provider and model set explicitly, and you start a fresh delegate even if you are Opus 5.5 yourself. Give it the issue and its acceptance criteria, the base ref (`origin/master`), the worktree path, and what you verified. Ask for correctness bugs, gaps against the acceptance criteria, and breaches of this file's rules, each with a severity and a `file:line`. The reviewer reads and reports only.
+2. **Settle the findings.** Fix each finding you agree with. For each one you decline, write a one-line reason. Re-run the checks the fixes affect. Settling is your call alone: the reviewer's report is final input, so fixes and rebuttals stay with you, not sent back to the reviewer.
+3. **Commit and finish.** Commit, push, open the PR, and merge as described above. Then report under "Task completion".
+
+The one review is final for the ticket. A rebase, a reopened PR, or fixes from step 2 do not earn another review. If Opus 5.5 is unavailable, carry on and say so in the completion report. Do not swap in another model.
+
+**If you are the reviewer**, report your findings and stop. Fixing, re-reviewing, and starting other agents belong to the implementer.
 
 ### Task completion
 
-Summarize what shipped, what you verified, and any remaining blockers. For tracked work, link the PR and issue and report their verified merge and closure status. End with the next actionable step or phase, its issue link when available, and whether it is ready to start.
+This is your one final report to the user. For ticket work, write it after the ticket review is settled and the PR is merged.
+
+Summarize what shipped, what you verified, and any remaining blockers. For tracked work, link the PR and issue and report their verified merge and closure status. Report the review outcome: how many findings there were, which you fixed, and which you declined, each with its one-line reason, so the user makes the final call on declined findings. End with the next actionable step or phase, its issue link when available, and whether it is ready to start.
 
 ### Frontend standards (`modern-web-guidance`)
 
