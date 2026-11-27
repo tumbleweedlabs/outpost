@@ -1,0 +1,373 @@
+package drive
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+var (
+	ErrStorageOverlap = errors.New("choose a directory that does not overlap another Workspace or Instance storage")
+	ErrStoragePath    = errors.New("enter an absolute path to an existing directory Outpost can read and write")
+)
+
+// WorkspaceStorage describes setup only. It contains no listing or file metadata.
+type WorkspaceStorage struct {
+	StorageSlug string        `json:"storage_slug"`
+	DefaultPath string        `json:"default_path"`
+	LocalRoot   string        `json:"local_root" doc:"Override path. Empty uses the Instance default."`
+	Source      config.Source `json:"source" enum:"default,db,toml,env"`
+	Locked      bool          `json:"locked"`
+}
+
+type localDirectory struct {
+	configuredPath string
+	path           string
+	info           fs.FileInfo
+}
+
+func inspectDirectory(path string) (localDirectory, error) {
+	if path == "" {
+		return localDirectory{}, nil
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return localDirectory{configuredPath: path, path: filepath.Clean(path)}, err
+	}
+	info, err := os.Stat(canonical)
+	if err != nil || !info.IsDir() {
+		return localDirectory{configuredPath: path, path: canonical}, ErrStoragePath
+	}
+	return localDirectory{configuredPath: path, path: canonical, info: info}, nil
+}
+
+func (d localDirectory) binding() sqlcgen.GetDriveStorageBindingRow {
+	binding := sqlcgen.GetDriveStorageBindingRow{
+		LocalRootConfiguredPath: d.configuredPath,
+		LocalRootPath:           d.path,
+	}
+	if d.info != nil {
+		// Mounts can receive a different device number at each boot.
+		// Remember the canonical path and root inode across restarts.
+		stat := d.info.Sys().(*syscall.Stat_t)
+		binding.LocalRootInode = strconv.FormatUint(uint64(stat.Ino), 10)
+	}
+	return binding
+}
+
+func sameStorageDirectory(a, b sqlcgen.GetDriveStorageBindingRow) bool {
+	return a.LocalRootPath == b.LocalRootPath && a.LocalRootInode == b.LocalRootInode
+}
+
+func rememberStorageBinding(ctx context.Context, q *sqlcgen.Queries, workspaceID string, binding sqlcgen.GetDriveStorageBindingRow) error {
+	return q.RememberDriveStorageBinding(ctx, sqlcgen.RememberDriveStorageBindingParams{
+		WorkspaceID:             workspaceID,
+		LocalRootConfiguredPath: binding.LocalRootConfiguredPath,
+		LocalRootPath:           binding.LocalRootPath,
+		LocalRootInode:          binding.LocalRootInode,
+	})
+}
+
+func (d localDirectory) open() (*os.Root, error) {
+	if d.info == nil {
+		return nil, ErrUnavailable
+	}
+	root, err := os.OpenRoot(d.path)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	info, err := root.Stat(".")
+	if err != nil || !os.SameFile(d.info, info) {
+		root.Close()
+		return nil, ErrUnavailable
+	}
+	return root, nil
+}
+
+func directoriesOverlap(a, b localDirectory) bool {
+	return a.path != "" && b.path != "" && (directoryContains(a, b) || directoryContains(b, a))
+}
+
+func directoryContains(parent, child localDirectory) bool {
+	if rel, err := filepath.Rel(parent.path, child.path); err == nil && filepath.IsLocal(rel) {
+		return true
+	}
+	// Detect aliases on filesystems that report the same directory identity,
+	// even if the two canonical names differ.
+	if parent.info != nil {
+		for dir := child.path; ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(dir); err == nil && os.SameFile(parent.info, info) {
+				return true
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) loadWorkspaceStorage(ctx context.Context, cfg *config.Config) error {
+	dataDir, err := filepath.Abs(s.dataDir)
+	if err != nil {
+		return err
+	}
+	s.storageData, err = inspectDirectory(dataDir)
+	if err != nil {
+		return err
+	}
+	users, err := filepath.Abs(s.users.Name())
+	if err != nil {
+		return err
+	}
+	s.storageUsers, err = inspectDirectory(users)
+	if err != nil {
+		return err
+	}
+	s.managedStorage = cfg.WorkspaceLocalRoots()
+	s.managedRoots = make(map[string]localDirectory, len(s.managedStorage))
+	for _, slug := range slices.Sorted(maps.Keys(s.managedStorage)) {
+		if err := checkSlug(slug); err != nil {
+			return fmt.Errorf("Workspace storage config: invalid storage slug %q", slug)
+		}
+		path := s.managedStorage[slug].Path
+		if path == "" {
+			continue
+		}
+		dir, _ := inspectDirectory(path)
+		if err := s.checkStorageOverlap(dir, "", "", nil); err != nil {
+			return fmt.Errorf("Workspace storage for slug %q: %w", slug, err)
+		}
+		s.managedRoots[slug] = dir
+	}
+	rows, err := s.store.Queries().ListWorkspaceStorageOverrides(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if _, managed := s.managedStorage[row.StorageSlug]; managed {
+			continue
+		}
+		dir, _ := inspectDirectory(row.LocalRootOverride)
+		if err := s.checkStorageOverlap(dir, row.WorkspaceID, "", rows); err != nil {
+			return fmt.Errorf("Workspace storage for slug %q: %w", row.StorageSlug, err)
+		}
+		s.workspaceRoots.Store(row.WorkspaceID, dir)
+	}
+	return nil
+}
+
+func (s *Service) checkStorageOverlap(dir localDirectory, workspaceID, nextDefault string, rows []sqlcgen.ListWorkspaceStorageOverridesRow) error {
+	if directoriesOverlap(dir, s.storageUsers) || directoriesOverlap(dir, s.storageData) {
+		return ErrStorageOverlap
+	}
+	if nextDefault != "" {
+		pending, _ := inspectDirectory(nextDefault)
+		if directoriesOverlap(dir, pending) {
+			return ErrStorageOverlap
+		}
+	}
+	return s.checkOtherStorageRoots(dir, workspaceID, rows)
+}
+
+func (s *Service) checkOtherStorageRoots(dir localDirectory, workspaceID string, rows []sqlcgen.ListWorkspaceStorageOverridesRow) error {
+	for _, other := range s.managedRoots {
+		if directoriesOverlap(dir, other) {
+			return ErrStorageOverlap
+		}
+	}
+	for _, row := range rows {
+		if row.WorkspaceID == workspaceID {
+			continue
+		}
+		if _, managed := s.managedStorage[row.StorageSlug]; managed {
+			continue
+		}
+		other, _ := inspectDirectory(row.LocalRootOverride)
+		if directoriesOverlap(dir, other) || directoriesOverlap(dir, s.workspaceOverride(row.WorkspaceID, row.StorageSlug)) {
+			return ErrStorageOverlap
+		}
+	}
+	return nil
+}
+
+func (s *Service) WorkspaceStorage(ctx context.Context, workspaceID string) (WorkspaceStorage, error) {
+	row, err := s.store.Queries().GetWorkspaceStorage(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceStorage{}, ErrNotFound
+	}
+	return s.storageView(row.StorageSlug, row.LocalRootOverride), err
+}
+
+func (s *Service) storageView(slug, path string) WorkspaceStorage {
+	out := WorkspaceStorage{
+		StorageSlug: slug, DefaultPath: filepath.Join(s.storageUsers.path, slug),
+		LocalRoot: path, Source: config.SourceDefault,
+	}
+	if path != "" {
+		out.Source = config.SourceDB
+	}
+	if managed, ok := s.managedStorage[slug]; ok {
+		out.LocalRoot, out.Source, out.Locked = managed.Path, managed.Source, true
+	}
+	return out
+}
+
+func (s *Service) workspaceOverride(workspaceID, slug string) localDirectory {
+	if _, managed := s.managedStorage[slug]; managed {
+		return s.managedRoots[slug]
+	}
+	if dir, ok := s.workspaceRoots.Load(workspaceID); ok {
+		return dir.(localDirectory)
+	}
+	return localDirectory{}
+}
+
+// UpdateWorkspaceStorage changes the binding with the same serialization as
+// Drive writes. authorize runs inside the writer transaction before any path
+// lookup. Once committed, the existing background scanner indexes the new root.
+func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path, nextDefault string, authorize func(context.Context, *sqlcgen.Queries) error) (WorkspaceStorage, error) {
+	s.mutations.Lock()
+	defer s.mutations.Unlock()
+
+	var slug string
+	var dir localDirectory
+	var queueScan bool
+	var change wsync.Change
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := authorize(ctx, q); err != nil {
+			return err
+		}
+		row, err := q.GetWorkspaceStorage(ctx, workspaceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		slug = row.StorageSlug
+		if _, locked := s.managedStorage[slug]; locked {
+			return config.ErrSettingLocked
+		}
+		if path != "" {
+			if !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+				return ErrStoragePath
+			}
+			dir, err = inspectDirectory(path)
+			if err != nil {
+				return ErrStoragePath
+			}
+			if err := unix.Faccessat(unix.AT_FDCWD, dir.path, unix.R_OK|unix.W_OK|unix.X_OK, unix.AT_EACCESS); err != nil {
+				return ErrStoragePath
+			}
+			root, err := dir.open()
+			if err != nil {
+				return ErrStoragePath
+			}
+			root.Close()
+			rows, err := q.ListWorkspaceStorageOverrides(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s.checkStorageOverlap(dir, workspaceID, nextDefault, rows); err != nil {
+				return err
+			}
+			// SQLite stores the canonical path. Redirecting the original
+			// symlink later does not redirect a saved attachment.
+			dir.configuredPath = dir.path
+		}
+
+		_, alreadyQueued := s.indexing.LoadOrStore(workspaceID, struct{}{})
+		queueScan = !alreadyQueued
+		indexed, err := q.GetDriveStorageBinding(ctx, workspaceID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err != nil || !sameStorageDirectory(indexed, dir.binding()) {
+			if err := s.rebindWorkspaceTx(ctx, q, workspaceID, slug, dir); err != nil {
+				return err
+			}
+		} else if indexed.LocalRootConfiguredPath != dir.configuredPath {
+			if err := rememberStorageBinding(ctx, q, workspaceID, dir.binding()); err != nil {
+				return err
+			}
+		}
+		if err := q.SetWorkspaceStorageOverride(ctx, sqlcgen.SetWorkspaceStorageOverrideParams{
+			ID: workspaceID, LocalRootOverride: dir.path,
+		}); err != nil {
+			return err
+		}
+		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID: workspaceID, Pillar: "drive", ResourceType: "storage", ResourceID: workspaceID, Op: wsync.OpUpsert,
+		})
+		return err
+	})
+	if err != nil {
+		if queueScan {
+			s.indexing.Delete(workspaceID)
+		}
+		return WorkspaceStorage{}, err
+	}
+	if dir.path == "" {
+		s.workspaceRoots.Delete(workspaceID)
+	} else {
+		s.workspaceRoots.Store(workspaceID, dir)
+	}
+	if queueScan {
+		s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: slug}})
+	}
+	s.sync.NotifyChange(change)
+	return s.storageView(slug, dir.path), nil
+}
+
+func (s *Service) rebindWorkspaceTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string, dir localDirectory) error {
+	if err := checkSlug(slug); err != nil {
+		return err
+	}
+	if err := s.users.Mkdir(slug, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	root, err := s.openWorkspaceRoot(slug, dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := s.invalidateReboundIndexTx(ctx, q, workspaceID); err != nil {
+		return err
+	}
+	return s.seedTx(ctx, q, root, workspaceID, dir.binding())
+}
+
+// A different tree must never inherit item IDs just because it contains the
+// same relative names. Invalidate the old index and its delta records together.
+func (s *Service) invalidateReboundIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+	for {
+		deleted, err := q.DeleteReboundDriveItems(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		for _, row := range deleted {
+			if _, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpDelete); err != nil {
+				return err
+			}
+		}
+		if len(deleted) == 0 {
+			return nil
+		}
+	}
+}

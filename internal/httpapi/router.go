@@ -279,6 +279,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	adminStepUpAPI := huma.NewGroup(adminAPI)
 	adminStepUpAPI.UseMiddleware(humaStepUpMiddleware(api, deps.Clock))
 	registerAdminUsers(adminAPI, adminStepUpAPI, deps)
+	registerAdminWorkspaceStorage(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
 	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)

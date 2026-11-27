@@ -85,6 +85,34 @@ when its existing provisioned Workspace directories are present. The database
 backup covers metadata. Keep separate backups of the plain file tree and the
 Instance Master Key.
 
+To attach a directory, open **Admin → Users → Workspace storage** for its
+owner. Enter an existing absolute path on the server where Outpost can read
+files and create folders. In Docker, use the path as seen inside the container.
+Saving switches the Workspace to that directory and starts a background scan.
+Clearing the override switches back to `users/<storage_slug>/`. Both trees stay
+in place. Item IDs and Note Folder registrations are scoped to the indexed tree
+and are rebuilt when switching directories. The form shows setup information
+and requires Admin step-up authentication before saving.
+
+For managed deployments, create the User first and use the storage slug shown
+in that form:
+
+```toml
+[storage.workspace_local_roots]
+alice = "/srv/syncthing/alice"
+```
+
+`OUTPOST_WORKSPACE_LOCAL_ROOTS='{"alice":"/mnt/alice"}'` takes precedence over
+the TOML entry for Alice. Each declared entry locks that Workspace's setting in
+the Admin UI. An empty string locks the Workspace to the Instance default.
+Server configuration changes apply after restart. Override directories must
+be disjoint from each other, the Instance data directory, and the default
+`users/` tree. Outpost resolves symlinks when checking paths.
+If the attached directory is missing or an empty mountpoint is present at
+startup, Drive reports that Workspace as unavailable and keeps its index.
+Restore the original directory before restarting, or explicitly select a
+different directory in Admin settings or server configuration.
+
 Drive offers All Files, the folder tree, and a List view. It skips symlinks and
 transient files during discovery, keeps Trash out of ordinary listings, and
 hides dotfiles and tool directories by default. Files added externally appear

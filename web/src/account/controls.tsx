@@ -43,12 +43,13 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & { label: string; name:
 export function Field({ label, name, hint, id, testID, ...input }: FieldProps) {
   const fallbackID = useId();
   const fieldID = id ?? fallbackID;
+  const descriptions = [hint ? fieldID + '-hint' : undefined, input['aria-describedby']].filter(Boolean).join(' ');
   return (
     <div className="account-field">
       <label htmlFor={fieldID}>{label}</label>
       {hint && <small id={fieldID + '-hint'}>{hint}</small>}
       <input {...input} id={fieldID} name={name} data-testid={testID ?? name}
-        aria-describedby={hint ? fieldID + '-hint' : input['aria-describedby']} />
+        aria-describedby={descriptions || undefined} />
     </div>
   );
 }
