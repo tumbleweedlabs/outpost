@@ -370,6 +370,10 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register maintenance jobs: %w", err)
 	}
+	if err := driveSvc.RegisterSearchJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Drive search jobs: %w", err)
+	}
 	if err := jobsMgr.Register("maintenance.prune_auth_state", jobs.PoolMaintenance, func(jctx context.Context, _ jobs.RunContext) error {
 		pruned, perr := authSvc.PruneExpiredAuthState(jctx)
 		if perr != nil {

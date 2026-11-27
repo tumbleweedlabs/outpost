@@ -358,6 +358,9 @@ func (s *Service) rebindWorkspaceTx(ctx context.Context, q *sqlcgen.Queries, wor
 // A different tree must never inherit item IDs just because it contains the
 // same relative names. Invalidate the old index and its delta records together.
 func (s *Service) invalidateReboundIndexTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+	if err := s.DeleteWorkspaceSearchIndexTx(ctx, q, workspaceID); err != nil {
+		return err
+	}
 	for {
 		deleted, err := q.DeleteReboundDriveItems(ctx, workspaceID)
 		if err != nil {

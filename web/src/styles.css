@@ -521,6 +521,69 @@
     color: var(--text-secondary);
   }
 
+  .drive-search { @apply grid w-full gap-2; }
+  .drive-search-form { @apply flex w-full flex-wrap items-center gap-2; }
+  .drive-search-input-wrap {
+    @apply flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5;
+    background: var(--bg-elevated);
+    border: 1px solid var(--text-muted);
+    color: var(--text-secondary);
+  }
+  .drive-search-input-wrap:focus-within {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+  .drive-search-input-wrap input {
+    @apply min-h-8 w-full min-w-0 bg-transparent text-sm;
+    color: var(--text-primary);
+    outline: none;
+  }
+  .drive-search-clear { @apply size-7 shrink-0; }
+  .drive-search-chips { @apply flex flex-wrap items-center gap-1.5; }
+  .drive-chip {
+    @apply inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+  .drive-chip:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .drive-chip[aria-pressed="true"] {
+    background: var(--selection-bg);
+    border-color: var(--accent-text);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .drive-search-results { @apply grid w-full min-w-0 justify-items-start gap-3 text-sm; color: var(--text-secondary); }
+  .drive-search-toolbar { @apply flex w-full flex-wrap items-center justify-between gap-2; }
+  .drive-search-summary { @apply text-sm; color: var(--text-secondary); }
+  .drive-search-controls { @apply flex flex-wrap items-center gap-2; }
+  .drive-search-table :is(th, td):first-child { width: auto; padding-inline: 0.75rem; }
+  .drive-search-table tbody th { background: transparent; font-weight: 500; }
+  .drive-search-table td:nth-child(2) { white-space: normal; }
+  .drive-search-hit-name { @apply flex flex-wrap items-center gap-2; }
+  .drive-search-path { color: var(--text-secondary); overflow-wrap: anywhere; }
+  .drive-badge {
+    @apply inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+  .drive-search-mark {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+    text-decoration: underline;
+    text-decoration-color: var(--accent-text);
+    text-underline-offset: 0.15em;
+    border-radius: 0.2em;
+    padding-inline: 0.1em;
+  }
+  @media (forced-colors: active) {
+    .drive-search-mark {
+      background: Mark;
+      color: MarkText;
+    }
+  }
+
   .pillar-surface { @apply grid min-h-64 place-items-center p-6; }
   .empty-state { @apply mx-auto grid max-w-[22rem] justify-items-center gap-2 text-center; }
   .empty-icon {

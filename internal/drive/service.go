@@ -19,6 +19,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -41,6 +42,8 @@ type Service struct {
 	store          *db.Store
 	clock          clock.Clock
 	sync           *wsync.Service
+	jobs           *jobs.Manager
+	searchEnabled  bool
 	logger         *slog.Logger
 
 	storageData    localDirectory
@@ -83,6 +86,7 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 		mutationLocks:  make(map[string]*workspaceMutationLock), uploadLocks: make(map[string]*workspaceMutationLock),
 		monitors:   make(map[string]*workspaceMonitor),
 		newWatcher: func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) }}
+	s.searchEnabled = detectDriveSearchTables(ctx, store)
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		users.Close()
 		return nil, err
@@ -204,6 +208,9 @@ func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root,
 				return err
 			}
 		}
+	}
+	if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {
+		return err
 	}
 	return rememberStorageBinding(ctx, q, workspaceID, binding)
 }
