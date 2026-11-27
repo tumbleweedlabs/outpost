@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
@@ -103,6 +104,7 @@ type Instance struct {
 	store                  *db.Store
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
+	driveSvc               *drive.Service
 	syncSvc                *wsync.Service
 	jobsMgr                *jobs.Manager
 	sseHub                 *sse.Hub
@@ -175,6 +177,7 @@ func New(opts Options) (*Instance, error) {
 		IsInitialized: inst.IsInitialized,
 		Authenticator: inst.Authenticator,
 		Auth:          inst.Auth,
+		Drive:         inst.Drive,
 		Store:         inst.DB,
 		Crypto:        inst.Crypto,
 		Jobs:          inst.Jobs,
@@ -268,6 +271,18 @@ func (i *Instance) Start(ctx context.Context) error {
 	}
 
 	syncSvc := wsync.NewService(store, i.clock)
+	driveSvc, err := drive.Open(cfg.LocalStorageRoot(), cfg.DataDir, store, i.clock, syncSvc, i.logger)
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: open local Drive storage: %w", err)
+	}
+	i.mu.Lock()
+	i.driveSvc = driveSvc
+	i.mu.Unlock()
+	if err := driveSvc.ScanExisting(ctx); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: index local Drive storage: %w", err)
+	}
 	sseHub := sse.NewHub(sse.HubOptions{
 		Clock:      i.clock,
 		Logger:     i.logger,
@@ -287,6 +302,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,
 		Crypto:         cryptoSvc,
+		Drive:          driveSvc,
 		Clock:          i.clock,
 		Config:         i.Config,
 		ReloadConfig:   i.ReloadConfig,
@@ -519,6 +535,13 @@ func (i *Instance) Auth() *auth.Service {
 	return i.authSvc
 }
 
+// Drive returns the local Drive Service (nil before Start).
+func (i *Instance) Drive() *drive.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.driveSvc
+}
+
 // Sync returns the workspace_changes delta-sync Service (nil before Start).
 func (i *Instance) Sync() *wsync.Service {
 	i.mu.Lock()
@@ -675,11 +698,13 @@ func (i *Instance) Close() error {
 	hub := i.sseHub
 	mgr := i.jobsMgr
 	cryptoSvc := i.cryptoSvc
+	driveSvc := i.driveSvc
 	store := i.store
 	i.sseHub = nil
 	i.jobsMgr = nil
 	i.cryptoSvc = nil
 	i.authSvc = nil
+	i.driveSvc = nil
 	i.syncSvc = nil
 	i.store = nil
 	i.mu.Unlock()
@@ -695,8 +720,12 @@ func (i *Instance) Close() error {
 	if cryptoSvc != nil {
 		cryptoSvc.Close()
 	}
-	if store != nil {
-		return store.Close()
+	var err error
+	if driveSvc != nil {
+		err = driveSvc.Close()
 	}
-	return nil
+	if store != nil {
+		err = errors.Join(err, store.Close())
+	}
+	return err
 }

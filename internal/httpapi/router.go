@@ -21,6 +21,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -39,6 +40,7 @@ type Dependencies struct {
 	IsInitialized func(ctx context.Context) bool
 	Authenticator func() authctx.Authenticator
 	Auth          func() *auth.Service
+	Drive         func() *drive.Service
 	Store         func() *db.Store
 	Crypto        func() *crypto.Service
 	Jobs          func() *jobs.Manager
@@ -269,6 +271,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerOAuthRoutes(root, deps)
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerPreferences(authedAPI, deps)
+	registerDrive(authedAPI, deps)
 	registerAppPasswords(authedAPI, deps)
 	registerPublicAccountRoutes(api, deps)
 	adminAPI := huma.NewGroup(authedAPI)
