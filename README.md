@@ -186,6 +186,50 @@ in `outpost.toml` to change the retention for newly trashed items. Outpost
 purges expired items during storage checks. Empty Trash leaves entries created
 in `.trash/` by external tools alone.
 
+## S3-compatible Drive storage
+
+Set the Instance default in **Admin → Storage** and restart Outpost. An S3
+default reads each Workspace from `<prefix>/users/<storage_slug>/`. To attach an
+existing bucket prefix to a single Workspace, use **Admin → Users → Workspace
+storage** and choose **S3-compatible storage**. The override takes effect
+after saving and starts a background scan. Outpost rejects overlapping
+Workspace prefixes in the same bucket and reserves the default `users/` tree.
+Changing a binding rebuilds the Drive index for that Workspace. Copy or move
+the file bytes separately when switching backends.
+
+The Instance default uses environment variables first, then `outpost.toml`,
+then settings saved in Admin. For example:
+
+```toml
+[storage]
+backend = "s3"
+
+[storage.s3]
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+bucket = "outpost"
+prefix = "drive"
+path_style = true
+```
+
+Supply the default credentials in Admin or with
+`OUTPOST_STORAGE_S3_ACCESS_KEY_ID` and `OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY`.
+Other default environment keys are `OUTPOST_STORAGE_BACKEND` and
+`OUTPOST_STORAGE_S3_ENDPOINT`, `_REGION`, `_BUCKET`, `_PREFIX`, and
+`_PATH_STYLE` under the same `OUTPOST_STORAGE_S3` prefix. Managed Workspace
+S3 overrides use `[storage.workspace_s3_overrides.<storage_slug>]` or the
+`OUTPOST_WORKSPACE_S3_OVERRIDES` JSON map keyed by storage slug. Use the
+same S3 fields plus `access_key_id` and `secret_access_key`. Settings saved
+through Admin encrypt both credentials in SQLite.
+
+Outpost needs permission to list the configured prefix and read its objects.
+Drive infers folders from keys and recognizes zero-byte trailing-slash folder
+markers. S3 Workspaces are read-only, so seed folders and change files using
+your storage tools. Drive checks active Workspaces every 30 seconds and idle
+ones every 10 minutes. Use **Rescan** to check immediately. File opens validate
+against S3 and stream through Outpost, including byte ranges. A uniquely
+matched size and ETag can preserve an item's ID when a key moves.
+
 ## Phase 0 verification
 
 Install the locked web dependencies and Playwright's Chromium headless shell

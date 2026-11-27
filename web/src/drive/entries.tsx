@@ -13,12 +13,13 @@ type EntryProps = {
   toggleStar: (item: Item) => void; starsPending: boolean;
   startDrag: (event: DragEvent, item: Item) => void; endDrag: () => void;
   dropTarget: DropTarget; ancestors: readonly string[];
+  readOnly?: boolean;
   renderName: (item: Item) => ReactNode;
 };
 
 export function DriveEntries({
   items, label, layout, sort, order, selected, select, toggleStar, starsPending,
-  startDrag, endDrag, dropTarget, ancestors, renderName,
+  startDrag, endDrag, dropTarget, ancestors, readOnly = false, renderName,
 }: EntryProps) {
   function rejectDrop(event: DragEvent) {
     // A drop over an unwritable folder must not fall through to the containing folder.
@@ -28,15 +29,17 @@ export function DriveEntries({
   }
 
   function entryProps(item: Item) {
-    const folderTarget = item.kind === 'folder'
+    const folderTarget = item.kind === 'folder' && !readOnly
       ? (item.hidden ? { onDragOver: rejectDrop, onDrop: rejectDrop } : dropTarget(item.id, ancestors))
       : {};
     return {
       ...folderTarget,
-      draggable: !item.hidden,
+      draggable: !readOnly && !item.hidden,
       'data-selected': selected.has(item.id) || undefined,
-      onDragStart: (event: DragEvent) => startDrag(event, item),
-      onDragEnd: endDrag,
+      ...(readOnly ? {} : {
+        onDragStart: (event: DragEvent) => startDrag(event, item),
+        onDragEnd: endDrag,
+      }),
       onClickCapture: (event: MouseEvent) => {
         if ((event.target as Element).closest('input, label, button:not(.drive-file-trigger)') || !(event.shiftKey || event.metaKey || event.ctrlKey)) return;
         event.preventDefault();

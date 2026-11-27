@@ -129,7 +129,7 @@ func (m *storageMutation) publishCopies(ctx context.Context, staging, dest *os.R
 }
 
 func (s *Service) copyStagePrefix() string {
-	return ".outpost.copy." + s.rootID + "."
+	return ".outpost.copy." + s.stageID + "."
 }
 
 // Only startup reaps private copy staging directories, before this Workspace

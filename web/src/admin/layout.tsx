@@ -13,6 +13,7 @@ export function AdminLayout() {
         <Link to="/admin" activeOptions={{ exact: true }}>Users</Link>
         <Link to="/admin/invites">Invites</Link>
         <Link to="/admin/general">General</Link>
+        <Link to="/admin/storage">Storage</Link>
         <Link to="/admin/oidc">OIDC</Link>
       </nav>
       <div className="work-surface settings-surface account-page"><Outlet /></div>

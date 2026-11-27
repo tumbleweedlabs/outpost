@@ -21,6 +21,11 @@ const (
 	watchSafetySweep           = 15 * time.Minute
 	watchPollInterval          = 5 * time.Second
 	workspaceDiscoveryInterval = 2 * time.Second
+
+	S3ActivePollInterval = 30 * time.Second
+	S3IdlePollInterval   = 10 * time.Minute
+	s3ActivityWindow     = 5 * time.Minute
+	s3RetryPollInterval  = 30 * time.Second
 )
 
 // WatchStatus is operational state for one Workspace. It contains no host paths.
@@ -31,9 +36,10 @@ type WatchStatus struct {
 }
 
 type workspaceMonitor struct {
-	cancel  context.CancelFunc
-	wake    chan struct{}
-	publish func(WatchStatus)
+	cancel   context.CancelFunc
+	wake     chan struct{}
+	activity chan struct{}
+	publish  func(WatchStatus)
 
 	mu      sync.Mutex
 	status  WatchStatus
@@ -77,11 +83,48 @@ func (s *Service) WatchStatus(ctx context.Context, workspaceID string) (WatchSta
 }
 
 func (s *Service) Rescan(ctx context.Context, workspaceID string) (WatchStatus, error) {
+	s.TouchWorkspace(workspaceID)
 	m, err := s.watchForRequest(ctx, workspaceID)
 	if err != nil {
 		return WatchStatus{}, err
 	}
 	return m.request(false), nil
+}
+
+// SetHasActiveSession registers a callback reporting whether a Workspace
+// currently has an active connected session (such as an open SSE stream).
+func (s *Service) SetHasActiveSession(fn func(string) bool) {
+	s.hasActiveSession = fn
+}
+
+// TouchWorkspace records interactive Workspace activity so adaptive S3 polling
+// shifts promptly from its idle cadence to its active cadence.
+func (s *Service) TouchWorkspace(workspaceID string) {
+	if workspaceID == "" {
+		return
+	}
+	s.lastActivity.Store(workspaceID, s.clock.Now().UTC())
+	s.scanMu.Lock()
+	m := s.monitors[workspaceID]
+	s.scanMu.Unlock()
+	if m != nil && m.activity != nil {
+		select {
+		case m.activity <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Service) workspaceIsActive(workspaceID string, now time.Time) bool {
+	if s.hasActiveSession != nil && s.hasActiveSession(workspaceID) {
+		return true
+	}
+	if v, ok := s.lastActivity.Load(workspaceID); ok {
+		if ts, ok := v.(time.Time); ok && now.Sub(ts) < s3ActivityWindow {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) watchForRequest(ctx context.Context, workspaceID string) (*workspaceMonitor, error) {
@@ -129,7 +172,7 @@ func (s *Service) monitorLocked(workspace sqlcgen.ListDriveWorkspacesRow) *works
 		return m
 	}
 	ctx, cancel := context.WithCancel(s.scanCtx)
-	m := &workspaceMonitor{cancel: cancel, wake: make(chan struct{}, 1),
+	m := &workspaceMonitor{cancel: cancel, wake: make(chan struct{}, 1), activity: make(chan struct{}, 1),
 		status: WatchStatus{Mode: "polling", State: "checking"}}
 	if s.onWatchStatus != nil {
 		m.publish = func(status WatchStatus) { s.onWatchStatus(workspace.WorkspaceID, status) }
@@ -194,6 +237,16 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 	var unstableDelay time.Duration
 
 	for ctx.Err() == nil {
+		if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
+			watch.close()
+			if !s.followS3Step(ctx, workspace, m) {
+				return
+			}
+			if !s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
+				nextCheck = time.Now()
+			}
+			continue
+		}
 		due := nextCheck
 		debouncedAt := eventAt
 		if !debouncedAt.IsZero() && debouncedAt.Before(unstableAt) {
@@ -236,7 +289,13 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 			nextCheck = time.Now()
 			continue
 		case <-m.wake:
+			if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
+				continue
+			}
 		case <-timer.C:
+			if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
+				continue
+			}
 		}
 
 		m.mu.Lock()
@@ -251,6 +310,10 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 		eventAt, eventLimit = time.Time{}, time.Time{}
 		watch.begin()
 		unlock := s.lockWorkspace(workspace.WorkspaceID)
+		if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
+			unlock()
+			continue
+		}
 		outcome, err := s.scanAndReport(ctx, workspace, startup, watch.observe)
 		s.indexing.Delete(workspace.WorkspaceID)
 		unlock()
@@ -284,6 +347,73 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 		}
 		m.setStatusLocked(status)
 		m.mu.Unlock()
+	}
+}
+
+func (s *Service) followS3Step(ctx context.Context, workspace sqlcgen.ListDriveWorkspacesRow, m *workspaceMonitor) bool {
+	m.mu.Lock()
+	m.startup = false
+	select {
+	case <-m.wake:
+	default:
+	}
+	m.mu.Unlock()
+
+	outcome, err := s.scanS3Workspace(ctx, workspace)
+	if ctx.Err() != nil {
+		return false
+	}
+	s.ensureSearchIndexCurrent(ctx, workspace.WorkspaceID)
+
+	checked := s.clock.Now().UTC()
+	status := WatchStatus{Mode: "polling", State: "ready", LastChecked: &checked}
+	interval := S3IdlePollInterval
+	if s.workspaceIsActive(workspace.WorkspaceID, checked) {
+		interval = S3ActivePollInterval
+	}
+	if err != nil || outcome.partial {
+		if err != nil && m.snapshot().State != "failed" {
+			s.logger.WarnContext(ctx, "could not list Workspace S3 storage", "workspace_id", workspace.WorkspaceID, "error", err)
+		}
+		status.State = "failed"
+		interval = s3RetryPollInterval
+	}
+	nextCheck := checked.Add(interval)
+	if !outcome.retryAt.IsZero() && outcome.retryAt.Before(nextCheck) {
+		nextCheck = outcome.retryAt
+	}
+
+	timer := s.clock.NewTimer(max(0, nextCheck.Sub(s.clock.Now().UTC())))
+	defer timer.Stop()
+	m.mu.Lock()
+	if len(m.wake) != 0 {
+		status.State = "checking"
+	}
+	m.setStatusLocked(status)
+	m.mu.Unlock()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-m.wake:
+			return true
+		case <-timer.C():
+			return true
+		case <-m.activity:
+			now := s.clock.Now().UTC()
+			if s.workspaceIsActive(workspace.WorkspaceID, now) {
+				activeDue := checked.Add(S3ActivePollInterval)
+				if activeDue.Before(nextCheck) {
+					nextCheck = activeDue
+					rem := nextCheck.Sub(now)
+					if rem <= 0 {
+						return true
+					}
+					timer.Reset(rem)
+				}
+			}
+		}
 	}
 }
 

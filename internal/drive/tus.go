@@ -98,7 +98,7 @@ func (s *Service) lockUpload(uploadID string) func() {
 }
 
 func (s *Service) tusStagePrefix() string {
-	return ".outpost.tus." + s.rootID + "."
+	return ".outpost.tus." + s.stageID + "."
 }
 
 func (s *Service) tusStageName(uploadID string) string {
@@ -117,6 +117,9 @@ func (s *Service) CreateTUSUpload(ctx context.Context, in CreateTUSUploadInput) 
 		return UploadSession{}, nil, err
 	}
 	if err := s.workspaceStatus(in.WorkspaceID); err != nil {
+		return UploadSession{}, nil, err
+	}
+	if err := s.CheckWritable(ctx, in.WorkspaceID); err != nil {
 		return UploadSession{}, nil, err
 	}
 

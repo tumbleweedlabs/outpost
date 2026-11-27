@@ -291,6 +291,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAdminWorkspaceStorage(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
 	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
+	registerAdminStorageSettings(adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
 
 	huma.Register(authedAPI, huma.Operation{

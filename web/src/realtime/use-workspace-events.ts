@@ -22,16 +22,20 @@ export function useWorkspaceEvents(userID: string) {
         if (event === 'resync.required') refresh();
         if (event === 'job.updated') void queryClient.invalidateQueries({ queryKey: ['jobs'] });
         if (event === 'item.changed' || event === 'sync.status') {
-          let pillar: unknown;
+          let payload: { pillar?: unknown; resource_type?: unknown } | null = null;
           try {
-            pillar = JSON.parse(data)?.pillar;
+            payload = JSON.parse(data);
           } catch {
             return;
           }
+          const pillar = payload?.pillar;
           if (typeof pillar === 'string') {
             void queryClient.invalidateQueries({ queryKey: [pillar] });
             if (pillar === 'drive') void queryClient.invalidateQueries({ queryKey: ['notes'] });
             if (pillar === 'notes') void queryClient.invalidateQueries({ queryKey: ['drive'] });
+          }
+          if (event === 'item.changed' && pillar === 'drive' && payload?.resource_type === 'storage') {
+            void queryClient.invalidateQueries({ queryKey: ['capabilities'] });
           }
         }
       },

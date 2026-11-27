@@ -1,0 +1,607 @@
+package drive
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	StorageBackendLocal = "local"
+	StorageBackendS3    = "s3"
+
+	s3InstanceRecordID   = "storage_s3"
+	s3AccessKeySetting   = "storage.s3.access_key_id"
+	s3SecretKeySetting   = "storage.s3.secret_access_key"
+	s3WorkspaceAKPurpose = "workspace_s3_access_key_id"
+	s3WorkspaceSKPurpose = "workspace_s3_secret_access_key"
+)
+
+var (
+	ErrReadOnly         = errors.New("drive: storage backend is read-only")
+	ErrStorageS3Config  = errors.New("enter valid S3-compatible storage settings and credentials")
+	ErrStorageS3Connect = errors.New("could not connect to S3-compatible storage with those settings")
+)
+
+// WorkspaceS3View exposes non-secret S3 setup metadata for Admin configuration.
+type WorkspaceS3View struct {
+	Endpoint           string `json:"endpoint"`
+	Region             string `json:"region"`
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	PathStyle          bool   `json:"path_style"`
+	AccessKeyIDSet     bool   `json:"access_key_id_set"`
+	SecretAccessKeySet bool   `json:"secret_access_key_set"`
+}
+
+// WorkspaceS3Patch supplies S3-compatible override fields from Admin configuration.
+type WorkspaceS3Patch struct {
+	Endpoint        string  `json:"endpoint" minLength:"1" maxLength:"2048"`
+	Region          string  `json:"region,omitempty" maxLength:"128"`
+	Bucket          string  `json:"bucket" minLength:"1" maxLength:"255"`
+	Prefix          string  `json:"prefix,omitempty" maxLength:"1024"`
+	PathStyle       *bool   `json:"path_style,omitempty"`
+	AccessKeyID     *string `json:"access_key_id,omitempty" maxLength:"512" writeOnly:"true"`
+	SecretAccessKey *string `json:"secret_access_key,omitempty" maxLength:"4096" writeOnly:"true"`
+}
+
+// WorkspaceStorageUpdate describes a local, S3, or reset-to-default override request.
+type WorkspaceStorageUpdate struct {
+	Backend   string
+	LocalRoot string
+	S3        *WorkspaceS3Patch
+}
+
+// WorkspaceCapabilities reports effective Drive backend capabilities for capability discovery.
+type WorkspaceCapabilities struct {
+	Backend  string
+	ReadOnly bool
+}
+
+type s3WorkspaceTarget struct {
+	cfg    config.S3Settings
+	prefix string // Effective Workspace prefix within Bucket (without leading/trailing '/').
+	source config.Source
+	locked bool
+}
+
+func (t s3WorkspaceTarget) bindingKey() string {
+	return s3BindingKey(t.cfg.Endpoint, t.cfg.Bucket, t.prefix)
+}
+
+func (t s3WorkspaceTarget) binding() sqlcgen.GetDriveStorageBindingRow {
+	key := "s3:" + t.bindingKey()
+	return sqlcgen.GetDriveStorageBindingRow{
+		LocalRootConfiguredPath: key,
+		LocalRootPath:           key,
+		LocalRootInode:          StorageBackendS3,
+	}
+}
+
+func (t s3WorkspaceTarget) objectKey(rel string) string {
+	if t.prefix == "" {
+		return rel
+	}
+	return path.Join(t.prefix, rel)
+}
+
+func (t s3WorkspaceTarget) listPrefix() string {
+	if t.prefix == "" {
+		return ""
+	}
+	return t.prefix + "/"
+}
+
+func s3BindingKey(endpoint, bucket, prefix string) string {
+	return config.S3BucketIdentity(endpoint, bucket) + "\x00" + prefix
+}
+
+func s3View(cfg config.S3Settings, effectivePrefix string) *WorkspaceS3View {
+	return &WorkspaceS3View{
+		Endpoint:           cfg.Endpoint,
+		Region:             cfg.Region,
+		Bucket:             cfg.Bucket,
+		Prefix:             effectivePrefix,
+		PathStyle:          cfg.PathStyle,
+		AccessKeyIDSet:     cfg.AccessKeyID != "",
+		SecretAccessKeySet: cfg.SecretAccessKey != "",
+	}
+}
+
+func resolveInstanceS3Credentials(ctx context.Context, cfg *config.Config, cryptoSvc *crypto.Service) (config.S3Settings, error) {
+	s3cfg := cfg.StorageS3
+	if akSetting, ok := cfg.Setting(s3AccessKeySetting); ok && akSetting.Source == config.SourceDB && s3cfg.AccessKeyID != "" {
+		if cryptoSvc == nil {
+			return config.S3Settings{}, errors.New("drive: crypto service is required to decrypt S3 credentials")
+		}
+		plain, err := cryptoSvc.DecryptForInstance(ctx, s3InstanceRecordID, s3AccessKeySetting, s3cfg.AccessKeyID)
+		if err != nil {
+			return config.S3Settings{}, fmt.Errorf("drive: decrypt Instance S3 access key: %w", err)
+		}
+		s3cfg.AccessKeyID = string(plain)
+	}
+	if skSetting, ok := cfg.Setting(s3SecretKeySetting); ok && skSetting.Source == config.SourceDB && s3cfg.SecretAccessKey != "" {
+		if cryptoSvc == nil {
+			return config.S3Settings{}, errors.New("drive: crypto service is required to decrypt S3 credentials")
+		}
+		plain, err := cryptoSvc.DecryptForInstance(ctx, s3InstanceRecordID, s3SecretKeySetting, s3cfg.SecretAccessKey)
+		if err != nil {
+			return config.S3Settings{}, fmt.Errorf("drive: decrypt Instance S3 secret key: %w", err)
+		}
+		s3cfg.SecretAccessKey = string(plain)
+	}
+	return s3cfg, nil
+}
+
+func decryptWorkspaceS3Row(ctx context.Context, cryptoSvc *crypto.Service, row sqlcgen.WorkspaceS3Override, userID string) (config.S3Settings, error) {
+	if cryptoSvc == nil {
+		return config.S3Settings{}, errors.New("drive: crypto service is required to decrypt Workspace S3 credentials")
+	}
+	ak, err := cryptoSvc.DecryptForUser(ctx, userID, row.WorkspaceID, s3WorkspaceAKPurpose, row.AccessKeyIDEnc)
+	if err != nil {
+		return config.S3Settings{}, fmt.Errorf("drive: decrypt Workspace S3 access key: %w", err)
+	}
+	sk, err := cryptoSvc.DecryptForUser(ctx, userID, row.WorkspaceID, s3WorkspaceSKPurpose, row.SecretAccessKeyEnc)
+	if err != nil {
+		return config.S3Settings{}, fmt.Errorf("drive: decrypt Workspace S3 secret key: %w", err)
+	}
+	return config.S3Settings{
+		Endpoint:        row.Endpoint,
+		Region:          row.Region,
+		Bucket:          row.Bucket,
+		Prefix:          row.Prefix,
+		PathStyle:       row.PathStyle != 0,
+		AccessKeyID:     string(ak),
+		SecretAccessKey: string(sk),
+	}, nil
+}
+
+func (s *Service) newS3Client(cfg config.S3Settings) *s3Client {
+	return newS3Client(cfg, s.s3HTTPClient, s.clock)
+}
+
+func (s *Service) resolveS3Target(workspaceID, slug string) (s3WorkspaceTarget, bool) {
+	if _, managedLocal := s.managedStorage[slug]; managedLocal {
+		if s.managedStorage[slug].Path != "" {
+			return s3WorkspaceTarget{}, false
+		}
+		// Empty path in workspace_local_roots locks the Workspace to the Instance default.
+		if s.defaultBackend == StorageBackendS3 {
+			return s3WorkspaceTarget{
+				cfg:    s.defaultS3,
+				prefix: config.S3WorkspacePrefix(s.defaultS3.Prefix, slug),
+				source: s.managedStorage[slug].Source,
+				locked: true,
+			}, true
+		}
+		return s3WorkspaceTarget{}, false
+	}
+	if managed, ok := s.managedS3[slug]; ok {
+		return s3WorkspaceTarget{
+			cfg:    managed.S3Settings,
+			prefix: managed.Prefix,
+			source: managed.Source,
+			locked: true,
+		}, true
+	}
+	if val, ok := s.workspaceS3.Load(workspaceID); ok {
+		target := val.(s3WorkspaceTarget)
+		return target, true
+	}
+	if val, ok := s.workspaceRoots.Load(workspaceID); ok {
+		if dir := val.(localDirectory); dir.path != "" {
+			return s3WorkspaceTarget{}, false
+		}
+	}
+	if s.defaultBackend == StorageBackendS3 {
+		return s3WorkspaceTarget{
+			cfg:    s.defaultS3,
+			prefix: config.S3WorkspacePrefix(s.defaultS3.Prefix, slug),
+			source: config.SourceDefault,
+		}, true
+	}
+	return s3WorkspaceTarget{}, false
+}
+
+func (s *Service) isS3Workspace(workspaceID, slug string) bool {
+	_, ok := s.resolveS3Target(workspaceID, slug)
+	return ok
+}
+
+// WorkspaceCapabilities reports the active Storage Backend and write support for a Workspace.
+func (s *Service) WorkspaceCapabilities(ctx context.Context, workspaceID string) (WorkspaceCapabilities, error) {
+	slug, err := s.store.Queries().GetDriveStorageSlug(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceCapabilities{}, ErrNotFound
+	}
+	if err != nil {
+		return WorkspaceCapabilities{}, err
+	}
+	if s.isS3Workspace(workspaceID, slug) {
+		return WorkspaceCapabilities{Backend: StorageBackendS3, ReadOnly: true}, nil
+	}
+	return WorkspaceCapabilities{Backend: StorageBackendLocal, ReadOnly: false}, nil
+}
+
+// CheckWritable returns ErrReadOnly if the Workspace is currently backed by read-only S3 storage.
+func (s *Service) CheckWritable(ctx context.Context, workspaceID string) error {
+	caps, err := s.WorkspaceCapabilities(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	if caps.ReadOnly {
+		return ErrReadOnly
+	}
+	return nil
+}
+
+// ValidateS3Default verifies that a proposed Instance default S3 configuration does not
+// overlap any configured per-Workspace S3 overrides and is reachable.
+func (s *Service) ValidateS3Default(ctx context.Context, q *sqlcgen.Queries, proposed config.S3Settings, verifyConnect bool) error {
+	usersPrefix := config.S3UsersPrefix(proposed.Prefix)
+	for _, managed := range s.managedS3 {
+		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, usersPrefix, managed.Endpoint, managed.Bucket, managed.Prefix) {
+			return ErrStorageOverlap
+		}
+	}
+	rows, err := q.ListWorkspaceS3Overrides(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if _, managedLocal := s.managedStorage[row.StorageSlug]; managedLocal {
+			continue
+		}
+		if _, managedS3 := s.managedS3[row.StorageSlug]; managedS3 {
+			continue
+		}
+		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, usersPrefix, row.Endpoint, row.Bucket, row.Prefix) {
+			return ErrStorageOverlap
+		}
+	}
+	if verifyConnect {
+		listPrefix := usersPrefix + "/"
+		if err := s.newS3Client(proposed).CheckAccess(ctx, listPrefix); err != nil {
+			return fmt.Errorf("%w: %v", ErrStorageS3Connect, err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) checkS3Overlap(proposed config.S3Settings, workspaceID string, pendingDefault *config.S3Settings, rows []sqlcgen.ListWorkspaceS3OverridesRow) error {
+	if s.defaultBackend == StorageBackendS3 {
+		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, proposed.Prefix,
+			s.defaultS3.Endpoint, s.defaultS3.Bucket, config.S3UsersPrefix(s.defaultS3.Prefix)) {
+			return ErrStorageOverlap
+		}
+	}
+	if pendingDefault != nil && pendingDefault.Endpoint != "" && pendingDefault.Bucket != "" {
+		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, proposed.Prefix,
+			pendingDefault.Endpoint, pendingDefault.Bucket, config.S3UsersPrefix(pendingDefault.Prefix)) {
+			return ErrStorageOverlap
+		}
+	}
+	for _, managed := range s.managedS3 {
+		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, proposed.Prefix, managed.Endpoint, managed.Bucket, managed.Prefix) {
+			return ErrStorageOverlap
+		}
+	}
+	for _, row := range rows {
+		if row.WorkspaceID == workspaceID {
+			continue
+		}
+		if _, managedLocal := s.managedStorage[row.StorageSlug]; managedLocal {
+			continue
+		}
+		if _, managedS3 := s.managedS3[row.StorageSlug]; managedS3 {
+			continue
+		}
+		if config.S3LocationsOverlap(proposed.Endpoint, proposed.Bucket, proposed.Prefix, row.Endpoint, row.Bucket, row.Prefix) {
+			return ErrStorageOverlap
+		}
+	}
+	return nil
+}
+
+func (s *Service) checkWorkspaceS3ConflictOnInit(ctx context.Context) error {
+	// Verify all managed S3 overrides against Instance default S3 and each other.
+	seen := make([]config.S3Settings, 0, len(s.managedS3))
+	for slug, managed := range s.managedS3 {
+		if err := checkSlug(slug); err != nil {
+			return fmt.Errorf("Workspace S3 config: invalid storage slug %q", slug)
+		}
+		if s.defaultBackend == StorageBackendS3 {
+			if config.S3LocationsOverlap(managed.Endpoint, managed.Bucket, managed.Prefix,
+				s.defaultS3.Endpoint, s.defaultS3.Bucket, config.S3UsersPrefix(s.defaultS3.Prefix)) {
+				return fmt.Errorf("Workspace storage for slug %q: %w", slug, ErrStorageOverlap)
+			}
+		}
+		for _, prev := range seen {
+			if config.S3LocationsOverlap(managed.Endpoint, managed.Bucket, managed.Prefix, prev.Endpoint, prev.Bucket, prev.Prefix) {
+				return fmt.Errorf("Workspace storage for slug %q: %w", slug, ErrStorageOverlap)
+			}
+		}
+		seen = append(seen, managed.S3Settings)
+	}
+	// Load DB-backed S3 overrides, check overlaps, and decrypt credentials.
+	rows, err := s.store.Queries().ListWorkspaceS3Overrides(ctx)
+	if err != nil {
+		// Allow pre-migration upgrade fixtures running an older schema to boot
+		// when no S3 configuration is active.
+		if s.defaultBackend == StorageBackendLocal && len(s.managedS3) == 0 && strings.Contains(err.Error(), "no such table: workspace_s3_overrides") {
+			return nil
+		}
+		return err
+	}
+	for _, row := range rows {
+		if _, managedLocal := s.managedStorage[row.StorageSlug]; managedLocal {
+			continue
+		}
+		if _, managedS3 := s.managedS3[row.StorageSlug]; managedS3 {
+			continue
+		}
+		cfg, err := decryptWorkspaceS3Row(ctx, s.crypto, sqlcgen.WorkspaceS3Override{
+			WorkspaceID:        row.WorkspaceID,
+			Endpoint:           row.Endpoint,
+			Region:             row.Region,
+			Bucket:             row.Bucket,
+			Prefix:             row.Prefix,
+			PathStyle:          row.PathStyle,
+			AccessKeyIDEnc:     row.AccessKeyIDEnc,
+			SecretAccessKeyEnc: row.SecretAccessKeyEnc,
+			UpdatedAt:          row.UpdatedAt,
+		}, row.UserID)
+		if err != nil {
+			return fmt.Errorf("Workspace S3 storage for slug %q: %w", row.StorageSlug, err)
+		}
+		if err := s.checkS3Overlap(cfg, row.WorkspaceID, nil, rows); err != nil {
+			return fmt.Errorf("Workspace storage for slug %q: %w", row.StorageSlug, err)
+		}
+		s.workspaceS3.Store(row.WorkspaceID, s3WorkspaceTarget{
+			cfg:    cfg,
+			prefix: cfg.Prefix,
+			source: config.SourceDB,
+		})
+	}
+	return nil
+}
+
+// UpdateWorkspaceStorageV2 changes a Workspace's Storage Backend override (local, S3, or Instance default).
+func (s *Service) UpdateWorkspaceStorageV2(
+	ctx context.Context,
+	workspaceID string,
+	update WorkspaceStorageUpdate,
+	nextDefaultLocal string,
+	nextDefaultS3 *config.S3Settings,
+	authorize func(context.Context, *sqlcgen.Queries) error,
+) (WorkspaceStorage, error) {
+	mode := strings.ToLower(strings.TrimSpace(update.Backend))
+	if mode == "" {
+		switch {
+		case update.S3 != nil && update.LocalRoot != "":
+			return WorkspaceStorage{}, ErrStorageS3Config
+		case update.S3 != nil:
+			mode = StorageBackendS3
+		case update.LocalRoot != "":
+			mode = StorageBackendLocal
+		default:
+			mode = "default"
+		}
+	}
+	switch mode {
+	case "default":
+		if update.LocalRoot != "" || update.S3 != nil {
+			return WorkspaceStorage{}, ErrStorageS3Config
+		}
+		return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, "", nextDefaultLocal, authorize)
+	case StorageBackendLocal:
+		if update.S3 != nil || update.LocalRoot == "" {
+			return WorkspaceStorage{}, ErrStoragePath
+		}
+		return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, update.LocalRoot, nextDefaultLocal, authorize)
+	case StorageBackendS3:
+		if update.S3 == nil || update.LocalRoot != "" {
+			return WorkspaceStorage{}, ErrStorageS3Config
+		}
+		return s.updateWorkspaceStorageToS3(ctx, workspaceID, *update.S3, nextDefaultS3, authorize)
+	default:
+		return WorkspaceStorage{}, ErrStorageS3Config
+	}
+}
+
+func (s *Service) updateWorkspaceStorageToS3(
+	ctx context.Context,
+	workspaceID string,
+	patch WorkspaceS3Patch,
+	nextDefaultS3 *config.S3Settings,
+	authorize func(context.Context, *sqlcgen.Queries) error,
+) (WorkspaceStorage, error) {
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
+	s.storageUpdates.Lock()
+	defer s.storageUpdates.Unlock()
+
+	if s.crypto == nil {
+		return WorkspaceStorage{}, ErrUnavailable
+	}
+	q := s.store.Queries()
+	wsRow, err := q.GetWorkspaceStorage(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceStorage{}, ErrNotFound
+	}
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+	if _, locked := s.managedStorage[wsRow.StorageSlug]; locked {
+		return WorkspaceStorage{}, config.ErrSettingLocked
+	}
+	if _, locked := s.managedS3[wsRow.StorageSlug]; locked {
+		return WorkspaceStorage{}, config.ErrSettingLocked
+	}
+
+	var existingS3 *config.S3Settings
+	if existingRow, err := q.GetWorkspaceS3Override(ctx, workspaceID); err == nil {
+		dec, derr := decryptWorkspaceS3Row(ctx, s.crypto, sqlcgen.WorkspaceS3Override{
+			WorkspaceID:        existingRow.WorkspaceID,
+			Endpoint:           existingRow.Endpoint,
+			Region:             existingRow.Region,
+			Bucket:             existingRow.Bucket,
+			Prefix:             existingRow.Prefix,
+			PathStyle:          existingRow.PathStyle,
+			AccessKeyIDEnc:     existingRow.AccessKeyIDEnc,
+			SecretAccessKeyEnc: existingRow.SecretAccessKeyEnc,
+			UpdatedAt:          existingRow.UpdatedAt,
+		}, wsRow.UserID)
+		if derr == nil {
+			existingS3 = &dec
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceStorage{}, err
+	}
+
+	pathStyle := true
+	if patch.PathStyle != nil {
+		pathStyle = *patch.PathStyle
+	} else if existingS3 != nil {
+		pathStyle = existingS3.PathStyle
+	}
+	proposed := config.S3Settings{
+		Endpoint:  patch.Endpoint,
+		Region:    patch.Region,
+		Bucket:    patch.Bucket,
+		Prefix:    patch.Prefix,
+		PathStyle: pathStyle,
+	}
+	// Validate endpoint/bucket/prefix/region first to compare canonical identity.
+	prelim, err := config.ValidateS3Settings(proposed, false)
+	if err != nil {
+		return WorkspaceStorage{}, fmt.Errorf("%w: %v", ErrStorageS3Config, err)
+	}
+	sameTarget := existingS3 != nil && existingS3.SameCredentialTarget(prelim)
+	if patch.AccessKeyID != nil {
+		prelim.AccessKeyID = *patch.AccessKeyID
+	} else if sameTarget {
+		prelim.AccessKeyID = existingS3.AccessKeyID
+	}
+	if patch.SecretAccessKey != nil {
+		prelim.SecretAccessKey = *patch.SecretAccessKey
+	} else if sameTarget {
+		prelim.SecretAccessKey = existingS3.SecretAccessKey
+	}
+	validated, err := config.ValidateS3Settings(prelim, true)
+	if err != nil {
+		return WorkspaceStorage{}, fmt.Errorf("%w: %v", ErrStorageS3Config, err)
+	}
+	// Check prefix overlap before making any outbound S3 network request.
+	s3RowsPre, err := q.ListWorkspaceS3Overrides(ctx)
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+	if err := s.checkS3Overlap(validated, workspaceID, nextDefaultS3, s3RowsPre); err != nil {
+		return WorkspaceStorage{}, err
+	}
+
+	// Verify credentials & bucket reachability outside the SQLite write transaction.
+	target := s3WorkspaceTarget{cfg: validated, prefix: validated.Prefix, source: config.SourceDB}
+	if err := s.newS3Client(validated).CheckAccess(ctx, target.listPrefix()); err != nil {
+		return WorkspaceStorage{}, fmt.Errorf("%w: %v", ErrStorageS3Connect, err)
+	}
+
+	akEnc, err := s.crypto.EncryptWithExistingUserDEK(ctx, wsRow.UserID, workspaceID, s3WorkspaceAKPurpose, []byte(validated.AccessKeyID))
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+	skEnc, err := s.crypto.EncryptWithExistingUserDEK(ctx, wsRow.UserID, workspaceID, s3WorkspaceSKPurpose, []byte(validated.SecretAccessKey))
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+
+	var queueScan bool
+	var change wsync.Change
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := authorize(ctx, q); err != nil {
+			return err
+		}
+		row, err := q.GetWorkspaceStorage(ctx, workspaceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, locked := s.managedStorage[row.StorageSlug]; locked {
+			return config.ErrSettingLocked
+		}
+		if _, locked := s.managedS3[row.StorageSlug]; locked {
+			return config.ErrSettingLocked
+		}
+		s3Rows, err := q.ListWorkspaceS3Overrides(ctx)
+		if err != nil {
+			return err
+		}
+		if err := s.checkS3Overlap(validated, workspaceID, nextDefaultS3, s3Rows); err != nil {
+			return err
+		}
+		_, alreadyQueued := s.indexing.LoadOrStore(workspaceID, struct{}{})
+		queueScan = !alreadyQueued
+		indexed, err := q.GetDriveStorageBinding(ctx, workspaceID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		newBinding := target.binding()
+		if err != nil || !sameStorageDirectory(indexed, newBinding) {
+			if err := s.invalidateReboundIndexTx(ctx, q, workspaceID); err != nil {
+				return err
+			}
+			if err := rememberStorageBinding(ctx, q, workspaceID, newBinding); err != nil {
+				return err
+			}
+		}
+		if err := q.SetWorkspaceStorageOverride(ctx, sqlcgen.SetWorkspaceStorageOverrideParams{
+			ID: workspaceID, LocalRootOverride: "",
+		}); err != nil {
+			return err
+		}
+		psInt := int64(0)
+		if validated.PathStyle {
+			psInt = 1
+		}
+		if err := q.UpsertWorkspaceS3Override(ctx, sqlcgen.UpsertWorkspaceS3OverrideParams{
+			WorkspaceID:        workspaceID,
+			Endpoint:           validated.Endpoint,
+			Region:             validated.Region,
+			Bucket:             validated.Bucket,
+			Prefix:             validated.Prefix,
+			PathStyle:          psInt,
+			AccessKeyIDEnc:     akEnc,
+			SecretAccessKeyEnc: skEnc,
+			UpdatedAt:          db.FormatTime(s.clock.Now()),
+		}); err != nil {
+			return err
+		}
+		change, err = s.appendStorageChange(ctx, q, workspaceID)
+		return err
+	})
+	if err != nil {
+		if queueScan {
+			s.indexing.Delete(workspaceID)
+		}
+		return WorkspaceStorage{}, err
+	}
+	s.workspaceRoots.Delete(workspaceID)
+	s.workspaceS3.Store(workspaceID, target)
+	if queueScan {
+		s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: wsRow.StorageSlug}}, false)
+	}
+	s.sync.NotifyChange(change)
+	return s.storageViewForWorkspace(workspaceID, wsRow.StorageSlug, "", &target), nil
+}

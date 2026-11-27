@@ -370,6 +370,18 @@ type WorkspaceChange struct {
 	ChangedAt    string         `json:"changed_at"`
 }
 
+type WorkspaceS3Override struct {
+	WorkspaceID        string `json:"workspace_id"`
+	Endpoint           string `json:"endpoint"`
+	Region             string `json:"region"`
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	PathStyle          int64  `json:"path_style"`
+	AccessKeyIDEnc     string `json:"access_key_id_enc"`
+	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
 type WorkspaceSyncState struct {
 	WorkspaceID     string `json:"workspace_id"`
 	PrunedBeforeSeq int64  `json:"pruned_before_seq"`

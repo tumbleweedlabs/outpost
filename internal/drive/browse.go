@@ -72,18 +72,42 @@ func (s *Service) Get(ctx context.Context, workspaceID, itemID string) (Item, er
 
 func (s *Service) GetBrowsable(ctx context.Context, workspaceID, itemID string, showHidden bool) (Item, error) {
 	var item Item
+	s.TouchWorkspace(workspaceID)
+	unlock := s.lockWorkspace(workspaceID)
 	if err := s.workspaceStatus(workspaceID); err != nil {
+		unlock()
 		return item, err
 	}
+	var row sqlcgen.DriveItem
 	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		row, err := findBrowsableItem(ctx, q, workspaceID, itemID, showHidden)
+		var err error
+		row, err = findBrowsableItem(ctx, q, workspaceID, itemID, showHidden)
 		if err != nil {
 			return err
 		}
 		item, err = itemWithStar(ctx, q, row)
 		return err
 	})
-	return item, err
+	if err != nil || row.Kind != "file" {
+		unlock()
+		return item, err
+	}
+	target, isS3, rerr := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	unlock()
+	if rerr != nil {
+		return Item{}, rerr
+	}
+	if !isS3 {
+		return item, nil
+	}
+	fresh, _, verr := s.validateS3File(ctx, workspaceID, target, row)
+	if verr != nil {
+		return Item{}, verr
+	}
+	starred := item.Starred
+	item = itemView(fresh)
+	item.Starred = starred
+	return item, nil
 }
 
 func findBrowsableItem(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string, showHidden bool) (sqlcgen.DriveItem, error) {
