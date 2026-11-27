@@ -18,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -80,6 +81,7 @@ type configOptions struct {
 	jobBaseBackoff   time.Duration
 	sseBufferSize    int
 	sseMaxReplay     int
+	shareRateLimit   shares.RateLimitConfig
 	deferStart       bool
 }
 
@@ -160,6 +162,11 @@ func WithSSEMaxReplay(n int) Option {
 	return func(o *configOptions) { o.sseMaxReplay = n }
 }
 
+// WithShareRateLimit overrides the public Share Link rate limiter configuration.
+func WithShareRateLimit(cfg shares.RateLimitConfig) Option {
+	return func(o *configOptions) { o.shareRateLimit = cfg }
+}
+
 // WithDeferStart creates the Instance and httptest.Server without calling
 // Start(ctx) yet, allowing tests to observe /readyz returning 503 before migrations.
 func WithDeferStart() Option {
@@ -211,6 +218,7 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 		JobBaseBackoff:   cfg.jobBaseBackoff,
 		SSEBufferSize:    cfg.sseBufferSize,
 		SSEMaxReplay:     cfg.sseMaxReplay,
+		ShareRateLimit:   cfg.shareRateLimit,
 	})
 	if err != nil {
 		t.Fatalf("testutil.NewTestInstance: app.New error = %v", err)

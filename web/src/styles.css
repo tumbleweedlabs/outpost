@@ -768,4 +768,60 @@
   .shell-notice > svg { color: var(--status-warn); flex: none; }
   .shell-notice > div { flex: 1 1 14rem; min-inline-size: 0; }
   .shell-notice > div p { color: var(--text-secondary); overflow-wrap: anywhere; }
+
+  .drive-details-shares {
+    @apply grid gap-3 pt-3;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .share-manager { @apply grid min-w-0 gap-4; }
+  .share-create-form, .share-edit-form, .share-list-section { @apply grid min-w-0 gap-2.5; }
+  .share-section-heading { @apply flex items-center justify-between gap-2; }
+  .share-manager h4 { @apply text-xs font-semibold uppercase tracking-wide; color: var(--text-secondary); }
+  .share-paused-notice {
+    @apply rounded-md px-3 py-2 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--status-warn);
+    color: var(--text-primary);
+  }
+  .share-notice:empty { display: none; }
+  .share-notice { @apply text-sm; color: var(--text-secondary); }
+  .share-list { @apply grid gap-2.5; }
+  .share-row {
+    @apply grid min-w-0 gap-2 rounded-lg p-3;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .share-row-header { @apply flex items-center justify-between gap-2; }
+  .share-row-label { @apply text-sm font-semibold; overflow-wrap: anywhere; }
+  .share-status {
+    @apply shrink-0 rounded-full px-2 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+  }
+  .share-status[data-status="paused"], .share-status[data-status="expired"], .share-status[data-status="target_missing"] {
+    background: var(--bg-elevated);
+    border: 1px solid var(--status-warn);
+    color: var(--text-primary);
+  }
+  .share-status[data-status="revoked"] {
+    background: var(--bg-elevated);
+    border: 1px solid var(--status-err);
+    color: var(--status-err);
+  }
+  .share-row-meta { @apply text-xs; color: var(--text-secondary); }
+  .share-row-url { @apply text-xs; overflow-wrap: anywhere; font-family: var(--font-mono); color: var(--text-secondary); }
+  .share-row-actions { @apply flex flex-wrap items-center gap-2; }
+  .share-copy-control { @apply inline-flex flex-wrap items-center gap-1.5; }
+  .share-copy-button { @apply inline-flex items-center gap-1.5; }
+  .share-copy-status { @apply text-xs; color: var(--text-secondary); }
+  .share-copy-status:empty { display: none; }
+  .share-row-actions button { @apply inline-flex items-center gap-1.5 text-xs; }
+  .public-share-card { @apply grid w-full min-w-0 gap-3; }
+  .public-share-meta { @apply flex flex-wrap items-center gap-1.5 text-sm; color: var(--text-secondary); }
+  .public-share-details { @apply w-full; }
+  .standalone .share-download-button {
+    @apply inline-flex w-full items-center justify-center gap-2;
+    color: var(--accent-fg);
+    text-decoration: none;
+  }
 }

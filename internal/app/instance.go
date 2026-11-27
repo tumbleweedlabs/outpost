@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
@@ -72,6 +73,7 @@ type Options struct {
 	OIDCHTTPClient   *http.Client
 	Argon2Params     *Argon2Params
 	LoginRateLimit   auth.RateLimitConfig
+	ShareRateLimit   shares.RateLimitConfig
 	SkipEnvBootstrap bool
 	Authenticator    authctx.Authenticator
 	MigrationsFS     fs.FS
@@ -105,6 +107,7 @@ type Instance struct {
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
 	driveSvc               *drive.Service
+	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
 	jobsMgr                *jobs.Manager
 	sseHub                 *sse.Hub
@@ -178,6 +181,7 @@ func New(opts Options) (*Instance, error) {
 		Authenticator: inst.Authenticator,
 		Auth:          inst.Auth,
 		Drive:         inst.Drive,
+		Shares:        inst.Shares,
 		Store:         inst.DB,
 		Crypto:        inst.Crypto,
 		Jobs:          inst.Jobs,
@@ -276,8 +280,25 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: open local Drive storage: %w", err)
 	}
+	sharesSvc, err := shares.NewService(shares.Options{
+		Store:     store,
+		Crypto:    cryptoSvc,
+		Drive:     driveSvc,
+		Sync:      syncSvc,
+		Config:    i.Config,
+		Clock:     i.clock,
+		Logger:    i.logger,
+		RateLimit: i.opts.ShareRateLimit,
+	})
+	if err != nil {
+		_ = driveSvc.Close()
+		_ = i.Close()
+		return fmt.Errorf("app: init share links service: %w", err)
+	}
+	driveSvc.SetOnItemsInvalidated(sharesSvc.RevokeForItemsTx)
 	i.mu.Lock()
 	i.driveSvc = driveSvc
+	i.sharesSvc = sharesSvc
 	i.mu.Unlock()
 	sseHub := sse.NewHub(sse.HubOptions{
 		Clock:      i.clock,
@@ -575,6 +596,13 @@ func (i *Instance) Drive() *drive.Service {
 	return i.driveSvc
 }
 
+// Shares returns the Share Links Service (nil before Start).
+func (i *Instance) Shares() *shares.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.sharesSvc
+}
+
 // Sync returns the workspace_changes delta-sync Service (nil before Start).
 func (i *Instance) Sync() *wsync.Service {
 	i.mu.Lock()
@@ -738,6 +766,7 @@ func (i *Instance) Close() error {
 	i.cryptoSvc = nil
 	i.authSvc = nil
 	i.driveSvc = nil
+	i.sharesSvc = nil
 	i.syncSvc = nil
 	i.store = nil
 	i.mu.Unlock()

@@ -21,6 +21,7 @@ type RecoveryResult struct {
 	DEKs             int   `json:"deks"`
 	TOTP             int64 `json:"totp_enrollments"`
 	AppPasswords     int64 `json:"app_passwords"`
+	ShareLinkCopies  int64 `json:"share_link_copies_cleared,omitempty"`
 	OIDCClientSecret bool  `json:"oidc_client_secret_removed"`
 }
 
@@ -57,11 +58,12 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 					return err
 				}
 			} else {
-				n, err := resetUserCiphertext(ctx, q, row.OwnerID, now)
+				n, clearedShares, err := resetUserCiphertext(ctx, q, row.OwnerID, now)
 				if err != nil {
 					return err
 				}
 				result.TOTP += n
+				result.ShareLinkCopies += clearedShares
 			}
 			if err := q.DeleteEncryptionKey(ctx, row.OwnerID); err != nil {
 				return err
@@ -95,35 +97,42 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 	return result, nil
 }
 
-func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now string) (int64, error) {
+func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now string) (int64, int64, error) {
 	user, err := q.GetUserWithWorkspaceByID(ctx, userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var n int64
 	if user.TotpEnabled != 0 || user.TotpSecretEncrypted.Valid || user.TotpPendingSecretEncrypted.Valid {
 		if err := q.DisableUserTOTP(ctx, sqlcgen.DisableUserTOTPParams{ID: userID, UpdatedAt: now}); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if err := q.DeleteUserRecoveryCodes(ctx, userID); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if err := q.DeleteUserMFAChallenges(ctx, userID); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if err := recordRecoveryAudit(ctx, q, sqlcgen.InsertAuditLogParams{
 			WorkspaceID: sql.NullString{String: user.WorkspaceID, Valid: true}, Action: "auth.totp_reset_master_key_loss",
 			TargetType: sql.NullString{String: "user", Valid: true}, TargetID: sql.NullString{String: userID, Valid: true},
 			MetadataJson: "{}", CreatedAt: now,
 		}); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		n = 1
 	}
-	return n, q.InvalidateWorkspaceIdempotencyResponses(ctx, user.WorkspaceID)
+	clearedShares, err := q.ClearUserShareLinkTokenCiphertext(ctx, userID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := q.InvalidateWorkspaceIdempotencyResponses(ctx, user.WorkspaceID); err != nil {
+		return 0, 0, err
+	}
+	return n, clearedShares, nil
 }
 
 func resetAppPasswords(ctx context.Context, q *sqlcgen.Queries, availableKeyIDs []string, now string) (int64, error) {

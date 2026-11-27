@@ -309,6 +309,17 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 		}
 		changes = append(changes, change)
 	}
+	if toTrash && s.onItemsInvalidated != nil {
+		itemIDs := make([]string, len(rows))
+		for i, row := range rows {
+			itemIDs[i] = row.ID
+		}
+		extra, err := s.onItemsInvalidated(ctx, q, workspaceID, itemIDs, "trashed")
+		if err != nil {
+			return old, nil, err
+		}
+		changes = append(changes, extra...)
+	}
 	return rows[0], changes, nil
 }
 
