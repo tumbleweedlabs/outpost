@@ -5,7 +5,9 @@ import type { components } from '../api/schema';
 import { isIndexing } from '../drive/listing';
 
 export type NoteFolder = components['schemas']['NoteFolder'];
-export type NoteSummary = components['schemas']['NoteSummary'];
+export type ListedNote = components['schemas']['ListedNote'];
+export type NotesSort = components['schemas']['Preferences']['notes_sort'];
+export type NotesLayout = components['schemas']['Preferences']['notes_layout'];
 export type NoteDocument = components['schemas']['NoteDocument'];
 export type NoteSaveResult = components['schemas']['NoteSaveResult'];
 export type NoteList = components['schemas']['NoteList'];
@@ -60,10 +62,9 @@ export function useNoteFolders(userID: string, enabled = true) {
   });
 }
 
-export function useNotesList(userID: string, parentID?: string, enabled = true) {
+export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false) {
   return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'list', parentID ?? null],
-    enabled,
+    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview],
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
@@ -71,7 +72,7 @@ export function useNotesList(userID: string, parentID?: string, enabled = true) 
     queryFn: async ({ signal, pageParam }): Promise<NoteList> => requireData(
       await apiClient.GET('/api/v1/notes', {
         signal,
-        params: { query: { parent_id: parentID, cursor: pageParam } },
+        params: { query: { parent_id: parentID, sort, direct, preview, cursor: pageParam } },
       }),
     ),
   });

@@ -9,91 +9,248 @@ import (
 	"context"
 )
 
-const listNotesInRegisteredFolders = `-- name: ListNotesInRegisteredFolders :many
-SELECT i.id, i.workspace_id, i.rel_path, i.parent_id, i.name, i.kind, i.size_bytes, i.modified_ns, i.classification, i.scan_generation, i.self_write, i.sort_key, i.local_identity, i.local_version, i.content_hash, i.missing_since
-FROM drive_items AS i
-WHERE i.workspace_id = ?1
-  AND i.kind = 'file'
-  AND i.classification = 'visible'
-  AND i.missing_since = 0
-  AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
-  AND lower(i.name) LIKE '%.md'
-  AND EXISTS (
-      SELECT 1
-      FROM note_folders AS nf
-      JOIN drive_items AS folder
-        ON folder.workspace_id = nf.workspace_id
-       AND folder.id = nf.item_id
-      WHERE nf.workspace_id = i.workspace_id
-        AND folder.kind = 'folder'
-        AND folder.classification = 'visible'
-        AND folder.missing_since = 0
-        AND (folder.rel_path < '.trash/' OR folder.rel_path >= '.trash0')
-        AND i.rel_path >= folder.rel_path || '/'
-        AND i.rel_path < folder.rel_path || '0'
-  )
-  AND (
-      CAST(?2 AS TEXT) = ''
-      OR (i.rel_path >= CAST(?2 AS TEXT) AND i.rel_path < CAST(?3 AS TEXT))
-  )
-  AND (
-      CAST(?4 AS INTEGER) = 0
-      OR i.modified_ns < CAST(?5 AS INTEGER)
-      OR (
-          i.modified_ns = CAST(?5 AS INTEGER)
-          AND (lower(i.name), i.id) > (CAST(?6 AS TEXT), CAST(?7 AS TEXT))
+const appendNoteFolderRegistration = `-- name: AppendNoteFolderRegistration :exec
+INSERT INTO note_folders (workspace_id, item_id, position)
+VALUES (?1, ?2, (
+    SELECT COALESCE(MAX(position) + 1, 0) FROM note_folders WHERE workspace_id = ?1
+)) ON CONFLICT DO NOTHING
+`
+
+type AppendNoteFolderRegistrationParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) AppendNoteFolderRegistration(ctx context.Context, arg AppendNoteFolderRegistrationParams) error {
+	_, err := q.db.ExecContext(ctx, appendNoteFolderRegistration, arg.WorkspaceID, arg.ItemID)
+	return err
+}
+
+const deleteNoteFolderRegistration = `-- name: DeleteNoteFolderRegistration :execrows
+DELETE FROM note_folders WHERE workspace_id = ? AND item_id = ?
+`
+
+type DeleteNoteFolderRegistrationParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) DeleteNoteFolderRegistration(ctx context.Context, arg DeleteNoteFolderRegistrationParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteNoteFolderRegistration, arg.WorkspaceID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteNotePin = `-- name: DeleteNotePin :execrows
+DELETE FROM note_pins WHERE workspace_id = ? AND item_id = ?
+`
+
+type DeleteNotePinParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) DeleteNotePin(ctx context.Context, arg DeleteNotePinParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteNotePin, arg.WorkspaceID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const hasNoteFolderOverlap = `-- name: HasNoteFolderOverlap :one
+SELECT EXISTS(
+    SELECT 1 FROM visible_note_folders
+    WHERE workspace_id = ?1
+      AND (
+          (rel_path >= ?2 AND rel_path < ?3)
+          OR (?4 >= rel_path || '/' AND ?4 < rel_path || '0')
       )
-  )
-ORDER BY i.modified_ns DESC, lower(i.name) ASC, i.id ASC
+)
+`
+
+type HasNoteFolderOverlapParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ChildStart  string `json:"child_start"`
+	ChildEnd    string `json:"child_end"`
+	FolderPath  string `json:"folder_path"`
+}
+
+func (q *Queries) HasNoteFolderOverlap(ctx context.Context, arg HasNoteFolderOverlapParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasNoteFolderOverlap,
+		arg.WorkspaceID,
+		arg.ChildStart,
+		arg.ChildEnd,
+		arg.FolderPath,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const insertNotePin = `-- name: InsertNotePin :execrows
+INSERT INTO note_pins(workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING
+`
+
+type InsertNotePinParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) InsertNotePin(ctx context.Context, arg InsertNotePinParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertNotePin, arg.WorkspaceID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const listNoteFolderPositions = `-- name: ListNoteFolderPositions :many
+SELECT item_id, position FROM active_note_folders WHERE workspace_id = ?
+ORDER BY position, rel_path, item_id
+`
+
+type ListNoteFolderPositionsRow struct {
+	ItemID   string `json:"item_id"`
+	Position int64  `json:"position"`
+}
+
+func (q *Queries) ListNoteFolderPositions(ctx context.Context, workspaceID string) ([]ListNoteFolderPositionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNoteFolderPositions, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNoteFolderPositionsRow{}
+	for rows.Next() {
+		var i ListNoteFolderPositionsRow
+		if err := rows.Scan(&i.ItemID, &i.Position); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNotesInRegisteredFolders = `-- name: ListNotesInRegisteredFolders :many
+WITH ranked_notes AS (
+    SELECT i.id,
+           CAST(EXISTS(SELECT 1 FROM note_pins AS p WHERE p.workspace_id = i.workspace_id AND p.item_id = i.id) AS INTEGER) AS pinned,
+           -- UUIDv7 item IDs sort by first indexing time and retain their order through edits and moves.
+           CAST(CASE WHEN CAST(?9 AS TEXT) = 'created' THEN i.id ELSE '' END AS TEXT) AS sort_created,
+           CAST(CASE WHEN CAST(?9 AS TEXT) = 'modified' THEN i.modified_ns ELSE 0 END AS INTEGER) AS sort_modified,
+           lower(substr(i.name, 1, length(i.name) - 3)) AS sort_name
+    FROM drive_items AS i
+    WHERE i.workspace_id = ?1
+      AND i.kind = 'file' AND i.classification = 'visible' AND i.missing_since = 0
+      AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+      AND length(i.name) > 3 AND lower(i.name) LIKE '%.md'
+      AND EXISTS (
+          SELECT 1 FROM active_note_folders AS folder
+          WHERE folder.workspace_id = i.workspace_id
+            AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
+      )
+      AND (
+          CASE
+              WHEN CAST(?10 AS INTEGER) = 1 THEN i.parent_id = ?11
+              WHEN CAST(?12 AS TEXT) = '' THEN 1
+              ELSE i.rel_path >= CAST(?12 AS TEXT)
+                   AND i.rel_path < CAST(?13 AS TEXT)
+          END
+      )
+
+)
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, r.pinned, r.sort_modified, r.sort_name
+FROM ranked_notes AS r
+JOIN drive_items ON drive_items.id = r.id AND drive_items.workspace_id = ?1
+WHERE CAST(?2 AS INTEGER) = 0
+   OR (r.pinned, r.sort_created, r.sort_modified) < (
+       CAST(?3 AS INTEGER), CAST(?4 AS TEXT), CAST(?5 AS INTEGER)
+   )
+   OR (
+       (r.pinned, r.sort_created, r.sort_modified) = (
+           CAST(?3 AS INTEGER), CAST(?4 AS TEXT), CAST(?5 AS INTEGER)
+       )
+       AND (r.sort_name, r.id) > (CAST(?6 AS TEXT), CAST(?7 AS TEXT))
+   )
+ORDER BY r.pinned DESC, r.sort_created DESC, r.sort_modified DESC, r.sort_name ASC, r.id ASC
 LIMIT ?8
 `
 
 type ListNotesInRegisteredFoldersParams struct {
 	WorkspaceID       string `json:"workspace_id"`
-	FilterPrefixStart string `json:"filter_prefix_start"`
-	FilterPrefixEnd   string `json:"filter_prefix_end"`
 	HasCursor         int64  `json:"has_cursor"`
-	AfterModifiedNs   int64  `json:"after_modified_ns"`
+	AfterPinned       int64  `json:"after_pinned"`
+	AfterCreated      string `json:"after_created"`
+	AfterModified     int64  `json:"after_modified"`
 	AfterName         string `json:"after_name"`
 	AfterID           string `json:"after_id"`
 	PageSize          int64  `json:"page_size"`
+	SortBy            string `json:"sort_by"`
+	Direct            int64  `json:"direct"`
+	ParentID          string `json:"parent_id"`
+	FilterPrefixStart string `json:"filter_prefix_start"`
+	FilterPrefixEnd   string `json:"filter_prefix_end"`
 }
 
-func (q *Queries) ListNotesInRegisteredFolders(ctx context.Context, arg ListNotesInRegisteredFoldersParams) ([]DriveItem, error) {
+type ListNotesInRegisteredFoldersRow struct {
+	DriveItem    DriveItem `json:"drive_item"`
+	Pinned       int64     `json:"pinned"`
+	SortModified int64     `json:"sort_modified"`
+	SortName     string    `json:"sort_name"`
+}
+
+func (q *Queries) ListNotesInRegisteredFolders(ctx context.Context, arg ListNotesInRegisteredFoldersParams) ([]ListNotesInRegisteredFoldersRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNotesInRegisteredFolders,
 		arg.WorkspaceID,
-		arg.FilterPrefixStart,
-		arg.FilterPrefixEnd,
 		arg.HasCursor,
-		arg.AfterModifiedNs,
+		arg.AfterPinned,
+		arg.AfterCreated,
+		arg.AfterModified,
 		arg.AfterName,
 		arg.AfterID,
 		arg.PageSize,
+		arg.SortBy,
+		arg.Direct,
+		arg.ParentID,
+		arg.FilterPrefixStart,
+		arg.FilterPrefixEnd,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []DriveItem{}
+	items := []ListNotesInRegisteredFoldersRow{}
 	for rows.Next() {
-		var i DriveItem
+		var i ListNotesInRegisteredFoldersRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.RelPath,
-			&i.ParentID,
-			&i.Name,
-			&i.Kind,
-			&i.SizeBytes,
-			&i.ModifiedNs,
-			&i.Classification,
-			&i.ScanGeneration,
-			&i.SelfWrite,
-			&i.SortKey,
-			&i.LocalIdentity,
-			&i.LocalVersion,
-			&i.ContentHash,
-			&i.MissingSince,
+			&i.DriveItem.ID,
+			&i.DriveItem.WorkspaceID,
+			&i.DriveItem.RelPath,
+			&i.DriveItem.ParentID,
+			&i.DriveItem.Name,
+			&i.DriveItem.Kind,
+			&i.DriveItem.SizeBytes,
+			&i.DriveItem.ModifiedNs,
+			&i.DriveItem.Classification,
+			&i.DriveItem.ScanGeneration,
+			&i.DriveItem.SelfWrite,
+			&i.DriveItem.SortKey,
+			&i.DriveItem.LocalIdentity,
+			&i.DriveItem.LocalVersion,
+			&i.DriveItem.ContentHash,
+			&i.DriveItem.MissingSince,
+			&i.Pinned,
+			&i.SortModified,
+			&i.SortName,
 		); err != nil {
 			return nil, err
 		}
@@ -109,17 +266,11 @@ func (q *Queries) ListNotesInRegisteredFolders(ctx context.Context, arg ListNote
 }
 
 const listRegisteredNoteFolders = `-- name: ListRegisteredNoteFolders :many
-SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since
-FROM note_folders
-JOIN drive_items
-  ON drive_items.workspace_id = note_folders.workspace_id
- AND drive_items.id = note_folders.item_id
-WHERE note_folders.workspace_id = ?
-  AND drive_items.kind = 'folder'
-  AND drive_items.classification = 'visible'
-  AND drive_items.missing_since = 0
-  AND (drive_items.rel_path < '.trash/' OR drive_items.rel_path >= '.trash0')
-ORDER BY drive_items.rel_path, drive_items.id
+SELECT d.id, d.workspace_id, d.rel_path, d.parent_id, d.name, d.kind, d.size_bytes, d.modified_ns, d.classification, d.scan_generation, d.self_write, d.sort_key, d.local_identity, d.local_version, d.content_hash, d.missing_since
+FROM active_note_folders AS nf
+JOIN drive_items AS d ON d.workspace_id = nf.workspace_id AND d.id = nf.item_id
+WHERE nf.workspace_id = ?
+ORDER BY nf.position, d.rel_path, d.id
 `
 
 func (q *Queries) ListRegisteredNoteFolders(ctx context.Context, workspaceID string) ([]DriveItem, error) {
@@ -160,4 +311,35 @@ func (q *Queries) ListRegisteredNoteFolders(ctx context.Context, workspaceID str
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteFolderRegistrationExists = `-- name: NoteFolderRegistrationExists :one
+SELECT EXISTS(SELECT 1 FROM note_folders WHERE workspace_id = ? AND item_id = ?)
+`
+
+type NoteFolderRegistrationExistsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) NoteFolderRegistrationExists(ctx context.Context, arg NoteFolderRegistrationExistsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, noteFolderRegistrationExists, arg.WorkspaceID, arg.ItemID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const updateNoteFolderPosition = `-- name: UpdateNoteFolderPosition :exec
+UPDATE note_folders SET position = ? WHERE workspace_id = ? AND item_id = ?
+`
+
+type UpdateNoteFolderPositionParams struct {
+	Position    int64  `json:"position"`
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) UpdateNoteFolderPosition(ctx context.Context, arg UpdateNoteFolderPositionParams) error {
+	_, err := q.db.ExecContext(ctx, updateNoteFolderPosition, arg.Position, arg.WorkspaceID, arg.ItemID)
+	return err
 }

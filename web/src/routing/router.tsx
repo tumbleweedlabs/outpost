@@ -21,6 +21,7 @@ import { StorageSettings } from '../admin/storage';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
 import { Security } from '../settings/security';
+import { NotesSettings } from '../settings/notes';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
 import { PublicSharePage, PublicShareUnavailable } from '../shares/public';
@@ -147,6 +148,12 @@ const appearance = createRoute({
   getParentRoute: () => settings,
   path: '/',
   component: () => <LoadingSettings><ProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>,
+});
+
+const notesSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/notes',
+  component: () => <NotesSettings userID={notesSettings.useRouteContext().user.id} />,
 });
 
 const security = createRoute({
@@ -286,7 +293,7 @@ const publicShareCatchAll = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, drive, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
-    settings.addChildren([appearance, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, notesSettings, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
   login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,

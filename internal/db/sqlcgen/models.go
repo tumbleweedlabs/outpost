@@ -8,6 +8,13 @@ import (
 	"database/sql"
 )
 
+type ActiveNoteFolder struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+	Position    int64  `json:"position"`
+	RelPath     string `json:"rel_path"`
+}
+
 type AppPassword struct {
 	ID         string         `json:"id"`
 	UserID     string         `json:"user_id"`
@@ -200,6 +207,12 @@ type MfaChallenge struct {
 type NoteFolder struct {
 	WorkspaceID string `json:"workspace_id"`
 	ItemID      string `json:"item_id"`
+	Position    int64  `json:"position"`
+}
+
+type NotePin struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
 }
 
 type OauthApproval struct {
@@ -349,6 +362,13 @@ type UserResetLink struct {
 	Kind      string `json:"kind"`
 	TokenHash string `json:"token_hash"`
 	ExpiresAt string `json:"expires_at"`
+}
+
+type VisibleNoteFolder struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+	Position    int64  `json:"position"`
+	RelPath     string `json:"rel_path"`
 }
 
 type Workspace struct {

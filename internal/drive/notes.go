@@ -22,6 +22,7 @@ import (
 const (
 	MaxNoteBytes          = 10 << 20
 	maxAutoNumberAttempts = 10000
+	notePreviewBytes      = 2048
 )
 
 var (
@@ -53,8 +54,14 @@ type NoteSummary struct {
 	ModifiedAt   time.Time `json:"modified_at"`
 }
 
+type ListedNote struct {
+	NoteSummary
+	Pinned          bool   `json:"pinned" doc:"True when the note is pinned in Notes."`
+	PreviewMarkdown string `json:"preview_markdown,omitempty" doc:"Bounded Markdown prefix for a navigation card, when requested and available."`
+}
+
 type NoteList struct {
-	pagination.Page[NoteSummary]
+	pagination.Page[ListedNote]
 }
 
 type NoteDocument struct {
@@ -173,21 +180,38 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 	return out, err
 }
 
-func (s *Service) ListNotes(ctx context.Context, workspaceID, parentID, rawCursor string, rawLimit int) (NoteList, error) {
+type NoteListOptions struct {
+	ParentID string
+	Direct   bool
+	Preview  bool
+	Sort     string
+	Cursor   string
+	Limit    int
+}
+
+func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteListOptions) (NoteList, error) {
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return NoteList{}, err
 	}
-	limit, err := pagination.NormalizeLimit(rawLimit)
+	limit, err := pagination.NormalizeLimit(opts.Limit)
 	if err != nil {
 		return NoteList{}, err
 	}
+	if opts.Sort == "" {
+		opts.Sort = "modified"
+	}
 	params := sqlcgen.ListNotesInRegisteredFoldersParams{
 		WorkspaceID: workspaceID,
+		ParentID:    opts.ParentID,
+		SortBy:      opts.Sort,
 		PageSize:    int64(limit + 1),
 	}
-	scope := workspaceID + ":" + parentID + ":"
-	if rawCursor != "" {
-		cursor, err := pagination.DecodeCursor(rawCursor)
+	if opts.Direct {
+		params.Direct = 1
+	}
+	scope := workspaceID + ":" + opts.ParentID + ":" + opts.Sort + ":" + strconv.FormatBool(opts.Direct) + ":"
+	if opts.Cursor != "" {
+		cursor, err := pagination.DecodeCursor(opts.Cursor)
 		if err != nil {
 			return NoteList{}, err
 		}
@@ -195,31 +219,40 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID, parentID, rawCurso
 		if !ok {
 			return NoteList{}, pagination.ErrInvalidCursor
 		}
-		modStr, lowerName, ok := strings.Cut(key, "\x00")
-		if !ok {
+		parts := strings.SplitN(key, "\x00", 3)
+		if len(parts) != 3 {
 			return NoteList{}, pagination.ErrInvalidCursor
 		}
-		modNs, err := strconv.ParseInt(modStr, 10, 64)
-		if err != nil {
-			return NoteList{}, pagination.ErrInvalidCursor
-		}
-		if _, err := id.Parse(id.PrefixItem, cursor.ID); err != nil {
+		pinned, pinErr := strconv.ParseInt(parts[0], 10, 64)
+		modified, modErr := strconv.ParseInt(parts[1], 10, 64)
+		_, idErr := id.Parse(id.PrefixItem, cursor.ID)
+		if pinErr != nil || pinned < 0 || pinned > 1 || modErr != nil || idErr != nil {
 			return NoteList{}, pagination.ErrInvalidCursor
 		}
 		params.HasCursor = 1
-		params.AfterModifiedNs = modNs
-		params.AfterName = lowerName
+		params.AfterPinned = pinned
+		params.AfterModified = modified
+		params.AfterName = parts[2]
 		params.AfterID = cursor.ID
+		if opts.Sort == "created" {
+			params.AfterCreated = cursor.ID
+		}
 	}
 
 	var list NoteList
+	var previewRoot *os.Root
+	var previewRows []sqlcgen.ListNotesInRegisteredFoldersRow
+	unlock := func() {}
+	if opts.Preview {
+		unlock = s.lockWorkspace(workspaceID)
+	}
 	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		folders, err := q.ListRegisteredNoteFolders(ctx, workspaceID)
 		if err != nil {
 			return err
 		}
-		if parentID != "" {
-			folder, err := findVisibleItem(ctx, q, workspaceID, parentID)
+		if opts.ParentID != "" {
+			folder, err := findVisibleItem(ctx, q, workspaceID, opts.ParentID)
 			if err != nil {
 				return err
 			}
@@ -236,28 +269,58 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID, parentID, rawCurso
 		if err != nil {
 			return err
 		}
-		page, err := pagination.BuildPage(rows, limit, func(row sqlcgen.DriveItem) pagination.Cursor {
+		page, err := pagination.BuildPage(rows, limit, func(row sqlcgen.ListNotesInRegisteredFoldersRow) pagination.Cursor {
 			return pagination.Cursor{
-				Timestamp: scope + strconv.FormatInt(row.ModifiedNs, 10) + "\x00" + strings.ToLower(row.Name),
-				ID:        row.ID,
+				Timestamp: scope + strconv.FormatInt(row.Pinned, 10) + "\x00" + strconv.FormatInt(row.SortModified, 10) + "\x00" + row.SortName,
+				ID:        row.DriveItem.ID,
 			}
 		})
 		if err != nil {
 			return err
 		}
-		items := make([]NoteSummary, 0, len(page.Items))
+		items := make([]ListedNote, 0, len(page.Items))
 		for _, row := range page.Items {
-			summary, _ := noteSummaryView(row, folders)
-			items = append(items, summary)
+			summary, _ := noteSummaryView(row.DriveItem, folders)
+			items = append(items, ListedNote{NoteSummary: summary, Pinned: row.Pinned == 1})
 		}
-		list.Page = pagination.Page[NoteSummary]{
+		list.Page = pagination.Page[ListedNote]{
 			Items:      items,
 			NextCursor: page.NextCursor,
 			HasMore:    page.HasMore,
 		}
+		if opts.Preview && len(items) > 0 {
+			// Pair the indexed items with the same storage binding. A preview
+			// is best-effort and a missing file does not fail navigation.
+			previewRoot, _ = s.openWorkspaceStorage(ctx, q, workspaceID)
+			previewRows = page.Items
+		}
 		return nil
 	})
+	unlock()
+	if previewRoot != nil {
+		defer previewRoot.Close()
+		for i, row := range previewRows {
+			if ctx.Err() != nil {
+				break
+			}
+			list.Items[i].PreviewMarkdown = readNotePreview(previewRoot, row.DriveItem)
+		}
+	}
 	return list, err
+}
+
+func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
+	file, _, err := openIndexedFile(root, row)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, notePreviewBytes))
+	if err != nil {
+		return ""
+	}
+	// A byte limit may split a final UTF-8 character.
+	return strings.ToValidUTF8(string(raw), "")
 }
 
 func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (NoteDocument, error) {
