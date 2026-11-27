@@ -81,6 +81,19 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, driveItemsPath + "/{id}/download"}: {
+			target:  driveDownloadIsolationTarget,
+			allowed: http.StatusOK,
+		},
+		{http.MethodHead, driveItemsPath + "/{id}/download"}: {
+			target:  driveDownloadIsolationTarget,
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, "/api/v1/drive/downloads"}: {
+			target:  driveDownloadIsolationTarget,
+			queryID: "item_id",
+			allowed: http.StatusOK,
+		},
 		{http.MethodPatch, driveItemsPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				folder := driveCreateFolder(t, f, "", "Private folder", nil)
@@ -226,6 +239,12 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			check := func(cookie *http.Cookie, status int, code string) {
 				t.Helper()
 				resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, headers)
+				if operation.method == http.MethodHead {
+					if len(body) != 0 {
+						t.Fatalf("HEAD returned a body: %q", body)
+					}
+					code = ""
+				}
 				assertAccountStatus(t, resp, body, status, code)
 			}
 			check(nil, http.StatusUnauthorized, "unauthenticated")
@@ -278,7 +297,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			op := decodeIsolation[operation](t, data)
 			hasResourceID := strings.Contains(path, "{id}")
 			for _, param := range op.Parameters {
-				if param.In == "query" && param.Name == "parent_id" {
+				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id") {
 					hasResourceID = true
 				}
 			}
