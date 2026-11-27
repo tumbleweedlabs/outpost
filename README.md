@@ -31,6 +31,37 @@ operational settings from the Admin area. Registration defaults to invite only.
 You can enable open registration from Admin → General. Admin settings show
 which fields are managed by environment variables or TOML.
 
+## Docker
+
+From a checkout with Docker and the Compose plugin installed, run:
+
+```sh
+docker compose up --build -d
+```
+
+Open `http://localhost:8080` and create the first Admin. Compose publishes the
+port on loopback. Set `OUTPOST_HOST_PORT` to change the host port or
+`OUTPOST_PUBLIC_URL` to the public HTTPS URL when serving through a reverse
+proxy. The listener inside the container stays on port 8080. To preserve client
+IPs behind a proxy, set `OUTPOST_TRUSTED_PROXIES` to the proxy address as seen
+from the container, typically the Docker bridge gateway for a host-based proxy.
+
+The image runs as UID/GID `10001:10001`. Compose mounts a named volume at
+`/var/lib/outpost` for SQLite, the generated Master Key, backups, and the
+default local Drive storage. Keep the volume when replacing containers. Plain
+`docker compose down` keeps it. The `--volumes` option deletes the Instance data.
+If you use a host directory in place of the named volume, give the container's
+UID/GID access to that directory and its contents before starting Outpost.
+
+The image includes FFmpeg, libvips with HEIC support, and Poppler tools.
+See `/usr/share/doc/outpost/` inside the image for Outpost's license, notices,
+Go dependency attributions, and versioned Debian source links.
+
+Run the **Docker smoke** GitHub Actions workflow manually, or run
+`bash scripts/test-docker.sh` locally with Docker Compose, curl, and jq. It builds
+the image and checks setup and sign-in across a restart and container replacement
+using a disposable Compose project. The regular PR workflow runs independently.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`
