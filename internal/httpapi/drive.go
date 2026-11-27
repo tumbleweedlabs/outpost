@@ -104,6 +104,7 @@ func registerDrive(api huma.API, deps Dependencies) {
 	})
 
 	registerDriveWatch(api, deps)
+	registerDriveTrash(api, deps)
 	registerDriveMutations(api, deps)
 	registerDriveViewMutations(api, deps)
 }
@@ -214,6 +215,8 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 		problem = NewProblem(http.StatusConflict, "destination_changed", "The destination folder changed while the copy was being prepared. Choose a destination again.")
 	case errors.Is(err, drive.ErrSourceChanged):
 		problem = NewProblem(http.StatusConflict, "source_changed", "An item changed while it was being copied. Try again.")
+	case errors.Is(err, drive.ErrTrashItemMissing):
+		problem = NewProblem(http.StatusNotFound, "trash_item_missing", "This item is no longer in Trash storage.")
 	case errors.Is(err, drive.ErrUnsafePath), errors.Is(err, drive.ErrNotFound):
 		problem = NewProblem(http.StatusNotFound, "not_found", "Drive item not found")
 	case errors.Is(err, drive.ErrIndexing):

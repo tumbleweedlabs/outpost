@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -40,7 +41,11 @@ func (o *scanOutcome) retry(at time.Time) {
 }
 
 func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, startup bool, observeDir func(*os.Root, string)) (scanOutcome, error) {
-	var outcome scanOutcome
+	skipped, err := s.maintainTrash(ctx, root, workspaceID)
+	if err != nil {
+		return scanOutcome{}, fmt.Errorf("reconcile Drive Trash: %w", err)
+	}
+	outcome := scanOutcome{partial: len(skipped) > 0}
 	started := time.Now()
 	rows, err := s.store.Queries().ListDriveIndex(ctx, workspaceID)
 	if err != nil {
@@ -52,9 +57,9 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 	var seen []foundItem
 	seenPaths := make(map[string]struct{}, len(rows))
-	skipped := make(map[string]struct{})
 	walk := discovery{
 		directory: observeDir,
+		exclude:   skipped,
 		visit: func(found foundItem) error {
 			if !found.info.IsDir() {
 				old := prior[found.relPath]

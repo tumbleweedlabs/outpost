@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -33,13 +34,14 @@ var starterFolders = [...]string{"Files", "Photos", "Music", "Videos", "Notes"}
 // to the Drive index. Scans and file commits serialize filesystem changes
 // against each other. SQLite transactions are kept out of file streaming.
 type Service struct {
-	users   *os.Root
-	rootID  string
-	dataDir string
-	store   *db.Store
-	clock   clock.Clock
-	sync    *wsync.Service
-	logger  *slog.Logger
+	users          *os.Root
+	rootID         string
+	dataDir        string
+	trashRetention time.Duration
+	store          *db.Store
+	clock          clock.Clock
+	sync           *wsync.Service
+	logger         *slog.Logger
 
 	storageData    localDirectory
 	storageUsers   localDirectory
@@ -68,7 +70,8 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 		return nil, err
 	}
 	s := &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger,
-		mutationLocks: make(map[string]*workspaceMutationLock), monitors: make(map[string]*workspaceMonitor),
+		trashRetention: time.Duration(cfg.DriveTrashRetentionDays) * 24 * time.Hour,
+		mutationLocks:  make(map[string]*workspaceMutationLock), monitors: make(map[string]*workspaceMonitor),
 		newWatcher: func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) }}
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		users.Close()

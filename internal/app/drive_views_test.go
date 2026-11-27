@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -243,13 +244,16 @@ func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
 	original := []byte("file indexed before the views migration")
 	path := filepath.Join(older.WorkspaceStoragePath(t, user.WorkspaceID), name)
 	driveFixtureFile(t, path, original)
-	if err := older.Instance.Drive().ScanExisting(t.Context()); err != nil {
+	// Seed the pre-upgrade index directly: this fixture deliberately omits
+	// tables used by the current binary's startup reconciliation.
+	existingID, err := id.New(id.PrefixItem)
+	if err != nil {
 		t.Fatal(err)
 	}
-	existing, err := older.DB.Queries().GetDriveItemByPath(t.Context(), sqlcgen.GetDriveItemByPathParams{
-		WorkspaceID: user.WorkspaceID, RelPath: name,
-	})
-	if err != nil {
+	if err := older.DB.WriteQueries().UpsertDriveItem(t.Context(), sqlcgen.UpsertDriveItemParams{
+		ID: existingID, WorkspaceID: user.WorkspaceID, RelPath: name, Name: name,
+		Kind: "file", SizeBytes: int64(len(original)), Classification: "visible",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := older.Instance.Close(); err != nil {
@@ -258,8 +262,8 @@ func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
 
 	ti := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	item := driveItemNamed(t, listDrive(t, ti, cookie, "").Items, name)
-	if item.ID != existing.ID {
-		t.Fatalf("views migration changed item ID: %q, want %q", item.ID, existing.ID)
+	if item.ID != existingID {
+		t.Fatalf("views migration changed item ID: %q, want %q", item.ID, existingID)
 	}
 	resp, raw := doJSONReq(t, ti, http.MethodPut, driveItemsPath+"/stars",
 		map[string]any{"starred": true, "item_ids": []string{item.ID}}, cookie, sameOriginHeaders(ti))
