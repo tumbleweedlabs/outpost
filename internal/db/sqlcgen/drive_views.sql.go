@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const deleteDriveFolderLayout = `-- name: DeleteDriveFolderLayout :exec
@@ -229,6 +230,74 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 			&i.FolderRank,
 			&i.SortValue,
 			&i.SortName,
+			&i.Starred,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVisibleDriveViewChildren = `-- name: ListVisibleDriveViewChildren :many
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key,
+    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
+FROM drive_items
+WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible'
+AND (?3 = 0 OR sort_key < '1')
+AND (sort_key, id) > (?4, ?5)
+ORDER BY sort_key, id LIMIT ?6
+`
+
+type ListVisibleDriveViewChildrenParams struct {
+	WorkspaceID  string         `json:"workspace_id"`
+	ParentID     string         `json:"parent_id"`
+	FoldersOnly  interface{}    `json:"folders_only"`
+	AfterSortKey sql.NullString `json:"after_sort_key"`
+	AfterItemID  sql.NullString `json:"after_item_id"`
+	PageSize     int64          `json:"page_size"`
+}
+
+type ListVisibleDriveViewChildrenRow struct {
+	DriveItem DriveItem `json:"drive_item"`
+	Starred   bool      `json:"starred"`
+}
+
+func (q *Queries) ListVisibleDriveViewChildren(ctx context.Context, arg ListVisibleDriveViewChildrenParams) ([]ListVisibleDriveViewChildrenRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVisibleDriveViewChildren,
+		arg.WorkspaceID,
+		arg.ParentID,
+		arg.FoldersOnly,
+		arg.AfterSortKey,
+		arg.AfterItemID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVisibleDriveViewChildrenRow{}
+	for rows.Next() {
+		var i ListVisibleDriveViewChildrenRow
+		if err := rows.Scan(
+			&i.DriveItem.ID,
+			&i.DriveItem.WorkspaceID,
+			&i.DriveItem.RelPath,
+			&i.DriveItem.ParentID,
+			&i.DriveItem.Name,
+			&i.DriveItem.Kind,
+			&i.DriveItem.SizeBytes,
+			&i.DriveItem.ModifiedNs,
+			&i.DriveItem.Classification,
+			&i.DriveItem.ScanGeneration,
+			&i.DriveItem.SelfWrite,
+			&i.DriveItem.SortKey,
 			&i.Starred,
 		); err != nil {
 			return nil, err

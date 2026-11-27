@@ -90,7 +90,7 @@ func queryDriveView(ctx context.Context, q *sqlcgen.Queries, params sqlcgen.List
 		if params.AfterRank >= 0 {
 			afterKey = strconv.FormatInt(params.AfterRank, 10) + params.AfterValue
 		}
-		rows, err := q.ListDriveChildren(ctx, sqlcgen.ListDriveChildrenParams{
+		rows, err := q.ListVisibleDriveViewChildren(ctx, sqlcgen.ListVisibleDriveViewChildrenParams{
 			WorkspaceID: params.Workspace, ParentID: params.Parent, FoldersOnly: params.FoldersOnly,
 			AfterSortKey: sql.NullString{String: afterKey, Valid: true},
 			AfterItemID:  sql.NullString{String: params.AfterID, Valid: true}, PageSize: params.PageSize,

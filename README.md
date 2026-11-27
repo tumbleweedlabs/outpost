@@ -62,6 +62,16 @@ Run the **Docker smoke** GitHub Actions workflow manually, or run
 the image and checks setup and sign-in across a restart and container replacement
 using a disposable Compose project. The regular PR workflow runs independently.
 
+## Drive downloads
+
+Select a file or folder in Drive to download it. A folder or a multi-item
+selection streams as a ZIP. ZIP limits default to 10,000 entries (including
+folders) and 5 GiB of uncompressed files per download. Set
+`OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES` and `OUTPOST_DRIVE_ARCHIVE_MAX_BYTES`, or set
+`archive_max_entries` and `archive_max_bytes` in `[drive]` in `outpost.toml`.
+Restart Outpost to apply changes. Single-file downloads support HTTP byte ranges
+and use the current ETag to validate resumes.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`

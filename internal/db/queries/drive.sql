@@ -24,10 +24,8 @@ SELECT * FROM drive_items WHERE workspace_id = ? AND rel_path = ?;
 SELECT * FROM drive_items WHERE workspace_id = ? AND id = ? AND classification = 'visible';
 
 -- name: ListDriveChildren :many
-SELECT sqlc.embed(drive_items),
-    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
-FROM drive_items
-WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible'
+SELECT * FROM drive_items
+WHERE workspace_id = ? AND parent_id = ? AND classification = 'visible'
 AND (sqlc.arg(folders_only) = 0 OR sort_key < '1')
 AND (sort_key, id) > (sqlc.arg(after_sort_key), sqlc.arg(after_item_id))
 ORDER BY sort_key, id LIMIT sqlc.arg(page_size);
