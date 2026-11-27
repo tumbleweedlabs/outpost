@@ -17,6 +17,7 @@ import (
 type GeneralSettingsPatch struct {
 	StorageLocalRoot *string `json:"storage_local_root,omitempty" maxLength:"4096"`
 	InstanceName     *string `json:"instance_name,omitempty" minLength:"1" maxLength:"128"`
+	SharesEnabled    *bool   `json:"shares_enabled,omitempty"`
 	RegistrationMode *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays  *int    `json:"session_idle_days,omitempty" minimum:"1"`
 	SessionMaxDays   *int    `json:"session_max_days,omitempty" minimum:"1"`
@@ -35,7 +36,7 @@ type GeneralSetting struct {
 
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
-		"instance.name", "server.public_url", "auth.login_mode", "auth.registration_mode",
+		"instance.name", "shares.enabled", "server.public_url", "auth.login_mode", "auth.registration_mode",
 		"auth.session_idle_days", "auth.session_max_days", "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
@@ -55,7 +56,7 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	if s.applyConfig == nil {
 		return nil, errors.New("auth: runtime configuration updates are unavailable")
 	}
-	changes := make(map[string]string, 7)
+	changes := make(map[string]string, 8)
 	if patch.StorageLocalRoot != nil {
 		changes["storage.local_root"] = *patch.StorageLocalRoot
 	}
@@ -65,6 +66,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 			return nil, fmt.Errorf("%w: instance name must be between 1 and 128 bytes", ErrValidation)
 		}
 		changes["instance.name"] = name
+	}
+	if patch.SharesEnabled != nil {
+		changes["shares.enabled"] = strconv.FormatBool(*patch.SharesEnabled)
 	}
 	if patch.RegistrationMode != nil {
 		changes["auth.registration_mode"] = *patch.RegistrationMode
@@ -90,15 +94,16 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 		if err := s.AuthorizeMutation(ctx, q, p, true, true); err != nil {
 			return err
 		}
+		previous := s.cfgFn()
 		var err error
-		resolved, err = s.cfgFn().WithOperationalSettings(changes)
+		resolved, err = previous.WithOperationalSettings(changes)
 		if errors.Is(err, config.ErrSettingLocked) {
 			return err
 		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrValidation, err)
 		}
-		if s.drive != nil && patch.StorageLocalRoot != nil && resolved.LocalStorageRoot() != s.cfgFn().LocalStorageRoot() {
+		if s.drive != nil && patch.StorageLocalRoot != nil && resolved.LocalStorageRoot() != previous.LocalStorageRoot() {
 			if err := s.drive.ValidateRoot(ctx, q, resolved.LocalStorageRoot()); err != nil {
 				return fmt.Errorf("%w: %v", ErrValidation, err)
 			}
@@ -109,6 +114,19 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 		now := db.FormatTime(s.clock.Now())
 		for key, value := range changes {
 			if err := q.UpsertSetting(ctx, sqlcgen.UpsertSettingParams{Key: key, Value: value, UpdatedAt: now}); err != nil {
+				return err
+			}
+		}
+		if patch.SharesEnabled != nil && resolved.SharesEnabled != previous.SharesEnabled {
+			action := "admin.sharing_paused"
+			if resolved.SharesEnabled {
+				action = "admin.sharing_resumed"
+			}
+			if err := insertAuditLog(ctx, q, now, auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
+				Action: action, TargetType: "instance", ClientIP: clientIP,
+				Metadata: map[string]any{"shares_enabled": resolved.SharesEnabled},
+			}); err != nil {
 				return err
 			}
 		}

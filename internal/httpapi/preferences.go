@@ -74,6 +74,13 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		out.Body.Features.AppPasswords = true
 		out.Body.Features.Drive = deps.Drive != nil && deps.Drive() != nil
 		out.Body.Features.Uploads = out.Body.Features.Drive
+		sharesEnabled := true
+		if deps.Config != nil {
+			if cfg := deps.Config(); cfg != nil {
+				sharesEnabled = cfg.SharesEnabled
+			}
+		}
+		out.Body.Features.ShareLinks = out.Body.Features.Drive && deps.Shares != nil && deps.Shares() != nil && sharesEnabled
 		return out, nil
 	})
 }

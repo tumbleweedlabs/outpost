@@ -210,9 +210,11 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 						outcome.retry(now.Add(min(missingRetry, expires.Sub(now))))
 						continue
 					}
-					if _, err := s.expireDriveItem(ctx, q, row); err != nil {
+					deleted, err := s.expireDriveItem(ctx, q, row)
+					if err != nil {
 						return err
 					}
+					changes = append(changes, deleted...)
 					continue
 				}
 				if err := q.MarkDriveItemMissing(ctx, sqlcgen.MarkDriveItemMissingParams{
@@ -393,14 +395,25 @@ func (s *Service) reconcileItem(ctx context.Context, q *sqlcgen.Queries, workspa
 }
 
 func (s *Service) expireDriveItem(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveItem) ([]wsync.Change, error) {
+	var changes []wsync.Change
+	if s.onItemsInvalidated != nil {
+		extra, err := s.onItemsInvalidated(ctx, q, row.WorkspaceID, []string{row.ID}, "target_deleted")
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, extra...)
+	}
 	if err := q.DeleteDriveItem(ctx, sqlcgen.DeleteDriveItemParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return nil, err
 	}
 	if row.MissingSince != 0 {
-		return nil, nil // Clients already saw the disappearance.
+		return changes, nil // Clients already saw the disappearance.
 	}
 	change, err := s.appendChange(ctx, q, row.WorkspaceID, row.ID, row.ParentID, wsync.OpDelete)
-	return []wsync.Change{change}, err
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, change), nil
 }
 
 func setDriveObservation(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string, found foundItem) error {

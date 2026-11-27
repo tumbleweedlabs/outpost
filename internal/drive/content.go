@@ -18,6 +18,42 @@ import (
 
 var ErrContentChanged = errors.New("drive: content changed during read")
 
+// LiveFileInfo describes a live regular file verified directly on the Storage Backend.
+type LiveFileInfo struct {
+	Name       string
+	Size       int64
+	ModifiedAt time.Time
+	ETag       string
+}
+
+// InspectLiveFile verifies that an indexed visible file still exists as a
+// regular file on the Storage Backend and returns its live metadata.
+func (s *Service) InspectLiveFile(ctx context.Context, workspaceID, itemID string) (LiveFileInfo, error) {
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
+	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
+	if err != nil {
+		return LiveFileInfo{}, err
+	}
+	defer root.Close()
+	row := rows[0]
+	if row.Kind != "file" {
+		return LiveFileInfo{}, ErrNotFound
+	}
+	file, info, err := openIndexedFile(root, row)
+	if err != nil {
+		return LiveFileInfo{}, err
+	}
+	_ = file.Close()
+	version := selfWriteFingerprint(info)
+	return LiveFileInfo{
+		Name:       row.Name,
+		Size:       info.Size(),
+		ModifiedAt: info.ModTime().UTC(),
+		ETag:       contentETag(version),
+	}, nil
+}
+
 // Content is an opened representation of a live file. The caller owns Reader
 // and must close it. Authorization for the Workspace and item stays with the
 // caller, so previews and Share Links can apply their own access policies.
