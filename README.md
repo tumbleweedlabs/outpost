@@ -113,17 +113,24 @@ startup, Drive reports that Workspace as unavailable and keeps its index.
 Restore the original directory before restarting, or explicitly select a
 different directory in Admin settings or server configuration.
 
-Drive offers All Files, the folder tree, and a List view. It skips symlinks and
-transient files during discovery, keeps Trash out of ordinary listings, and
-hides dotfiles and tool directories by default. Files added externally appear
-on the next startup scan. HTTP starts while Drive indexes each Workspace.
+Drive offers All Files, Recent, Starred, and a folder tree. Recent starts with
+the most recently modified files and skips external tool directories. Sort by
+Name, Modified, Size, or Type, with folders first. Use **Display** to save a List or Grid layout for the current
+folder or set your account default. Photos, Videos, and their subfolders start
+in Grid. Use **Details** (or press **I**) to see a selected item's Workspace-relative path
+and basic metadata. Stars follow the item when it is moved or renamed.
+
+**Show hidden files** in Display (Ctrl+. or Command+.) remembers your choice.
+It includes dotfiles and external tool directories. Discovery always skips
+symlinks and transient files. Trash stays outside ordinary views. Files added
+externally appear on the next startup scan. HTTP starts while Drive indexes each Workspace.
 Drive shows an indexing status until its Workspace scan finishes. A missing
 or unreadable Workspace root reports storage unavailable for that Workspace.
 The scan keeps previously indexed entries in unreadable subfolders and
 continues through the rest of the tree. It also recovers completed files
 if an interruption prevents their index update.
 
-Use **New folder** in any folder. Select items with their checkboxes,
+Use **New folder** while browsing ordinary folders. Select items with their checkboxes,
 Shift-click for a range, or Ctrl-click (Command-click on macOS) to toggle
 individual rows. **Rename** appears for a single selection. **Move to…** and
 **Copy to…** open a folder picker. You can also drag an item or selection
@@ -134,9 +141,8 @@ Drive preserves item IDs when renaming or moving and assigns new IDs to
 copies. New names use NFC normalization and reject case-insensitive
 collisions, including names created outside Outpost. Folder copies skip
 symlinks, transient files, and external tool directories and report the count
-of skipped entries. Names beginning with a dot are hidden in Drive. If a storage
-error interrupts a batch after publication starts, check both folders
-before retrying. Completed operations are visible in Drive.
+of skipped entries. If a storage error interrupts a batch after publication
+starts, check both folders before retrying. Completed operations are visible in Drive.
 
 ## Phase 0 verification
 

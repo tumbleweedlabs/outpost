@@ -39,6 +39,15 @@ export const test = base.extend<{ origin: string; driveSeed: DriveSeed | null; m
         await mkdir(reports, { recursive: true });
         await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
         await writeFile(join(reports, 'Summary.txt'), 'Second existing test file');
+        await writeFile(join(reports, '.hidden.txt'), 'Hidden test file');
+        await mkdir(join(reports, '.Project'));
+        await writeFile(join(reports, '.Project', 'draft.txt'), 'Hidden descendant');
+        await writeFile(join(reports, '.DS_Store'), 'Ignore even when showing hidden files');
+        const workspace = join(dataDir, 'storage', 'users', 'drive-smoke');
+        await writeFile(join(workspace, 'Photos', 'Photo.txt'), 'Photo fixture');
+        await mkdir(join(workspace, 'Photos', 'Albums'));
+        await writeFile(join(workspace, 'Photos', 'Albums', 'Album.txt'), 'Album fixture');
+        await writeFile(join(workspace, 'Videos', 'Video.txt'), 'Video fixture');
       } catch (error) {
         await rm(dataDir, { force: true, recursive: true });
         throw error;

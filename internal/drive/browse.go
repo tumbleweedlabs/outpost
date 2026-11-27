@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -21,25 +19,40 @@ type Item struct {
 	Kind       string     `json:"kind" enum:"folder,file"`
 	SizeBytes  int64      `json:"size_bytes"`
 	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	Path       string     `json:"path" doc:"Workspace-relative item path."`
+	Starred    bool       `json:"starred"`
+	Hidden     bool       `json:"hidden" doc:"Item is shown only when hidden files are included."`
 }
 
 type Breadcrumb struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Hidden bool   `json:"hidden"`
 }
 
 type Listing struct {
 	pagination.Page[Item]
-	Breadcrumbs []Breadcrumb `json:"breadcrumbs" doc:"Folders from the root's first descendant to the current folder."`
+	Breadcrumbs  []Breadcrumb `json:"breadcrumbs" doc:"Folders from the root's first descendant to the current folder."`
+	FolderLayout string       `json:"folder_layout,omitempty" enum:"list,grid" doc:"Saved layout override for this folder, if set."`
 }
 
 func itemView(row sqlcgen.DriveItem) Item {
-	item := Item{ID: row.ID, ParentID: row.ParentID, Name: row.Name, Kind: row.Kind, SizeBytes: row.SizeBytes}
+	item := Item{
+		ID: row.ID, ParentID: row.ParentID, Name: row.Name, Kind: row.Kind, SizeBytes: row.SizeBytes,
+		Path: row.RelPath, Hidden: row.Classification != visible,
+	}
 	if row.Kind == "file" {
 		modified := time.Unix(0, row.ModifiedNs).UTC()
 		item.ModifiedAt = &modified
 	}
 	return item
+}
+
+func itemWithStar(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveItem) (Item, error) {
+	item := itemView(row)
+	var err error
+	item.Starred, err = q.IsDriveItemStarred(ctx, sqlcgen.IsDriveItemStarredParams{WorkspaceID: row.WorkspaceID, ItemID: row.ID})
+	return item, err
 }
 
 func findVisibleItem(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string) (sqlcgen.DriveItem, error) {
@@ -54,83 +67,50 @@ func findVisibleItem(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemI
 }
 
 func (s *Service) Get(ctx context.Context, workspaceID, itemID string) (Item, error) {
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		return Item{}, err
-	}
-	row, err := findVisibleItem(ctx, s.store.Queries(), workspaceID, itemID)
-	return itemView(row), err
+	return s.GetBrowsable(ctx, workspaceID, itemID, false)
 }
 
-func (s *Service) List(ctx context.Context, workspaceID, parentID string, foldersOnly bool, rawCursor string, limit int) (Listing, error) {
-	var listing Listing
+func (s *Service) GetBrowsable(ctx context.Context, workspaceID, itemID string, showHidden bool) (Item, error) {
+	var item Item
 	if err := s.workspaceStatus(workspaceID); err != nil {
-		return listing, err
+		return item, err
 	}
-	size, err := pagination.NormalizeLimit(limit)
-	if err != nil {
-		return listing, err
-	}
-
-	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		crumbs, err := breadcrumbs(ctx, q, workspaceID, parentID)
+	err := s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := findBrowsableItem(ctx, q, workspaceID, itemID, showHidden)
 		if err != nil {
 			return err
 		}
-
-		// Bind the keyset to the current collection. The cursor carries the
-		// sort key so it still advances when the anchor item is deleted.
-		scope := workspaceID + ":" + parentID + ":" + strconv.FormatBool(foldersOnly) + ":"
-		var sortKey, anchorID string
-		if rawCursor != "" {
-			cursor, err := pagination.DecodeCursor(rawCursor)
-			if err != nil {
-				return err
-			}
-			var ok bool
-			sortKey, ok = strings.CutPrefix(cursor.Timestamp, scope)
-			if !ok || sortKey == "" || sortKey[0] != '0' && sortKey[0] != '1' {
-				return pagination.ErrInvalidCursor
-			}
-			if _, err := id.Parse(id.PrefixItem, cursor.ID); err != nil {
-				return pagination.ErrInvalidCursor
-			}
-			anchorID = cursor.ID
-		}
-		rows, err := q.ListDriveChildren(ctx, sqlcgen.ListDriveChildrenParams{
-			WorkspaceID: workspaceID, ParentID: parentID, FoldersOnly: foldersOnly,
-			AfterSortKey: sql.NullString{String: sortKey, Valid: true},
-			AfterItemID:  sql.NullString{String: anchorID, Valid: true}, PageSize: int64(size + 1),
-		})
-		if err != nil {
-			return err
-		}
-		page, err := pagination.BuildPage(rows, size, func(row sqlcgen.DriveItem) pagination.Cursor {
-			return pagination.Cursor{Timestamp: scope + row.SortKey.String, ID: row.ID}
-		})
-		if err != nil {
-			return err
-		}
-		listing.Items = make([]Item, 0, len(page.Items))
-		for _, row := range page.Items {
-			listing.Items = append(listing.Items, itemView(row))
-		}
-		listing.NextCursor, listing.HasMore, listing.Breadcrumbs = page.NextCursor, page.HasMore, crumbs
-		return nil
+		item, err = itemWithStar(ctx, q, row)
+		return err
 	})
-	return listing, err
+	return item, err
 }
 
-func breadcrumbs(ctx context.Context, q *sqlcgen.Queries, workspaceID, folderID string) ([]Breadcrumb, error) {
+func findBrowsableItem(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string, showHidden bool) (sqlcgen.DriveItem, error) {
+	if !showHidden {
+		return findVisibleItem(ctx, q, workspaceID, itemID)
+	}
+	if _, err := id.Parse(id.PrefixItem, itemID); err != nil {
+		return sqlcgen.DriveItem{}, ErrNotFound
+	}
+	row, err := q.GetBrowsableDriveItem(ctx, sqlcgen.GetBrowsableDriveItemParams{WorkspaceID: workspaceID, ID: itemID, ShowHidden: 1})
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, ErrNotFound
+	}
+	return row, err
+}
+
+func breadcrumbs(ctx context.Context, q *sqlcgen.Queries, workspaceID, folderID string, showHidden bool) ([]Breadcrumb, error) {
 	crumbs := make([]Breadcrumb, 0)
 	for folderID != "" {
-		row, err := findVisibleItem(ctx, q, workspaceID, folderID)
+		row, err := findBrowsableItem(ctx, q, workspaceID, folderID, showHidden)
 		if err != nil {
 			return nil, err
 		}
 		if row.Kind != "folder" {
 			return nil, ErrNotFound
 		}
-		crumbs = append(crumbs, Breadcrumb{ID: row.ID, Name: row.Name})
+		crumbs = append(crumbs, Breadcrumb{ID: row.ID, Name: row.Name, Hidden: row.Classification != visible})
 		folderID = row.ParentID
 	}
 	for left, right := 0, len(crumbs)-1; left < right; left, right = left+1, right-1 {

@@ -144,6 +144,9 @@
       "Breadcrumb": {
         "additionalProperties": false,
         "properties": {
+          "hidden": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -153,7 +156,8 @@
         },
         "required": [
           "id",
-          "name"
+          "name",
+          "hidden"
         ],
         "type": "object"
       },
@@ -589,6 +593,10 @@
       "Item": {
         "additionalProperties": false,
         "properties": {
+          "hidden": {
+            "description": "Item is shown only when hidden files are included.",
+            "type": "boolean"
+          },
           "id": {
             "description": "Stable type-prefixed Drive item ID.",
             "type": "string"
@@ -611,16 +619,26 @@
             "description": "Parent folder ID. Omitted for items at the root.",
             "type": "string"
           },
+          "path": {
+            "description": "Workspace-relative item path.",
+            "type": "string"
+          },
           "size_bytes": {
             "format": "int64",
             "type": "integer"
+          },
+          "starred": {
+            "type": "boolean"
           }
         },
         "required": [
           "id",
           "name",
           "kind",
-          "size_bytes"
+          "size_bytes",
+          "path",
+          "starred",
+          "hidden"
         ],
         "type": "object"
       },
@@ -721,6 +739,14 @@
               "array",
               "null"
             ]
+          },
+          "folder_layout": {
+            "description": "Saved layout override for this folder, if set.",
+            "enum": [
+              "list",
+              "grid"
+            ],
+            "type": "string"
           },
           "has_more": {
             "description": "True when additional items exist beyond this page.",
@@ -1352,6 +1378,21 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
+          "drive_layout": {
+            "enum": [
+              "list",
+              "grid"
+            ],
+            "type": "string"
+          },
+          "drive_root_layout": {
+            "enum": [
+              "default",
+              "list",
+              "grid"
+            ],
+            "type": "string"
+          },
           "mode": {
             "enum": [
               "system",
@@ -1359,6 +1400,9 @@
               "dark"
             ],
             "type": "string"
+          },
+          "show_hidden_files": {
+            "type": "boolean"
           },
           "surface": {
             "enum": [
@@ -1387,6 +1431,23 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
+          "drive_layout": {
+            "description": "Default Drive layout for folders without a media default or saved override.",
+            "enum": [
+              "list",
+              "grid"
+            ],
+            "type": "string"
+          },
+          "drive_root_layout": {
+            "description": "Layout override for All Files.",
+            "enum": [
+              "default",
+              "list",
+              "grid"
+            ],
+            "type": "string"
+          },
           "etag": {
             "type": "string"
           },
@@ -1398,6 +1459,9 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "show_hidden_files": {
+            "type": "boolean"
           },
           "surface": {
             "type": "string"
@@ -1414,6 +1478,9 @@
           "theme",
           "mode",
           "surface",
+          "drive_layout",
+          "drive_root_layout",
+          "show_hidden_files",
           "shortcuts",
           "etag"
         ],
@@ -1871,6 +1938,51 @@
           "idle_expires_at",
           "absolute_expires_at",
           "current"
+        ],
+        "type": "object"
+      },
+      "SetDriveFolderLayoutInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "description": "Use default to remove the folder override.",
+            "enum": [
+              "default",
+              "list",
+              "grid"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "layout"
+        ],
+        "type": "object"
+      },
+      "SetDriveStarsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "item_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "show_hidden": {
+            "type": "boolean"
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "item_ids",
+          "starred"
         ],
         "type": "object"
       },
@@ -4111,6 +4223,61 @@
         "operationId": "listDriveItems",
         "parameters": [
           {
+            "description": "Collection to list. Recent shows files by modification time and excludes external tool directories.",
+            "explode": false,
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "description": "Collection to list. Recent shows files by modification time and excludes external tool directories.",
+              "enum": [
+                "folder",
+                "recent",
+                "starred"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sort within folders and files. Folders always come first.",
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "description": "Sort within folders and files. Folders always come first.",
+              "enum": [
+                "name",
+                "modified",
+                "size",
+                "type"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sort direction. Modified defaults to descending.",
+            "explode": false,
+            "in": "query",
+            "name": "order",
+            "schema": {
+              "description": "Sort direction. Modified defaults to descending.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include discovered dotfiles and tool folders. Internal Trash and transient files are always excluded.",
+            "explode": false,
+            "in": "query",
+            "name": "show_hidden",
+            "schema": {
+              "description": "Include discovered dotfiles and tool folders. Internal Trash and transient files are always excluded.",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "Parent folder ID. Omit to list the Workspace root.",
             "explode": false,
             "in": "query",
@@ -4334,6 +4501,88 @@
         ]
       }
     },
+    "/api/v1/drive/items/stars": {
+      "put": {
+        "operationId": "setDriveStars",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDriveStarsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set the star state of a Drive selection",
+        "tags": [
+          "Drive"
+        ]
+      }
+    },
     "/api/v1/drive/items/transfer": {
       "post": {
         "description": "Validates the selection and destination before committing. If a storage error interrupts publication, already committed items are indexed and the response is 500 with code drive_partial_mutation. Reload the source and destination before retrying.",
@@ -4443,6 +4692,16 @@
             "schema": {
               "description": "Type-prefixed Drive item ID.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Allow an indexed item shown only when hidden files are included.",
+            "explode": false,
+            "in": "query",
+            "name": "show_hidden",
+            "schema": {
+              "description": "Allow an indexed item shown only when hidden files are included.",
+              "type": "boolean"
             }
           }
         ],
@@ -4620,6 +4879,110 @@
           }
         ],
         "summary": "Rename a Drive folder or file",
+        "tags": [
+          "Drive"
+        ]
+      }
+    },
+    "/api/v1/drive/items/{id}/layout": {
+      "put": {
+        "operationId": "setDriveFolderLayout",
+        "parameters": [
+          {
+            "description": "Type-prefixed Drive folder ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed Drive folder ID.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Allow a folder shown only when hidden files are included.",
+            "explode": false,
+            "in": "query",
+            "name": "show_hidden",
+            "schema": {
+              "description": "Allow a folder shown only when hidden files are included.",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDriveFolderLayoutInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set or reset a Drive folder layout",
         "tags": [
           "Drive"
         ]

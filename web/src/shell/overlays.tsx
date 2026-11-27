@@ -56,7 +56,7 @@ export function CommandPalette({ entries, close }: { entries: PaletteEntry[]; cl
 }
 
 export function ShortcutGuide({ close, shortcuts }: { close: () => void; shortcuts: readonly ShortcutDefinition[] }) {
-  const groups = ['Global', 'Shell', 'Navigation'] as const;
+  const groups = ['Global', 'Shell', 'Navigation', 'Drive'] as const;
   return (
     <Dialog title="Keyboard shortcuts" testID="shortcut-guide" close={close}>
       <div className="shortcut-groups">

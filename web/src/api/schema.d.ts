@@ -399,6 +399,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/items/stars": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set the star state of a Drive selection */
+        put: operations["setDriveStars"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/items/transfer": {
         parameters: {
             query?: never;
@@ -435,6 +452,23 @@ export interface paths {
         head?: never;
         /** Rename a Drive folder or file */
         patch: operations["renameDriveItem"];
+        trace?: never;
+    };
+    "/api/v1/drive/items/{id}/layout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or reset a Drive folder layout */
+        put: operations["setDriveFolderLayout"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/events": {
@@ -914,6 +948,7 @@ export interface components {
             scope: "dav";
         };
         Breadcrumb: {
+            hidden: boolean;
             id: string;
             name: string;
         };
@@ -1045,6 +1080,8 @@ export interface components {
             used_at: string | null;
         };
         Item: {
+            /** @description Item is shown only when hidden files are included. */
+            hidden: boolean;
             /** @description Stable type-prefixed Drive item ID. */
             id: string;
             /** @enum {string} */
@@ -1054,8 +1091,11 @@ export interface components {
             name: string;
             /** @description Parent folder ID. Omitted for items at the root. */
             parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
             /** Format: int64 */
             size_bytes: number;
+            starred: boolean;
         };
         JobResponseBody: {
             /**
@@ -1106,6 +1146,11 @@ export interface components {
         Listing: {
             /** @description Folders from the root's first descendant to the current folder. */
             breadcrumbs: components["schemas"]["Breadcrumb"][] | null;
+            /**
+             * @description Saved layout override for this folder, if set.
+             * @enum {string}
+             */
+            folder_layout?: "list" | "grid";
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
             /** @description Items in this page. */
@@ -1286,18 +1331,34 @@ export interface components {
         };
         PreferencePatch: {
             /** @enum {string} */
+            drive_layout?: "list" | "grid";
+            /** @enum {string} */
+            drive_root_layout?: "default" | "list" | "grid";
+            /** @enum {string} */
             mode?: "system" | "light" | "dark";
+            show_hidden_files?: boolean;
             /** @enum {string} */
             surface?: "inset" | "hybrid" | "flat";
             /** @enum {string} */
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic";
         };
         Preferences: {
+            /**
+             * @description Default Drive layout for folders without a media default or saved override.
+             * @enum {string}
+             */
+            drive_layout: "list" | "grid";
+            /**
+             * @description Layout override for All Files.
+             * @enum {string}
+             */
+            drive_root_layout: "default" | "list" | "grid";
             etag: string;
             mode: string;
             shortcuts: {
                 [key: string]: string;
             };
+            show_hidden_files: boolean;
             surface: string;
             theme: string;
             /** Format: date-time */
@@ -1479,6 +1540,18 @@ export interface components {
             step_up_at?: string;
             /** @description Recorded client User-Agent. */
             user_agent: string;
+        };
+        SetDriveFolderLayoutInputBody: {
+            /**
+             * @description Use default to remove the folder override.
+             * @enum {string}
+             */
+            layout: "default" | "list" | "grid";
+        };
+        SetDriveStarsInputBody: {
+            item_ids: string[] | null;
+            show_hidden?: boolean;
+            starred: boolean;
         };
         SetupRequestBody: {
             /** @description Optional display name. */
@@ -2841,6 +2914,14 @@ export interface operations {
     listDriveItems: {
         parameters: {
             query?: {
+                /** @description Collection to list. Recent shows files by modification time and excludes external tool directories. */
+                view?: "folder" | "recent" | "starred";
+                /** @description Sort within folders and files. Folders always come first. */
+                sort?: "name" | "modified" | "size" | "type";
+                /** @description Sort direction. Modified defaults to descending. */
+                order?: "asc" | "desc";
+                /** @description Include discovered dotfiles and tool folders. Internal Trash and transient files are always excluded. */
+                show_hidden?: boolean;
                 /** @description Parent folder ID. Omit to list the Workspace root. */
                 parent_id?: string;
                 /** @description Return folders only for folder tree navigation. */
@@ -2976,6 +3057,73 @@ export interface operations {
             };
         };
     };
+    setDriveStars: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDriveStarsInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     transferDriveItems: {
         parameters: {
             query?: never;
@@ -3048,7 +3196,10 @@ export interface operations {
     };
     getDriveItem: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Allow an indexed item shown only when hidden files are included. */
+                show_hidden?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Type-prefixed Drive item ID. */
@@ -3131,6 +3282,79 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Item"];
                 };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setDriveFolderLayout: {
+        parameters: {
+            query?: {
+                /** @description Allow a folder shown only when hidden files are included. */
+                show_hidden?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Type-prefixed Drive folder ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDriveFolderLayoutInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not Found */
             404: {

@@ -145,7 +145,11 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 				return nil, nil, err
 			}
 			changes = append(changes, moved...)
-			items = append(items, itemView(row))
+			item, err := itemWithStar(ctx, q, row)
+			if err != nil {
+				return nil, nil, err
+			}
+			items = append(items, item)
 			continue
 		}
 		for i, found := range op.entries {

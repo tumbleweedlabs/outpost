@@ -79,6 +79,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPut, driveItemsPath + "/{id}/layout"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+				return isolationTarget{id: folder.ID, payload: map[string]string{"layout": "grid"}}
+			},
+			allowed: http.StatusNoContent,
+		},
 		{http.MethodPatch, driveItemsPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				folder := driveCreateFolder(t, f, "", "Private folder", nil)

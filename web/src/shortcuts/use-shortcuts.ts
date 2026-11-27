@@ -4,7 +4,8 @@ import { createShortcutMatcher, keyboardStroke, type ShortcutActionId, type Shor
 function isEditing(target: EventTarget | undefined) {
   return target instanceof HTMLElement && (
     target.isContentEditable ||
-    !!target.closest('input, textarea, select, [role="textbox"], [role="combobox"]')
+    !!target.closest('input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"]), ' +
+      'textarea, select, [role="textbox"], [role="combobox"]')
   );
 }
 
