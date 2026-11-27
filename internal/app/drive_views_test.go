@@ -1,15 +1,19 @@
 package app_test
 
 import (
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -216,4 +220,74 @@ func TestDriveViewPreferencesAndStarsPersistByWorkspaceAndIdentity(t *testing.T)
 		t.Fatalf("unstarred items still listed: %+v", items)
 	}
 	assertDriveBytes(t, filepath.Join(root, "Files", "Renamed album", "song.mp3"), original)
+}
+
+func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
+	t.Parallel()
+	migrations := fstest.MapFS{}
+	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
+		if entry.Name() >= "00009_" {
+			continue
+		}
+		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
+	}
+
+	dataDir := t.TempDir()
+	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
+	user, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	const name = "existing.txt"
+	original := []byte("file indexed before the views migration")
+	path := filepath.Join(older.WorkspaceStoragePath(t, user.WorkspaceID), name)
+	driveFixtureFile(t, path, original)
+	if err := older.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := older.DB.Queries().GetDriveItemByPath(t.Context(), sqlcgen.GetDriveItemByPathParams{
+		WorkspaceID: user.WorkspaceID, RelPath: name,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := older.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ti := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	item := driveItemNamed(t, listDrive(t, ti, cookie, "").Items, name)
+	if item.ID != existing.ID {
+		t.Fatalf("views migration changed item ID: %q, want %q", item.ID, existing.ID)
+	}
+	resp, raw := doJSONReq(t, ti, http.MethodPut, driveItemsPath+"/stars",
+		map[string]any{"starred": true, "item_ids": []string{item.ID}}, cookie, sameOriginHeaders(ti))
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+
+	moveAndScan := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		if err := ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), name)
+	moveAndScan(path, outside)
+	for _, query := range []string{"", "?sort=size&show_hidden=true", "?view=recent", "?view=starred"} {
+		if slices.ContainsFunc(listDrive(t, ti, cookie, query).Items, func(row drive.Item) bool { return row.ID == item.ID }) {
+			t.Fatalf("listing %q included the missing item during reconciliation", query)
+		}
+	}
+	resp, raw = doJSONReq(t, ti, http.MethodGet, driveItemsPath+"/"+item.ID+"?show_hidden=true", nil, cookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+
+	moveAndScan(outside, path)
+	restored := driveItemNamed(t, listDrive(t, ti, cookie, "?view=starred").Items, name)
+	if !restored.Starred || restored.ID != item.ID {
+		t.Fatalf("reconciled item lost its star or identity: %+v", restored)
+	}
+	assertDriveBytes(t, path, original)
 }

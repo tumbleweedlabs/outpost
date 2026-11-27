@@ -41,7 +41,7 @@ func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Cont
 	return transactionalCreationWithWriter(deps, admin, stepUp, nil)
 }
 
-func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writer func() creationWriter) func(huma.Context, func(huma.Context)) {
+func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writer func(string) creationWriter) func(huma.Context, func(huma.Context)) {
 	return func(hc huma.Context, next func(huma.Context)) {
 		r, w := humachi.Unwrap(hc)
 		ctx := hc.Context()
@@ -99,7 +99,7 @@ func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writ
 		rejected := errors.New("creation rejected")
 		write := creationWriter(store.WriteTx)
 		if writer != nil {
-			write = writer()
+			write = writer(principal.WorkspaceID)
 			if write == nil {
 				WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "storage_unavailable", "storage unavailable"))
 				return

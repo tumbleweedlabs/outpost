@@ -20,9 +20,9 @@ type folderCreation struct {
 // WriteFolderCreation lets the HTTP creation retry record share the index
 // transaction. This small metadata operation acquires the storage lock first,
 // matching the ordering used by scans and streaming mutations.
-func (s *Service) WriteFolderCreation(ctx context.Context, write func(context.Context, *sqlcgen.Queries) error) error {
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
+func (s *Service) WriteFolderCreation(ctx context.Context, workspaceID string, write func(context.Context, *sqlcgen.Queries) error) error {
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
 	creation := &folderCreation{}
 	err := s.store.WriteTx(context.WithValue(ctx, folderCreationKey{}, creation), write)
 	m := creation.mutation

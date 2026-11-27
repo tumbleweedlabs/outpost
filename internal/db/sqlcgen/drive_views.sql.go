@@ -42,7 +42,7 @@ func (q *Queries) DeleteDriveStar(ctx context.Context, arg DeleteDriveStarParams
 }
 
 const getBrowsableDriveItem = `-- name: GetBrowsableDriveItem :one
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ? AND id = ? AND missing_since = 0
 AND (classification = 'visible' OR (CAST(?3 AS INTEGER) = 1 AND classification IN ('hidden', 'external_tool')))
 `
 
@@ -68,6 +68,10 @@ func (q *Queries) GetBrowsableDriveItem(ctx context.Context, arg GetBrowsableDri
 		&i.ScanGeneration,
 		&i.SelfWrite,
 		&i.SortKey,
+		&i.LocalIdentity,
+		&i.LocalVersion,
+		&i.ContentHash,
+		&i.MissingSince,
 	)
 	return i, err
 }
@@ -148,11 +152,11 @@ WITH candidates AS (
             ELSE substr(i.sort_key, 2)
         END AS TEXT) AS sort_value
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
-    WHERE (i.classification = 'visible' OR
+    WHERE i.missing_since = 0 AND (i.classification = 'visible' OR
         (CAST(?11 AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
     AND (CAST(?12 AS INTEGER) = 0 OR i.kind = 'folder')
 )
-SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, ranked.folder_rank, ranked.sort_value, ranked.sort_name,
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, ranked.folder_rank, ranked.sort_value, ranked.sort_name,
     EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
 FROM ranked JOIN drive_items ON drive_items.id = ranked.id
 WHERE ranked.folder_rank > CAST(?1 AS INTEGER)
@@ -227,6 +231,10 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 			&i.DriveItem.ScanGeneration,
 			&i.DriveItem.SelfWrite,
 			&i.DriveItem.SortKey,
+			&i.DriveItem.LocalIdentity,
+			&i.DriveItem.LocalVersion,
+			&i.DriveItem.ContentHash,
+			&i.DriveItem.MissingSince,
 			&i.FolderRank,
 			&i.SortValue,
 			&i.SortName,
@@ -246,10 +254,10 @@ func (q *Queries) ListDriveViewItems(ctx context.Context, arg ListDriveViewItems
 }
 
 const listVisibleDriveViewChildren = `-- name: ListVisibleDriveViewChildren :many
-SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key,
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since,
     EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
 FROM drive_items
-WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible'
+WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible' AND missing_since = 0
 AND (?3 = 0 OR sort_key < '1')
 AND (sort_key, id) > (?4, ?5)
 ORDER BY sort_key, id LIMIT ?6
@@ -298,6 +306,10 @@ func (q *Queries) ListVisibleDriveViewChildren(ctx context.Context, arg ListVisi
 			&i.DriveItem.ScanGeneration,
 			&i.DriveItem.SelfWrite,
 			&i.DriveItem.SortKey,
+			&i.DriveItem.LocalIdentity,
+			&i.DriveItem.LocalVersion,
+			&i.DriveItem.ContentHash,
+			&i.DriveItem.MissingSince,
 			&i.Starred,
 		); err != nil {
 			return nil, err

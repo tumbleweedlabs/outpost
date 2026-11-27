@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -279,6 +279,33 @@ test.describe('Drive', () => {
     await expect(root).toBeVisible();
     await page.goBack();
     await expect(contents).toBeVisible();
+  });
+
+  test('shows external changes and rescans after storage becomes available', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await expect(page.getByText('Watching for changes', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Last checked/)).toBeVisible();
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const detached = join(dataDir, 'detached-drive');
+    const table = page.getByRole('table', { name: 'All Files list' });
+    await writeFile(join(root, 'External.txt'), 'written directly to disk');
+    await expect(table.getByRole('cell', { name: 'External.txt', exact: true })).toBeVisible();
+
+    await rename(root, detached);
+    await expect(page.getByText('Polling for changes', { exact: true })).toBeVisible();
+    await expect(page.getByText('Could not check all Drive storage.', { exact: true })).toBeVisible();
+    await expect(table).toBeHidden();
+    await writeFile(join(detached, 'After rescan.txt'), 'written during the interruption');
+    await rename(detached, root);
+    const rescan = page.getByRole('button', { name: 'Rescan', exact: true });
+    await rescan.focus();
+    const request = page.waitForResponse((response) => response.url().endsWith('/api/v1/drive/rescan') && response.request().method() === 'POST');
+    await page.keyboard.press('Space');
+    expect((await request).status()).toBe(202);
+    await expect(table.getByRole('cell', { name: 'After rescan.txt', exact: true })).toBeVisible();
+    await expect(page.getByText('Watching for changes', { exact: true })).toBeVisible();
+    await expect(rescan).toBeFocused();
   });
 
   test('organizes a selection with the keyboard and a folder drop', async ({ page, context, origin }) => {
