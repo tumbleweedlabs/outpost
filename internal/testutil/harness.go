@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -247,4 +248,14 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 		Jobs:     inst.Jobs(),
 		SSE:      inst.SSE(),
 	}
+}
+
+// WorkspaceStoragePath locates a fixture's actual local Workspace directory.
+func (ti *TestInstance) WorkspaceStoragePath(t testing.TB, workspaceID string) string {
+	t.Helper()
+	slug, err := ti.DB.Queries().GetDriveStorageSlug(t.Context(), workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(ti.Instance.Config().LocalStorageRoot(), "users", slug)
 }

@@ -91,6 +91,13 @@ func (s *Service) insertAccount(ctx context.Context, q *sqlcgen.Queries, input p
 }
 
 func (s *Service) provisionAccount(ctx context.Context, q *sqlcgen.Queries, workspaceID string, input sqlcgen.InsertUserParams) (User, error) {
+	if s.drive != nil {
+		slug, err := s.drive.AllocateSlug(ctx, q, input.Username)
+		if err != nil {
+			return User{}, err
+		}
+		input.StorageSlug = slug
+	}
 	row, err := q.InsertUser(ctx, input)
 	if err != nil {
 		return User{}, err
@@ -103,6 +110,11 @@ func (s *Service) provisionAccount(ctx context.Context, q *sqlcgen.Queries, work
 	}
 	if err := s.crypto.EnsureUserDEKTx(ctx, q, input.ID); err != nil {
 		return User{}, err
+	}
+	if s.drive != nil {
+		if err := s.drive.ProvisionNewTx(ctx, q, workspace.ID, input.StorageSlug); err != nil {
+			return User{}, err
+		}
 	}
 	return userFromInsertRow(row, workspace.ID), nil
 }

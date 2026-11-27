@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -80,6 +81,7 @@ func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 type Options struct {
 	Store               *db.Store
 	Crypto              *crypto.Service
+	Drive               *drive.Service
 	Clock               clock.Clock
 	Config              func() *config.Config
 	ReloadConfig        func(ctx context.Context) error
@@ -228,6 +230,7 @@ type TOTPEnrollmentResult struct {
 type Service struct {
 	store               *db.Store
 	crypto              *crypto.Service
+	drive               *drive.Service
 	clock               clock.Clock
 	cfgFn               func() *config.Config
 	reloadConfig        func(ctx context.Context) error
@@ -274,6 +277,7 @@ func NewService(opts Options) (*Service, error) {
 	return &Service{
 		store:               opts.Store,
 		crypto:              opts.Crypto,
+		drive:               opts.Drive,
 		clock:               clk,
 		cfgFn:               cfgFn,
 		reloadConfig:        opts.ReloadConfig,
