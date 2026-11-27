@@ -2,19 +2,22 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Upload } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
-import { requireData } from '../api/result';
+import { APIError, requireData } from '../api/result';
 import { sendTusUpload, terminateTusUpload } from './tus-upload';
+import { resolveUploadFolder, type UploadSelectionEntry, type UploadSource } from './upload-folders';
 import { sendUpload, uploadAttempt, type Collision, type CollisionChoice, type UploadAttempt, type UploadOutcome, type UploadProgress } from './upload-request';
 
 const MiB = 1024 * 1024;
 const defaultTusChunkBytes = 16 * MiB;
 
+type UploadBatch = { parent?: string; folders: Map<string, string> };
+
 type UploadJob = {
   id: string;
-  batch: string;
+  batch: UploadBatch;
   name: string;
-  file?: File;
-  parent?: string;
+  source?: UploadSource;
+  isFolder: boolean;
   status: 'queued' | 'paused' | 'collision' | 'complete' | 'failed' | 'skipped' | 'canceled';
   resumable: boolean;
   attempt: UploadAttempt;
@@ -32,7 +35,7 @@ const Uploads = createContext<{
   readOnly: boolean;
   canWrite: boolean;
   backend?: 'local' | 's3';
-  enqueue: (files: File[], parent?: string) => void;
+  enqueue: (sources: UploadSelectionEntry[], parent?: string) => void;
 } | null>(null);
 
 export function useDriveUploads() {
@@ -65,25 +68,24 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   const jobsRef = useRef<UploadJob[]>(jobs);
   jobsRef.current = jobs;
 
-  const enqueue = useCallback((files: File[], parent?: string) => {
-    if (!limit || files.length === 0) return;
-    const batch = uploadAttempt().key;
-    const queued = files.map((file): UploadJob => {
+  const enqueue = useCallback((sources: UploadSelectionEntry[], parent?: string) => {
+    if (!limit || sources.length === 0) return;
+    const batch: UploadBatch = { parent, folders: new Map() };
+    const newJobs = sources.map((source): UploadJob => {
       const attempt = uploadAttempt();
+      const common = { id: attempt.key, batch, attempt, runSeq: 0, offset: 0 };
+      if ('status' in source) return { ...common, ...source, isFolder: false, resumable: false };
+      const { file, folders } = source;
       return {
-        id: attempt.key,
-        batch,
-        name: file.name,
-        parent,
-        attempt,
-        file,
+        ...common,
+        name: (file ? [...folders, file.name] : folders).join('/'),
+        source,
+        isFolder: !file,
         status: 'queued',
-        resumable: file.size > limit,
-        runSeq: 0,
-        offset: 0,
+        resumable: Boolean(file && file.size > limit),
       };
     });
-    setJobs((current) => [...current, ...queued]);
+    setJobs((current) => [...current, ...newJobs]);
     setOpen(true);
   }, [limit]);
   const controls = useMemo(
@@ -101,7 +103,9 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
 
   useEffect(() => {
     const job = activeRef.current;
-    if (!activeRunKey || !job?.file) return;
+    if (!activeRunKey || !job?.source) return;
+    const { file, folders } = job.source;
+    const { batch } = job;
     const jobID = job.id;
     const jobName = job.name;
     const runKey = activeRunKey;
@@ -110,32 +114,40 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
       setProgress({ jobID, runKey, value });
     };
 
+    const finish = (name: string) => {
+      updateByID(jobID, {
+        name,
+        status: 'complete',
+        source: undefined,
+        tusURL: undefined,
+        offset: file?.size ?? 0,
+        detail: undefined,
+      });
+      setAnnouncement(file ? 'Uploaded ' + name + '.' : name + ' is ready.');
+      void client.invalidateQueries({ queryKey: ['drive', userID] });
+    };
+
     const handleOutcome = (outcome: UploadOutcome) => {
       setProgress(undefined);
       switch (outcome.kind) {
         case 'success':
-          updateByID(jobID, {
-            name: outcome.result.name,
-            status: 'complete',
-            file: undefined,
-            tusURL: undefined,
-            offset: job.file?.size ?? 0,
-            detail: undefined,
-          });
-          setAnnouncement('Uploaded ' + outcome.result.name + '.');
-          void client.invalidateQueries({ queryKey: ['drive', userID] });
+          finish([...folders, outcome.result.name].join('/'));
           break;
-        case 'error':
+        case 'error': {
+          const missingFolder = folders.length > 0 && outcome.httpStatus === 404;
+          if (folders.length > 0 && (missingFolder || outcome.resetSession)) batch.folders.clear();
+          const reset = outcome.resetSession || missingFolder;
           updateByID(jobID, (entry) => ({
             status: 'failed',
             detail: outcome.detail,
-            file: outcome.retryable ? entry.file : undefined,
-            tusURL: outcome.resetSession ? undefined : entry.tusURL,
-            offset: outcome.resetSession ? 0 : entry.offset,
-            attempt: outcome.resetSession ? uploadAttempt(entry.attempt.policy, entry.attempt.etag) : entry.attempt,
+            source: outcome.retryable || missingFolder ? entry.source : undefined,
+            tusURL: reset ? undefined : entry.tusURL,
+            offset: reset ? 0 : entry.offset,
+            attempt: reset ? uploadAttempt(entry.attempt.policy, entry.attempt.etag) : entry.attempt,
           }));
           setAnnouncement('Upload failed for ' + jobName + '.');
           break;
+        }
         case 'collision': {
           const current = jobsRef.current.find((entry) => entry.id === jobID);
           const autoResolve = !outcome.conflict.stale && current?.preferred &&
@@ -155,10 +167,16 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
       }
     };
 
-    if (job.resumable) {
+    const startUpload = (parentID?: string) => {
+      if (!file) {
+        finish(jobName);
+        return;
+      }
+      handleProgress({ bytes: job.offset, bytesPerSecond: 0 });
+      if (!job.resumable) return sendUpload(file, parentID, job.attempt, handleProgress, handleOutcome);
       return sendTusUpload({
-        file: job.file,
-        parentID: job.parent,
+        file,
+        parentID,
         attempt: job.attempt,
         chunkBytes,
         initialURL: job.tusURL,
@@ -169,9 +187,27 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
         onProgress: handleProgress,
         onOutcome: handleOutcome,
       });
-    }
+    };
 
-    return sendUpload(job.file, job.parent, job.attempt, handleProgress, handleOutcome);
+    if (folders.length === 0) return startUpload(batch.parent);
+    const controller = new AbortController();
+    let stopUpload: (() => void) | undefined;
+    void resolveUploadFolder(batch.parent, folders, batch.folders, controller.signal).then((parent) => {
+      if (!controller.signal.aborted) stopUpload = startUpload(parent);
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      handleOutcome({
+        kind: 'error',
+        detail: error instanceof APIError ? error.message : 'Could not prepare the destination folder. Try again.',
+        httpStatus: error instanceof APIError ? error.status : undefined,
+        retryable: !(error instanceof APIError) || (error.code !== 'drive_partial_mutation' &&
+          (error.status >= 500 || error.status === 429 || error.code === 'already_exists')),
+      });
+    });
+    return () => {
+      controller.abort();
+      stopUpload?.();
+    };
   }, [activeRunKey, chunkBytes, client, updateByID, userID]);
 
   const hasPaused = jobs.some((job) => job.status === 'paused');
@@ -191,7 +227,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     const resolution = resolveCollision(choice, job.conflict!);
     setJobs((current) => current.map((entry) => {
       if (entry.id === job.id) return { ...entry, ...resolution };
-      if (apply && entry.batch === job.batch && entry.status === 'queued') return { ...entry, preferred: choice };
+      if (apply && entry.batch === job.batch && canUseBatchChoice(entry)) return { ...entry, preferred: choice };
       return entry;
     }));
   }
@@ -204,13 +240,13 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   }
 
   function resume(job: UploadJob) {
-    if (!job.resumable || job.status !== 'paused' || !job.file) return;
+    if (!job.resumable || job.status !== 'paused' || !job.source) return;
     updateByID(job.id, (entry) => ({ status: 'queued', detail: undefined, runSeq: entry.runSeq + 1 }));
     setAnnouncement('Resumed ' + job.name + '.');
   }
 
   function retry(job: UploadJob) {
-    if (job.status !== 'failed' || !job.file) return;
+    if (job.status !== 'failed' || !job.source) return;
     setJobs((current) => [
       ...current.filter((entry) => entry.id !== job.id),
       { ...job, status: 'queued', detail: undefined, runSeq: job.runSeq + 1 },
@@ -221,7 +257,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   function cancel(job: UploadJob) {
     if (job.tusURL) terminateTusUpload(job.tusURL);
     setProgress((current) => current?.jobID === job.id ? undefined : current);
-    updateByID(job.id, { status: 'canceled', file: undefined, tusURL: undefined, detail: undefined });
+    updateByID(job.id, { status: 'canceled', source: undefined, tusURL: undefined, detail: undefined });
     setAnnouncement('Canceled ' + job.name + '.');
   }
 
@@ -255,8 +291,9 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
           {jobs.length === 0 ? <p>No upload activity.</p> : (
             <ul aria-label="Uploads">
               {jobs.map((job) => <UploadRow key={job.id} job={job}
-                progress={job.id === active?.id ? (progress && progress.runKey === activeRunKey ? progress.value : { bytes: job.offset, bytesPerSecond: 0 }) : undefined}
-                canApply={jobs.some((entry) => entry.id !== job.id && entry.batch === job.batch && entry.status === 'queued')}
+                active={job.id === active?.id}
+                progress={progress?.jobID === job.id && progress.runKey === activeRunKey ? progress.value : undefined}
+                canApply={job.status === 'collision' && jobs.some((entry) => entry.batch === job.batch && canUseBatchChoice(entry))}
                 pause={() => pause(job)}
                 resume={() => resume(job)}
                 cancel={() => cancel(job)}
@@ -278,7 +315,7 @@ export function formatUploadLimit(bytes: number) {
 }
 
 function resolveCollision(choice: CollisionChoice, conflict: Collision): Partial<UploadJob> {
-  if (choice === 'skip') return { status: 'skipped', file: undefined, conflict: undefined, tusURL: undefined, offset: 0 };
+  if (choice === 'skip') return { status: 'skipped', source: undefined, conflict: undefined, tusURL: undefined, offset: 0 };
   return {
     status: 'queued',
     conflict: undefined,
@@ -288,8 +325,13 @@ function resolveCollision(choice: CollisionChoice, conflict: Collision): Partial
   };
 }
 
-function UploadRow({ job, progress, canApply, pause, resume, cancel, retry, resolve }: {
+function canUseBatchChoice(job: UploadJob) {
+  return job.source?.file && (job.status === 'queued' || job.status === 'paused' || job.status === 'failed');
+}
+
+function UploadRow({ job, active, progress, canApply, pause, resume, cancel, retry, resolve }: {
   job: UploadJob;
+  active: boolean;
   progress?: UploadProgress;
   canApply: boolean;
   pause: () => void;
@@ -302,12 +344,12 @@ function UploadRow({ job, progress, canApply, pause, resume, cancel, retry, reso
     queued: 'Queued',
     paused: 'Paused',
     collision: 'Name conflict',
-    complete: 'Uploaded',
+    complete: job.isFolder ? 'Folder ready' : 'Uploaded',
     failed: 'Failed',
     skipped: 'Skipped',
     canceled: 'Canceled',
   };
-  const size = job.file?.size ?? 0;
+  const size = job.source?.file?.size ?? 0;
   const sent = progress !== undefined && progress.bytes >= size;
   const rate = progress?.bytesPerSecond ?? 0;
   const showPausedProgress = job.status === 'paused' && size > 0;
@@ -316,7 +358,7 @@ function UploadRow({ job, progress, canApply, pause, resume, cancel, retry, reso
     <li className="upload-entry">
       <div className="upload-entry-heading">
         <bdi>{job.name}</bdi>
-        <span>{progress ? (sent ? 'Saving…' : 'Uploading…') : labels[job.status]}</span>
+        <span>{progress ? (sent ? 'Saving…' : 'Uploading…') : active ? 'Preparing…' : labels[job.status]}</span>
       </div>
       {activeProgress && (
         <>
@@ -333,13 +375,13 @@ function UploadRow({ job, progress, canApply, pause, resume, cancel, retry, reso
         {job.status === 'queued' && job.resumable && !sent && (
           <button type="button" className="secondary-button" aria-label={'Pause ' + job.name} onClick={pause}>Pause</button>
         )}
-        {job.status === 'paused' && job.file && (
+        {job.status === 'paused' && job.source && (
           <button type="button" className="primary-button" aria-label={'Resume ' + job.name} onClick={resume}>Resume</button>
         )}
         {(job.status === 'queued' && !sent || job.status === 'paused' || (job.status === 'failed' && job.tusURL)) && (
           <button type="button" className="secondary-button" aria-label={'Cancel ' + job.name} onClick={cancel}>Cancel</button>
         )}
-        {job.status === 'failed' && job.file && (
+        {job.status === 'failed' && job.source && (
           <button type="button" className="secondary-button" aria-label={'Retry ' + job.name} onClick={retry}>Retry</button>
         )}
       </div>

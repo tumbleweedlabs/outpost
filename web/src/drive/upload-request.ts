@@ -11,7 +11,7 @@ export type UploadProgress = { bytes: number; bytesPerSecond: number };
 export type UploadOutcome =
   | { kind: 'success'; result: Result }
   | { kind: 'collision'; conflict: Collision }
-  | { kind: 'error'; detail: string; retryable: boolean; resetSession?: boolean };
+  | { kind: 'error'; detail: string; retryable: boolean; httpStatus?: number; resetSession?: boolean };
 
 export function uploadAttempt(policy?: UploadAttempt['policy'], etag?: string): UploadAttempt {
   // getRandomValues also works for self-hosted Instances served over HTTP.
@@ -51,6 +51,7 @@ export function sendUpload(
     } else {
       onOutcome({
         kind: 'error', detail: response?.detail ?? 'The upload could not be confirmed. Try again.',
+        httpStatus: request.status,
         retryable: response?.code !== 'drive_partial_mutation' &&
           (request.status < 400 || request.status >= 500 || request.status === 429),
       });

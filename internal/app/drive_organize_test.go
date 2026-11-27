@@ -206,6 +206,47 @@ func TestDriveOrganizeRejectsUnsafeAndForeignDestinationsBeforeWriting(t *testin
 	}
 }
 
+func TestDriveFolderCreateCanReuseAnExistingBatchDestination(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	project := driveCreateFolder(t, f, files.ID, "Café", nil)
+	file := successfulUpload(t, f, files.ID, "Blocked", []byte("existing file"), nil)
+	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	if err := os.Symlink("Café", filepath.Join(f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID), "Files", "Alias")); err != nil {
+		t.Fatal(err)
+	}
+	before := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+
+	ensure := func(parent, name string) (*http.Response, []byte) {
+		return doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders",
+			map[string]any{"parent_id": parent, "name": name, "reuse_existing": true},
+			f.aliceCookie, sameOriginHeaders(f.ti))
+	}
+	res, raw := ensure(files.ID, "CAFE\u0301")
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if got := decodeIsolation[drive.Item](t, raw); got.ID != project.ID || got.Name != "Café" {
+		t.Fatalf("wanted existing folder %+v, got %+v", project, got)
+	}
+	res, raw = ensure(files.ID, "Blocked")
+	assertAccountStatus(t, res, raw, http.StatusConflict, "already_exists")
+	res, raw = ensure(files.ID, "Alias")
+	assertAccountStatus(t, res, raw, http.StatusConflict, "already_exists")
+	res, raw = ensure(foreign.ID, "Child")
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	res, raw = ensure(project.ID, "../escape")
+	assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "invalid_name")
+	res, raw = ensure(project.ID, "Child")
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	child := decodeIsolation[drive.Item](t, raw)
+	if changes := driveChangesSince(t, f, before); len(changes) != 1 || changes[0].ResourceID != child.ID {
+		t.Fatalf("only the new child should emit a change, got %+v", changes)
+	}
+	if got := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+files.ID).Items, "Blocked"); got.ID != file.ID {
+		t.Fatalf("folder reuse replaced an existing file: %+v", got)
+	}
+}
+
 func TestDriveFolderCreateReplaysWithoutAnotherWrite(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)

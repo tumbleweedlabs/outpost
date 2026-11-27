@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -246,6 +246,87 @@ test.describe('Drive', () => {
     await tray.getByRole('button', { name: 'Keep both', exact: true }).click();
     await expect(tray.getByRole('listitem').filter({ hasText: 'Launch (1).txt' }).getByText('Uploaded', { exact: true })).toBeVisible();
     await expect(table.getByRole('cell', { name: 'Launch (1).txt', exact: true })).toBeVisible();
+  });
+
+  test('drops a folder tree on a folder row and retries a blocked branch', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const source = join(dataDir, 'source', 'Project');
+    const files = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files');
+    const destination = join(files, 'Reports', 'Project');
+    await mkdir(join(source, 'Blocked', 'Deep'), { recursive: true });
+    await mkdir(join(source, 'Empty'));
+    await writeFile(join(source, 'Blocked', 'Deep', 'Report.txt'), 'after retry');
+    await writeFile(join(source, 'Overview.txt'), 'dropped with the folder');
+    await mkdir(destination);
+    await writeFile(join(destination, 'Blocked'), 'existing file');
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Files list' }).getByRole('row').filter({
+      has: page.getByRole('link', { name: 'Reports', exact: true }),
+    });
+    await reports.scrollIntoViewIfNeeded();
+    const bounds = (await reports.boundingBox())!;
+    // CDP gives Chromium a real local directory, including its empty child.
+    const drag = await context.newCDPSession(page);
+    try {
+      const x = bounds.x + bounds.width / 2;
+      const y = bounds.y + bounds.height / 2;
+      const data = { items: [], files: [source], dragOperationsMask: 1 };
+      await drag.send('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
+      await drag.send('Input.dispatchDragEvent', { type: 'dragOver', x, y, data });
+      await drag.send('Input.dispatchDragEvent', { type: 'drop', x, y, data });
+    } finally {
+      await drag.detach();
+    }
+
+    const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const row = (path: string) => tray.getByRole('listitem').filter({ has: page.getByText(path, { exact: true }) });
+    const blocked = row('Project/Blocked/Deep/Report.txt');
+    await expect(blocked.getByText('Failed', { exact: true })).toBeVisible();
+    await expect(blocked.getByText('Could not prepare Project/Blocked.', { exact: false })).toBeVisible();
+    await expect(blocked.getByRole('button', { name: 'Retry Project/Blocked/Deep/Report.txt', exact: true })).toBeVisible();
+    await expect(row('Project/Empty').getByText('Folder ready', { exact: true })).toBeVisible();
+    await expect(row('Project/Overview.txt').getByText('Uploaded', { exact: true })).toBeVisible();
+    expect(await readFile(join(destination, 'Blocked'), 'utf8')).toBe('existing file');
+    expect(await readFile(join(destination, 'Overview.txt'), 'utf8')).toBe('dropped with the folder');
+    expect(await readdir(join(destination, 'Empty'))).toEqual([]);
+    expect(await readdir(files)).not.toContain('Project');
+
+    const reportsHref = await reports.getByRole('link', { name: 'Reports', exact: true }).getAttribute('href');
+    const parent = new URL(reportsHref!, origin).searchParams.get('folder')!;
+    const listing = await page.request.get('/api/v1/drive/items', { params: { parent_id: parent } });
+    await expect(listing).toBeOK();
+    const { items } = await listing.json() as components['schemas']['Listing'];
+    const project = items?.find((item) => item.name === 'Project');
+    expect(project).toBeDefined();
+    const trash = await page.request.post('/api/v1/drive/trash', {
+      headers: { Origin: origin }, data: { item_ids: [project!.id] },
+    });
+    await expect(trash).toBeOK();
+    const retry = blocked.getByRole('button', { name: 'Retry Project/Blocked/Deep/Report.txt', exact: true });
+    await retry.click();
+    await expect(blocked.getByText('Could not prepare Project/Blocked. Drive item not found', { exact: true })).toBeVisible();
+    await retry.click();
+    await expect(blocked.getByText('Uploaded', { exact: true })).toBeVisible();
+    expect(await readFile(join(destination, 'Blocked', 'Deep', 'Report.txt'), 'utf8')).toBe('after retry');
+
+    const transfer = await page.evaluateHandle(() => {
+      const getEntry = DataTransferItem.prototype.webkitGetAsEntry;
+      DataTransferItem.prototype.webkitGetAsEntry = function () {
+        if (this.getAsFile()?.name !== 'Unreadable.txt') return getEntry.call(this);
+        return {
+          name: 'Unreadable.txt', isDirectory: false,
+          file: (_success, failure) => failure?.(new DOMException('Cannot read fixture', 'NotReadableError')),
+        } as FileSystemFileEntry;
+      };
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([], 'Unreadable.txt'));
+      transfer.items.add(new File(['readable sibling'], 'Readable.txt'));
+      return transfer;
+    });
+    await reports.dispatchEvent('drop', { dataTransfer: transfer });
+    await expect(row('Unreadable.txt').getByText('Failed', { exact: true })).toBeVisible();
+    await expect(row('Readable.txt').getByText('Uploaded', { exact: true })).toBeVisible();
   });
 
   test('browses a plain file from the initial local scan', async ({ page, context, origin }) => {
@@ -795,6 +876,102 @@ test.describe('Workspace storage', () => {
 
 test.describe('Resumable Drive uploads', () => {
   test.use({ driveSeed: admin, driveMaxSimpleUploadBytes: 1024, driveTUSChunkBytes: 1024 });
+
+  test('picks a nested folder, stages both upload tiers, and applies collision choices within the batch', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    const source = join(dataDir, 'source', 'Project');
+    const destination = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Project');
+    const examples = [
+      { folder: 'A', bytes: Buffer.from('small A') },
+      { folder: 'B/Deep', bytes: Buffer.alloc(2048, 31) },
+      { folder: 'C', bytes: Buffer.from('small C') },
+    ];
+    for (const { folder, bytes } of examples) {
+      await mkdir(join(source, folder), { recursive: true });
+      await writeFile(join(source, folder, 'Report.txt'), bytes);
+    }
+    for (const hidden of ['.git', '.github']) {
+      await mkdir(join(source, hidden, 'nested'), { recursive: true });
+      await writeFile(join(source, hidden, 'example.txt'), 'hidden');
+      await writeFile(join(source, hidden, 'nested', 'example.txt'), 'hidden and nested');
+    }
+    const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const row = (path: string) => tray.getByRole('listitem').filter({ has: page.getByText(path, { exact: true }) });
+    const pickFolder = async () => {
+      const chooser = page.waitForEvent('filechooser');
+      await page.getByRole('button', { name: 'Upload folder', exact: true }).click();
+      await (await chooser).setFiles(source);
+    };
+    await page.route((url) => url.pathname === '/api/v1/drive/items/upload', async (route) => {
+      try {
+        await expect(tray.getByRole('progressbar', { name: /^Upload progress for Project\// })).toBeVisible();
+      } finally {
+        await route.continue();
+      }
+    }, { times: 1 });
+    let staged = false;
+    await page.route('**/api/v1/uploads/*', async (route) => {
+      const request = route.request();
+      try {
+        if (!staged && request.method() === 'PATCH' && request.headers()['upload-offset'] === '1024') {
+          const large = row('Project/B/Deep/Report.txt');
+          await expect(large.getByRole('progressbar')).toHaveAttribute('value', '1024');
+          expect(await readdir(join(destination, 'B', 'Deep'))).toEqual([]);
+          staged = true;
+        }
+      } finally {
+        await route.continue();
+      }
+    });
+
+    await pickFolder();
+    for (const hidden of ['.git', '.github']) {
+      await expect(row(`Project/${hidden}`).getByText('Skipped', { exact: true })).toBeVisible();
+      await rm(join(source, hidden), { recursive: true });
+    }
+    for (const { folder, bytes } of examples) {
+      await expect(row(`Project/${folder}/Report.txt`).getByText('Uploaded', { exact: true })).toBeVisible();
+      expect(await readFile(join(destination, folder, 'Report.txt'))).toEqual(bytes);
+      await writeFile(join(source, folder, 'Report.txt'), Buffer.concat([bytes, Buffer.from(' revised')]));
+    }
+    expect((await readdir(destination)).sort()).toEqual(['A', 'B', 'C']);
+    expect(staged).toBe(true);
+    await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+
+    await pickFolder();
+    const conflict = tray.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Skip', exact: true }) });
+    const skipped = await conflict.getByText(/^Project\//).textContent();
+    await conflict.getByRole('button', { name: 'Skip', exact: true }).click();
+    await expect(tray.getByText('Skipped', { exact: true })).toHaveCount(1);
+    const otherChooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Upload files', exact: true }).click();
+    await (await otherChooser).setFiles({ name: 'Reports', mimeType: 'text/plain', buffer: Buffer.from('separate batch') });
+    await conflict.getByRole('checkbox', { name: 'Apply to all remaining conflicts in this batch' }).check();
+    await conflict.getByRole('button', { name: 'Keep both', exact: true }).click();
+    for (const { folder, bytes } of examples) {
+      expect(await readFile(join(destination, folder, 'Report.txt'))).toEqual(bytes);
+      if (`Project/${folder}/Report.txt` === skipped) {
+        expect(await readdir(join(destination, folder))).toEqual(['Report.txt']);
+      } else {
+        await expect(row(`Project/${folder}/Report (1).txt`).getByText('Uploaded', { exact: true })).toBeVisible();
+        expect(await readFile(join(destination, folder, 'Report (1).txt'))).toEqual(Buffer.concat([bytes, Buffer.from(' revised')]));
+      }
+    }
+    const separate = row('Reports');
+    await expect(separate.getByText('Name conflict', { exact: true })).toBeVisible();
+    await separate.getByRole('button', { name: 'Skip', exact: true }).click();
+
+    await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+    await pickFolder();
+    await conflict.getByRole('checkbox', { name: 'Apply to all remaining conflicts in this batch' }).check();
+    await conflict.getByRole('button', { name: 'Replace', exact: true }).click();
+    for (const { folder, bytes } of examples) {
+      await expect(row(`Project/${folder}/Report.txt`).getByText('Uploaded', { exact: true })).toBeVisible();
+      expect(await readFile(join(destination, folder, 'Report.txt'))).toEqual(Buffer.concat([bytes, Buffer.from(' revised')]));
+    }
+  });
 
   test('interrupts, pauses, recovers offset via HEAD, and resumes a large tus upload', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
