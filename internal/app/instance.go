@@ -294,6 +294,16 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 	})
 	syncSvc.SetOnChange(sseHub.PublishChange)
+	driveSvc.SetOnWatchStatus(func(workspaceID string, status drive.WatchStatus) {
+		state := "idle"
+		switch status.State {
+		case "failed":
+			state = "error"
+		case "checking":
+			state = "syncing"
+		}
+		sseHub.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{Pillar: "drive", State: state})
+	})
 
 	authSvc, err := auth.NewService(auth.Options{
 		Store:          store,

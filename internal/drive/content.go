@@ -28,8 +28,8 @@ type Content struct {
 }
 
 func (s *Service) OpenContent(ctx context.Context, workspaceID, itemID string) (*Content, error) {
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
 	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
 	if err != nil {
 		return nil, err

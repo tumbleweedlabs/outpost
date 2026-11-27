@@ -9,6 +9,7 @@ import { downloadItemURL, downloadSelectionURL, DriveDownloadButton } from './do
 import { isIndexing, useListing, type Breadcrumb, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { canTransferTo, type DropTargetProps } from './transfer';
+import { DriveWatch } from './watch';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
 const modifiedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -156,6 +157,9 @@ function FileList({ items, label, selected, select, startDrag, endDrag, dropTarg
 export function DriveBrowser({ userID, folder }: { userID: string; folder?: string }) {
   const query = useListing(userID, folder, false);
   const indexing = isIndexing(query.error);
+  const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';
+  const missing = query.error instanceof APIError && query.error.status === 404;
+  const showListing = query.data && !unavailable && !missing;
   const crumbs = query.data?.pages[0]?.breadcrumbs ?? [];
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const label = crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All Files');
@@ -269,7 +273,8 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
       <section className="work-surface drive-browser" aria-labelledby="drive-folder-title">
         <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
-        {query.data && (
+        <DriveWatch userID={userID} />
+        {showListing && (
           <div className="drive-actions">
             <button type="button" className="secondary-button" disabled={busy}
               onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>
@@ -297,18 +302,17 @@ export function DriveBrowser({ userID, folder }: { userID: string; folder?: stri
         <p className="drive-notice" role="status">{notice}</p>
         {query.isPending && <p>Loading files…</p>}
         {indexing && <p role="status">Indexing files…</p>}
-        {query.isError && !indexing && !query.data && (
+        {query.isError && !indexing && !showListing && !unavailable && (
           <>
-            <p role="status">{query.error instanceof APIError && query.error.status === 404
-              ? 'This folder is no longer available.' : 'Could not load files.'}</p>
-            {query.error instanceof APIError && query.error.status === 404
+            <p role="status">{missing ? 'This folder is no longer available.' : 'Could not load files.'}</p>
+            {missing
               ? <FolderLink className="drive-back">Back to All Files</FolderLink>
               : <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>}
           </>
         )}
-        {query.data && (items.length > 0 ? <FileList items={items} label={label} selected={selected} select={select} startDrag={startDrag} endDrag={endDrag} dropTarget={dropTarget} ancestors={[...trail]} /> : <p>This folder is empty.</p>)}
-        {query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
-        {query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
+        {showListing && (items.length > 0 ? <FileList items={items} label={label} selected={selected} select={select} startDrag={startDrag} endDrag={endDrag} dropTarget={dropTarget} ancestors={[...trail]} /> : <p>This folder is empty.</p>)}
+        {showListing && query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
+        {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
           close={() => setDialog(undefined)} submit={submit}
           refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}

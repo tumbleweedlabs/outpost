@@ -10,18 +10,6 @@ import (
 	"database/sql"
 )
 
-const advanceDriveScan = `-- name: AdvanceDriveScan :one
-UPDATE drive_workspaces SET scan_generation = scan_generation + 1 WHERE workspace_id = ?
-RETURNING scan_generation
-`
-
-func (q *Queries) AdvanceDriveScan(ctx context.Context, workspaceID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, advanceDriveScan, workspaceID)
-	var scan_generation int64
-	err := row.Scan(&scan_generation)
-	return scan_generation, err
-}
-
 const deleteDriveItem = `-- name: DeleteDriveItem :exec
 DELETE FROM drive_items WHERE workspace_id = ? AND id = ?
 `
@@ -36,49 +24,26 @@ func (q *Queries) DeleteDriveItem(ctx context.Context, arg DeleteDriveItemParams
 	return err
 }
 
-const deleteUnseenDriveItems = `-- name: DeleteUnseenDriveItems :many
-DELETE FROM drive_items WHERE id IN (
-    SELECT unseen.id FROM drive_items AS unseen WHERE unseen.workspace_id = ?1
-    AND unseen.scan_generation < ?2 LIMIT 128
-)
-RETURNING id, parent_id
+const freeMissingDriveItemPath = `-- name: FreeMissingDriveItemPath :execrows
+UPDATE drive_items SET rel_path = ? WHERE workspace_id = ? AND id = ? AND missing_since <> 0
 `
 
-type DeleteUnseenDriveItemsParams struct {
-	Workspace      string `json:"workspace"`
-	ScanGeneration int64  `json:"scan_generation"`
+type FreeMissingDriveItemPathParams struct {
+	RelPath     string `json:"rel_path"`
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
 }
 
-type DeleteUnseenDriveItemsRow struct {
-	ID       string `json:"id"`
-	ParentID string `json:"parent_id"`
-}
-
-func (q *Queries) DeleteUnseenDriveItems(ctx context.Context, arg DeleteUnseenDriveItemsParams) ([]DeleteUnseenDriveItemsRow, error) {
-	rows, err := q.db.QueryContext(ctx, deleteUnseenDriveItems, arg.Workspace, arg.ScanGeneration)
+func (q *Queries) FreeMissingDriveItemPath(ctx context.Context, arg FreeMissingDriveItemPathParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, freeMissingDriveItemPath, arg.RelPath, arg.WorkspaceID, arg.ID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	items := []DeleteUnseenDriveItemsRow{}
-	for rows.Next() {
-		var i DeleteUnseenDriveItemsRow
-		if err := rows.Scan(&i.ID, &i.ParentID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
 const getDriveItemByPath = `-- name: GetDriveItemByPath :one
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items WHERE workspace_id = ? AND rel_path = ?
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ? AND rel_path = ?
 `
 
 type GetDriveItemByPathParams struct {
@@ -102,6 +67,10 @@ func (q *Queries) GetDriveItemByPath(ctx context.Context, arg GetDriveItemByPath
 		&i.ScanGeneration,
 		&i.SelfWrite,
 		&i.SortKey,
+		&i.LocalIdentity,
+		&i.LocalVersion,
+		&i.ContentHash,
+		&i.MissingSince,
 	)
 	return i, err
 }
@@ -119,7 +88,7 @@ func (q *Queries) GetDriveStorageSlug(ctx context.Context, id string) (string, e
 }
 
 const getVisibleDriveItem = `-- name: GetVisibleDriveItem :one
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items WHERE workspace_id = ? AND id = ? AND classification = 'visible'
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ? AND id = ? AND classification = 'visible' AND missing_since = 0
 `
 
 type GetVisibleDriveItemParams struct {
@@ -143,6 +112,10 @@ func (q *Queries) GetVisibleDriveItem(ctx context.Context, arg GetVisibleDriveIt
 		&i.ScanGeneration,
 		&i.SelfWrite,
 		&i.SortKey,
+		&i.LocalIdentity,
+		&i.LocalVersion,
+		&i.ContentHash,
+		&i.MissingSince,
 	)
 	return i, err
 }
@@ -159,8 +132,8 @@ func (q *Queries) IsDriveProvisioned(ctx context.Context, workspaceID string) (b
 }
 
 const listDriveChildren = `-- name: ListDriveChildren :many
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items
-WHERE workspace_id = ? AND parent_id = ? AND classification = 'visible'
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items
+WHERE workspace_id = ? AND parent_id = ? AND classification = 'visible' AND missing_since = 0
 AND (?3 = 0 OR sort_key < '1')
 AND (sort_key, id) > (?4, ?5)
 ORDER BY sort_key, id LIMIT ?6
@@ -204,6 +177,54 @@ func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenPa
 			&i.ScanGeneration,
 			&i.SelfWrite,
 			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDriveIndex = `-- name: ListDriveIndex :many
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ?
+`
+
+func (q *Queries) ListDriveIndex(ctx context.Context, workspaceID string) ([]DriveItem, error) {
+	rows, err := q.db.QueryContext(ctx, listDriveIndex, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DriveItem{}
+	for rows.Next() {
+		var i DriveItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.RelPath,
+			&i.ParentID,
+			&i.Name,
+			&i.Kind,
+			&i.SizeBytes,
+			&i.ModifiedNs,
+			&i.Classification,
+			&i.ScanGeneration,
+			&i.SelfWrite,
+			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -219,8 +240,9 @@ func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenPa
 }
 
 const listDriveSubtree = `-- name: ListDriveSubtree :many
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items
 WHERE workspace_id = ?1
+AND missing_since = 0
 AND (rel_path = ?2 OR (rel_path >= ?3 AND rel_path < ?4))
 ORDER BY rel_path
 `
@@ -259,6 +281,68 @@ func (q *Queries) ListDriveSubtree(ctx context.Context, arg ListDriveSubtreePara
 			&i.ScanGeneration,
 			&i.SelfWrite,
 			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDriveVacantSubtree = `-- name: ListDriveVacantSubtree :many
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ?1
+AND (rel_path = ?2 OR (rel_path >= ?3 AND rel_path < ?4))
+ORDER BY rel_path
+`
+
+type ListDriveVacantSubtreeParams struct {
+	Workspace  string `json:"workspace"`
+	RootPath   string `json:"root_path"`
+	ChildStart string `json:"child_start"`
+	ChildEnd   string `json:"child_end"`
+}
+
+func (q *Queries) ListDriveVacantSubtree(ctx context.Context, arg ListDriveVacantSubtreeParams) ([]DriveItem, error) {
+	rows, err := q.db.QueryContext(ctx, listDriveVacantSubtree,
+		arg.Workspace,
+		arg.RootPath,
+		arg.ChildStart,
+		arg.ChildEnd,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DriveItem{}
+	for rows.Next() {
+		var i DriveItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.RelPath,
+			&i.ParentID,
+			&i.Name,
+			&i.Kind,
+			&i.SizeBytes,
+			&i.ModifiedNs,
+			&i.Classification,
+			&i.ScanGeneration,
+			&i.SelfWrite,
+			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
 		); err != nil {
 			return nil, err
 		}
@@ -308,6 +392,21 @@ func (q *Queries) ListDriveWorkspaces(ctx context.Context, afterID string) ([]Li
 	return items, nil
 }
 
+const markDriveItemMissing = `-- name: MarkDriveItemMissing :exec
+UPDATE drive_items SET missing_since = ? WHERE workspace_id = ? AND id = ?
+`
+
+type MarkDriveItemMissingParams struct {
+	MissingSince int64  `json:"missing_since"`
+	WorkspaceID  string `json:"workspace_id"`
+	ID           string `json:"id"`
+}
+
+func (q *Queries) MarkDriveItemMissing(ctx context.Context, arg MarkDriveItemMissingParams) error {
+	_, err := q.db.ExecContext(ctx, markDriveItemMissing, arg.MissingSince, arg.WorkspaceID, arg.ID)
+	return err
+}
+
 const registerNoteFolder = `-- name: RegisterNoteFolder :exec
 INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING
 `
@@ -322,7 +421,7 @@ func (q *Queries) RegisterNoteFolder(ctx context.Context, arg RegisterNoteFolder
 	return err
 }
 
-const relocateDriveItem = `-- name: RelocateDriveItem :exec
+const relocateDriveItem = `-- name: RelocateDriveItem :execrows
 UPDATE drive_items
 SET rel_path = ?, parent_id = ?, name = ?, size_bytes = ?, modified_ns = ?, classification = ?, self_write = ?
 WHERE workspace_id = ? AND id = ?
@@ -340,8 +439,8 @@ type RelocateDriveItemParams struct {
 	ID             string `json:"id"`
 }
 
-func (q *Queries) RelocateDriveItem(ctx context.Context, arg RelocateDriveItemParams) error {
-	_, err := q.db.ExecContext(ctx, relocateDriveItem,
+func (q *Queries) RelocateDriveItem(ctx context.Context, arg RelocateDriveItemParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, relocateDriveItem,
 		arg.RelPath,
 		arg.ParentID,
 		arg.Name,
@@ -352,42 +451,34 @@ func (q *Queries) RelocateDriveItem(ctx context.Context, arg RelocateDriveItemPa
 		arg.WorkspaceID,
 		arg.ID,
 	)
-	return err
-}
-
-const retainDriveSubtree = `-- name: RetainDriveSubtree :execrows
-UPDATE drive_items SET scan_generation = ?1
-WHERE id IN (
-    SELECT skipped.id FROM drive_items AS skipped
-    WHERE skipped.workspace_id = ?2
-    AND skipped.rel_path >= ?3
-    AND skipped.rel_path < ?4
-    AND (skipped.rel_path = ?3 OR skipped.rel_path >= ?5)
-    AND skipped.scan_generation < ?1
-    LIMIT 128
-)
-`
-
-type RetainDriveSubtreeParams struct {
-	ScanGeneration int64  `json:"scan_generation"`
-	Workspace      string `json:"workspace"`
-	Subtree        string `json:"subtree"`
-	SubtreeEnd     string `json:"subtree_end"`
-	ChildStart     string `json:"child_start"`
-}
-
-func (q *Queries) RetainDriveSubtree(ctx context.Context, arg RetainDriveSubtreeParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, retainDriveSubtree,
-		arg.ScanGeneration,
-		arg.Workspace,
-		arg.Subtree,
-		arg.SubtreeEnd,
-		arg.ChildStart,
-	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setDriveObservation = `-- name: SetDriveObservation :exec
+UPDATE drive_items SET local_identity = ?, local_version = ?, content_hash = ?, missing_since = 0
+WHERE workspace_id = ? AND id = ?
+`
+
+type SetDriveObservationParams struct {
+	LocalIdentity string `json:"local_identity"`
+	LocalVersion  string `json:"local_version"`
+	ContentHash   string `json:"content_hash"`
+	WorkspaceID   string `json:"workspace_id"`
+	ID            string `json:"id"`
+}
+
+func (q *Queries) SetDriveObservation(ctx context.Context, arg SetDriveObservationParams) error {
+	_, err := q.db.ExecContext(ctx, setDriveObservation,
+		arg.LocalIdentity,
+		arg.LocalVersion,
+		arg.ContentHash,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	return err
 }
 
 const storageSlugExists = `-- name: StorageSlugExists :one

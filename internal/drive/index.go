@@ -21,98 +21,15 @@ import (
 const indexBatchSize = 128
 
 type foundItem struct {
-	relPath string
-	info    fs.FileInfo
-	class   string
-}
-
-func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, startup bool) error {
-	generation, err := s.store.WriteQueries().AdvanceDriveScan(ctx, workspaceID)
-	if err != nil {
-		return err
-	}
-	batch := make([]foundItem, 0, indexBatchSize)
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			for _, found := range batch {
-				if _, _, err := s.indexItemTx(ctx, q, workspaceID, generation, found, false); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		batch = batch[:0]
-		return err
-	}
-	walk := discovery{
-		visit: func(found foundItem) error {
-			batch = append(batch, found)
-			if len(batch) == cap(batch) {
-				return flush()
-			}
-			return nil
-		},
-		skip: func(rel string, cause error) error {
-			if rel == "." {
-				return cause
-			}
-			s.logger.WarnContext(ctx, "Drive scan could not inspect path", "workspace_id", workspaceID, "path", rel, "error", cause)
-			return s.retainSubtree(ctx, workspaceID, generation, rel)
-		},
-	}
-	if startup {
-		walk.reapTransient = s.reapCopyStage
-	}
-	err = walk.discover(ctx, root, ".", visible)
-	if err != nil {
-		return err
-	}
-	if err := flush(); err != nil {
-		return err
-	}
-
-	// A failed or partial walk must never remove entries it did not reach.
-	for {
-		var count int
-		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			deleted, err := q.DeleteUnseenDriveItems(ctx, sqlcgen.DeleteUnseenDriveItemsParams{Workspace: workspaceID, ScanGeneration: generation})
-			if err != nil {
-				return err
-			}
-			count = len(deleted)
-			for _, row := range deleted {
-				if _, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpDelete); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil || count == 0 {
-			return err
-		}
-	}
-}
-
-// retainSubtree protects rows whose paths were not confirmed absent. The
-// slash-delimited range covers descendants without matching adjacent names or
-// interpreting characters in external filenames as SQL patterns.
-func (s *Service) retainSubtree(ctx context.Context, workspaceID string, generation int64, rel string) error {
-	for {
-		count, err := s.store.WriteQueries().RetainDriveSubtree(ctx, sqlcgen.RetainDriveSubtreeParams{
-			Workspace: workspaceID, ScanGeneration: generation, Subtree: rel,
-			ChildStart: rel + "/", SubtreeEnd: rel + "0",
-		})
-		if err != nil || count < indexBatchSize {
-			return err
-		}
-	}
+	relPath     string
+	info        fs.FileInfo
+	class       string
+	contentHash string
 }
 
 type discovery struct {
 	visit         func(foundItem) error
+	directory     func(*os.Root, string)
 	skip          func(string, error) error
 	reapTransient func(*os.Root, string, fs.FileInfo) error
 }
@@ -123,6 +40,9 @@ func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited s
 		return d.skip(rel, err)
 	}
 	defer dir.Close()
+	if d.directory != nil {
+		d.directory(root, rel)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -219,14 +139,11 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	if !created && (selfWrite || row.Kind != kind) {
 		// A successful create-only commit proves the old path was vacant.
 		// A different kind likewise cannot represent the old item.
-		if err := q.DeleteDriveItem(ctx, sqlcgen.DeleteDriveItemParams{WorkspaceID: workspaceID, ID: row.ID}); err != nil {
-			return row, nil, err
-		}
-		deleted, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpDelete)
+		deleted, err := s.expireDriveItem(ctx, q, row)
 		if err != nil {
 			return row, nil, err
 		}
-		changes = append(changes, deleted)
+		changes = append(changes, deleted...)
 		row = sqlcgen.DriveItem{}
 		created = true
 	}
@@ -256,6 +173,9 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		Name: row.Name, Kind: kind, SizeBytes: size, ModifiedNs: modified, Classification: row.Classification,
 		ScanGeneration: generation, SelfWrite: row.SelfWrite,
 	}); err != nil {
+		return row, nil, err
+	}
+	if err := setDriveObservation(ctx, q, workspaceID, row.ID, found); err != nil {
 		return row, nil, err
 	}
 	if !changed {

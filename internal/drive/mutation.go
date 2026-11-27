@@ -9,14 +9,40 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
-// Scans and live reconciliation must hold mutations from filesystem inspection
-// through index commit. Otherwise a scan could observe the storage half of an
-// Outpost write before its identity and change record are committed.
+// Lock the Workspace from filesystem inspection through index commit so a
+// scan cannot index the storage half of a write before the commit records it.
+type workspaceMutationLock struct {
+	sync.Mutex
+	users int // Holders and waiters, guarded by mutationLocksMu.
+}
+
+func (s *Service) lockWorkspace(workspaceID string) func() {
+	s.mutationLocksMu.Lock()
+	lock := s.mutationLocks[workspaceID]
+	if lock == nil {
+		lock = &workspaceMutationLock{}
+		s.mutationLocks[workspaceID] = lock
+	}
+	lock.users++
+	s.mutationLocksMu.Unlock()
+	lock.Lock()
+	return func() {
+		lock.Unlock()
+		s.mutationLocksMu.Lock()
+		lock.users--
+		if lock.users == 0 {
+			delete(s.mutationLocks, workspaceID)
+		}
+		s.mutationLocksMu.Unlock()
+	}
+}
+
 type storageMutation struct {
 	root        *os.Root
 	workspaceID string
@@ -34,8 +60,8 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return nil, err
 	}
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
 	m, err := s.openMutation(ctx, s.store.Queries(), workspaceID)
 	if err != nil {
 		return nil, err
@@ -52,6 +78,17 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	// Finish indexing changes that reached disk, even after disconnection or
 	// a failure later in a batch. No SQLite writer is held during file IO.
 	indexCtx := context.WithoutCancel(ctx)
+	// Capture hashes from the committed version before entering SQLite's
+	// writer. If an external editor won the race, the original fingerprint
+	// still lets the next scan report that edit.
+	for _, op := range m.applied {
+		for i := range op.entries {
+			found := &op.entries[i]
+			if !found.info.IsDir() {
+				found.contentHash, _ = hashObservation(indexCtx, m.root, *found)
+			}
+		}
+	}
 	var items []Item
 	var changes []wsync.Change
 	err = s.store.WriteTx(indexCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -82,7 +119,7 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 // still be retried by the next reconciliation or restart.
 func (s *Service) recoverMutation(ctx context.Context, m *storageMutation) error {
 	s.unavailable.Store(m.workspaceID, struct{}{})
-	if err := s.scan(context.WithoutCancel(ctx), m.root, m.workspaceID, false); err != nil {
+	if _, err := s.scan(context.WithoutCancel(ctx), m.root, m.workspaceID, false, nil); err != nil {
 		s.logger.ErrorContext(ctx, "could not recover Drive index after mutation", "workspace_id", m.workspaceID, "error", err)
 		return err
 	}
@@ -171,21 +208,20 @@ func driveSubtree(ctx context.Context, q *sqlcgen.Queries, workspaceID, rel stri
 // A successful exclusive filesystem commit proved the destination was vacant.
 // Old rows at that path must not donate their identities to the new contents.
 func (s *Service) removeStaleSubtree(ctx context.Context, q *sqlcgen.Queries, workspaceID, rel string) ([]wsync.Change, error) {
-	rows, err := driveSubtree(ctx, q, workspaceID, rel)
+	rows, err := q.ListDriveVacantSubtree(ctx, sqlcgen.ListDriveVacantSubtreeParams{
+		Workspace: workspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
+	})
 	if err != nil {
 		return nil, err
 	}
 	var changes []wsync.Change
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
-		if err := q.DeleteDriveItem(ctx, sqlcgen.DeleteDriveItemParams{WorkspaceID: workspaceID, ID: row.ID}); err != nil {
-			return nil, err
-		}
-		change, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpDelete)
+		deleted, err := s.expireDriveItem(ctx, q, row)
 		if err != nil {
 			return nil, err
 		}
-		changes = append(changes, change)
+		changes = append(changes, deleted...)
 	}
 	return changes, nil
 }
@@ -217,12 +253,21 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 			row.Classification = classify(row.Name, row.Kind == "folder", classes[row.ParentID])
 		}
 		classes[row.ID] = row.Classification
-		if err := q.RelocateDriveItem(ctx, sqlcgen.RelocateDriveItemParams{
+		updated, err := q.RelocateDriveItem(ctx, sqlcgen.RelocateDriveItemParams{
 			RelPath: row.RelPath, ParentID: row.ParentID, Name: row.Name, SizeBytes: row.SizeBytes,
 			ModifiedNs: row.ModifiedNs, Classification: row.Classification, SelfWrite: row.SelfWrite,
 			WorkspaceID: workspaceID, ID: row.ID,
-		}); err != nil {
+		})
+		if err != nil {
 			return old, nil, err
+		}
+		if updated != 1 {
+			return old, nil, sql.ErrNoRows
+		}
+		if i == 0 {
+			if err := setDriveObservation(ctx, q, workspaceID, row.ID, target); err != nil {
+				return old, nil, err
+			}
 		}
 		rows[i] = row
 		change, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpUpsert)

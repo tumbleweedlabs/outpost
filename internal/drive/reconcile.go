@@ -1,0 +1,468 @@
+package drive
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	missingGrace = 3 * time.Second
+	missingRetry = time.Second
+)
+
+type scanOutcome struct {
+	retryAt  time.Time
+	partial  bool
+	unstable bool
+}
+
+func (o *scanOutcome) retry(at time.Time) {
+	if o.retryAt.IsZero() || at.Before(o.retryAt) {
+		o.retryAt = at
+	}
+}
+
+func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, startup bool, observeDir func(*os.Root, string)) (scanOutcome, error) {
+	var outcome scanOutcome
+	started := time.Now()
+	rows, err := s.store.Queries().ListDriveIndex(ctx, workspaceID)
+	if err != nil {
+		return outcome, err
+	}
+	prior := make(map[string]sqlcgen.DriveItem, len(rows))
+	for _, row := range rows {
+		prior[row.RelPath] = row
+	}
+	var seen []foundItem
+	seenPaths := make(map[string]struct{}, len(rows))
+	skipped := make(map[string]struct{})
+	walk := discovery{
+		directory: observeDir,
+		visit: func(found foundItem) error {
+			if !found.info.IsDir() {
+				old := prior[found.relPath]
+				if found.version() == old.LocalVersion && old.ContentHash != "" {
+					found.contentHash = old.ContentHash
+				} else {
+					hash, err := hashObservation(ctx, root, found)
+					switch {
+					case err == nil:
+						found.contentHash = hash
+					case errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrSourceChanged), errors.Is(err, ErrUnsafePath):
+						// Wait for stable bytes before publishing an observation.
+						skipped[found.relPath] = struct{}{}
+						outcome.unstable = true
+						return nil
+					case ctx.Err() != nil:
+						return ctx.Err()
+					default:
+						outcome.partial = true
+						s.logger.WarnContext(ctx, "Drive scan could not hash file", "workspace_id", workspaceID, "path", found.relPath, "error", err)
+					}
+				}
+			}
+			seenPaths[found.relPath] = struct{}{}
+			seen = append(seen, found)
+			return nil
+		},
+		skip: func(rel string, cause error) error {
+			if rel == "." {
+				return cause
+			}
+			skipped[rel] = struct{}{}
+			outcome.partial = true
+			s.logger.WarnContext(ctx, "Drive scan could not inspect path", "workspace_id", workspaceID, "path", rel, "error", cause)
+			return nil
+		},
+	}
+	if startup {
+		walk.reapTransient = s.reapCopyStage
+	}
+	if err := walk.discover(ctx, root, ".", visible); err != nil {
+		return outcome, err
+	}
+
+	now := time.Now()
+	missing := make(map[string]sqlcgen.DriveItem)
+	for _, row := range rows {
+		if underSkippedPath(row.RelPath, skipped) {
+			continue
+		}
+		_, found := seenPaths[row.RelPath]
+		if row.MissingSince == 0 && !found || row.MissingSince != 0 && started.Before(missingExpires(row)) {
+			missing[row.RelPath] = row
+		}
+	}
+	matches := matchDriveItems(seen, prior, missing, started)
+	used := make(map[string]struct{}, len(matches))
+	for _, row := range matches {
+		used[row.ID] = struct{}{}
+	}
+
+	// Folders precede their children in discovery order. Plan all identities
+	// before opening the writer, and write only rows that actually changed.
+	parents := make(map[string]string)
+	var occupied []string
+	var updates []reconciledItem
+	for _, found := range seen {
+		old := matches[found.relPath]
+		atPath := prior[found.relPath]
+		if _, relocating := used[atPath.ID]; relocating && atPath.ID != old.ID {
+			occupied = append(occupied, atPath.ID)
+			atPath = sqlcgen.DriveItem{}
+		}
+		update, err := planReconciledItem(found, old, atPath, parents[path.Dir(found.relPath)])
+		if err != nil {
+			return outcome, err
+		}
+		if update.kind == "folder" {
+			parents[found.relPath] = update.id
+		}
+		if update.changed || update.observationChanged {
+			updates = append(updates, update)
+		}
+	}
+	// A new item can reuse the source path of a matched move, including a
+	// swap. Free those paths first. The rows are already hidden as missing;
+	// if interrupted, their identities and grace deadlines remain durable.
+	for batch := range slices.Chunk(occupied, indexBatchSize) {
+		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			for _, itemID := range batch {
+				n, err := q.FreeMissingDriveItemPath(ctx, sqlcgen.FreeMissingDriveItemPathParams{
+					WorkspaceID: workspaceID, ID: itemID, RelPath: ".outpost/reconcile/" + itemID,
+				})
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return sql.ErrNoRows
+				}
+			}
+			return nil
+		}); err != nil {
+			return outcome, err
+		}
+	}
+	for batch := range slices.Chunk(updates, indexBatchSize) {
+		var changes []wsync.Change
+		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			for _, update := range batch {
+				if update.displaced.ID != "" {
+					deleted, err := s.expireDriveItem(ctx, q, update.displaced)
+					if err != nil {
+						return err
+					}
+					changes = append(changes, deleted...)
+				}
+				change, err := s.reconcileItem(ctx, q, workspaceID, update)
+				if err != nil {
+					return err
+				}
+				if update.changed {
+					changes = append(changes, change)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return outcome, err
+		}
+		s.notifyChanges(changes)
+	}
+	var absent []sqlcgen.DriveItem
+	for _, row := range rows {
+		if _, found := seenPaths[row.RelPath]; found || underSkippedPath(row.RelPath, skipped) {
+			continue
+		}
+		if _, matched := used[row.ID]; !matched {
+			absent = append(absent, row)
+		}
+	}
+	for batch := range slices.Chunk(absent, indexBatchSize) {
+		var changes []wsync.Change
+		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			for _, row := range batch {
+				if row.MissingSince != 0 {
+					expires := missingExpires(row)
+					if now.Before(expires) {
+						outcome.retry(now.Add(min(missingRetry, expires.Sub(now))))
+						continue
+					}
+					if _, err := s.expireDriveItem(ctx, q, row); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := q.MarkDriveItemMissing(ctx, sqlcgen.MarkDriveItemMissingParams{
+					WorkspaceID: workspaceID, ID: row.ID, MissingSince: now.UnixNano(),
+				}); err != nil {
+					return err
+				}
+				change, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpDelete)
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change)
+				outcome.retry(now.Add(missingRetry))
+			}
+			return nil
+		})
+		if err != nil {
+			return outcome, err
+		}
+		s.notifyChanges(changes)
+	}
+	return outcome, nil
+}
+
+func missingExpires(row sqlcgen.DriveItem) time.Time {
+	return time.Unix(0, row.MissingSince).Add(missingGrace)
+}
+
+func underSkippedPath(rel string, skipped map[string]struct{}) bool {
+	for rel != "." {
+		if _, ok := skipped[rel]; ok {
+			return true
+		}
+		rel = path.Dir(rel)
+	}
+	return false
+}
+
+func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveItem, now time.Time) map[string]sqlcgen.DriveItem {
+	matches := make(map[string]sqlcgen.DriveItem)
+	used := make(map[string]bool)
+	for _, found := range seen {
+		old := prior[found.relPath]
+		if old.ID == "" || old.Kind != found.kind() {
+			continue
+		}
+		sameIdentity := old.LocalIdentity != "" && found.identity() == old.LocalIdentity
+		if old.MissingSince == 0 || sameIdentity && now.Before(missingExpires(old)) {
+			matches[found.relPath] = old
+			used[old.ID] = true
+		}
+	}
+
+	// Matching is one-to-one. Shared inodes (hard links) or duplicate bytes
+	// among candidates are ambiguous and cannot safely transfer an identity.
+	for _, key := range []struct {
+		old func(sqlcgen.DriveItem) string
+		new func(foundItem) string
+	}{
+		{func(row sqlcgen.DriveItem) string { return identityKey(row.Kind, row.LocalIdentity) },
+			func(found foundItem) string { return identityKey(found.kind(), found.identity()) }},
+		{func(row sqlcgen.DriveItem) string { return contentKey(row.SizeBytes, row.ContentHash) },
+			func(found foundItem) string { return contentKey(found.info.Size(), found.contentHash) }},
+	} {
+		candidates := make(map[string]sqlcgen.DriveItem)
+		for _, old := range missing {
+			if k := key.old(old); k != "" && !used[old.ID] {
+				if _, duplicate := candidates[k]; duplicate {
+					candidates[k] = sqlcgen.DriveItem{}
+				} else {
+					candidates[k] = old
+				}
+			}
+		}
+		incoming := make(map[string]string)
+		for _, found := range seen {
+			if k := key.new(found); k != "" && matches[found.relPath].ID == "" {
+				if _, duplicate := incoming[k]; duplicate {
+					incoming[k] = ""
+				} else {
+					incoming[k] = found.relPath
+				}
+			}
+		}
+		for k, rel := range incoming {
+			if old := candidates[k]; rel != "" && old.ID != "" {
+				matches[rel] = old
+				used[old.ID] = true
+			}
+		}
+	}
+	return matches
+}
+
+func identityKey(kind, identity string) string {
+	if identity == "" {
+		return ""
+	}
+	return kind + ":" + identity
+}
+
+func contentKey(size int64, hash string) string {
+	if hash == "" {
+		return ""
+	}
+	return strconv.FormatInt(size, 10) + ":" + hash
+}
+
+type reconciledItem struct {
+	found              foundItem
+	displaced          sqlcgen.DriveItem
+	id, parentID, kind string
+	size, modified     int64
+	created, changed   bool
+	observationChanged bool
+}
+
+func planReconciledItem(found foundItem, old, atPath sqlcgen.DriveItem, parentID string) (reconciledItem, error) {
+	item := reconciledItem{
+		found: found, id: old.ID, parentID: parentID, kind: found.kind(),
+		size: found.info.Size(), modified: found.info.ModTime().UnixNano(), created: old.ID == "",
+	}
+	if item.kind == "folder" {
+		item.size, item.modified = 0, 0 // Child changes already have their own records.
+	}
+	if atPath.ID != old.ID {
+		item.displaced = atPath
+	}
+	version := found.version()
+	previousVersion := old.LocalVersion
+	if old.SelfWrite != "" && old.LocalVersion == "" {
+		previousVersion = old.SelfWrite
+	}
+	// A matching post-commit fingerprint is a watcher echo. A ctime-only
+	// change (such as unlinking a staging hard link) can also leave the
+	// committed bytes and visible metadata unchanged.
+	contentChanged := item.kind == "file" && previousVersion != "" && previousVersion != version &&
+		(old.LocalVersion != previousVersion || old.ContentHash == "" || found.contentHash == "" || old.ContentHash != found.contentHash)
+	item.changed = item.created || old.MissingSince != 0 || old.RelPath != found.relPath || old.ParentID != parentID ||
+		old.SizeBytes != item.size || old.ModifiedNs != item.modified || old.Classification != found.class || contentChanged
+	item.observationChanged = old.LocalIdentity != found.identity() || old.LocalVersion != version || old.ContentHash != found.contentHash
+	var err error
+	if item.created {
+		item.id, err = id.New(id.PrefixItem)
+	}
+	return item, err
+}
+
+func (s *Service) reconcileItem(ctx context.Context, q *sqlcgen.Queries, workspaceID string, item reconciledItem) (wsync.Change, error) {
+	found := item.found
+	var err error
+	switch {
+	case item.created:
+		err = q.UpsertDriveItem(ctx, sqlcgen.UpsertDriveItemParams{
+			ID: item.id, WorkspaceID: workspaceID, RelPath: found.relPath, ParentID: item.parentID,
+			Name: path.Base(found.relPath), Kind: item.kind, SizeBytes: item.size, ModifiedNs: item.modified, Classification: found.class,
+		})
+	case item.changed:
+		var updated int64
+		updated, err = q.RelocateDriveItem(ctx, sqlcgen.RelocateDriveItemParams{
+			WorkspaceID: workspaceID, ID: item.id, RelPath: found.relPath, ParentID: item.parentID,
+			Name: path.Base(found.relPath), SizeBytes: item.size, ModifiedNs: item.modified, Classification: found.class,
+		})
+		if err == nil && updated != 1 {
+			err = sql.ErrNoRows
+		}
+	}
+	if err != nil {
+		return wsync.Change{}, err
+	}
+	if err := setDriveObservation(ctx, q, workspaceID, item.id, found); err != nil {
+		return wsync.Change{}, err
+	}
+	if !item.changed {
+		return wsync.Change{}, nil
+	}
+	return s.appendChange(ctx, q, workspaceID, item.id, item.parentID, wsync.OpUpsert)
+}
+
+func (s *Service) expireDriveItem(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveItem) ([]wsync.Change, error) {
+	if err := q.DeleteDriveItem(ctx, sqlcgen.DeleteDriveItemParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
+		return nil, err
+	}
+	if row.MissingSince != 0 {
+		return nil, nil // Clients already saw the disappearance.
+	}
+	change, err := s.appendChange(ctx, q, row.WorkspaceID, row.ID, row.ParentID, wsync.OpDelete)
+	return []wsync.Change{change}, err
+}
+
+func setDriveObservation(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string, found foundItem) error {
+	return q.SetDriveObservation(ctx, sqlcgen.SetDriveObservationParams{
+		WorkspaceID: workspaceID, ID: itemID, LocalIdentity: found.identity(),
+		LocalVersion: found.version(), ContentHash: found.contentHash,
+	})
+}
+
+func (found foundItem) kind() string {
+	if found.info.IsDir() {
+		return "folder"
+	}
+	return "file"
+}
+
+func (found foundItem) identity() string {
+	identity := localIdentity(found.info)
+	if at := strings.LastIndexByte(identity, ':'); at >= 0 {
+		return identity[:at]
+	}
+	return ""
+}
+
+func (found foundItem) version() string {
+	if found.info.IsDir() {
+		return ""
+	}
+	return selfWriteFingerprint(found.info)
+}
+
+func hashObservation(ctx context.Context, root *os.Root, found foundItem) (string, error) {
+	parent, err := openRelativeDirectory(root, path.Dir(found.relPath))
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	name := path.Base(found.relPath)
+	file, err := parent.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if errors.Is(err, unix.ELOOP) {
+		return "", ErrSourceChanged
+	}
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	before, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	want := found.version()
+	if !before.Mode().IsRegular() || want != selfWriteFingerprint(before) {
+		return "", ErrSourceChanged
+	}
+	digest := sha256.New()
+	if _, err := io.CopyN(digest, cancelableCopy{ctx: ctx, input: file}, before.Size()); err != nil {
+		if errors.Is(err, io.EOF) {
+			return "", ErrSourceChanged
+		}
+		return "", err
+	}
+	after, err := parent.Lstat(name)
+	if err != nil {
+		return "", err
+	}
+	if want != selfWriteFingerprint(after) {
+		return "", ErrSourceChanged
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
