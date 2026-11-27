@@ -275,6 +275,15 @@ func Schema() []FieldSpec {
 			Description:     "Human-readable display name of the Instance shown in metadata and UI.",
 		},
 		{
+			Key:             "shares.enabled",
+			EnvVar:          "OUTPOST_SHARES_ENABLED",
+			Type:            TypeBool,
+			Default:         true,
+			Scope:           ScopeRuntime,
+			RestartRequired: false,
+			Description:     "Allow creating and serving Share Links Instance-wide. Pausing blocks new links and serves unavailable responses on existing routes.",
+		},
+		{
 			Key:             "auth.login_mode",
 			EnvVar:          "OUTPOST_AUTH_LOGIN_MODE",
 			Type:            TypeString,
@@ -398,6 +407,7 @@ type Config struct {
 	SyncChangeLogRetentionDays int
 	AuditRetentionDays         int
 	InstanceName               string
+	SharesEnabled              bool
 	AuthLoginMode              string
 	OIDC                       OIDCSettings
 	AuthRegistrationMode       string
@@ -736,6 +746,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.AuditRetentionDays = val.(int)
 	case "instance.name":
 		cfg.InstanceName = val.(string)
+	case "shares.enabled":
+		cfg.SharesEnabled = val.(bool)
 	case "auth.login_mode":
 		cfg.AuthLoginMode = strings.ToLower(strings.TrimSpace(val.(string)))
 	case "auth.registration_mode":
