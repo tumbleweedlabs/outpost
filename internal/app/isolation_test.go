@@ -290,6 +290,55 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusNoContent,
 		},
+		{http.MethodGet, notesBasePath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				notes := defaultNoteFolder(t, f.ti, f.aliceCookie)
+				return isolationTarget{id: notes.ID}
+			},
+			queryID: "parent_id",
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, notesBasePath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Read.md", "content": "# Secret\n"}, nil)
+				return isolationTarget{id: note.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPut, notesBasePath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Write.md", "content": "original\n"}, nil)
+				return isolationTarget{
+					id:      note.ID,
+					payload: map[string]string{"content": "updated\n"},
+					headers: map[string]string{"If-Match": note.ETag},
+					assertUnchanged: func(t *testing.T) {
+						got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID)
+						if got.Content != "original\n" {
+							t.Fatalf("denied note save mutated bytes: %q", got.Content)
+						}
+					},
+				}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPatch, notesBasePath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Rename.md", "content": "untouched\n"}, nil)
+				return isolationTarget{
+					id:      note.ID,
+					payload: map[string]string{"name": "Isolation Renamed.md"},
+					headers: map[string]string{"If-Match": note.ETag},
+					assertUnchanged: func(t *testing.T) {
+						got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID)
+						if got.Name != "Isolation Rename.md" || got.Content != "untouched\n" {
+							t.Fatalf("denied note rename mutated note: %+v", got)
+						}
+					},
+				}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodDelete, sessionPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				cookie, id := f.loginAlice(t)

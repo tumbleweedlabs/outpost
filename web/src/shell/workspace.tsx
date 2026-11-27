@@ -42,7 +42,7 @@ function WorkspaceChrome({ user }: { user: User }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const path = useLocation({ select: (location) => location.pathname });
-  const currentPillar = pillars.find((pillar) => pillar.path === path);
+  const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
   const status = useWorkspaceEvents(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);

@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
 import { createShortcutMatcher, keyboardStroke, type ShortcutActionId, type ShortcutDefinition } from './registry';
 
-function isEditing(target: EventTarget | undefined) {
+export function isEditingTarget(target: EventTarget | undefined) {
   return target instanceof HTMLElement && (
     target.isContentEditable ||
-    !!target.closest('input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"]), ' +
+    !!target.closest('[contenteditable="true"], .cm-editor, ' +
+      'input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"]), ' +
       'textarea, select, [role="textbox"], [role="combobox"]')
   );
 }
@@ -21,7 +22,7 @@ export function useShortcuts(onAction: (action: ShortcutActionId) => void, pause
         return;
       }
       const stroke = keyboardStroke(event);
-      const editing = isEditing(event.composedPath()[0]);
+      const editing = isEditingTarget(event.composedPath()[0]);
       if (editing) {
         matcher.reset();
         if (!event.ctrlKey && !event.metaKey) return;
