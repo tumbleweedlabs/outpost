@@ -19,6 +19,8 @@ import { inheritedLayout, useDrivePreferences } from './view-state';
 import { DetailsInspector, DisplayControls } from './views';
 import { DriveWatch } from './watch';
 import { DriveTrash } from './trash';
+import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
+import { NoteEditorPane } from '../notes/note-editor-pane';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
 export type DriveRouteView = DriveView | 'trash';
@@ -105,15 +107,18 @@ function Breadcrumbs({ crumbs, dropTarget }: { crumbs: Breadcrumb[]; dropTarget:
   );
 }
 
-export function DriveBrowser({ userID, folder, view }: { userID: string; folder?: string; view?: DriveRouteView }) {
+export function DriveBrowser({ userID, folder, view, file }: { userID: string; folder?: string; view?: DriveRouteView; file?: string }) {
   const inTrash = view === 'trash';
+  const editingMarkdown = !inTrash && !!file;
   const location = view ?? folder;
   const router = useRouter();
   const prefs = useDrivePreferences(userID, folder);
+  const noteFoldersQuery = useNoteFolders(userID);
+  const noteFolders = noteFoldersQuery.data ?? [];
   const [sorting, setSorting] = useState<{ location?: string; sort: DriveSort; order: DriveOrder }>();
   const { sort, order } = sorting?.location === location && sorting
     ? sorting : view === 'recent' ? { sort: 'modified', order: 'desc' } as const : { sort: 'name', order: 'asc' } as const;
-  const query = useListing(userID, folder, false, { view: inTrash ? undefined : view, sort, order, show_hidden: prefs.showHidden }, !inTrash);
+  const query = useListing(userID, folder, false, { view: inTrash ? undefined : view, sort, order, show_hidden: prefs.showHidden }, !inTrash && !editingMarkdown);
   const indexing = isIndexing(query.error);
   const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';
   const missing = query.error instanceof APIError && query.error.status === 404;
@@ -184,7 +189,7 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
   }
 
   useShortcuts((action) => {
-    if (inTrash) return;
+    if (inTrash || editingMarkdown) return;
     if (action === 'drive.details') toggleDetails();
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
   }, overlay !== null, prefs.shortcuts);
@@ -325,7 +330,9 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
         </div>
       </nav>
     }>
-      {inTrash ? <DriveTrash userID={userID} title={title} /> : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
+      {inTrash ? <DriveTrash userID={userID} title={title} /> : editingMarkdown ? (
+        <NoteEditorPane key={file!} userID={userID} itemID={file!} surface="drive" backFolder={folder} />
+      ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
         {...(storageDestination ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />}
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
@@ -397,6 +404,16 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
                   <FolderLink folder={item.id} className="drive-item-name">
                     <Folder size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
                   </FolderLink>
+                ) : !item.hidden && isMarkdownFile(item.name) ? (
+                  isPathInNoteFolders(item.path, noteFolders) ? (
+                    <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name">
+                      <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                    </Link>
+                  ) : (
+                    <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name">
+                      <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                    </Link>
+                  )
                 ) : (
                   <button type="button" className="drive-item-name drive-file-trigger" draggable={false}
                     onClick={() => setPreviewID(item.id)}>

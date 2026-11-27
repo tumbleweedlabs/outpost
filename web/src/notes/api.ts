@@ -1,0 +1,136 @@
+import { useInfiniteQuery, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
+import { apiClient } from '../api/client';
+import { APIError, requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { isIndexing } from '../drive/listing';
+
+export type NoteFolder = components['schemas']['NoteFolder'];
+export type NoteSummary = components['schemas']['NoteSummary'];
+export type NoteDocument = components['schemas']['NoteDocument'];
+export type NoteSaveResult = components['schemas']['NoteSaveResult'];
+export type NoteList = components['schemas']['NoteList'];
+
+export interface NoteConflictDetails {
+  detail: string;
+  etag?: string;
+  updatedAt?: string;
+}
+
+export class NoteConflictError extends APIError {
+  constructor(readonly conflict: NoteConflictDetails) {
+    super(412, 'version_conflict', conflict.detail);
+  }
+}
+
+export function isMarkdownFile(name: string): boolean {
+  return name.length > 3 && name.toLowerCase().endsWith('.md');
+}
+
+export function isPathInNoteFolders(itemPath: string, folders: readonly NoteFolder[]): boolean {
+  return folders.some((folder) => itemPath.startsWith(folder.path + '/'));
+}
+
+export function toMarkdownFilename(rawTitle: string): string {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase().endsWith('.md')) {
+    return trimmed.slice(0, -3) + '.md';
+  }
+  return trimmed + '.md';
+}
+
+export function newIdempotencyKey(): string {
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  random[6] = (random[6]! & 15) | 64;
+  random[8] = (random[8]! & 63) | 128;
+  const hex = Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+export function useNoteFolders(userID: string, enabled = true) {
+  return useQuery<NoteFolder[]>({
+    queryKey: ['notes', userID, 'folders'],
+    enabled,
+    retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
+    refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
+    queryFn: async ({ signal }): Promise<NoteFolder[]> => {
+      const data = requireData(await apiClient.GET('/api/v1/notes/folders', { signal }));
+      return data.items ?? [];
+    },
+  });
+}
+
+export function useNotesList(userID: string, parentID?: string, enabled = true) {
+  return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
+    queryKey: ['notes', userID, 'list', parentID ?? null],
+    enabled,
+    initialPageParam: undefined,
+    retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
+    refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    queryFn: async ({ signal, pageParam }): Promise<NoteList> => requireData(
+      await apiClient.GET('/api/v1/notes', {
+        signal,
+        params: { query: { parent_id: parentID, cursor: pageParam } },
+      }),
+    ),
+  });
+}
+
+export async function getNoteRequest(itemID: string, signal?: AbortSignal): Promise<NoteDocument> {
+  return requireData(await apiClient.GET('/api/v1/notes/{id}', {
+    signal,
+    params: { path: { id: itemID } },
+  }));
+}
+
+export async function createNoteRequest(params: { parentID?: string; name?: string; content?: string; idempotencyKey?: string } = {}): Promise<NoteDocument> {
+  return requireData(await apiClient.POST('/api/v1/notes', {
+    params: {
+      header: params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : undefined,
+    },
+    body: {
+      parent_id: params.parentID,
+      name: params.name,
+      content: params.content,
+    },
+  }));
+}
+
+export async function saveNoteRequest(itemID: string, content: string, etag: string): Promise<NoteSaveResult> {
+  const result = await apiClient.PUT('/api/v1/notes/{id}', {
+    params: {
+      path: { id: itemID },
+      header: { 'If-Match': etag },
+    },
+    body: { content },
+  });
+  if (result.response.status === 412) {
+    const problem = result.error as { detail?: string; etag?: string; current_etag?: string; updated_at?: string } | undefined;
+    throw new NoteConflictError({
+      detail: problem?.detail ?? 'This note changed in storage. Reload the latest version or copy your unsaved text.',
+      etag: problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
+      updatedAt: problem?.updated_at,
+    });
+  }
+  return requireData(result);
+}
+
+export async function renameNoteRequest(itemID: string, name: string, etag?: string): Promise<NoteSaveResult> {
+  const result = await apiClient.PATCH('/api/v1/notes/{id}', {
+    params: {
+      path: { id: itemID },
+      header: etag ? { 'If-Match': etag } : undefined,
+    },
+    body: { name },
+  });
+  if (result.response.status === 412) {
+    const problem = result.error as { detail?: string; etag?: string; current_etag?: string; updated_at?: string } | undefined;
+    throw new NoteConflictError({
+      detail: problem?.detail ?? 'This note changed in storage before it could be renamed.',
+      etag: problem?.current_etag ?? problem?.etag ?? result.response.headers.get('ETag') ?? undefined,
+      updatedAt: problem?.updated_at,
+    });
+  }
+  return requireData(result);
+}
