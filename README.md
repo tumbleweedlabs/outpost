@@ -285,6 +285,21 @@ jobs, and gives active requests and jobs up to 10 seconds to drain. Outpost
 then cancels unfinished work and allows two more seconds for cleanup before
 exiting with an error if work is still blocked.
 
+## Share Link governance
+
+In **Admin → General**, set the maximum Share Link lifetime in whole hours.
+Outpost caps every new or edited link at that many hours from the save time,
+using an earlier expiration when one is set. Existing links keep their current
+expiration until edited. Use `0` to disable the cap.
+
+Set `OUTPOST_SHARES_MAX_LIFETIME_HOURS` or `[shares] max_lifetime_hours` in
+`outpost.toml` to manage the setting outside the UI. Environment variables take
+precedence over TOML, then the value saved in Admin settings.
+
+In **Admin → Users**, **Revoke all Share Links** permanently ends access to a
+User’s existing links, including unlocked links. The action requires recent
+Step-up Re-authentication and records a metadata-only audit event.
+
 ## API contract
 
 Run `npm --prefix web ci` once to install the locked web dependencies. After
@@ -292,6 +307,11 @@ changing the API, run `make generate-openapi` and commit both
 [`api/openapi.json`](api/openapi.json) and
 [`web/src/api/schema.d.ts`](web/src/api/schema.d.ts). The web client imports the
 generated paths into `openapi-fetch`.
+
+Share Link policy is available as `limits.share_max_lifetime_hours` in
+`GET /api/v1/me/capabilities`. Admins set it with `shares_max_lifetime_hours`
+in `PATCH /api/v1/admin/settings` and can revoke a User’s existing Share Links
+with `POST /api/v1/admin/users/{id}/share-links/revoke`.
 
 - `make check-openapi` compares the live CLI dump with the committed OpenAPI
   document, checks the generated types, and runs `tsc --noEmit`.

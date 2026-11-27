@@ -25,6 +25,11 @@ const (
 	ScopeRuntime Scope = "runtime"
 )
 
+const (
+	SharesMaxLifetimeHoursKey = "shares.max_lifetime_hours"
+	MaxShareLifetimeHours     = int((1<<63 - 1) / time.Hour)
+)
+
 // Source records which layer supplied the effective value of a setting.
 type Source string
 
@@ -284,6 +289,14 @@ func Schema() []FieldSpec {
 			Description:     "Allow creating and serving Share Links Instance-wide. Pausing blocks new links and serves unavailable responses on existing routes.",
 		},
 		{
+			Key:         SharesMaxLifetimeHoursKey,
+			EnvVar:      "OUTPOST_SHARES_MAX_LIFETIME_HOURS",
+			Type:        TypeInt,
+			Default:     0,
+			Scope:       ScopeRuntime,
+			Description: "Maximum lifetime in hours from Share Link creation or edit. Zero disables the cap.",
+		},
+		{
 			Key:             "auth.login_mode",
 			EnvVar:          "OUTPOST_AUTH_LOGIN_MODE",
 			Type:            TypeString,
@@ -410,6 +423,7 @@ type Config struct {
 	AuditRetentionDays         int
 	InstanceName               string
 	SharesEnabled              bool
+	SharesMaxLifetimeHours     int
 	AuthLoginMode              string
 	OIDC                       OIDCSettings
 	AuthRegistrationMode       string
@@ -780,6 +794,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.InstanceName = val.(string)
 	case "shares.enabled":
 		cfg.SharesEnabled = val.(bool)
+	case SharesMaxLifetimeHoursKey:
+		cfg.SharesMaxLifetimeHours = val.(int)
 	case "auth.login_mode":
 		cfg.AuthLoginMode = strings.ToLower(strings.TrimSpace(val.(string)))
 	case "auth.registration_mode":
@@ -816,6 +832,9 @@ func (c *Config) LocalStorageRoot() string {
 }
 
 func (c *Config) validate() error {
+	if c.SharesMaxLifetimeHours < 0 || c.SharesMaxLifetimeHours > MaxShareLifetimeHours {
+		return fmt.Errorf("config %s must be between 0 and %d", SharesMaxLifetimeHoursKey, MaxShareLifetimeHours)
+	}
 	if c.DriveTrashRetentionDays < 1 || c.DriveTrashRetentionDays > 36500 {
 		return errors.New("drive.trash_retention_days must be between 1 and 36500")
 	}

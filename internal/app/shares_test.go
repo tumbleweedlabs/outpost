@@ -11,12 +11,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -512,6 +515,255 @@ func TestShareLinksOwnerSuspensionDeletionAndMasterKeyRecovery(t *testing.T) {
 	}
 	if remaining != 0 {
 		t.Fatalf("expected 0 share_links after owner deletion, got %d", remaining)
+	}
+}
+
+func TestShareLinkExpiryPolicy(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	file := seedDownloadFile(t, f, "Policy.txt", "governed content")
+	legacy := createShareLinkForTest(t, f, file.ID, "Existing link")
+	settings := "/api/v1/admin/settings"
+	res, raw := doJSONReq(t, f.ti, http.MethodPatch, settings,
+		map[string]int{"shares_max_lifetime_hours": 2}, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if got := getShareLinkForTest(t, f.ti, f.aliceCookie, legacy.ID); got.ExpiresAt != nil {
+		t.Fatalf("setting the policy changed a pre-existing link: %+v", got)
+	}
+	now := f.ti.Clock.Now()
+	assertExpiry := func(t *testing.T, link shares.ShareLink, want time.Time) {
+		t.Helper()
+		if link.ExpiresAt == nil || !link.ExpiresAt.Equal(want) {
+			t.Fatalf("expiration = %v, want %s", link.ExpiresAt, want)
+		}
+	}
+	created := createShareLinkForTest(t, f, file.ID, "Capped link")
+	assertExpiry(t, created, now.Add(2*time.Hour))
+
+	for _, tc := range []struct {
+		name  string
+		patch map[string]any
+		want  time.Time
+	}{
+		{"label-only edit of an uncapped link", map[string]any{"label": "Renamed"}, now.Add(2 * time.Hour)},
+		{"earlier explicit expiration", map[string]any{"expires_at": now.Add(time.Hour)}, now.Add(time.Hour)},
+		{"label-only edit preserves earlier expiration", map[string]any{"label": "Earlier"}, now.Add(time.Hour)},
+		{"later explicit expiration", map[string]any{"expires_at": now.Add(24 * time.Hour)}, now.Add(2 * time.Hour)},
+		{"clear expiration", map[string]any{"clear_expiration": true}, now.Add(2 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := doJSONReq(t, f.ti, http.MethodPatch, sharesAPIPath+"/"+legacy.ID,
+				tc.patch, f.aliceCookie, sameOriginHeaders(f.ti))
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+			updated := decodeIsolation[shares.ShareLink](t, body)
+			assertExpiry(t, updated, tc.want)
+			if updated.URL != legacy.URL {
+				t.Fatal("editing expiration rotated the link")
+			}
+		})
+	}
+	f.ti.Clock.Advance(2 * time.Hour)
+	assertPublicUnavailable(t, f.ti, extractShareToken(t, created.URL))
+}
+
+func TestShareLinkExpiryPolicyConfigPrecedence(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	file := seedDownloadFile(t, f, "Policy.txt", "governed content")
+	const key = "shares_max_lifetime_hours"
+	const endpoint = "/api/v1/admin/settings"
+	for _, bad := range []int{-1, 3_000_000} {
+		res, raw := doJSONReq(t, f.ti, http.MethodPatch, endpoint, map[string]int{key: bad}, f.adminCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "validation_failed")
+	}
+	res, raw := doJSONReq(t, f.ti, http.MethodPatch, endpoint, map[string]int{key: 5}, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	var metadata string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT metadata_json FROM audit_logs
+		WHERE action = 'admin.share_expiry_policy_updated' AND workspace_id = ? AND actor_id = ? AND target_type = 'instance'`,
+		f.admin.WorkspaceID, f.admin.ID).Scan(&metadata); err != nil || metadata != `{"max_lifetime_hours":5}` {
+		t.Fatalf("policy audit = %s, err = %v", metadata, err)
+	}
+	dataDir := f.ti.DataDir
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	toml := testutil.WithTOMLBytes([]byte("[shares]\nmax_lifetime_hours = 3\n"))
+	for _, tc := range []struct {
+		source string
+		hours  int
+		opts   []testutil.Option
+	}{
+		{"env", 0, []testutil.Option{toml, testutil.WithEnv(map[string]string{"OUTPOST_SHARES_MAX_LIFETIME_HOURS": "0"})}},
+		{"toml", 3, []testutil.Option{toml}},
+		{"db", 5, nil},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			f := f
+			f.ti = testutil.NewTestInstance(t, append([]testutil.Option{testutil.WithDataDir(dataDir)}, tc.opts...)...)
+			f.adminCookie = loginAccount(t, f.ti, "admin", isolationPassword)
+			f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+			res, raw := doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, f.adminCookie, nil)
+			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			settings := decodeIsolation[struct {
+				Settings []auth.GeneralSetting `json:"settings"`
+			}](t, raw).Settings
+			locked := tc.source != "db"
+			i := slices.IndexFunc(settings, func(setting auth.GeneralSetting) bool { return setting.Key == "shares.max_lifetime_hours" })
+			if i < 0 {
+				t.Fatal("missing Share Link policy setting")
+			}
+			if setting := settings[i]; string(setting.Source) != tc.source || setting.Value != float64(tc.hours) || setting.Locked != locked || setting.ManagedByConfig != locked {
+				t.Fatalf("effective policy = %+v", setting)
+			}
+			if locked {
+				res, raw = doJSONReq(t, f.ti, http.MethodPatch, endpoint, map[string]int{key: 7}, f.adminCookie, sameOriginHeaders(f.ti))
+				assertAccountStatus(t, res, raw, http.StatusConflict, "managed_by_config")
+			}
+			link := createShareLinkForTest(t, f, file.ID, tc.source)
+			if tc.hours == 0 {
+				if link.ExpiresAt != nil {
+					t.Fatalf("zero override must remove the cap, got %s", link.ExpiresAt)
+				}
+			} else if want := f.ti.Clock.Now().Add(time.Duration(tc.hours) * time.Hour); link.ExpiresAt == nil || !link.ExpiresAt.Equal(want) {
+				t.Fatalf("expiration = %v, want %s", link.ExpiresAt, want)
+			}
+		})
+	}
+}
+
+func TestAdminRevokeUserShareLinks(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	const filename = "alice-private-note.md"
+	const content = "# A private title\n\nPrivate payload"
+	const password = "private share password"
+	file := seedDownloadFile(t, f, filename, content)
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+		"item_id": file.ID, "password": password, "label": "Private password link",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	protected := decodeIsolation[shares.ShareLink](t, raw)
+	other := createShareLinkForTest(t, f, file.ID, "Private sibling link")
+	bob := f
+	bob.alice, bob.aliceCookie = f.bob, f.bobCookie
+	bobFile := seedDownloadFile(t, bob, "bob-file.txt", "unrelated bytes")
+	bobLink := createShareLinkForTest(t, bob, bobFile.ID, "Bob's link")
+	f.ti.Clock.Advance(16 * time.Minute)
+	public := "/api/v1/public/shares/" + extractShareToken(t, protected.URL)
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, public+"/unlock",
+		map[string]string{"password": password}, nil, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+	if len(res.Cookies()) != 1 {
+		t.Fatal("expected an unlock cookie")
+	}
+	unlock := res.Cookies()[0]
+	assertUnlocked := func() {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, public+"/download", nil, unlock, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		if string(raw) != content {
+			t.Fatalf("unlocked download = %q", raw)
+		}
+	}
+	assertUnlocked()
+
+	adminSession := f.adminCookie
+	endpoint := adminUserPath + "/" + f.alice.ID + "/share-links/revoke"
+	revoke := func(cookie *http.Cookie, status int, code string) {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodPost, endpoint, nil, cookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, raw, status, code)
+		if status == http.StatusNoContent && len(raw) != 0 {
+			t.Fatalf("Admin revocation disclosed a response body: %s", raw)
+		}
+	}
+	revoke(f.bobCookie, http.StatusForbidden, "admin_required")
+	revoke(adminSession, http.StatusForbidden, "step_up_required")
+	assertUnlocked()
+	stepUpAccount(t, f.ti, adminSession, isolationPassword)
+	revoke(adminSession, http.StatusNoContent, "")
+	revoke(adminSession, http.StatusNoContent, "")
+
+	for _, path := range []string{public, public + "/download"} {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, path, nil, unlock, nil)
+		assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, public+"/unlock",
+		map[string]string{"password": password}, nil, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
+	if len(res.Cookies()) != 0 {
+		t.Fatal("revoked link issued a new unlock cookie")
+	}
+	assertPublicUnavailable(t, f.ti, extractShareToken(t, other.URL))
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+extractShareToken(t, bobLink.URL)+"/download", nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if string(raw) != "unrelated bytes" {
+		t.Fatalf("unrelated link download = %q", raw)
+	}
+	for _, link := range []shares.ShareLink{protected, other} {
+		if got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID); got.Status != shares.StatusRevoked || got.URL != "" || got.CanCopy {
+			t.Fatalf("owner sees a usable link after revocation: %+v", got)
+		}
+	}
+	for _, path := range []string{sharesAPIPath + "/" + protected.ID, sharesAPIPath + "?item_id=" + file.ID, itemDownloadPath(file.ID)} {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, path, nil, adminSession, nil)
+		assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	}
+	for _, cookie := range []*http.Cookie{f.aliceCookie, adminSession, f.bobCookie} {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=shares", nil, cookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		want := map[string]bool{}
+		if cookie == f.aliceCookie {
+			want[protected.ID], want[other.ID] = true, true
+		}
+		for _, change := range decodeIsolation[httpapi.SyncChangesResponseBody](t, raw).Items {
+			if change.Op == "delete" {
+				if !want[change.ResourceID] {
+					t.Fatalf("unexpected Share Link deletion: %+v", change)
+				}
+				delete(want, change.ResourceID)
+			}
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing Share Link deletions: %v", want)
+		}
+	}
+	var adminEvents int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_logs
+		WHERE action = 'admin.user_share_links_revoked' AND workspace_id = ? AND actor_id = ?
+		AND target_type = 'user' AND target_id = ? AND metadata_json = '{"revoked_count":2}'`,
+		f.admin.WorkspaceID, f.admin.ID, f.alice.ID).Scan(&adminEvents); err != nil || adminEvents != 1 {
+		t.Fatalf("Admin revocation audit events = %d, err = %v", adminEvents, err)
+	}
+
+	securityActivity := func(cookie *http.Cookie) []auth.SecurityActivityItem {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/security/activity", nil, cookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		for _, secret := range []string{filename, "A private title", "Private payload", password, extractShareToken(t, protected.URL), "Private password link"} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Fatalf("security activity disclosed private share metadata: %s", raw)
+			}
+		}
+		return decodeIsolation[pagination.Page[auth.SecurityActivityItem]](t, raw).Items
+	}
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		want   int
+	}{{f.aliceCookie, 2}, {adminSession, 0}, {f.bobCookie, 0}} {
+		var count int
+		for _, event := range securityActivity(tc.cookie) {
+			if event.Action == "share.revoked" {
+				count++
+				if event.ActorID != f.admin.ID || event.TargetID == nil || (*event.TargetID != protected.ID && *event.TargetID != other.ID) {
+					t.Fatalf("unexpected owner revocation event: %+v", event)
+				}
+			}
+		}
+		if count != tc.want {
+			t.Fatalf("security activity has %d revocations, want %d", count, tc.want)
+		}
 	}
 }
 

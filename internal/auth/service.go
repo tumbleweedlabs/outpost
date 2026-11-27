@@ -79,20 +79,20 @@ func (e *RateLimitedError) Unwrap() error { return ErrRateLimited }
 
 // Options configures the auth Service.
 type Options struct {
-	Store               *db.Store
-	Crypto              *crypto.Service
-	Drive               *drive.Service
-	Clock               clock.Clock
-	Config              func() *config.Config
-	ReloadConfig        func(ctx context.Context) error
-	ApplyConfig         func(*config.Config)
-	Logger              *slog.Logger
-	Argon2Params        Argon2Params
-	RateLimit           RateLimitConfig
-	OnSessionRevoked    func(sessionID string)
-	OnWorkspaceRevoked  func(workspaceID string)
-	OnPreferenceChanged func(wsync.Change)
-	OIDCHTTPClient      *http.Client
+	Store              *db.Store
+	Crypto             *crypto.Service
+	Drive              *drive.Service
+	Clock              clock.Clock
+	Config             func() *config.Config
+	ReloadConfig       func(ctx context.Context) error
+	ApplyConfig        func(*config.Config)
+	Logger             *slog.Logger
+	Argon2Params       Argon2Params
+	RateLimit          RateLimitConfig
+	OnSessionRevoked   func(sessionID string)
+	OnWorkspaceRevoked func(workspaceID string)
+	OnWorkspaceChange  func(wsync.Change)
+	OIDCHTTPClient     *http.Client
 }
 
 // User represents a public-safe view of an Outpost User.
@@ -228,21 +228,21 @@ type TOTPEnrollmentResult struct {
 // Service owns built-in authentication, first-run setup, TOTP MFA, server-side
 // web sessions, step-up verification, and User security activity queries.
 type Service struct {
-	store               *db.Store
-	crypto              *crypto.Service
-	drive               *drive.Service
-	clock               clock.Clock
-	cfgFn               func() *config.Config
-	reloadConfig        func(ctx context.Context) error
-	applyConfig         func(*config.Config)
-	logger              *slog.Logger
-	argon2              Argon2Params
-	limiter             *LoginRateLimiter
-	onSessionRevoked    func(sessionID string)
-	onWorkspaceRevoked  func(workspaceID string)
-	onPreferenceChanged func(wsync.Change)
-	oidcHTTPClient      *http.Client
-	settingsMu          sync.Mutex
+	store              *db.Store
+	crypto             *crypto.Service
+	drive              *drive.Service
+	clock              clock.Clock
+	cfgFn              func() *config.Config
+	reloadConfig       func(ctx context.Context) error
+	applyConfig        func(*config.Config)
+	logger             *slog.Logger
+	argon2             Argon2Params
+	limiter            *LoginRateLimiter
+	onSessionRevoked   func(sessionID string)
+	onWorkspaceRevoked func(workspaceID string)
+	onWorkspaceChange  func(wsync.Change)
+	oidcHTTPClient     *http.Client
+	settingsMu         sync.Mutex
 
 	dummyHashOnce sync.Once
 	dummyHash     string
@@ -275,20 +275,20 @@ func NewService(opts Options) (*Service, error) {
 	params := opts.Argon2Params.withDefaults()
 
 	return &Service{
-		store:               opts.Store,
-		crypto:              opts.Crypto,
-		drive:               opts.Drive,
-		clock:               clk,
-		cfgFn:               cfgFn,
-		reloadConfig:        opts.ReloadConfig,
-		applyConfig:         opts.ApplyConfig,
-		logger:              logger,
-		argon2:              params,
-		limiter:             NewLoginRateLimiter(clk, opts.RateLimit),
-		onSessionRevoked:    opts.OnSessionRevoked,
-		onWorkspaceRevoked:  opts.OnWorkspaceRevoked,
-		onPreferenceChanged: opts.OnPreferenceChanged,
-		oidcHTTPClient:      oidcHTTPClient(opts.OIDCHTTPClient),
+		store:              opts.Store,
+		crypto:             opts.Crypto,
+		drive:              opts.Drive,
+		clock:              clk,
+		cfgFn:              cfgFn,
+		reloadConfig:       opts.ReloadConfig,
+		applyConfig:        opts.ApplyConfig,
+		logger:             logger,
+		argon2:             params,
+		limiter:            NewLoginRateLimiter(clk, opts.RateLimit),
+		onSessionRevoked:   opts.OnSessionRevoked,
+		onWorkspaceRevoked: opts.OnWorkspaceRevoked,
+		onWorkspaceChange:  opts.OnWorkspaceChange,
+		oidcHTTPClient:     oidcHTTPClient(opts.OIDCHTTPClient),
 	}, nil
 }
 

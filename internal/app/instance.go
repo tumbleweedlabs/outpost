@@ -359,10 +359,10 @@ func (i *Instance) Start(ctx context.Context) error {
 			SaltLength:  i.argon2.SaltLength,
 			KeyLength:   i.argon2.KeyLength,
 		},
-		RateLimit:           i.opts.LoginRateLimit,
-		OnSessionRevoked:    sseHub.DisconnectToken,
-		OnWorkspaceRevoked:  sseHub.DisconnectWorkspace,
-		OnPreferenceChanged: syncSvc.NotifyChange,
+		RateLimit:          i.opts.LoginRateLimit,
+		OnSessionRevoked:   sseHub.DisconnectToken,
+		OnWorkspaceRevoked: sseHub.DisconnectWorkspace,
+		OnWorkspaceChange:  syncSvc.NotifyChange,
 	})
 	if err != nil {
 		_ = i.Close()
