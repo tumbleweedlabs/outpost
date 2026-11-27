@@ -79,6 +79,21 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPatch, driveItemsPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveCreateFolder(t, f, "", "Private folder", nil)
+				return isolationTarget{
+					id: folder.ID, payload: map[string]string{"name": "Renamed folder"},
+					assertUnchanged: func(t *testing.T) {
+						current := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, folder.Name)
+						if current.ID != folder.ID {
+							t.Fatalf("denied request changed Drive item identity: %+v", current)
+						}
+					},
+				}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodDelete, sessionPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				cookie, id := f.loginAlice(t)

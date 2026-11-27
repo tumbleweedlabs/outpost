@@ -5,15 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -134,6 +131,19 @@ func (s *Service) openWorkspaceRoot(slug string, dir localDirectory) (*os.Root, 
 	return openDirectory(s.users, slug)
 }
 
+// openWorkspaceStorage resolves the live binding for an already provisioned
+// Workspace. Scans and mutations use this entry point.
+func (s *Service) openWorkspaceStorage(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (*os.Root, error) {
+	slug, err := q.GetDriveStorageSlug(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.openWorkspace(workspaceID, slug)
+}
+
 // ProvisionNewTx seeds storage within the account transaction. If a later DB
 // step rolls back, a retry allocates a fresh slug rather than claiming an
 // unowned directory. Startup adopts directories only for known Workspaces.
@@ -197,11 +207,11 @@ func (s *Service) StartInitialScan(ctx context.Context) error {
 	for _, workspace := range workspaces {
 		s.indexing.Store(workspace.WorkspaceID, struct{}{})
 	}
-	s.startBackgroundScan(workspaces)
+	s.startBackgroundScan(workspaces, true)
 	return nil
 }
 
-func (s *Service) startBackgroundScan(workspaces []sqlcgen.ListDriveWorkspacesRow) {
+func (s *Service) startBackgroundScan(workspaces []sqlcgen.ListDriveWorkspacesRow, startup bool) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	if s.scanCancel == nil || len(workspaces) == 0 {
@@ -212,7 +222,7 @@ func (s *Service) startBackgroundScan(workspaces []sqlcgen.ListDriveWorkspacesRo
 		defer s.scanWG.Done()
 		for _, workspace := range workspaces {
 			s.mutations.Lock()
-			err := s.scanAndReport(s.scanCtx, workspace)
+			err := s.scanAndReport(s.scanCtx, workspace, startup)
 			s.indexing.Delete(workspace.WorkspaceID)
 			s.mutations.Unlock()
 			if err != nil {
@@ -226,7 +236,7 @@ func (s *Service) ScanExisting(ctx context.Context) error {
 	s.mutations.Lock()
 	defer s.mutations.Unlock()
 	return s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
-		return s.scanAndReport(ctx, workspace)
+		return s.scanAndReport(ctx, workspace, false)
 	})
 }
 
@@ -246,11 +256,11 @@ func (s *Service) forEachWorkspace(ctx context.Context, visit func(sqlcgen.ListD
 	}
 }
 
-func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDriveWorkspacesRow) error {
+func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDriveWorkspacesRow, startup bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.scanWorkspace(ctx, workspace.WorkspaceID, workspace.StorageSlug); err != nil {
+	if err := s.scanWorkspace(ctx, workspace.WorkspaceID, workspace.StorageSlug, startup); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -272,7 +282,7 @@ func (s *Service) workspaceStatus(workspaceID string) error {
 	return nil
 }
 
-func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) error {
+func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string, startup bool) error {
 	dir := s.workspaceOverride(workspaceID, slug)
 	binding := dir.binding()
 	indexed, err := s.store.Queries().GetDriveStorageBinding(ctx, workspaceID)
@@ -304,101 +314,15 @@ func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) e
 			return err
 		}
 	}
-	root, err := s.openWorkspace(workspaceID, slug)
+	root, err := s.openWorkspaceStorage(ctx, s.store.Queries(), workspaceID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	return s.scan(ctx, root, workspaceID)
-}
-
-// CreateFile is the shared create-only mutation. Completed bytes become
-// visible atomically. The item, watcher suppression registration, and change
-// record commit together. A restart scan recovers bytes if indexing fails.
-func (s *Service) CreateFile(ctx context.Context, workspaceID, parentID, rawName string, source io.Reader) (Item, error) {
-	name, err := normalizeName(rawName)
-	if err != nil {
-		return Item{}, err
-	}
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		return Item{}, err
-	}
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		return Item{}, err
-	}
-
-	slug, err := s.store.Queries().GetDriveStorageSlug(ctx, workspaceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Item{}, ErrNotFound
-	}
-	if err != nil {
-		return Item{}, err
-	}
-	parentPath := "."
-	if parentID != "" {
-		parent, err := findVisibleItem(ctx, s.store.Queries(), workspaceID, parentID)
-		if err != nil {
-			return Item{}, err
-		}
-		if parent.Kind != "folder" {
-			return Item{}, ErrNotFound
-		}
-		parentPath = parent.RelPath
-	}
-
-	root, err := s.openWorkspace(workspaceID, slug)
-	if err != nil {
-		return Item{}, err
-	}
-	defer root.Close()
-	parent, err := openRelativeDirectory(root, parentPath)
-	if err != nil {
-		return Item{}, err
-	}
-	defer parent.Close()
-	if err := ctx.Err(); err != nil {
-		return Item{}, err
-	}
-	data, err := os.OpenRoot(s.dataDir)
-	if err != nil {
-		return Item{}, err
-	}
-	defer data.Close()
-	if err := data.Mkdir("uploads", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return Item{}, err
-	}
-	staging, err := openDirectory(data, "uploads")
-	if err != nil {
-		return Item{}, err
-	}
-	defer staging.Close()
-	info, commitErr := commitNewFile(ctx, staging, parent, name, source)
-	if info == nil {
-		return Item{}, commitErr
-	}
-	// Once bytes are visible, finish recording them even if the caller loses
-	// its connection. A startup scan recovers after a database or host failure.
-	indexCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	found := foundItem{relPath: itemPath(parentPath, name), info: info, class: classify(name, false, visible)}
-	var item sqlcgen.DriveItem
-	var changes []wsync.Change
-	err = s.store.WriteTx(indexCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		var err error
-		item, changes, err = s.indexItemTx(ctx, q, workspaceID, 0, found, true)
-		return err
-	})
-	if err != nil {
-		s.unavailable.Store(workspaceID, struct{}{})
-		s.logger.ErrorContext(indexCtx, "could not index committed Drive file", "workspace_id", workspaceID, "error", err)
-		return Item{}, errors.Join(commitErr, err)
-	}
-	for _, change := range changes {
-		s.sync.NotifyChange(change)
-	}
-	return itemView(item), commitErr
+	return s.scan(ctx, root, workspaceID, startup)
 }
 
 func parentItemID(ctx context.Context, q *sqlcgen.Queries, workspaceID, rel string) (string, error) {

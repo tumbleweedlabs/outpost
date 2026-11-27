@@ -123,6 +123,21 @@ The scan keeps previously indexed entries in unreadable subfolders and
 continues through the rest of the tree. It also recovers completed files
 if an interruption prevents their index update.
 
+Use **New folder** in any folder. Select items with their checkboxes,
+Shift-click for a range, or Ctrl-click (Command-click on macOS) to toggle
+individual rows. **Rename** appears for a single selection. **Move to…** and
+**Copy to…** open a folder picker. You can also drag an item or selection
+onto a folder in the list, sidebar, or breadcrumbs. Hold Ctrl or Option
+while dropping to copy.
+
+Drive preserves item IDs when renaming or moving and assigns new IDs to
+copies. New names use NFC normalization and reject case-insensitive
+collisions, including names created outside Outpost. Folder copies skip
+symlinks, transient files, and external tool directories and report the count
+of skipped entries. Names beginning with a dot are hidden in Drive. If a storage
+error interrupts a batch after publication starts, check both folders
+before retrying. Completed operations are visible in Drive.
+
 ## Phase 0 verification
 
 Install the locked web dependencies and Playwright's Chromium headless shell

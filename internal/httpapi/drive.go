@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -36,6 +37,34 @@ type driveItemOutput struct {
 	Body         drive.Item
 }
 
+type createDriveFolderInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional retry key, retained for 24 hours."`
+	Body           struct {
+		ParentID string `json:"parent_id,omitempty" doc:"Omit for the Workspace root."`
+		Name     string `json:"name" minLength:"1"`
+	}
+}
+
+type renameDriveItemInput struct {
+	ID   string `path:"id" doc:"Type-prefixed Drive item ID."`
+	Body struct {
+		Name string `json:"name" minLength:"1"`
+	}
+}
+
+type transferDriveItemsInput struct {
+	Body struct {
+		DestinationID string   `json:"destination_id,omitempty" doc:"Omit for the Workspace root."`
+		ItemIDs       []string `json:"item_ids" minItems:"1" maxItems:"100"`
+		Operation     string   `json:"operation" enum:"move,copy"`
+	}
+}
+
+type transferDriveItemsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         drive.TransferResult
+}
+
 func registerDrive(api huma.API, deps Dependencies) {
 	list := accountOperation("listDriveItems", http.MethodGet, driveItemsPath, "List a folder in the authenticated Workspace", "Drive")
 	list.Errors = append(list.Errors, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
@@ -64,6 +93,66 @@ func registerDrive(api huma.API, deps Dependencies) {
 		}
 		return &driveItemOutput{CacheControl: "private, no-store", Body: item}, nil
 	})
+
+	registerDriveMutations(api, deps)
+}
+
+func registerDriveMutations(api huma.API, deps Dependencies) {
+	create := driveWriteOperation("createDriveFolder", http.MethodPost, driveItemsPath+"/folders", "Create a Drive folder")
+	create.DefaultStatus = http.StatusCreated
+	create.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func() creationWriter {
+		if deps.Drive != nil {
+			if svc := deps.Drive(); svc != nil {
+				return svc.WriteFolderCreation
+			}
+		}
+		return nil
+	})}
+	huma.Register(api, create, func(ctx context.Context, input *createDriveFolderInput) (*driveItemOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		item, err := svc.CreateFolderTx(ctx, creationQueries(ctx), principal.WorkspaceID, input.Body.ParentID, input.Body.Name)
+		return driveWriteOutput(ctx, deps, item, err)
+	})
+
+	rename := driveWriteOperation("renameDriveItem", http.MethodPatch, driveItemsPath+"/{id}", "Rename a Drive folder or file")
+	huma.Register(api, rename, func(ctx context.Context, input *renameDriveItemInput) (*driveItemOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		item, err := svc.Rename(ctx, principal.WorkspaceID, input.ID, input.Body.Name)
+		return driveWriteOutput(ctx, deps, item, err)
+	})
+
+	transfer := driveWriteOperation("transferDriveItems", http.MethodPost, driveItemsPath+"/transfer", "Move or copy Drive items in the authenticated Workspace")
+	transfer.Description = "Validates the selection and destination before committing. If a storage error interrupts publication, already committed items are indexed and the response is 500 with code drive_partial_mutation. Reload the source and destination before retrying."
+	huma.Register(api, transfer, func(ctx context.Context, input *transferDriveItemsInput) (*transferDriveItemsOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		result, err := svc.Transfer(ctx, principal.WorkspaceID, input.Body.DestinationID, input.Body.ItemIDs, input.Body.Operation == "copy")
+		if err != nil {
+			return nil, mapDriveError(ctx, deps, err)
+		}
+		return &transferDriveItemsOutput{CacheControl: "private, no-store", Body: result}, nil
+	})
+}
+
+func driveWriteOperation(id, method, path, summary string) huma.Operation {
+	op := accountOperation(id, method, path, summary, "Drive")
+	op.Errors = append(op.Errors, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	return op
+}
+
+func driveWriteOutput(ctx context.Context, deps Dependencies, item drive.Item, err error) (*driveItemOutput, error) {
+	if err != nil {
+		return nil, mapDriveError(ctx, deps, err)
+	}
+	return &driveItemOutput{CacheControl: "private, no-store", Body: item}, nil
 }
 
 func driveRequest(ctx context.Context, deps Dependencies) (*drive.Service, *authctx.Principal, error) {
@@ -81,8 +170,34 @@ func driveRequest(ctx context.Context, deps Dependencies) (*drive.Service, *auth
 
 func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 	var problem *Problem
+	var sourceName *drive.TransferNameError
 	switch {
-	case errors.Is(err, drive.ErrNotFound):
+	case errors.Is(err, drive.ErrPartialMutation):
+		if deps.Logger != nil {
+			logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "Drive mutation partly committed", "error", err)
+		}
+		problem = NewProblem(http.StatusInternalServerError, "drive_partial_mutation", "Some changes were saved. Check the affected folders before retrying.")
+	case errors.As(err, &sourceName):
+		if errors.Is(sourceName, drive.ErrNameTaken) {
+			problem = NewProblem(http.StatusConflict, "source_name_conflict",
+				fmt.Sprintf("The source contains a name that matches %q across filesystems. Rename one before copying.", sourceName.Path))
+		} else {
+			problem = NewProblem(http.StatusUnprocessableEntity, "invalid_source_name",
+				fmt.Sprintf("Rename %q to a cross-platform filename before transferring it.", sourceName.Path))
+		}
+	case errors.Is(err, drive.ErrInvalidName):
+		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_name", "Choose a filename that works across Windows, macOS, and Linux")
+	case errors.Is(err, drive.ErrInvalidSelection):
+		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_selection", "Select distinct items without including their descendants")
+	case errors.Is(err, drive.ErrInvalidDestination):
+		problem = NewProblem(http.StatusConflict, "invalid_destination", "Choose a different destination folder")
+	case errors.Is(err, drive.ErrNameTaken):
+		problem = NewProblem(http.StatusConflict, "already_exists", "An item with this name already exists in the destination")
+	case errors.Is(err, drive.ErrDestinationChanged):
+		problem = NewProblem(http.StatusConflict, "destination_changed", "The destination folder changed while the copy was being prepared. Choose a destination again.")
+	case errors.Is(err, drive.ErrSourceChanged):
+		problem = NewProblem(http.StatusConflict, "source_changed", "An item changed while it was being copied. Try again.")
+	case errors.Is(err, drive.ErrUnsafePath), errors.Is(err, drive.ErrNotFound):
 		problem = NewProblem(http.StatusNotFound, "not_found", "Drive item not found")
 	case errors.Is(err, drive.ErrIndexing):
 		problem = NewProblem(http.StatusServiceUnavailable, "drive_indexing", "Drive is indexing this Workspace").
@@ -93,9 +208,9 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 		return mapAuthError(ctx, deps.Logger, err)
 	default:
 		if deps.Logger != nil {
-			logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "Drive browse failed", "error", err)
+			logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "Drive request failed", "error", err)
 		}
-		problem = NewProblem(http.StatusInternalServerError, "internal_error", "could not browse Drive")
+		problem = NewProblem(http.StatusInternalServerError, "internal_error", "could not complete the Drive request")
 	}
 	problem.RequestID = logging.RequestIDFromContext(ctx)
 	return problem

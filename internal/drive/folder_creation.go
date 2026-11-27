@@ -1,0 +1,78 @@
+package drive
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+type folderCreationKey struct{}
+
+type folderCreation struct {
+	mutation *storageMutation
+	changes  []wsync.Change
+}
+
+// WriteFolderCreation lets the HTTP creation retry record share the index
+// transaction. This small metadata operation acquires the storage lock first,
+// matching the ordering used by scans and streaming mutations.
+func (s *Service) WriteFolderCreation(ctx context.Context, write func(context.Context, *sqlcgen.Queries) error) error {
+	s.mutations.Lock()
+	defer s.mutations.Unlock()
+	creation := &folderCreation{}
+	err := s.store.WriteTx(context.WithValue(ctx, folderCreationKey{}, creation), write)
+	m := creation.mutation
+	if m == nil {
+		return err // A replay or request rejected before reaching storage.
+	}
+	defer m.root.Close()
+	if err == nil {
+		s.notifyChanges(creation.changes)
+		return nil
+	}
+	if len(m.applied) != 0 {
+		if rollbackErr := rollbackFolder(m.root, m.applied[0].entries[0]); rollbackErr != nil {
+			s.logger.ErrorContext(ctx, "could not roll back Drive folder creation", "workspace_id", m.workspaceID, "error", rollbackErr)
+			return errors.Join(err, rollbackErr, s.recoverMutation(ctx, m))
+		}
+	}
+	return err
+}
+
+func (s *Service) CreateFolderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID, name string) (Item, error) {
+	creation, _ := ctx.Value(folderCreationKey{}).(*folderCreation)
+	if creation == nil || creation.mutation != nil {
+		return Item{}, errors.New("drive: missing folder creation transaction")
+	}
+	m, err := s.openMutation(ctx, q, workspaceID)
+	if err != nil {
+		return Item{}, err
+	}
+	creation.mutation = m
+	if err := m.createFolder(ctx, parentID, name); err != nil {
+		return Item{}, err
+	}
+	items, changes, err := s.indexMutation(ctx, q, m)
+	creation.changes = changes
+	return firstItem(items), err
+}
+
+func rollbackFolder(root *os.Root, created foundItem) error {
+	parent, err := openRelativeDirectory(root, path.Dir(created.relPath))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	name := path.Base(created.relPath)
+	info, err := parent.Lstat(name)
+	if err != nil || !os.SameFile(info, created.info) {
+		return ErrUnsafePath
+	}
+	// Remove only our empty directory. An external writer can have already
+	// placed bytes here, in which case a scan will recover the folder.
+	return parent.Remove(name)
+}

@@ -32,10 +32,16 @@ func creationQueries(ctx context.Context) *sqlcgen.Queries {
 	return q
 }
 
+type creationWriter func(context.Context, func(context.Context, *sqlcgen.Queries) error) error
+
 // transactionalCreation wraps small creation endpoints. The mutation and the
 // encrypted byte-for-byte success response commit together, before any bytes
 // go to the client. Validation errors roll the transaction back.
 func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Context, func(huma.Context)) {
+	return transactionalCreationWithWriter(deps, admin, stepUp, nil)
+}
+
+func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writer func() creationWriter) func(huma.Context, func(huma.Context)) {
 	return func(hc huma.Context, next func(huma.Context)) {
 		r, w := humachi.Unwrap(hc)
 		ctx := hc.Context()
@@ -91,7 +97,15 @@ func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Cont
 		var replayHeaders http.Header
 		var replayBody []byte
 		rejected := errors.New("creation rejected")
-		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		write := creationWriter(store.WriteTx)
+		if writer != nil {
+			write = writer()
+			if write == nil {
+				WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "storage_unavailable", "storage unavailable"))
+				return
+			}
+		}
+		err = write(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			now := deps.Clock.Now()
 			nowStr := db.FormatTime(now)
 			if key != "" {

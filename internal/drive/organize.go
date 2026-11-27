@@ -1,0 +1,362 @@
+package drive
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+)
+
+var (
+	ErrInvalidSelection   = errors.New("drive: invalid selection")
+	ErrInvalidDestination = errors.New("drive: invalid destination")
+	ErrPartialMutation    = errors.New("drive: only part of the storage operation completed")
+)
+
+// TransferNameError points out the existing source entry that needs attention.
+type TransferNameError struct {
+	Path  string
+	Cause error
+}
+
+func (e *TransferNameError) Error() string { return e.Cause.Error() }
+func (e *TransferNameError) Unwrap() error { return e.Cause }
+
+func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName string) error {
+	name, err := normalizeName(rawName)
+	if err != nil {
+		return err
+	}
+	parentPath, err := m.folderPath(ctx, parentID)
+	if err != nil {
+		return err
+	}
+	parent, err := m.openFolder(parentPath)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if err := requireAvailableName(parent, name); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := parent.Mkdir(name, 0o750); errors.Is(err, fs.ErrExist) {
+		return ErrNameTaken
+	} else if err != nil {
+		return err
+	}
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return ErrUnsafePath
+	}
+	m.recordNew(parentPath, name, info)
+	return syncDirectory(parent)
+}
+
+func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName string) (Item, error) {
+	name, err := normalizeName(rawName)
+	if err != nil {
+		return Item{}, err
+	}
+	var unchanged Item
+	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
+		row, err := findVisibleItem(ctx, m.queries, workspaceID, itemID)
+		if err != nil {
+			return err
+		}
+		parentPath := path.Dir(row.RelPath)
+		parent, err := m.openFolder(parentPath)
+		if err != nil {
+			return err
+		}
+		defer parent.Close()
+		if row.Name == name {
+			if _, err := liveItem(parent, row); err != nil {
+				return err
+			}
+			unchanged = itemView(row)
+			return nil
+		}
+		return m.moveItem(ctx, parent, parent, parentPath, row, name, true)
+	})
+	if unchanged.ID != "" {
+		return unchanged, err
+	}
+	return firstItem(items), err
+}
+
+const MaxTransferItems = 100
+
+type TransferResult struct {
+	Items          []Item `json:"items" doc:"Transferred items in request order."`
+	SkippedEntries int    `json:"skipped_entries,omitempty" doc:"Entries omitted while copying, including ignored subdirectories counted once each."`
+}
+
+// Transfer moves or copies a selection into one destination. Validate the
+// entire selection before changing paths, including collisions between items.
+func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, ids []string, copyItems bool) (TransferResult, error) {
+	if len(ids) == 0 || len(ids) > MaxTransferItems {
+		return TransferResult{}, ErrInvalidSelection
+	}
+	if copyItems {
+		return s.copySelection(ctx, workspaceID, folderID, ids)
+	}
+	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
+		destPath, err := m.folderPath(ctx, folderID)
+		if err != nil {
+			return err
+		}
+		dest, err := m.openFolder(destPath)
+		if err != nil {
+			return err
+		}
+		defer dest.Close()
+		plans, err := m.planTransfer(ctx, dest, destPath, ids, false)
+		if err != nil {
+			return err
+		}
+		defer closeTransferSources(plans)
+		for _, plan := range plans {
+			if err := m.moveItem(ctx, plan.source, dest, destPath, plan.row, plan.name, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return TransferResult{Items: items}, err
+}
+
+type transferItem struct {
+	row    sqlcgen.DriveItem
+	name   string
+	source *os.Root
+	info   fs.FileInfo
+}
+
+func closeTransferSources(items []transferItem) {
+	for _, item := range items {
+		if item.source != nil {
+			_ = item.source.Close()
+		}
+	}
+}
+
+func (m *storageMutation) planTransfer(ctx context.Context, dest *os.Root, destPath string, ids []string, copyItems bool) ([]transferItem, error) {
+	items := make([]transferItem, 0, len(ids))
+	paths := make(map[string]bool, len(ids))
+	names := make(map[string]bool, len(ids))
+	for _, itemID := range ids {
+		row, err := findVisibleItem(ctx, m.queries, m.workspaceID, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if paths[row.RelPath] {
+			return nil, ErrInvalidSelection
+		}
+		paths[row.RelPath] = true
+		if row.Kind == "folder" && (destPath == row.RelPath || strings.HasPrefix(destPath, row.RelPath+"/")) {
+			return nil, ErrInvalidDestination
+		}
+		if !copyItems && path.Dir(row.RelPath) == destPath {
+			return nil, ErrInvalidDestination
+		}
+		name, err := normalizeName(row.Name)
+		if err != nil {
+			return nil, &TransferNameError{Path: row.RelPath, Cause: err}
+		}
+		key := equivalentName(name)
+		if names[key] {
+			return nil, ErrNameTaken
+		}
+		names[key] = true
+		if err := requireAvailableName(dest, name); err != nil {
+			return nil, err
+		}
+		items = append(items, transferItem{row: row, name: name})
+	}
+	for _, item := range items {
+		for parent := path.Dir(item.row.RelPath); parent != "."; parent = path.Dir(parent) {
+			if paths[parent] {
+				return nil, ErrInvalidSelection
+			}
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		var err error
+		item.source, err = m.openFolder(path.Dir(item.row.RelPath))
+		if err == nil {
+			item.info, err = liveItem(item.source, item.row)
+		}
+		if err != nil {
+			closeTransferSources(items[:i+1])
+			return nil, err
+		}
+	}
+	return items, nil
+}
+
+func liveItem(parent *os.Root, row sqlcgen.DriveItem) (fs.FileInfo, error) {
+	info, err := parent.Lstat(row.Name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.Kind == "file" && info.Mode().IsRegular() || row.Kind == "folder" && info.IsDir() {
+		return info, nil
+	}
+	return nil, ErrUnsafePath
+}
+
+func (m *storageMutation) moveItem(ctx context.Context, source, dest *os.Root, destPath string, row sqlcgen.DriveItem, name string, sameParent bool) error {
+	info, err := liveItem(source, row)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := moveExclusive(source, row.Name, dest, name, info, sameParent); err != nil {
+		if errors.Is(err, errMoveRecovery) {
+			m.needsScan = true
+		}
+		return err
+	}
+	committed, err := dest.Lstat(name)
+	if err != nil || !os.SameFile(info, committed) {
+		m.needsScan = true
+		return errors.Join(ErrUnsafePath, err)
+	}
+	m.applied = append(m.applied, appliedMutation{move: &row, entries: []foundItem{{
+		relPath: itemPath(destPath, name), info: committed, class: classify(name, committed.IsDir(), visible),
+	}}})
+	if sameParent {
+		return syncDirectory(dest)
+	}
+	return errors.Join(syncDirectory(dest), syncDirectory(source))
+}
+
+// If index commit fails, restore moves while their original locations are
+// free. Preserve the moved bytes for reconciliation if an external writer
+// has occupied the old path, and leave creates/copies in place.
+func (m *storageMutation) rollbackMoves() (bool, error) {
+	clean := !m.needsScan
+	var rollbackErr error
+	for i := len(m.applied) - 1; i >= 0; i-- {
+		op := m.applied[i]
+		if op.move == nil {
+			clean = false
+			continue
+		}
+		if err := m.rollbackMove(*op.move, op.entries[0]); err != nil {
+			clean = false
+			rollbackErr = errors.Join(rollbackErr, err)
+		}
+	}
+	return clean, rollbackErr
+}
+
+func (m *storageMutation) rollbackMove(old sqlcgen.DriveItem, committed foundItem) error {
+	oldParent, newParent := path.Dir(old.RelPath), path.Dir(committed.relPath)
+	from, err := m.openFolder(newParent)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	name := path.Base(committed.relPath)
+	info, err := from.Lstat(name)
+	if err != nil || !os.SameFile(committed.info, info) {
+		return ErrUnsafePath
+	}
+	to, err := m.openFolder(oldParent)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	if err := moveExclusive(from, name, to, old.Name, info, oldParent == newParent); err != nil {
+		return err
+	}
+	return errors.Join(syncDirectory(from), syncDirectory(to))
+}
+
+var errMoveRecovery = errors.New("drive: incomplete rename recovery")
+
+func moveExclusive(source *os.Root, old string, dest *os.Root, name string, info fs.FileInfo, sameParent bool) error {
+	var except string
+	if sameParent {
+		except = old
+	}
+	occupied, err := findEquivalentNameExcept(dest, name, except)
+	if err != nil {
+		return err
+	}
+	if occupied != "" {
+		return ErrNameTaken
+	}
+	err = renameExclusive(source, old, dest, name)
+	if err == nil || !sameParent || !errors.Is(err, ErrNameTaken) || equivalentName(old) != equivalentName(name) {
+		return err
+	}
+
+	// On a case-insensitive volume both spellings can resolve to the
+	// same entry. A temporary hop gives the final rename a vacant target
+	// while both steps remain exclusive.
+	atTarget, statErr := dest.Lstat(name)
+	if statErr != nil || !os.SameFile(info, atTarget) {
+		return err
+	}
+	stage := temporaryName()
+	if err := renameExclusive(source, old, source, stage); err != nil {
+		return err
+	}
+	if err := renameExclusive(source, stage, dest, name); err != nil {
+		if undoErr := renameExclusive(source, stage, source, old); undoErr != nil {
+			return errors.Join(errMoveRecovery, err, undoErr)
+		}
+		return err
+	}
+	return nil
+}
+
+func temporaryName() string {
+	return ".outpost." + uuid.NewString() + ".tmp"
+}
+
+func syncDirectory(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func renameExclusive(source *os.Root, old string, dest *os.Root, name string) error {
+	from, err := source.Open(".")
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	to, err := dest.Open(".")
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	err = renameNoReplace(int(from.Fd()), old, int(to.Fd()), name)
+	if errors.Is(err, fs.ErrExist) {
+		return ErrNameTaken
+	}
+	return err
+}
