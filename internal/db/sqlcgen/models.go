@@ -46,6 +46,10 @@ type DriveItem struct {
 	ScanGeneration int64          `json:"scan_generation"`
 	SelfWrite      string         `json:"self_write"`
 	SortKey        sql.NullString `json:"sort_key"`
+	LocalIdentity  string         `json:"local_identity"`
+	LocalVersion   string         `json:"local_version"`
+	ContentHash    string         `json:"content_hash"`
+	MissingSince   int64          `json:"missing_since"`
 }
 
 type DriveWorkspace struct {

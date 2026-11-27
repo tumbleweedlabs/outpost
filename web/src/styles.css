@@ -244,6 +244,8 @@
   .drive-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
   .drive-actions, .drive-selection { @apply flex w-full flex-wrap items-center gap-2; }
   .drive-actions { @apply gap-x-4; }
+  .drive-watch { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; color: var(--text-secondary); }
+  .drive-watch button[aria-disabled='true'] { cursor: default; }
   .drive-selection { @apply w-auto; }
   .drive-selection > span { @apply px-1 text-sm; color: var(--text-secondary); }
   .drive-table :is(th, td):first-child { @apply w-10 px-2; }

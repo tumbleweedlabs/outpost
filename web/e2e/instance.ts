@@ -13,13 +13,21 @@ const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 type DriveSeed = { email: string; password: string };
 
 export const test = base.extend<{
-  origin: string; driveSeed: DriveSeed | null; driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
+  origin: string; dataDir: string; driveSeed: DriveSeed | null;
+  driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
 }>({
   driveSeed: [null, { option: true }],
   driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
-  origin: async ({ driveSeed, driveArchiveMaxEntries, managedStorageSlug }, use, testInfo) => {
+  dataDir: async ({}, use) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
+    try {
+      await use(dataDir);
+    } finally {
+      await rm(dataDir, { force: true, recursive: true });
+    }
+  },
+  origin: async ({ dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug }, use, testInfo) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
       ...env,
@@ -29,23 +37,18 @@ export const test = base.extend<{
       OUTPOST_LOG_FORMAT: 'json',
     };
     if (driveSeed) {
-      try {
-        await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
-          cwd: dataDir,
-          env: {
-            ...instanceEnv,
-            OUTPOST_BOOTSTRAP_ADMIN_EMAIL: driveSeed.email,
-            OUTPOST_BOOTSTRAP_ADMIN_PASSWORD: driveSeed.password,
-          },
-        });
-        const reports = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
-        await mkdir(reports, { recursive: true });
-        await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
-        await writeFile(join(reports, 'Summary.txt'), 'Second existing test file');
-      } catch (error) {
-        await rm(dataDir, { force: true, recursive: true });
-        throw error;
-      }
+      await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
+        cwd: dataDir,
+        env: {
+          ...instanceEnv,
+          OUTPOST_BOOTSTRAP_ADMIN_EMAIL: driveSeed.email,
+          OUTPOST_BOOTSTRAP_ADMIN_PASSWORD: driveSeed.password,
+        },
+      });
+      const reports = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
+      await mkdir(reports, { recursive: true });
+      await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
+      await writeFile(join(reports, 'Summary.txt'), 'Second existing test file');
     }
     const child = spawn(binary, ['serve'], {
       cwd: dataDir,
@@ -104,7 +107,6 @@ export const test = base.extend<{
         }
       } finally {
         stdout.close();
-        await rm(dataDir, { force: true, recursive: true });
         await testInfo.attach('outpost.log', { body: logs, contentType: 'text/plain' });
       }
     }

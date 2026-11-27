@@ -494,11 +494,17 @@ func openWorkspaceStream(t *testing.T, ctx context.Context, ti *testutil.TestIns
 
 func readWorkspaceEvent(t *testing.T, stream *bufio.Scanner) httpapi.SyncChangeItem {
 	t.Helper()
+	var event string
 	for stream.Scan() {
-		if event, ok := strings.CutPrefix(stream.Text(), "event: "); ok && event != "item.changed" {
-			t.Fatalf("unexpected event %q", event)
+		if name, ok := strings.CutPrefix(stream.Text(), "event: "); ok {
+			event = name
+			switch event {
+			case "item.changed", "sync.status", "job.updated":
+			default:
+				t.Fatalf("unexpected event %q", event)
+			}
 		}
-		if data, ok := strings.CutPrefix(stream.Text(), "data: "); ok {
+		if data, ok := strings.CutPrefix(stream.Text(), "data: "); ok && event == "item.changed" {
 			return decodeIsolation[httpapi.SyncChangeItem](t, []byte(data))
 		}
 	}

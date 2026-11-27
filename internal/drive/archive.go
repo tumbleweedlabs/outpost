@@ -48,9 +48,9 @@ func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []
 	if len(ids) == 0 || len(ids) > MaxArchiveSelection {
 		return nil, ErrInvalidSelection
 	}
-	s.mutations.Lock()
+	unlock := s.lockWorkspace(workspaceID)
 	root, rows, err := s.resolveReadItems(ctx, workspaceID, ids)
-	s.mutations.Unlock()
+	unlock()
 	if err != nil {
 		return nil, err
 	}
