@@ -57,10 +57,12 @@ Instance Master Key.
 Drive offers All Files, the folder tree, and a List view. It skips symlinks and
 transient files during discovery, keeps Trash out of ordinary listings, and
 hides dotfiles and tool directories by default. Files added externally appear
-after an Instance restart in this slice. If a Workspace's directory is missing
-or unreadable, Drive for that Workspace reports that storage is unavailable.
-The startup scan also recovers completed files if an interruption prevents
-their index update.
+on the next startup scan. HTTP starts while Drive indexes each Workspace.
+Drive shows an indexing status until its Workspace scan finishes. A missing
+or unreadable Workspace root reports storage unavailable for that Workspace.
+The scan keeps previously indexed entries in unreadable subfolders and
+continues through the rest of the tree. It also recovers completed files
+if an interruption prevents their index update.
 
 ## Phase 0 verification
 

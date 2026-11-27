@@ -24,6 +24,7 @@ import (
 var (
 	ErrNotFound    = errors.New("drive: item not found")
 	ErrUnavailable = errors.New("drive: Workspace storage unavailable")
+	ErrIndexing    = errors.New("drive: Workspace indexing")
 )
 
 var starterFolders = [...]string{"Files", "Photos", "Music", "Videos", "Notes"}
@@ -41,7 +42,12 @@ type Service struct {
 	logger  *slog.Logger
 
 	mutations   sync.Mutex
-	unavailable sync.Map // Workspace ID -> failed startup scan
+	unavailable sync.Map // Workspace ID -> failed scan
+	indexing    sync.Map // Workspace ID -> pending initial scan
+
+	initialMu     sync.Mutex
+	initialCancel context.CancelFunc
+	initialDone   chan struct{}
 }
 
 func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
@@ -53,6 +59,13 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 }
 
 func (s *Service) Close() error {
+	s.initialMu.Lock()
+	cancel, done := s.initialCancel, s.initialDone
+	s.initialMu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
 	return s.users.Close()
 }
 
@@ -134,31 +147,94 @@ func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root,
 	return q.RememberDriveProvisioned(ctx, workspaceID)
 }
 
+// StartInitialScan enumerates Workspaces from SQLite and schedules filesystem
+// work after the Instance is ready to serve HTTP.
+func (s *Service) StartInitialScan(ctx context.Context) error {
+	s.initialMu.Lock()
+	defer s.initialMu.Unlock()
+	if s.initialDone != nil {
+		return errors.New("drive: initial scan already started")
+	}
+	var workspaces []sqlcgen.ListDriveWorkspacesRow
+	if err := s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
+		workspaces = append(workspaces, workspace)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(workspaces) == 0 {
+		return nil
+	}
+	for _, workspace := range workspaces {
+		s.indexing.Store(workspace.WorkspaceID, struct{}{})
+	}
+	// Start's context bounds scheduling. The worker runs until Drive closes.
+	scanCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	s.initialCancel, s.initialDone = cancel, done
+	go func() {
+		defer close(done)
+		for _, workspace := range workspaces {
+			s.mutations.Lock()
+			err := s.scanAndReport(scanCtx, workspace)
+			s.mutations.Unlock()
+			s.indexing.Delete(workspace.WorkspaceID)
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return nil
+}
+
 func (s *Service) ScanExisting(ctx context.Context) error {
 	s.mutations.Lock()
 	defer s.mutations.Unlock()
+	return s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
+		return s.scanAndReport(ctx, workspace)
+	})
+}
+
+func (s *Service) forEachWorkspace(ctx context.Context, visit func(sqlcgen.ListDriveWorkspacesRow) error) error {
 	var after string
 	for {
 		workspaces, err := s.store.Queries().ListDriveWorkspaces(ctx, after)
-		if err != nil {
+		if err != nil || len(workspaces) == 0 {
 			return err
 		}
-		if len(workspaces) == 0 {
-			return nil
-		}
 		for _, workspace := range workspaces {
-			if err := s.scanWorkspace(ctx, workspace.WorkspaceID, workspace.StorageSlug); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				s.unavailable.Store(workspace.WorkspaceID, struct{}{})
-				s.logger.ErrorContext(ctx, "could not scan Workspace storage", "workspace_id", workspace.WorkspaceID, "error", err)
-			} else {
-				s.unavailable.Delete(workspace.WorkspaceID)
+			if err := visit(workspace); err != nil {
+				return err
 			}
 			after = workspace.WorkspaceID
 		}
 	}
+}
+
+func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDriveWorkspacesRow) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.scanWorkspace(ctx, workspace.WorkspaceID, workspace.StorageSlug); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.unavailable.Store(workspace.WorkspaceID, struct{}{})
+		s.logger.ErrorContext(ctx, "could not scan Workspace storage", "workspace_id", workspace.WorkspaceID, "error", err)
+	} else {
+		s.unavailable.Delete(workspace.WorkspaceID)
+	}
+	return nil
+}
+
+func (s *Service) workspaceStatus(workspaceID string) error {
+	if _, pending := s.indexing.Load(workspaceID); pending {
+		return ErrIndexing
+	}
+	if _, failed := s.unavailable.Load(workspaceID); failed {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) error {
@@ -167,10 +243,29 @@ func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) e
 		return err
 	}
 	if !provisioned {
-		if err := checkSlug(slug); err != nil {
-			return err
+		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			// The account can be removed while this background scan is
+			// queued. Check its live mapping before creating directories.
+			if _, err := q.GetDriveStorageSlug(ctx, workspaceID); err != nil {
+				return err
+			}
+			if err := checkSlug(slug); err != nil {
+				return err
+			}
+			if err := s.users.Mkdir(slug, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+			root, err := s.openWorkspace(slug)
+			if err != nil {
+				return err
+			}
+			defer root.Close()
+			return s.seedTx(ctx, q, root, workspaceID)
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		if err := s.users.Mkdir(slug, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err != nil {
 			return err
 		}
 	}
@@ -179,13 +274,6 @@ func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) e
 		return err
 	}
 	defer root.Close()
-	if !provisioned {
-		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			return s.seedTx(ctx, q, root, workspaceID)
-		}); err != nil {
-			return err
-		}
-	}
 	return s.scan(ctx, root, workspaceID)
 }
 
@@ -197,10 +285,13 @@ func (s *Service) CreateFile(ctx context.Context, workspaceID, parentID, rawName
 	if err != nil {
 		return Item{}, err
 	}
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return Item{}, err
+	}
 	s.mutations.Lock()
 	defer s.mutations.Unlock()
-	if _, failed := s.unavailable.Load(workspaceID); failed {
-		return Item{}, ErrUnavailable
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return Item{}, err
 	}
 
 	slug, err := s.store.Queries().GetDriveStorageSlug(ctx, workspaceID)
