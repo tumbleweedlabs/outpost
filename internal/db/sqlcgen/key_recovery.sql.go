@@ -54,19 +54,19 @@ func (q *Queries) DeleteOIDCLogoutHints(ctx context.Context) error {
 	return err
 }
 
-const invalidateIdempotencyResponsesForUser = `-- name: InvalidateIdempotencyResponsesForUser :exec
+const invalidateWorkspaceIdempotencyResponses = `-- name: InvalidateWorkspaceIdempotencyResponses :exec
 UPDATE idempotency_keys
 SET response_body = x''
-WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?)
+WHERE workspace_id = ?
 `
 
-func (q *Queries) InvalidateIdempotencyResponsesForUser(ctx context.Context, userID string) error {
-	_, err := q.db.ExecContext(ctx, invalidateIdempotencyResponsesForUser, userID)
+func (q *Queries) InvalidateWorkspaceIdempotencyResponses(ctx context.Context, workspaceID string) error {
+	_, err := q.db.ExecContext(ctx, invalidateWorkspaceIdempotencyResponses, workspaceID)
 	return err
 }
 
 const listAppPasswordKeyIDs = `-- name: ListAppPasswordKeyIDs :many
-SELECT DISTINCT key_id FROM app_passwords
+SELECT DISTINCT key_id FROM app_passwords ORDER BY key_id
 `
 
 func (q *Queries) ListAppPasswordKeyIDs(ctx context.Context) ([]string, error) {
@@ -82,6 +82,37 @@ func (q *Queries) ListAppPasswordKeyIDs(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, key_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAppPasswordWorkspacesForMasterKey = `-- name: ListAppPasswordWorkspacesForMasterKey :many
+SELECT DISTINCT w.id
+FROM app_passwords a
+JOIN workspaces w ON w.user_id = a.user_id
+WHERE a.key_id = ?
+ORDER BY w.id
+`
+
+func (q *Queries) ListAppPasswordWorkspacesForMasterKey(ctx context.Context, keyID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAppPasswordWorkspacesForMasterKey, keyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -121,29 +152,4 @@ func (q *Queries) ListUsersMissingDEK(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	return items, nil
-}
-
-const resetTOTPForLostDEK = `-- name: ResetTOTPForLostDEK :execrows
-UPDATE users
-SET totp_enabled = 0,
-    totp_secret_encrypted = NULL,
-    totp_pending_secret_encrypted = NULL,
-    totp_last_used_step = NULL,
-    auth_generation = auth_generation + 1,
-    updated_at = ?
-WHERE id = ?
-  AND (totp_enabled = 1 OR totp_secret_encrypted IS NOT NULL OR totp_pending_secret_encrypted IS NOT NULL)
-`
-
-type ResetTOTPForLostDEKParams struct {
-	UpdatedAt string `json:"updated_at"`
-	ID        string `json:"id"`
-}
-
-func (q *Queries) ResetTOTPForLostDEK(ctx context.Context, arg ResetTOTPForLostDEKParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, resetTOTPForLostDEK, arg.UpdatedAt, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }

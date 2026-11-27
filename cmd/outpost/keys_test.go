@@ -146,4 +146,19 @@ func TestResetUnreadableRecoversLoginAfterMasterKeyLoss(t *testing.T) {
 	if err != nil || len(appPasswords.Items) != 0 {
 		t.Fatalf("lost App Passwords should be removed, got %d, err %v", len(appPasswords.Items), err)
 	}
+	activity, err := recovered.Auth().ListSecurityActivity(ctx, user.WorkspaceID, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := make(map[string]bool)
+	for _, item := range activity.Items {
+		if item.ActorType == "cli" {
+			actions[item.Action] = true
+		}
+	}
+	for _, want := range []string{"auth.totp_reset_master_key_loss", "auth.app_passwords_revoked_master_key_loss"} {
+		if !actions[want] {
+			t.Errorf("missing recovery event in User security activity: %s", want)
+		}
+	}
 }
