@@ -125,7 +125,7 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 		Content:     map[string]*huma.MediaType{"application/json": {Schema: registerNamedSchema[drive.Item](api.OpenAPI().Components.Schemas, "Item")}},
 		Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: huma.TypeString}}},
 	}}
-	create.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func(workspaceID string) creationWriter {
+	create.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{writer: func(workspaceID string) creationWriter {
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {
 				return func(ctx context.Context, write func(context.Context, *sqlcgen.Queries) error) error {
@@ -134,7 +134,7 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 			}
 		}
 		return nil
-	})}
+	}})}
 	huma.Register(api, create, func(ctx context.Context, input *createDriveFolderInput) (*createDriveFolderOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {

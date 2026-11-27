@@ -1,10 +1,10 @@
 -- name: InsertShareLink :one
 INSERT INTO share_links (
     id, workspace_id, user_id, item_id, token_hash, token_ciphertext,
-    label, permission, expires_at, created_at, updated_at
+    label, permission, password_hash, expires_at, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
-    ?, 'read', ?, ?, ?
+    ?, 'read', ?, ?, ?, ?
 )
 RETURNING *;
 
@@ -49,7 +49,7 @@ LIMIT sqlc.arg(page_size);
 
 -- name: UpdateShareLinkForWorkspace :execrows
 UPDATE share_links
-SET label = ?, expires_at = ?, updated_at = ?
+SET label = ?, expires_at = ?, password_hash = ?, password_version = ?, updated_at = ?
 WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL;
 
 -- name: RevokeShareLinkForWorkspace :execrows
@@ -102,3 +102,18 @@ SELECT EXISTS(SELECT 1 FROM share_links WHERE workspace_id = ? AND item_id = ?);
 UPDATE share_links
 SET token_ciphertext = NULL
 WHERE user_id = ? AND token_ciphertext IS NOT NULL;
+
+-- name: InvalidateUserShareUnlocks :exec
+UPDATE share_links SET password_version = password_version + 1
+WHERE user_id = ? AND password_hash IS NOT NULL AND revoked_at IS NULL;
+
+-- name: AddShareActivity :exec
+UPDATE share_links
+SET view_count = view_count + sqlc.arg(views),
+    download_count = download_count + sqlc.arg(downloads),
+    last_accessed_at = CASE
+        WHEN last_accessed_at IS NULL OR last_accessed_at < sqlc.arg(accessed_at)
+        THEN sqlc.arg(accessed_at)
+        ELSE last_accessed_at
+    END
+WHERE id = sqlc.arg(id);
