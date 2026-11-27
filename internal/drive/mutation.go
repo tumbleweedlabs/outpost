@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -23,6 +22,7 @@ type storageMutation struct {
 	queries     *sqlcgen.Queries
 	applied     []appliedMutation
 	needsScan   bool
+	finalize    func(context.Context, *sqlcgen.Queries, []Item) error
 }
 
 type appliedMutation struct {
@@ -57,7 +57,10 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	err = s.store.WriteTx(indexCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		var err error
 		items, changes, err = s.indexMutation(ctx, q, m)
-		return err
+		if err != nil || m.finalize == nil {
+			return err
+		}
+		return m.finalize(ctx, q, items)
 	})
 	if err != nil {
 		clean, rollbackErr := m.rollbackMoves()
@@ -134,11 +137,13 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 	var changes []wsync.Change
 	for _, op := range m.applied {
 		target := op.entries[0].relPath
-		removed, err := s.removeStaleSubtree(ctx, q, m.workspaceID, target)
-		if err != nil {
-			return nil, nil, err
+		if !op.entries[0].preserveIdentity {
+			removed, err := s.removeStaleSubtree(ctx, q, m.workspaceID, target)
+			if err != nil {
+				return nil, nil, err
+			}
+			changes = append(changes, removed...)
 		}
-		changes = append(changes, removed...)
 		if op.move != nil {
 			row, moved, err := s.relocateSubtree(ctx, q, m.workspaceID, *op.move, op.entries[0])
 			if err != nil {
@@ -238,59 +243,6 @@ func (s *Service) notifyChanges(changes []wsync.Change) {
 	for _, change := range changes {
 		s.sync.NotifyChange(change)
 	}
-}
-
-// CreateFile is the create-only byte commit. Uploads can stage request bytes
-// before entering mutate and reuse the same final scope, index and change
-// commit. A conditional replace belongs beside this method.
-func (s *Service) CreateFile(ctx context.Context, workspaceID, parentID, rawName string, source io.Reader) (Item, error) {
-	name, err := normalizeName(rawName)
-	if err != nil {
-		return Item{}, err
-	}
-	if err := s.workspaceStatus(workspaceID); err != nil {
-		return Item{}, err
-	}
-	staging, err := s.openUploadStaging()
-	if err != nil {
-		return Item{}, err
-	}
-	defer staging.Close()
-	stage, err := stageBytes(staging, cancelableCopy{ctx: ctx, input: source})
-	if err != nil {
-		return Item{}, err
-	}
-	defer staging.Remove(stage)
-
-	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
-		parentPath, err := m.folderPath(ctx, parentID)
-		if err != nil {
-			return err
-		}
-		parent, err := m.openFolder(parentPath)
-		if err != nil {
-			return err
-		}
-		defer parent.Close()
-		info, err := commitStagedFile(ctx, staging, parent, stage, name)
-		if info != nil {
-			m.recordNew(parentPath, name, info)
-		}
-		return err
-	})
-	return firstItem(items), err
-}
-
-func (s *Service) openUploadStaging() (*os.Root, error) {
-	data, err := os.OpenRoot(s.dataDir)
-	if err != nil {
-		return nil, err
-	}
-	defer data.Close()
-	if err := data.Mkdir("uploads", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
-	return openDirectory(data, "uploads")
 }
 
 func (m *storageMutation) recordNew(parentPath, name string, info fs.FileInfo) {
