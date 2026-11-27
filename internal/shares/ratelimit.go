@@ -1,0 +1,181 @@
+package shares
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/clock"
+)
+
+const (
+	DefaultMaxLookupFailuresPerIP = 30
+	DefaultMaxRequestsPerIP       = 120
+	DefaultRateLimitWindow        = time.Minute
+
+	maxRateLimitBuckets = 10_000
+)
+
+// RateLimitConfig tunes in-memory public Share Link rate limiting.
+type RateLimitConfig struct {
+	MaxLookupFailuresPerIP int
+	MaxRequestsPerIP       int
+	Window                 time.Duration
+}
+
+// RateLimitedError indicates a public Share Link request exceeded its rate limit.
+type RateLimitedError struct {
+	RetryAfter time.Duration
+}
+
+func (e *RateLimitedError) Error() string {
+	return fmt.Sprintf("too many requests; try again in %d seconds", max(1, int(math.Ceil(e.RetryAfter.Seconds()))))
+}
+
+// TokenRateLimiter tracks public share request and token-probing bursts in
+// memory using an injectable clock, avoiding SQLite write contention.
+type TokenRateLimiter struct {
+	clk         clock.Clock
+	maxFailures int
+	maxRequests int
+	window      time.Duration
+
+	mu       sync.Mutex
+	requests map[string][]time.Time
+	failures map[string][]time.Time
+}
+
+func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter {
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	if cfg.MaxLookupFailuresPerIP <= 0 {
+		cfg.MaxLookupFailuresPerIP = DefaultMaxLookupFailuresPerIP
+	}
+	if cfg.MaxRequestsPerIP <= 0 {
+		cfg.MaxRequestsPerIP = DefaultMaxRequestsPerIP
+	}
+	if cfg.Window <= 0 {
+		cfg.Window = DefaultRateLimitWindow
+	}
+	return &TokenRateLimiter{
+		clk:         clk,
+		maxFailures: cfg.MaxLookupFailuresPerIP,
+		maxRequests: cfg.MaxRequestsPerIP,
+		window:      cfg.Window,
+		requests:    make(map[string][]time.Time),
+		failures:    make(map[string][]time.Time),
+	}
+}
+
+// Allow checks both the per-IP request budget and failed-lookup budget and
+// records a request hit if allowed.
+func (l *TokenRateLimiter) Allow(clientIP string) error {
+	now := l.clk.Now().UTC()
+	key := clientKey(clientIP)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if retry := l.checkBucketLocked(l.failures, key, l.maxFailures, now); retry > 0 {
+		return &RateLimitedError{RetryAfter: retry}
+	}
+	if retry := l.checkBucketLocked(l.requests, key, l.maxRequests, now); retry > 0 {
+		return &RateLimitedError{RetryAfter: retry}
+	}
+	l.ensureCapacityLocked(l.requests, key, now)
+	entries := l.pruneBucketLocked(l.requests, key, now)
+	l.requests[key] = append(entries, now)
+	return nil
+}
+
+// RecordFailure records an unavailable/invalid token lookup from clientIP.
+func (l *TokenRateLimiter) RecordFailure(clientIP string) {
+	now := l.clk.Now().UTC()
+	key := clientKey(clientIP)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.ensureCapacityLocked(l.failures, key, now)
+	entries := l.pruneBucketLocked(l.failures, key, now)
+	l.failures[key] = append(entries, now)
+}
+
+func (l *TokenRateLimiter) ensureCapacityLocked(buckets map[string][]time.Time, incomingKey string, now time.Time) {
+	if _, exists := buckets[incomingKey]; exists || len(buckets) < maxRateLimitBuckets {
+		return
+	}
+	l.pruneAllLocked(buckets, now)
+	if len(buckets) < maxRateLimitBuckets {
+		return
+	}
+	var oldestKey string
+	var oldestSeen time.Time
+	for k, entries := range buckets {
+		if len(entries) == 0 {
+			delete(buckets, k)
+			return
+		}
+		last := entries[len(entries)-1]
+		if oldestKey == "" || last.Before(oldestSeen) {
+			oldestKey = k
+			oldestSeen = last
+		}
+	}
+	if oldestKey != "" {
+		delete(buckets, oldestKey)
+	}
+}
+
+func (l *TokenRateLimiter) checkBucketLocked(buckets map[string][]time.Time, key string, limit int, now time.Time) time.Duration {
+	entries := l.pruneBucketLocked(buckets, key, now)
+	if len(entries) < limit {
+		return 0
+	}
+	oldest := entries[len(entries)-limit]
+	retry := oldest.Add(l.window).Sub(now)
+	if retry < time.Second {
+		retry = time.Second
+	}
+	return time.Duration(math.Ceil(retry.Seconds())) * time.Second
+}
+
+func (l *TokenRateLimiter) pruneBucketLocked(buckets map[string][]time.Time, key string, now time.Time) []time.Time {
+	entries, ok := buckets[key]
+	if !ok {
+		return nil
+	}
+	cutoff := now.Add(-l.window)
+	idx := 0
+	for idx < len(entries) && !entries[idx].After(cutoff) {
+		idx++
+	}
+	if idx == len(entries) {
+		delete(buckets, key)
+		return nil
+	}
+	if idx > 0 {
+		trimmed := make([]time.Time, len(entries)-idx)
+		copy(trimmed, entries[idx:])
+		buckets[key] = trimmed
+		return trimmed
+	}
+	return entries
+}
+
+func (l *TokenRateLimiter) pruneAllLocked(buckets map[string][]time.Time, now time.Time) {
+	for k := range buckets {
+		l.pruneBucketLocked(buckets, k, now)
+	}
+}
+
+func clientKey(clientIP string) string {
+	ip := strings.TrimSpace(clientIP)
+	if ip == "" {
+		return "unknown"
+	}
+	return ip
+}

@@ -21,6 +21,7 @@ import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
 import { Security } from '../settings/security';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
+import { PublicSharePage, PublicShareUnavailable } from '../shares/public';
 import { validateNext } from './next';
 
 export const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
@@ -227,13 +228,34 @@ const resetRoutes = (['password', 'totp'] as const).map((kind) => createRoute({
   },
 }));
 
+const publicShareIndex = createRoute({
+  getParentRoute: () => root,
+  path: '/s',
+  component: PublicShareUnavailable,
+});
+
+const publicShare = createRoute({
+  getParentRoute: () => root,
+  path: '/s/$token',
+  component: () => {
+    const { token } = publicShare.useParams();
+    return <PublicSharePage token={token} />;
+  },
+});
+
+const publicShareCatchAll = createRoute({
+  getParentRoute: () => root,
+  path: '/s/$',
+  component: PublicShareUnavailable,
+});
+
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, drive, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
     settings.addChildren([appearance, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminOIDC]),
   ]),
-  login, setup, registration, invite, ...resetRoutes,
+  login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });

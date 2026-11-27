@@ -367,6 +367,51 @@
         ],
         "type": "object"
       },
+      "CreateShareLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "description": "Optional UTC expiration timestamp. Omit for no expiration.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "item_id": {
+            "description": "Type-prefixed Drive file identifier (itm_...).",
+            "minLength": 1,
+            "type": "string"
+          },
+          "label": {
+            "description": "Optional human-readable label for this Share Link.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id"
+        ],
+        "type": "object"
+      },
+      "DriveTrashImpactInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "item_ids": {
+            "description": "Drive item IDs in the current Workspace.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item_ids"
+        ],
+        "type": "object"
+      },
       "DriveUploadConflictProblem": {
         "additionalProperties": false,
         "properties": {
@@ -602,6 +647,9 @@
             "format": "int64",
             "minimum": 1,
             "type": "integer"
+          },
+          "shares_enabled": {
+            "type": "boolean"
           },
           "storage_local_root": {
             "maxLength": 4096,
@@ -1758,6 +1806,38 @@
         ],
         "type": "object"
       },
+      "PageShareLink": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/ShareLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
@@ -2029,6 +2109,59 @@
           "title",
           "status",
           "code"
+        ],
+        "type": "object"
+      },
+      "PublicShare": {
+        "additionalProperties": false,
+        "properties": {
+          "content_type": {
+            "description": "Detected or extension-derived MIME type.",
+            "type": "string"
+          },
+          "download_url": {
+            "description": "Relative public download URL for this Share Link.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Optional UTC expiration timestamp.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "instance_name": {
+            "description": "Display name of the Outpost Instance.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Kind of the shared item.",
+            "enum": [
+              "file"
+            ],
+            "type": "string"
+          },
+          "modified_at": {
+            "description": "Live file modification timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "description": "Filename of the shared item.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "description": "Live file size in bytes.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_name",
+          "kind",
+          "name",
+          "size_bytes",
+          "content_type",
+          "modified_at",
+          "download_url"
         ],
         "type": "object"
       },
@@ -2583,6 +2716,100 @@
         ],
         "type": "object"
       },
+      "ShareLink": {
+        "additionalProperties": false,
+        "properties": {
+          "can_copy": {
+            "description": "True when the full share URL can be re-copied from the Workspace.",
+            "type": "boolean"
+          },
+          "created_at": {
+            "description": "Creation timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Optional UTC expiration timestamp.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Type-prefixed UUIDv7 Share Link identifier (shr_...).",
+            "type": "string"
+          },
+          "item_id": {
+            "description": "Type-prefixed Drive item identifier (itm_...).",
+            "type": "string"
+          },
+          "item_kind": {
+            "description": "Target item kind if still indexed.",
+            "enum": [
+              "file",
+              "folder"
+            ],
+            "type": "string"
+          },
+          "item_name": {
+            "description": "Current filename if the target item still exists.",
+            "type": "string"
+          },
+          "item_path": {
+            "description": "Current Workspace-relative path if still indexed.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Optional human-readable label for this Share Link.",
+            "type": "string"
+          },
+          "permission": {
+            "description": "Access level granted by this Share Link.",
+            "enum": [
+              "read"
+            ],
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "UTC timestamp when the link was permanently revoked.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "revoked_reason": {
+            "description": "Reason the link was revoked.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Current owner-visible status of this Share Link.",
+            "enum": [
+              "active",
+              "expired",
+              "revoked",
+              "target_missing",
+              "paused"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last update timestamp (UTC RFC 3339).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "description": "Full share URL when an encrypted copy is available and the link is not revoked.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "item_id",
+          "label",
+          "permission",
+          "status",
+          "can_copy",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "StepUpRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2897,6 +3124,26 @@
         ],
         "type": "object"
       },
+      "TrashImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "active_share_count": {
+            "description": "Number of active Share Links that will be permanently revoked.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "affected_item_count": {
+            "description": "Number of items (including descendants) with active Share Links.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_share_count",
+          "affected_item_count"
+        ],
+        "type": "object"
+      },
       "TrashItem": {
         "additionalProperties": false,
         "properties": {
@@ -2970,6 +3217,26 @@
           "next_cursor",
           "has_more"
         ],
+        "type": "object"
+      },
+      "UpdateShareLinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "clear_expiration": {
+            "description": "Set true to remove expiration so the link never expires.",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "description": "Optional updated UTC expiration timestamp.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "label": {
+            "description": "Optional updated label.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UserProfileResponse": {
@@ -7369,6 +7636,102 @@
         ]
       }
     },
+    "/api/v1/drive/trash/impact": {
+      "post": {
+        "operationId": "getDriveTrashImpact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveTrashImpactInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashImpact"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Check active Share Links affected before moving items to Trash",
+        "tags": [
+          "Drive"
+        ]
+      }
+    },
     "/api/v1/drive/trash/{id}": {
       "delete": {
         "operationId": "deleteDriveTrashItem",
@@ -10016,6 +10379,976 @@
         "summary": "Exchange an authorization code or rotate a refresh token",
         "tags": [
           "OAuth"
+        ]
+      }
+    },
+    "/api/v1/public/shares/{token}": {
+      "get": {
+        "description": "Resolves an opaque Share Link token against live storage without authentication. Invalid, expired, revoked, trashed, missing, suspended-owner, or paused links all return the same generic 404 response.",
+        "operationId": "getPublicShare",
+        "parameters": [
+          {
+            "description": "Opaque 128-bit Share Link token.",
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "description": "Opaque 128-bit Share Link token.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicShare"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Robots-Tag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [],
+        "summary": "Read public Share Link metadata",
+        "tags": [
+          "Public Shares"
+        ]
+      }
+    },
+    "/api/v1/public/shares/{token}/download": {
+      "get": {
+        "operationId": "downloadPublicShare",
+        "parameters": [
+          {
+            "description": "Opaque 128-bit Share Link token.",
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional byte ranges.",
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Resume a range if this strong ETag still matches.",
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return 304 if the file ETag matches.",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return 412 if the file ETag has changed.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Shared file bytes as an isolated attachment.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the live file version.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Robots-Tag": {
+                "description": "noindex, nofollow.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "multipart/byteranges": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial file content.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the live file version.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Robots-Tag": {
+                "description": "noindex, nofollow.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The file still matches the supplied ETag.",
+            "headers": {
+              "ETag": {
+                "description": "Strong validator for the live file version.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [],
+        "summary": "Download a publicly shared file",
+        "tags": [
+          "Public Shares"
+        ]
+      },
+      "head": {
+        "operationId": "headPublicShareDownload",
+        "parameters": [
+          {
+            "description": "Opaque 128-bit Share Link token.",
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return 304 if the file ETag matches.",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return 412 if the file ETag has changed.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Headers for the live shared file.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Attachment filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the live file version.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Robots-Tag": {
+                "description": "noindex, nofollow.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The file still matches the supplied ETag.",
+            "headers": {
+              "ETag": {
+                "description": "Strong validator for the live file version.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "412": {
+            "description": "Precondition Failed"
+          },
+          "429": {
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [],
+        "summary": "Inspect public Share Link download headers",
+        "tags": [
+          "Public Shares"
+        ]
+      }
+    },
+    "/api/v1/shares": {
+      "get": {
+        "operationId": "listShareLinks",
+        "parameters": [
+          {
+            "description": "Optional Drive item ID to filter links for one item.",
+            "explode": false,
+            "in": "query",
+            "name": "item_id",
+            "schema": {
+              "description": "Optional Drive item ID to filter links for one item.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include permanently revoked links in the response.",
+            "explode": false,
+            "in": "query",
+            "name": "include_revoked",
+            "schema": {
+              "description": "Include permanently revoked links in the response.",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Opaque cursor returned by this listing.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque cursor returned by this listing.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageShareLink"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List Share Links in the authenticated Workspace",
+        "tags": [
+          "Shares"
+        ]
+      },
+      "post": {
+        "operationId": "createShareLink",
+        "parameters": [
+          {
+            "description": "Optional retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateShareLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareLink"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a read-only Share Link for a Drive file",
+        "tags": [
+          "Shares"
+        ]
+      }
+    },
+    "/api/v1/shares/{id}": {
+      "delete": {
+        "operationId": "revokeShareLink",
+        "parameters": [
+          {
+            "description": "Type-prefixed Share Link identifier (shr_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed Share Link identifier (shr_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Permanently revoke a Share Link",
+        "tags": [
+          "Shares"
+        ]
+      },
+      "get": {
+        "operationId": "getShareLink",
+        "parameters": [
+          {
+            "description": "Type-prefixed Share Link identifier (shr_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed Share Link identifier (shr_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareLink"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get one Share Link in the authenticated Workspace",
+        "tags": [
+          "Shares"
+        ]
+      },
+      "patch": {
+        "operationId": "updateShareLink",
+        "parameters": [
+          {
+            "description": "Type-prefixed Share Link identifier (shr_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Type-prefixed Share Link identifier (shr_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateShareLinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareLink"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update a Share Link in place without changing its URL",
+        "tags": [
+          "Shares"
         ]
       }
     },

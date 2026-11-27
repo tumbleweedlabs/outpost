@@ -600,6 +600,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/trash/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check active Share Links affected before moving items to Trash */
+        post: operations["getDriveTrashImpact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/trash/{id}": {
         parameters: {
             query?: never;
@@ -1120,6 +1137,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/shares/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read public Share Link metadata
+         * @description Resolves an opaque Share Link token against live storage without authentication. Invalid, expired, revoked, trashed, missing, suspended-owner, or paused links all return the same generic 404 response.
+         */
+        get: operations["getPublicShare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/shares/{token}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a publicly shared file */
+        get: operations["downloadPublicShare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** Inspect public Share Link download headers */
+        head: operations["headPublicShareDownload"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Share Links in the authenticated Workspace */
+        get: operations["listShareLinks"];
+        put?: never;
+        /** Create a read-only Share Link for a Drive file */
+        post: operations["createShareLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shares/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one Share Link in the authenticated Workspace */
+        get: operations["getShareLink"];
+        put?: never;
+        post?: never;
+        /** Permanently revoke a Share Link */
+        delete: operations["revokeShareLink"];
+        options?: never;
+        head?: never;
+        /** Update a Share Link in place without changing its URL */
+        patch: operations["updateShareLink"];
+        trace?: never;
+    };
     "/api/v1/sync/changes": {
         parameters: {
             query?: never;
@@ -1302,6 +1394,21 @@ export interface components {
             /** @enum {string} */
             kind: "password" | "totp";
         };
+        CreateShareLinkInputBody: {
+            /**
+             * Format: date-time
+             * @description Optional UTC expiration timestamp. Omit for no expiration.
+             */
+            expires_at?: string;
+            /** @description Type-prefixed Drive file identifier (itm_...). */
+            item_id: string;
+            /** @description Optional human-readable label for this Share Link. */
+            label?: string;
+        };
+        DriveTrashImpactInputBody: {
+            /** @description Drive item IDs in the current Workspace. */
+            item_ids: string[] | null;
+        };
         DriveUploadConflictProblem: {
             /** @description Stable snake_case machine-readable error code. */
             code: string;
@@ -1382,6 +1489,7 @@ export interface components {
             session_idle_days?: number;
             /** Format: int64 */
             session_max_days?: number;
+            shares_enabled?: boolean;
             storage_local_root?: string;
         };
         InviteCreatedOutputBody: {
@@ -1753,6 +1861,14 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        PageShareLink: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["ShareLink"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
         PreferencePatch: {
             /** @enum {string} */
             drive_layout?: "list" | "grid";
@@ -1862,6 +1978,36 @@ export interface components {
             title: string;
             /** @description URI identifying the error class. */
             type: string;
+        };
+        PublicShare: {
+            /** @description Detected or extension-derived MIME type. */
+            content_type: string;
+            /** @description Relative public download URL for this Share Link. */
+            download_url: string;
+            /**
+             * Format: date-time
+             * @description Optional UTC expiration timestamp.
+             */
+            expires_at?: string;
+            /** @description Display name of the Outpost Instance. */
+            instance_name: string;
+            /**
+             * @description Kind of the shared item.
+             * @enum {string}
+             */
+            kind: "file";
+            /**
+             * Format: date-time
+             * @description Live file modification timestamp (UTC RFC 3339).
+             */
+            modified_at: string;
+            /** @description Filename of the shared item. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Live file size in bytes.
+             */
+            size_bytes: number;
         };
         RecoveryCodesResponseBody: {
             /** @description Newly generated single-use recovery codes shown once. */
@@ -2066,6 +2212,59 @@ export interface components {
             session?: components["schemas"]["SessionResponse"];
             user: components["schemas"]["UserProfileResponse"];
         };
+        ShareLink: {
+            /** @description True when the full share URL can be re-copied from the Workspace. */
+            can_copy: boolean;
+            /**
+             * Format: date-time
+             * @description Creation timestamp (UTC RFC 3339).
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description Optional UTC expiration timestamp.
+             */
+            expires_at?: string;
+            /** @description Type-prefixed UUIDv7 Share Link identifier (shr_...). */
+            id: string;
+            /** @description Type-prefixed Drive item identifier (itm_...). */
+            item_id: string;
+            /**
+             * @description Target item kind if still indexed.
+             * @enum {string}
+             */
+            item_kind?: "file" | "folder";
+            /** @description Current filename if the target item still exists. */
+            item_name?: string;
+            /** @description Current Workspace-relative path if still indexed. */
+            item_path?: string;
+            /** @description Optional human-readable label for this Share Link. */
+            label: string;
+            /**
+             * @description Access level granted by this Share Link.
+             * @enum {string}
+             */
+            permission: "read";
+            /**
+             * Format: date-time
+             * @description UTC timestamp when the link was permanently revoked.
+             */
+            revoked_at?: string;
+            /** @description Reason the link was revoked. */
+            revoked_reason?: string;
+            /**
+             * @description Current owner-visible status of this Share Link.
+             * @enum {string}
+             */
+            status: "active" | "expired" | "revoked" | "target_missing" | "paused";
+            /**
+             * Format: date-time
+             * @description Last update timestamp (UTC RFC 3339).
+             */
+            updated_at: string;
+            /** @description Full share URL when an encrypted copy is available and the link is not revoked. */
+            url?: string;
+        };
         StepUpRequestBody: {
             /** @description Current User password. */
             password: string;
@@ -2189,6 +2388,18 @@ export interface components {
             /** @description Drive item IDs in the current Workspace. */
             item_ids: string[] | null;
         };
+        TrashImpact: {
+            /**
+             * Format: int64
+             * @description Number of active Share Links that will be permanently revoked.
+             */
+            active_share_count: number;
+            /**
+             * Format: int64
+             * @description Number of items (including descendants) with active Share Links.
+             */
+            affected_item_count: number;
+        };
         TrashItem: {
             /**
              * Format: date-time
@@ -2218,6 +2429,17 @@ export interface components {
              * @description Retention applied to newly trashed items.
              */
             retention_days: number;
+        };
+        UpdateShareLinkInputBody: {
+            /** @description Set true to remove expiration so the link never expires. */
+            clear_expiration?: boolean;
+            /**
+             * Format: date-time
+             * @description Optional updated UTC expiration timestamp.
+             */
+            expires_at?: string;
+            /** @description Optional updated label. */
+            label?: string;
         };
         UserProfileResponse: {
             /**
@@ -5019,6 +5241,76 @@ export interface operations {
             };
         };
     };
+    getDriveTrashImpact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DriveTrashImpactInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashImpact"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     deleteDriveTrashItem: {
         parameters: {
             query?: never;
@@ -6738,6 +7030,610 @@ export interface operations {
                     "application/json": {
                         error: string;
                     };
+                };
+            };
+        };
+    };
+    getPublicShare: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Referrer-Policy"?: string;
+                    "X-Content-Type-Options"?: string;
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicShare"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    downloadPublicShare: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional byte ranges. */
+                Range?: string;
+                /** @description Resume a range if this strong ETag still matches. */
+                "If-Range"?: string;
+                /** @description Return 304 if the file ETag matches. */
+                "If-None-Match"?: string;
+                /** @description Return 412 if the file ETag has changed. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Shared file bytes as an isolated attachment. */
+            200: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Partial file content. */
+            206: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "multipart/byteranges": string;
+                };
+            };
+            /** @description The file still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    headPublicShareDownload: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Return 304 if the file ETag matches. */
+                "If-None-Match"?: string;
+                /** @description Return 412 if the file ETag has changed. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Headers for the live shared file. */
+            200: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listShareLinks: {
+        parameters: {
+            query?: {
+                /** @description Optional Drive item ID to filter links for one item. */
+                item_id?: string;
+                /** @description Include permanently revoked links in the response. */
+                include_revoked?: boolean;
+                /** @description Opaque cursor returned by this listing. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageShareLink"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createShareLink: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateShareLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareLink"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getShareLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed Share Link identifier (shr_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareLink"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revokeShareLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed Share Link identifier (shr_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateShareLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed Share Link identifier (shr_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateShareLinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareLink"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

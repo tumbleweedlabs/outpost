@@ -1,9 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
-import { ChevronDown, ChevronRight, Clock, File, Folder, FolderOpen, FolderPlus, Star, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, ChevronRight, Clock, File, Folder, FolderOpen, FolderPlus, Link2, Star, Trash2, Upload } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
-import { APIError, checkResponse } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
@@ -13,6 +13,7 @@ import { DriveEntries, type DropTarget } from './entries';
 import { DriveLightbox } from './lightbox';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
+import { DriveShareDialog, TrashRevokeWarningDialog, type TrashImpact } from './shares';
 import { canTransferTo, type DropTargetProps } from './transfer';
 import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
@@ -136,11 +137,15 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   const selectedItems = items.filter((item) => selected.has(item.id));
   const singleItem = selectedItems.length === 1 ? selectedItems[0] : undefined;
   const [dialog, setDialog] = useState<{ location?: string; action: Exclude<DriveAction, { kind: 'trash' }> }>();
+  const [shareDialog, setShareDialog] = useState<{ location?: string; item: Item }>();
+  const [trashWarning, setTrashWarning] = useState<{ location?: string; items: Item[]; impact?: TrashImpact }>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const dragItems = useRef<Item[]>([]);
   const [dropHighlight, setDropHighlight] = useState<string>();
   const dialogAction = dialog && dialog.location === location ? dialog.action : undefined;
+  const shareDialogItem = shareDialog && shareDialog.location === location ? shareDialog.item : undefined;
+  const pendingTrashWarning = trashWarning && trashWarning.location === location ? trashWarning : undefined;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [previewID, setPreviewID] = useState<string>();
   const previewFiles = items.filter((item) => item.kind === 'file');
@@ -210,13 +215,51 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   async function submit(action: DriveAction, value?: string) {
     const message = await runDriveAction(action, value);
     await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+    if (action.kind === 'trash') await queryClient.invalidateQueries({ queryKey: ['shares', userID] });
     if (action.kind === 'move' || action.kind === 'trash') setSelection({ location, ids: new Set() });
     setNotice(message);
+  }
+
+  async function commitMoveToTrash(targetItems: Item[]) {
+    setBusy(true);
+    setNotice('');
+    try {
+      await submit({ kind: 'trash', items: targetItems });
+      setTrashWarning(undefined);
+      title.current?.focus();
+    } catch (error) {
+      setNotice(error instanceof APIError ? error.message : 'Could not move the selection to Trash.');
+      await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function moveSelectionToTrash() {
     setBusy(true);
     setNotice('');
+    let impact: TrashImpact | undefined;
+    try {
+      impact = requireData(await apiClient.POST('/api/v1/drive/trash/impact', {
+        body: { item_ids: selectedItems.map((item) => item.id) },
+      }));
+    } catch (error) {
+      if (error instanceof APIError && (error.status === 404 || error.status === 422)) {
+        setNotice(error.message);
+        await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+        setBusy(false);
+        return;
+      }
+      // Degrade gracefully when the preflight impact check is temporarily unavailable.
+      setTrashWarning({ location, items: selectedItems });
+      setBusy(false);
+      return;
+    }
+    if (impact.active_share_count > 0) {
+      setTrashWarning({ location, items: selectedItems, impact });
+      setBusy(false);
+      return;
+    }
     try {
       await submit({ kind: 'trash', items: selectedItems });
       title.current?.focus();
@@ -309,6 +352,8 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   const previousLocation = useRef(location);
   useEffect(() => {
     setDialog(undefined);
+    setShareDialog(undefined);
+    setTrashWarning(undefined);
     setPreviewID(undefined);
   }, [location]);
   useEffect(() => {
@@ -364,6 +409,12 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
               {canOrganize && selectedItems.length <= 100 && (
                 <DriveDownloadButton href={singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id))}
                   label={singleItem ? 'Download' : 'Download ZIP'} setNotice={setNotice} />
+              )}
+              {singleItem && singleItem.kind === 'file' && canOrganize && (
+                <button type="button" className="secondary-button" disabled={busy}
+                  onClick={() => { setNotice(''); setShareDialog({ location, item: singleItem }); }}>
+                  <Link2 size={15} aria-hidden="true" />Share
+                </button>
               )}
               {singleItem && canOrganize && <button type="button" className="secondary-button" disabled={busy}
                 onClick={() => open({ kind: 'rename', item: singleItem })}>Rename</button>}
@@ -424,13 +475,18 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
             {showListing && query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
             {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
           </div>
-          {detailsOpen && <DetailsInspector id={detailsID} item={singleItem} close={closeDetails} />}
+          {detailsOpen && <DetailsInspector id={detailsID} userID={userID} item={singleItem} close={closeDetails}
+            onShare={(item) => setShareDialog({ location, item })} />}
         </div>
         {previewItem && <DriveLightbox items={previewFiles} active={previewItem}
           onSelect={setPreviewID} close={() => setPreviewID(undefined)} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
           close={() => setDialog(undefined)} submit={submit}
           refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}
+        {shareDialogItem && <DriveShareDialog userID={userID} item={shareDialogItem} close={() => setShareDialog(undefined)} />}
+        {pendingTrashWarning && <TrashRevokeWarningDialog items={pendingTrashWarning.items} impact={pendingTrashWarning.impact}
+          busy={busy} close={() => setTrashWarning(undefined)}
+          confirm={() => void commitMoveToTrash(pendingTrashWarning.items)} />}
       </section>}
     </PillarLayout>
   );

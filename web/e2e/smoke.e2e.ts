@@ -920,3 +920,127 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.locator('.cm-content')).toContainText('Standalone Drive Doc');
   });
 });
+
+test.describe('Read-only file Share Links', () => {
+  test.use({ driveSeed: admin });
+
+  test('owner manages named links, recipient downloads without an account, Admin pauses sharing, and Trash warns and revokes', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    await page.goto('/drive');
+    const filesTable = page.getByRole('table', { name: 'All Files list' });
+    await filesTable.getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Release notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Share Link v1 payload'),
+    });
+    const list = page.getByRole('table', { name: 'Files list' });
+    await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toBeVisible();
+    const trayToggle = page.getByRole('button', { name: 'Activity & Uploads' });
+    if (await trayToggle.getAttribute('aria-expanded') === 'true') {
+      await trayToggle.click();
+    }
+
+    // Select the file and create the first named link via the Share dialog.
+    await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    const shareDialog = page.getByTestId('drive-share-dialog');
+    await expect(shareDialog).toBeVisible();
+    await shareDialog.getByLabel('Link name (optional)').fill('Partner link');
+    await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const firstRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner link' });
+    await expect(firstRow).toBeVisible();
+    const firstURL = (await firstRow.locator('code').textContent())?.trim() ?? '';
+    expect(firstURL).toMatch(/\/s\/[A-Za-z0-9_-]{22}$/);
+
+    // Edit the first link in place without rotating its URL.
+    await firstRow.getByRole('button', { name: 'Edit Partner link' }).click();
+    await shareDialog.getByLabel('Link name', { exact: true }).fill('Partner review');
+    await shareDialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+    const editedRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+    await expect(editedRow).toBeVisible();
+    await expect(editedRow.locator('code')).toHaveText(firstURL);
+    await page.keyboard.press('Escape');
+
+    // Create a second independent link directly from the Details inspector.
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    const details = page.getByRole('complementary', { name: 'Details', exact: true });
+    await details.getByLabel('Link name (optional)').fill('Press copy');
+    await details.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const secondRow = details.getByTestId('share-link-row').filter({ hasText: 'Press copy' });
+    await expect(secondRow).toBeVisible();
+    const secondURL = (await secondRow.locator('code').textContent())?.trim() ?? '';
+    expect(secondURL).not.toBe(firstURL);
+
+    // Anonymous recipient opens the first Share Link without an account and downloads bytes.
+    const anonContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const externalRequests = await blockExternalRequests(anonContext, origin);
+      const recipientPage = await anonContext.newPage();
+      const firstPath = new URL(firstURL).pathname;
+      const secondPath = new URL(secondURL).pathname;
+
+      const response = await recipientPage.goto(firstPath);
+      expect(response?.status()).toBe(200);
+      await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      const downloadPromise = recipientPage.waitForEvent('download');
+      await recipientPage.getByRole('link', { name: 'Download file' }).click();
+      const download = await downloadPromise;
+      expect(download.suggestedFilename()).toBe('Release notes.txt');
+      const dlResponse = await anonContext.request.get(origin + '/api/v1/public/shares/' + firstPath.slice(3) + '/download');
+      expect(dlResponse.status()).toBe(200);
+      expect(await dlResponse.text()).toBe('Share Link v1 payload');
+
+      // Revoke only the first link; second link continues working.
+      await details.getByRole('button', { name: 'Revoke Partner review' }).click();
+      await expect(details.getByTestId('share-link-row')).toHaveCount(1);
+      const revokedResponse = await recipientPage.goto(firstPath);
+      expect(revokedResponse?.status()).toBe(404);
+      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      const stillActive = await recipientPage.goto(secondPath);
+      expect(stillActive?.status()).toBe(200);
+
+      // Admin pauses sharing Instance-wide via General settings; recipient sees generic 404.
+      await page.goto('/admin/general');
+      const adminGeneral = page.getByTestId('admin-general');
+      await adminGeneral.getByLabel('Share Links').selectOption('paused');
+      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
+      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      const pausedResponse = await recipientPage.goto(secondPath);
+      expect(pausedResponse?.status()).toBe(404);
+      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+
+      // Admin resumes sharing; second link serves again.
+      await adminGeneral.getByLabel('Share Links').selectOption('enabled');
+      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
+      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      const resumedResponse = await recipientPage.goto(secondPath);
+      expect(resumedResponse?.status()).toBe(200);
+
+      // Owner moves file to Trash -> sees Share Link revocation warning -> confirms -> link revoked permanently.
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+      await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
+      await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+      const warning = page.getByTestId('drive-trash-share-warning');
+      await expect(warning).toBeVisible();
+      await expect(warning).toContainText(/permanently revoke 1 active Share Link/i);
+      await expect(warning.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+      await warning.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+      await expect(warning).toHaveCount(0);
+      await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toHaveCount(0);
+
+      // Restore from Trash: file returns private and old link stays unavailable.
+      await page.getByRole('link', { name: 'Trash', exact: true }).click();
+      await page.getByRole('button', { name: 'Restore', exact: true }).click();
+      await expect(page.getByText(/Restored to/i)).toBeVisible();
+      const afterRestore = await recipientPage.goto(secondPath);
+      expect(afterRestore?.status()).toBe(404);
+      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await anonContext.close();
+    }
+  });
+});
