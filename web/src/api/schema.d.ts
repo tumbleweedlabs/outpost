@@ -436,6 +436,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/items/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a small Drive file
+         * @description Streams file bytes up to the advertised simple upload limit. Create-only by default. Use keep_both to choose a numbered name or send the live ETag in If-Match to replace the existing file. A UUID Idempotency-Key safely replays a successful result for 24 hours.
+         */
+        post: operations["uploadDriveFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/items/{id}": {
         parameters: {
             query?: never;
@@ -1042,6 +1062,44 @@ export interface components {
         CreateResetLinkInputBody: {
             /** @enum {string} */
             kind: "password" | "totp";
+        };
+        DriveUploadConflictProblem: {
+            /** @description Stable snake_case machine-readable error code. */
+            code: string;
+            /** @description Human-readable explanation without internal stack/SQL leaks. */
+            detail?: string;
+            /** @description Field-level validation errors for 422 responses. */
+            errors?: components["schemas"]["FieldError"][] | null;
+            /** @description Live strong ETag, when the destination is a replaceable file. */
+            etag?: string;
+            existing_name?: string;
+            /** @description Correlation ID for the failing request. */
+            request_id?: string;
+            /**
+             * Format: int64
+             * @description HTTP status code.
+             */
+            status: number;
+            /** @description Short HTTP status summary. */
+            title: string;
+            /** @description URI identifying the error class. */
+            type: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        DriveUploadResult: {
+            etag: string;
+            /** @description Stable type-prefixed Drive item ID. */
+            id: string;
+            /** @enum {string} */
+            kind: "folder" | "file";
+            /** Format: date-time */
+            modified_at?: string;
+            name: string;
+            /** @description Parent folder ID. Omitted for items at the root. */
+            parent_id?: string;
+            /** Format: int64 */
+            size_bytes: number;
         };
         FeaturesStruct: {
             app_passwords: boolean;
@@ -3199,6 +3257,167 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    uploadDriveFile: {
+        parameters: {
+            query: {
+                /** @description Filename, without directories. */
+                name: string;
+                /** @description Destination folder ID. Omit for the Workspace root. */
+                parent_id?: string;
+                /** @description Use keep_both or replace. Omit for create-only or send If-Match to replace. */
+                collision?: string;
+            };
+            header?: {
+                /** @description One strong ETag from an upload result or a collision response. Required with replace. */
+                "If-Match"?: string;
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description File replaced */
+            200: {
+                headers: {
+                    /** @description The current strong file ETag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveUploadResult"];
+                };
+            };
+            /** @description File created */
+            201: {
+                headers: {
+                    /** @description The current strong file ETag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveUploadResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    /** @description The current strong file ETag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["DriveUploadConflictProblem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    /** @description The current strong file ETag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["DriveUploadConflictProblem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };

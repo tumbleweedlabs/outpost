@@ -93,7 +93,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 		},
 	}
 	if startup {
-		walk.reapTransient = s.reapCopyStage
+		walk.reapTransient = s.reapLocalStage
 	}
 	if err := walk.discover(ctx, root, ".", visible); err != nil {
 		return outcome, err

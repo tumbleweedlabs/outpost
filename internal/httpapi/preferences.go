@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 type preferencesOutput struct {
@@ -69,10 +70,11 @@ func registerPreferences(api huma.API, deps Dependencies) {
 	})
 	huma.Register(api, accountOperation("getMyCapabilities", http.MethodGet, "/api/v1/me/capabilities", "Get Workspace limits and feature flags", "Discovery"), func(context.Context, *struct{}) (*capabilityOutput, error) {
 		out := &capabilityOutput{}
-		out.Body.Limits.MaxSimpleUploadBytes = 25 << 20
+		out.Body.Limits.MaxSimpleUploadBytes = drive.MaxSimpleUploadBytes
 		out.Body.Limits.TUSChunkBytes = 16 << 20
 		out.Body.Features.AppPasswords = true
 		out.Body.Features.Drive = deps.Drive != nil && deps.Drive() != nil
+		out.Body.Features.Uploads = out.Body.Features.Drive
 		return out, nil
 	})
 }
