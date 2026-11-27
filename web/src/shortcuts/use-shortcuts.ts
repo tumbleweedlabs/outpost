@@ -16,7 +16,7 @@ export function useShortcuts(onAction: (action: ShortcutActionId) => void, pause
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.getModifierState('AltGraph')) return;
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return;
-      if (document.querySelector('.dialog[data-open]')) {
+      if (document.querySelector('.dialog[data-open], dialog[open]')) {
         matcher.reset();
         return;
       }
