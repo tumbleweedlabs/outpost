@@ -83,6 +83,21 @@ interruption and purging abandoned partial uploads after 24 hours. Set
 set `max_simple_upload_bytes` and `tus_chunk_bytes` in `[drive]` in
 `outpost.toml`. Restart Outpost to apply changes.
 
+## Note Folders
+
+Use **Manage Note Folders** in the Notes sidebar or **User Settings → Notes**
+to register, reorder, or remove Drive folders from Notes. You can remove the
+starter **Notes** folder and register it again later. Removing a registration
+keeps its files in Drive. Opening Markdown from Drive uses the Notes editor
+when the file belongs to a registered folder, or the standalone editor in Drive
+otherwise.
+
+Use the folder tree to browse and select the destination for **New note**.
+Create subfolders from the sidebar and move a note with the editor's
+**Move note** button. Pinning keeps notes at the top of their list. Notes
+remembers your layout and sort choices across sessions. **Created** sorts by
+when Outpost first indexed each file.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`

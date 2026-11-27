@@ -26,6 +26,9 @@ type noteFoldersOutput struct {
 
 type listNotesInput struct {
 	ParentID string `query:"parent_id" doc:"Optional registered Note Folder or subfolder ID."`
+	Preview  bool   `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
+	Direct   bool   `query:"direct" doc:"List only notes directly in the selected folder."`
+	Sort     string `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
 	Cursor   string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
 	Limit    int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
@@ -48,7 +51,7 @@ type noteDocumentOutput struct {
 type createNoteInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
 	Body           struct {
-		ParentID   string `json:"parent_id,omitempty" doc:"Optional destination folder inside a registered Note Folder. Defaults to the default Note Folder."`
+		ParentID   string `json:"parent_id,omitempty" doc:"Optional destination folder inside a registered Note Folder. Defaults to the first registered Note Folder."`
 		Name       string `json:"name,omitempty" doc:"Optional .md filename. Defaults to auto-numbered Untitled.md."`
 		AutoNumber bool   `json:"auto_number,omitempty" doc:"Number the filename when a collision exists."`
 		Content    string `json:"content,omitempty" doc:"Optional initial UTF-8 Markdown content."`
@@ -78,6 +81,8 @@ type noteSaveOutput struct {
 }
 
 func registerNotes(api huma.API, deps Dependencies) {
+	registerNoteFolderMutations(api, deps)
+
 	foldersOp := accountOperation("listNoteFolders", http.MethodGet, notesBasePath+"/folders", "List registered Note Folders", "Notes")
 	foldersOp.Errors = append(foldersOp.Errors, http.StatusServiceUnavailable)
 	huma.Register(api, foldersOp, func(ctx context.Context, _ *struct{}) (*noteFoldersOutput, error) {
@@ -99,7 +104,9 @@ func registerNotes(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, input.ParentID, input.Cursor, input.Limit)
+		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, drive.NoteListOptions{
+			ParentID: input.ParentID, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
@@ -273,6 +280,14 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 		return p
 	case errors.Is(err, drive.ErrInvalidUTF8):
 		p := NewProblem(http.StatusUnprocessableEntity, "invalid_utf8", "This Markdown file contains non-UTF-8 bytes and cannot be edited here.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrNoteFolderOverlap):
+		p := NewProblem(http.StatusConflict, "note_folder_overlap", "This folder overlaps an existing Note Folder.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrNoteFolderPosition):
+		p := NewProblem(http.StatusUnprocessableEntity, "note_folder_position", "That position is no longer in the Note Folder list.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
 	case errors.Is(err, drive.ErrNoNoteFolder):
