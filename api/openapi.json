@@ -164,6 +164,9 @@
       "CapabilityOutputBody": {
         "additionalProperties": false,
         "properties": {
+          "drive": {
+            "$ref": "#/components/schemas/DriveStruct"
+          },
           "features": {
             "$ref": "#/components/schemas/FeaturesStruct"
           },
@@ -173,7 +176,8 @@
         },
         "required": [
           "limits",
-          "features"
+          "features",
+          "drive"
         ],
         "type": "object"
       },
@@ -391,6 +395,26 @@
         ],
         "type": "object"
       },
+      "DriveStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "backend": {
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "backend",
+          "read_only"
+        ],
+        "type": "object"
+      },
       "DriveTrashImpactInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -538,6 +562,9 @@
           "drive": {
             "type": "boolean"
           },
+          "drive_write": {
+            "type": "boolean"
+          },
           "previews": {
             "type": "boolean"
           },
@@ -554,6 +581,7 @@
         "required": [
           "app_passwords",
           "drive",
+          "drive_write",
           "dav",
           "uploads",
           "previews",
@@ -2851,6 +2879,114 @@
         ],
         "type": "object"
       },
+      "StorageSettingsPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key_id": {
+            "maxLength": 512,
+            "type": "string",
+            "writeOnly": true
+          },
+          "backend": {
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "bucket": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "endpoint": {
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "local_root": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "secret_access_key": {
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "type": "object"
+      },
+      "StorageSettingsView": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key_id_set": {
+            "type": "boolean"
+          },
+          "backend": {
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "local_root": {
+            "type": "string"
+          },
+          "managed_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "restart_required": {
+            "type": "boolean"
+          },
+          "secret_access_key_set": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "backend",
+          "local_root",
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "path_style",
+          "access_key_id_set",
+          "secret_access_key_set",
+          "managed_fields",
+          "restart_required"
+        ],
+        "type": "object"
+      },
       "SyncChangeItem": {
         "additionalProperties": false,
         "properties": {
@@ -3337,18 +3473,118 @@
         ],
         "type": "object"
       },
+      "WorkspaceS3Patch": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key_id": {
+            "maxLength": 512,
+            "type": "string",
+            "writeOnly": true
+          },
+          "bucket": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "endpoint": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "region": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "secret_access_key": {
+            "maxLength": 4096,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "endpoint",
+          "bucket"
+        ],
+        "type": "object"
+      },
+      "WorkspaceS3View": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key_id_set": {
+            "type": "boolean"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "secret_access_key_set": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "path_style",
+          "access_key_id_set",
+          "secret_access_key_set"
+        ],
+        "type": "object"
+      },
       "WorkspaceStorage": {
         "additionalProperties": false,
         "properties": {
+          "backend": {
+            "description": "Effective Storage Backend for this Workspace.",
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
+          "default_backend": {
+            "description": "Instance default Storage Backend.",
+            "enum": [
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
           "default_path": {
             "type": "string"
           },
+          "default_s3": {
+            "$ref": "#/components/schemas/WorkspaceS3View"
+          },
           "local_root": {
-            "description": "Override path. Empty uses the Instance default.",
+            "description": "Override path. Empty uses the Instance default or an S3 override.",
             "type": "string"
           },
           "locked": {
             "type": "boolean"
+          },
+          "s3": {
+            "$ref": "#/components/schemas/WorkspaceS3View",
+            "description": "S3 override configuration when overridden to S3."
           },
           "source": {
             "enum": [
@@ -3365,6 +3601,8 @@
         },
         "required": [
           "storage_slug",
+          "backend",
+          "default_backend",
           "default_path",
           "local_root",
           "source",
@@ -3375,15 +3613,25 @@
       "WorkspaceStorageInputBody": {
         "additionalProperties": false,
         "properties": {
+          "backend": {
+            "description": "Storage override mode. Omit to infer from local_root or s3.",
+            "enum": [
+              "default",
+              "local",
+              "s3"
+            ],
+            "type": "string"
+          },
           "local_root": {
             "description": "Existing absolute directory on the server. Send an empty string to use the Instance default.",
             "maxLength": 4096,
             "type": "string"
+          },
+          "s3": {
+            "$ref": "#/components/schemas/WorkspaceS3Patch",
+            "description": "Dedicated S3-compatible bucket/prefix override with credentials."
           }
         },
-        "required": [
-          "local_root"
-        ],
         "type": "object"
       }
     },
@@ -3923,6 +4171,136 @@
         ]
       }
     },
+    "/api/v1/admin/settings/storage": {
+      "get": {
+        "operationId": "getStorageSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Instance default storage settings",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchStorageSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageSettingsView"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Update Instance default storage settings",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "operationId": "listAdminUsers",
@@ -4444,6 +4822,16 @@
             },
             "description": "Internal Server Error"
           },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
           "503": {
             "content": {
               "application/problem+json": {
@@ -4463,7 +4851,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Set or clear a Workspace local storage override",
+        "summary": "Set or clear a Workspace storage override",
         "tags": [
           "Administration"
         ]
@@ -5526,6 +5914,16 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -5607,6 +6005,16 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -5704,6 +6112,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -6155,6 +6573,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -7170,6 +7598,16 @@
           "204": {
             "description": "No Content"
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -7401,6 +7839,16 @@
           "204": {
             "description": "No Content"
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -7571,6 +8019,16 @@
           "204": {
             "description": "No Content"
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -7667,6 +8125,16 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/problem+json": {
@@ -7750,6 +8218,16 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -7848,6 +8326,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -8417,7 +8905,14 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {

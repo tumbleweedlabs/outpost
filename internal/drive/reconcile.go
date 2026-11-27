@@ -105,17 +105,39 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 
 	now := time.Now()
+	return s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, missingGrace)
+}
+
+func (s *Service) reconcileItems(
+	ctx context.Context,
+	workspaceID string,
+	rows []sqlcgen.DriveItem,
+	seen []foundItem,
+	skipped map[string]struct{},
+	started, now time.Time,
+	grace time.Duration,
+) (scanOutcome, error) {
+	outcome := scanOutcome{partial: len(skipped) > 0}
+	prior := make(map[string]sqlcgen.DriveItem, len(rows))
+	seenPaths := make(map[string]struct{}, len(seen))
+	for _, row := range rows {
+		prior[row.RelPath] = row
+	}
+	for _, found := range seen {
+		seenPaths[found.relPath] = struct{}{}
+	}
+
 	missing := make(map[string]sqlcgen.DriveItem)
 	for _, row := range rows {
 		if underSkippedPath(row.RelPath, skipped) {
 			continue
 		}
 		_, found := seenPaths[row.RelPath]
-		if row.MissingSince == 0 && !found || row.MissingSince != 0 && started.Before(missingExpires(row)) {
+		if row.MissingSince == 0 && !found || row.MissingSince != 0 && started.Before(missingExpiresWith(row, grace)) {
 			missing[row.RelPath] = row
 		}
 	}
-	matches := matchDriveItems(seen, prior, missing, started)
+	matches := matchDriveItems(seen, prior, missing, started, grace)
 	used := make(map[string]struct{}, len(matches))
 	for _, row := range matches {
 		used[row.ID] = struct{}{}
@@ -200,14 +222,18 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 			absent = append(absent, row)
 		}
 	}
+	retryStep := missingRetry
+	if grace > missingGrace {
+		retryStep = grace
+	}
 	for batch := range slices.Chunk(absent, indexBatchSize) {
 		var changes []wsync.Change
 		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			for _, row := range batch {
 				if row.MissingSince != 0 {
-					expires := missingExpires(row)
+					expires := missingExpiresWith(row, grace)
 					if now.Before(expires) {
-						outcome.retry(now.Add(min(missingRetry, expires.Sub(now))))
+						outcome.retry(now.Add(min(retryStep, expires.Sub(now))))
 						continue
 					}
 					deleted, err := s.expireDriveItem(ctx, q, row)
@@ -227,7 +253,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 					return err
 				}
 				changes = append(changes, change)
-				outcome.retry(now.Add(missingRetry))
+				outcome.retry(now.Add(retryStep))
 			}
 			return nil
 		})
@@ -239,8 +265,8 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	return outcome, nil
 }
 
-func missingExpires(row sqlcgen.DriveItem) time.Time {
-	return time.Unix(0, row.MissingSince).Add(missingGrace)
+func missingExpiresWith(row sqlcgen.DriveItem, grace time.Duration) time.Time {
+	return time.Unix(0, row.MissingSince).Add(grace)
 }
 
 func underSkippedPath(rel string, skipped map[string]struct{}) bool {
@@ -253,7 +279,7 @@ func underSkippedPath(rel string, skipped map[string]struct{}) bool {
 	return false
 }
 
-func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveItem, now time.Time) map[string]sqlcgen.DriveItem {
+func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveItem, now time.Time, grace time.Duration) map[string]sqlcgen.DriveItem {
 	matches := make(map[string]sqlcgen.DriveItem)
 	used := make(map[string]bool)
 	for _, found := range seen {
@@ -262,13 +288,14 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 			continue
 		}
 		sameIdentity := old.LocalIdentity != "" && found.identity() == old.LocalIdentity
-		if old.MissingSince == 0 || sameIdentity && now.Before(missingExpires(old)) {
+		sameETag := s3RowETag(old) != "" && found.etag != "" && found.etag == s3RowETag(old) && old.SizeBytes == found.size()
+		if old.MissingSince == 0 || (sameIdentity || sameETag) && now.Before(missingExpiresWith(old, grace)) {
 			matches[found.relPath] = old
 			used[old.ID] = true
 		}
 	}
 
-	// Matching is one-to-one. Shared inodes (hard links) or duplicate bytes
+	// Matching is one-to-one. Shared inodes (hard links) or duplicate bytes/ETags
 	// among candidates are ambiguous and cannot safely transfer an identity.
 	for _, key := range []struct {
 		old func(sqlcgen.DriveItem) string
@@ -277,7 +304,7 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 		{func(row sqlcgen.DriveItem) string { return identityKey(row.Kind, row.LocalIdentity) },
 			func(found foundItem) string { return identityKey(found.kind(), found.identity()) }},
 		{func(row sqlcgen.DriveItem) string { return contentKey(row.SizeBytes, row.ContentHash) },
-			func(found foundItem) string { return contentKey(found.info.Size(), found.contentHash) }},
+			func(found foundItem) string { return contentKey(found.size(), found.contentHash) }},
 	} {
 		candidates := make(map[string]sqlcgen.DriveItem)
 		for _, old := range missing {
@@ -302,6 +329,58 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 		for k, rel := range incoming {
 			if old := candidates[k]; rel != "" && old.ID != "" {
 				matches[rel] = old
+				used[old.ID] = true
+			}
+		}
+	}
+
+	// Match folders moved on backends without directory inodes (such as S3)
+	// when matched direct child files map unambiguously 1:1 from one missing
+	// folder to one newly appeared folder.
+	missingFolders := make(map[string]sqlcgen.DriveItem)
+	for _, old := range missing {
+		if old.Kind == "folder" && !used[old.ID] {
+			missingFolders[old.RelPath] = old
+		}
+	}
+	if len(missingFolders) > 0 {
+		newFolders := make(map[string]struct{})
+		for _, found := range seen {
+			if found.kind() == "folder" && matches[found.relPath].ID == "" {
+				newFolders[found.relPath] = struct{}{}
+			}
+		}
+		oldToNew := make(map[string]string)
+		newToOld := make(map[string]string)
+		for newRel, old := range matches {
+			if old.Kind != "file" || old.RelPath == newRel {
+				continue
+			}
+			oldParent, newParent := path.Dir(old.RelPath), path.Dir(newRel)
+			if oldParent == "." || newParent == "." {
+				continue
+			}
+			if _, ok := missingFolders[oldParent]; !ok {
+				continue
+			}
+			if _, ok := newFolders[newParent]; !ok {
+				continue
+			}
+			if prev, exists := oldToNew[oldParent]; !exists {
+				oldToNew[oldParent] = newParent
+			} else if prev != newParent {
+				oldToNew[oldParent] = ""
+			}
+			if prev, exists := newToOld[newParent]; !exists {
+				newToOld[newParent] = oldParent
+			} else if prev != oldParent {
+				newToOld[newParent] = ""
+			}
+		}
+		for oldParent, newParent := range oldToNew {
+			if newParent != "" && newToOld[newParent] == oldParent {
+				old := missingFolders[oldParent]
+				matches[newParent] = old
 				used[old.ID] = true
 			}
 		}
@@ -335,7 +414,7 @@ type reconciledItem struct {
 func planReconciledItem(found foundItem, old, atPath sqlcgen.DriveItem, parentID string) (reconciledItem, error) {
 	item := reconciledItem{
 		found: found, id: old.ID, parentID: parentID, kind: found.kind(),
-		size: found.info.Size(), modified: found.info.ModTime().UnixNano(), created: old.ID == "",
+		size: found.size(), modified: found.modified(), created: old.ID == "",
 	}
 	if item.kind == "folder" {
 		item.size, item.modified = 0, 0 // Child changes already have their own records.
@@ -351,8 +430,8 @@ func planReconciledItem(found foundItem, old, atPath sqlcgen.DriveItem, parentID
 	// A matching post-commit fingerprint is a watcher echo. A ctime-only
 	// change (such as unlinking a staging hard link) can also leave the
 	// committed bytes and visible metadata unchanged.
-	contentChanged := item.kind == "file" && previousVersion != "" && previousVersion != version &&
-		(old.LocalVersion != previousVersion || old.ContentHash == "" || found.contentHash == "" || old.ContentHash != found.contentHash)
+	contentChanged := item.kind == "file" && (s3RowETag(old) != found.etag || (previousVersion != "" && previousVersion != version &&
+		(old.LocalVersion != previousVersion || old.ContentHash == "" || found.contentHash == "" || old.ContentHash != found.contentHash)))
 	item.changed = item.created || old.MissingSince != 0 || old.RelPath != found.relPath || old.ParentID != parentID ||
 		old.SizeBytes != item.size || old.ModifiedNs != item.modified || old.Classification != found.class || contentChanged
 	item.observationChanged = old.LocalIdentity != found.identity() || old.LocalVersion != version || old.ContentHash != found.contentHash
@@ -424,13 +503,36 @@ func setDriveObservation(ctx context.Context, q *sqlcgen.Queries, workspaceID, i
 }
 
 func (found foundItem) kind() string {
-	if found.info.IsDir() {
+	if found.info != nil {
+		if found.info.IsDir() {
+			return "folder"
+		}
+		return "file"
+	}
+	if found.isDir {
 		return "folder"
 	}
 	return "file"
 }
 
+func (found foundItem) size() int64 {
+	if found.info != nil {
+		return found.info.Size()
+	}
+	return found.sizeBytes
+}
+
+func (found foundItem) modified() int64 {
+	if found.info != nil {
+		return found.info.ModTime().UnixNano()
+	}
+	return found.modifiedNs
+}
+
 func (found foundItem) identity() string {
+	if found.info == nil {
+		return ""
+	}
 	identity := localIdentity(found.info)
 	if at := strings.LastIndexByte(identity, ':'); at >= 0 {
 		return identity[:at]
@@ -439,10 +541,16 @@ func (found foundItem) identity() string {
 }
 
 func (found foundItem) version() string {
-	if found.info.IsDir() {
+	if found.info != nil {
+		if found.info.IsDir() {
+			return ""
+		}
+		return selfWriteFingerprint(found.info)
+	}
+	if found.isDir {
 		return ""
 	}
-	return selfWriteFingerprint(found.info)
+	return found.remoteVersion
 }
 
 func hashObservation(ctx context.Context, root *os.Root, found foundItem) (string, error) {

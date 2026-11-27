@@ -337,6 +337,9 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 	if err != nil || !IsMarkdownName(name) {
 		return NoteDocument{}, ErrInvalidName
 	}
+	if err := s.CheckWritable(ctx, workspaceID); err != nil {
+		return NoteDocument{}, err
+	}
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return NoteDocument{}, err
 	}
@@ -447,6 +450,9 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 	}
 	if !utf8.Valid(content) {
 		return NoteSaveResult{}, ErrInvalidUTF8
+	}
+	if err := s.CheckWritable(ctx, workspaceID); err != nil {
+		return NoteSaveResult{}, err
 	}
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return NoteSaveResult{}, err

@@ -73,6 +73,7 @@ type configOptions struct {
 	dataDir          string
 	startTime        time.Time
 	oidcClient       *http.Client
+	s3Client         *http.Client
 	authenticator    authctx.Authenticator
 	migrationsFS     fs.FS
 	staticFS         fs.FS
@@ -120,6 +121,11 @@ func WithStartTime(t time.Time) Option {
 // WithOIDCHTTPClient injects an outbound HTTP client (e.g. from httptest.NewTLSServer).
 func WithOIDCHTTPClient(c *http.Client) Option {
 	return func(o *configOptions) { o.oidcClient = c }
+}
+
+// WithS3HTTPClient injects an outbound HTTP client for S3-compatible storage tests.
+func WithS3HTTPClient(c *http.Client) Option {
+	return func(o *configOptions) { o.s3Client = c }
 }
 
 // WithAuthenticator injects an HTTP request Authenticator seam.
@@ -209,6 +215,7 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 		Clock:            fc,
 		LogSink:          logs,
 		OIDCHTTPClient:   cfg.oidcClient,
+		S3HTTPClient:     cfg.s3Client,
 		Argon2Params:     &argon2,
 		Authenticator:    cfg.authenticator,
 		MigrationsFS:     cfg.migrationsFS,

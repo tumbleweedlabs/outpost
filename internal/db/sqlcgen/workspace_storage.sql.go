@@ -44,6 +44,15 @@ func (q *Queries) DeleteReboundDriveItems(ctx context.Context, workspaceID strin
 	return items, nil
 }
 
+const deleteWorkspaceS3Override = `-- name: DeleteWorkspaceS3Override :exec
+DELETE FROM workspace_s3_overrides WHERE workspace_id = ?
+`
+
+func (q *Queries) DeleteWorkspaceS3Override(ctx context.Context, workspaceID string) error {
+	_, err := q.db.ExecContext(ctx, deleteWorkspaceS3Override, workspaceID)
+	return err
+}
+
 const getDriveStorageBinding = `-- name: GetDriveStorageBinding :one
 SELECT local_root_configured_path, local_root_path, local_root_inode
 FROM drive_workspaces WHERE workspace_id = ?
@@ -62,14 +71,56 @@ func (q *Queries) GetDriveStorageBinding(ctx context.Context, workspaceID string
 	return i, err
 }
 
+const getWorkspaceS3Override = `-- name: GetWorkspaceS3Override :one
+SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at
+FROM workspace_s3_overrides AS w
+JOIN workspaces AS ws ON ws.id = w.workspace_id
+JOIN users AS u ON u.id = ws.user_id
+WHERE w.workspace_id = ?
+`
+
+type GetWorkspaceS3OverrideRow struct {
+	WorkspaceID        string `json:"workspace_id"`
+	UserID             string `json:"user_id"`
+	StorageSlug        string `json:"storage_slug"`
+	Endpoint           string `json:"endpoint"`
+	Region             string `json:"region"`
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	PathStyle          int64  `json:"path_style"`
+	AccessKeyIDEnc     string `json:"access_key_id_enc"`
+	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
+func (q *Queries) GetWorkspaceS3Override(ctx context.Context, workspaceID string) (GetWorkspaceS3OverrideRow, error) {
+	row := q.db.QueryRowContext(ctx, getWorkspaceS3Override, workspaceID)
+	var i GetWorkspaceS3OverrideRow
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.StorageSlug,
+		&i.Endpoint,
+		&i.Region,
+		&i.Bucket,
+		&i.Prefix,
+		&i.PathStyle,
+		&i.AccessKeyIDEnc,
+		&i.SecretAccessKeyEnc,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getWorkspaceStorage = `-- name: GetWorkspaceStorage :one
-SELECT workspaces.id AS workspace_id, users.storage_slug, workspaces.local_root_override
+SELECT workspaces.id AS workspace_id, workspaces.user_id, users.storage_slug, workspaces.local_root_override
 FROM workspaces JOIN users ON users.id = workspaces.user_id
 WHERE workspaces.id = ?
 `
 
 type GetWorkspaceStorageRow struct {
 	WorkspaceID       string `json:"workspace_id"`
+	UserID            string `json:"user_id"`
 	StorageSlug       string `json:"storage_slug"`
 	LocalRootOverride string `json:"local_root_override"`
 }
@@ -77,8 +128,70 @@ type GetWorkspaceStorageRow struct {
 func (q *Queries) GetWorkspaceStorage(ctx context.Context, id string) (GetWorkspaceStorageRow, error) {
 	row := q.db.QueryRowContext(ctx, getWorkspaceStorage, id)
 	var i GetWorkspaceStorageRow
-	err := row.Scan(&i.WorkspaceID, &i.StorageSlug, &i.LocalRootOverride)
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.StorageSlug,
+		&i.LocalRootOverride,
+	)
 	return i, err
+}
+
+const listWorkspaceS3Overrides = `-- name: ListWorkspaceS3Overrides :many
+SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at
+FROM workspace_s3_overrides AS w
+JOIN workspaces AS ws ON ws.id = w.workspace_id
+JOIN users AS u ON u.id = ws.user_id
+ORDER BY w.workspace_id
+`
+
+type ListWorkspaceS3OverridesRow struct {
+	WorkspaceID        string `json:"workspace_id"`
+	UserID             string `json:"user_id"`
+	StorageSlug        string `json:"storage_slug"`
+	Endpoint           string `json:"endpoint"`
+	Region             string `json:"region"`
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	PathStyle          int64  `json:"path_style"`
+	AccessKeyIDEnc     string `json:"access_key_id_enc"`
+	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
+func (q *Queries) ListWorkspaceS3Overrides(ctx context.Context) ([]ListWorkspaceS3OverridesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspaceS3Overrides)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWorkspaceS3OverridesRow{}
+	for rows.Next() {
+		var i ListWorkspaceS3OverridesRow
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.UserID,
+			&i.StorageSlug,
+			&i.Endpoint,
+			&i.Region,
+			&i.Bucket,
+			&i.Prefix,
+			&i.PathStyle,
+			&i.AccessKeyIDEnc,
+			&i.SecretAccessKeyEnc,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listWorkspaceStorageOverrides = `-- name: ListWorkspaceStorageOverrides :many
@@ -153,5 +266,47 @@ type SetWorkspaceStorageOverrideParams struct {
 
 func (q *Queries) SetWorkspaceStorageOverride(ctx context.Context, arg SetWorkspaceStorageOverrideParams) error {
 	_, err := q.db.ExecContext(ctx, setWorkspaceStorageOverride, arg.LocalRootOverride, arg.ID)
+	return err
+}
+
+const upsertWorkspaceS3Override = `-- name: UpsertWorkspaceS3Override :exec
+INSERT INTO workspace_s3_overrides (
+    workspace_id, endpoint, region, bucket, prefix, path_style, access_key_id_enc, secret_access_key_enc, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (workspace_id) DO UPDATE SET
+    endpoint = excluded.endpoint,
+    region = excluded.region,
+    bucket = excluded.bucket,
+    prefix = excluded.prefix,
+    path_style = excluded.path_style,
+    access_key_id_enc = excluded.access_key_id_enc,
+    secret_access_key_enc = excluded.secret_access_key_enc,
+    updated_at = excluded.updated_at
+`
+
+type UpsertWorkspaceS3OverrideParams struct {
+	WorkspaceID        string `json:"workspace_id"`
+	Endpoint           string `json:"endpoint"`
+	Region             string `json:"region"`
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	PathStyle          int64  `json:"path_style"`
+	AccessKeyIDEnc     string `json:"access_key_id_enc"`
+	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
+func (q *Queries) UpsertWorkspaceS3Override(ctx context.Context, arg UpsertWorkspaceS3OverrideParams) error {
+	_, err := q.db.ExecContext(ctx, upsertWorkspaceS3Override,
+		arg.WorkspaceID,
+		arg.Endpoint,
+		arg.Region,
+		arg.Bucket,
+		arg.Prefix,
+		arg.PathStyle,
+		arg.AccessKeyIDEnc,
+		arg.SecretAccessKeyEnc,
+		arg.UpdatedAt,
+	)
 	return err
 }

@@ -110,7 +110,8 @@ function Breadcrumbs({ crumbs, dropTarget }: { crumbs: Breadcrumb[]; dropTarget:
 
 export function DriveBrowser({ userID, folder, view, file }: { userID: string; folder?: string; view?: DriveRouteView; file?: string }) {
   const inTrash = view === 'trash';
-  const editingMarkdown = !inTrash && !!file;
+  const { enqueue, limit, loading: uploadsLoading, readOnly, canWrite, backend } = useDriveUploads();
+  const editingMarkdown = !inTrash && !!file && canWrite;
   const location = view ?? folder;
   const router = useRouter();
   const prefs = useDrivePreferences(userID, folder);
@@ -130,7 +131,6 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
-  const { enqueue, limit, loading: uploadsLoading } = useDriveUploads();
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ location?: string; ids: Set<string>; anchor?: string }>({ ids: new Set() });
   const selected = selection.location === location ? selection.ids : new Set<string>();
@@ -149,7 +149,8 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [previewID, setPreviewID] = useState<string>();
   const previewFiles = items.filter((item) => item.kind === 'file');
-  const previewItem = previewID ? previewFiles.find((item) => item.id === previewID) : undefined;
+  const activePreviewID = previewID ?? (readOnly ? file : undefined);
+  const previewItem = activePreviewID ? previewFiles.find((item) => item.id === activePreviewID) : undefined;
   const detailsID = useId();
   const detailsButton = useRef<HTMLButtonElement>(null);
   const overlay = useShellState((state) => state.overlay);
@@ -277,7 +278,7 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
   }
 
   function startDrag(event: DragEvent, item: Item) {
-    if (busy || dialogAction || item.hidden || (selected.has(item.id) && !canOrganize)) {
+    if (readOnly || !canWrite || busy || dialogAction || item.hidden || (selected.has(item.id) && !canOrganize)) {
       event.preventDefault();
       return;
     }
@@ -297,19 +298,23 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
       return event.altKey || event.ctrlKey ? 'copy' : 'move';
     }
     function accepts(event: DragEvent) {
-      return event.dataTransfer.types.includes('application/x-outpost-drive-items') &&
+      return canWrite && event.dataTransfer.types.includes('application/x-outpost-drive-items') &&
         canTransferTo(dragItems.current, destination, ancestors);
     }
     function hasFiles(event: DragEvent) {
       return event.dataTransfer.types.includes('Files');
     }
     return {
-      'data-drive-drop': dropHighlight === key || undefined,
+      'data-drive-drop': !readOnly && dropHighlight === key || undefined,
       onDragOver: (event) => {
         const external = hasFiles(event);
         if (!external && !accepts(event)) return;
         event.preventDefault();
         event.stopPropagation();
+        if (readOnly) {
+          event.dataTransfer.dropEffect = 'none';
+          return;
+        }
         event.dataTransfer.dropEffect = external ? 'copy' : operation(event);
         if (!external || limit) setDropHighlight(key);
       },
@@ -322,6 +327,10 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
           event.preventDefault();
           event.stopPropagation();
           setDropHighlight(undefined);
+          if (readOnly) {
+            setNotice(backend === 's3' ? 'This Workspace uses read-only S3 storage.' : 'This Workspace uses read-only storage.');
+            return;
+          }
           if (!limit) {
             setNotice(uploadsLoading ? 'Upload availability is still loading. Try again in a moment.' : 'Uploads are currently unavailable.');
             return;
@@ -369,21 +378,28 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
         <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget}><FolderOpen size={18} aria-hidden="true" />All Files</FolderLink>
         <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
         <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
-        <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>
+        {!readOnly && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>}
         <div className="drive-folder-tree">
           <FolderBranch userID={userID} trail={trail} dropTarget={dropTarget} showHidden={prefs.showHidden} />
         </div>
       </nav>
     }>
-      {inTrash ? <DriveTrash userID={userID} title={title} /> : editingMarkdown ? (
+      {inTrash ? <DriveTrash userID={userID} title={title} readOnly={readOnly} /> : editingMarkdown ? (
         <NoteEditorPane key={file!} userID={userID} itemID={file!} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
         {...(storageDestination ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />}
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
-        <DriveWatch userID={userID} />
+        <div className="drive-status-row">
+          <DriveWatch userID={userID} />
+          {readOnly && (
+            <span className="drive-readonly" data-testid="drive-readonly">
+              {backend === 's3' ? 'Read-only S3 storage' : 'Read-only storage'}
+            </span>
+          )}
+        </div>
         <div className="drive-actions">
-          {showListing && storageDestination && limit && <>
+          {canWrite && showListing && storageDestination && limit && <>
             <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
               enqueue(Array.from(event.currentTarget.files ?? []), folder);
               event.currentTarget.value = '';
@@ -392,7 +408,7 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
               <Upload size={16} aria-hidden="true" />Upload files
             </button>
           </>}
-          {showListing && storageDestination && <button type="button" className="secondary-button" disabled={busy}
+          {canWrite && showListing && storageDestination && <button type="button" className="secondary-button" disabled={busy}
             onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>}
           {folder && crumbs.at(-1)?.id === folder && !currentFolderHidden &&
             <DriveDownloadButton href={downloadItemURL(folder)} label="Download folder" setNotice={setNotice} />}
@@ -416,18 +432,18 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
                   <Link2 size={15} aria-hidden="true" />Share
                 </button>
               )}
-              {singleItem && canOrganize && <button type="button" className="secondary-button" disabled={busy}
+              {canWrite && singleItem && canOrganize && <button type="button" className="secondary-button" disabled={busy}
                 onClick={() => open({ kind: 'rename', item: singleItem })}>Rename</button>}
-              <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
-                onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</button>
-              <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
-                onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</button>
+              {canWrite && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
+                onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</button>}
+              {canWrite && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
+                onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</button>}
               <button type="button" className="secondary-button" disabled={stars.isPending || selectedItems.length > 100}
                 onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
                 {selectedItems.every((item) => item.starred) ? 'Unstar selection' : 'Star selection'}
               </button>
-              <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
-                onClick={() => void moveSelectionToTrash()}>Move to Trash</button>
+              {canWrite && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
+                onClick={() => void moveSelectionToTrash()}>Move to Trash</button>}
               <button type="button" className="secondary-button" disabled={busy} onClick={() => setSelection({ location, ids: new Set() })}>Clear selection</button>
             </div>
           )}
@@ -449,13 +465,13 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
           <div className="drive-entries">
             {showListing && (items.length > 0 ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
-                selected={selected} select={select} startDrag={startDrag} endDrag={endDrag}
+                selected={selected} select={select} startDrag={startDrag} endDrag={endDrag} readOnly={readOnly}
                 starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
                 dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => item.kind === 'folder' ? (
                   <FolderLink folder={item.id} className="drive-item-name">
                     <Folder size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
                   </FolderLink>
-                ) : !item.hidden && isMarkdownFile(item.name) ? (
+                ) : canWrite && !item.hidden && isMarkdownFile(item.name) ? (
                   isPathInNoteFolders(item.path, noteFolders) ? (
                     <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name">
                       <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
@@ -479,7 +495,10 @@ export function DriveBrowser({ userID, folder, view, file }: { userID: string; f
             onShare={(item) => setShareDialog({ location, item })} />}
         </div>
         {previewItem && <DriveLightbox items={previewFiles} active={previewItem}
-          onSelect={setPreviewID} close={() => setPreviewID(undefined)} />}
+          onSelect={setPreviewID} close={() => {
+            setPreviewID(undefined);
+            if (readOnly && file) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
+          }} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
           close={() => setDialog(undefined)} submit={submit}
           refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}

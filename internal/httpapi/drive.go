@@ -158,7 +158,7 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 
 func driveWriteOperation(id, method, path, summary string) huma.Operation {
 	op := accountOperation(id, method, path, summary, "Drive")
-	op.Errors = append(op.Errors, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	op.Errors = append(op.Errors, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	return op
 }
 
@@ -188,6 +188,8 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 	switch {
 	case errors.Is(err, authctx.ErrUnauthenticated):
 		return mapAuthError(ctx, deps.Logger, err)
+	case errors.Is(err, drive.ErrReadOnly):
+		problem = NewProblem(http.StatusForbidden, "storage_read_only", "Drive storage for this Workspace is read-only")
 	case errors.Is(err, drive.ErrInvalidView):
 		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_drive_view", "Recent and Starred cannot be restricted to a folder or folders only")
 	case errors.Is(err, drive.ErrPartialMutation):

@@ -71,6 +71,7 @@ type Options struct {
 	Clock            clock.Clock
 	LogSink          io.Writer
 	OIDCHTTPClient   *http.Client
+	S3HTTPClient     *http.Client
 	Argon2Params     *Argon2Params
 	LoginRateLimit   auth.RateLimitConfig
 	ShareRateLimit   shares.RateLimitConfig
@@ -275,9 +276,20 @@ func (i *Instance) Start(ctx context.Context) error {
 	}
 
 	syncSvc := wsync.NewService(store, i.clock)
-	driveSvc, err := drive.Open(ctx, cfg, store, i.clock, syncSvc, i.logger)
+	driveSvc, err := drive.OpenWithOptions(ctx, drive.Options{
+		Config:       cfg,
+		Store:        store,
+		Crypto:       cryptoSvc,
+		Clock:        i.clock,
+		Sync:         syncSvc,
+		Logger:       i.logger,
+		S3HTTPClient: i.opts.S3HTTPClient,
+	})
 	if err != nil {
 		_ = i.Close()
+		if cfg.StorageBackend == drive.StorageBackendS3 {
+			return fmt.Errorf("app: open S3 Drive storage: %w", err)
+		}
 		return fmt.Errorf("app: open local Drive storage: %w", err)
 	}
 	sharesSvc, err := shares.NewService(shares.Options{
@@ -315,6 +327,9 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 	})
 	syncSvc.SetOnChange(sseHub.PublishChange)
+	driveSvc.SetHasActiveSession(func(workspaceID string) bool {
+		return sseHub.WorkspaceConnections(workspaceID) > 0
+	})
 	driveSvc.SetOnWatchStatus(func(workspaceID string, status drive.WatchStatus) {
 		state := "idle"
 		switch status.State {
