@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Check, Info, SlidersHorizontal, X } from 'lucide-re
 import { useEffect, useRef, type ReactNode, type Ref } from 'react';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { DriveOrder, DriveSort, Item } from './listing';
+import { ShareLinkManager } from './shares';
 import type { FolderLayout, Layout } from './view-state';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -79,7 +80,9 @@ function LayoutChoice({ value, disabled, children }: { value: FolderLayout; disa
   </BaseMenu.RadioItem>;
 }
 
-export function DetailsInspector({ id, item, close }: { id: string; item?: Item; close: () => void }) {
+export function DetailsInspector({ id, userID, item, close, onShare }: {
+  id: string; userID: string; item?: Item; close: () => void; onShare?: (item: Item) => void;
+}) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   return (
@@ -91,13 +94,20 @@ export function DetailsInspector({ id, item, close }: { id: string; item?: Item;
         </button>
       </header>
       {item ? (
-        <dl>
-          <div><dt>Name</dt><dd><bdi>{item.name}</bdi></dd></div>
-          <div><dt>Path</dt><dd><bdi>/{item.path}</bdi></dd></div>
-          <div><dt>Type</dt><dd>{item.kind === 'folder' ? 'Folder' : 'File'}</dd></div>
-          {item.kind === 'file' && <div><dt>Size</dt><dd>{formatSize(item.size_bytes)}</dd></div>}
-          {item.modified_at && <div><dt>Modified</dt><dd>{modifiedTime(item.modified_at)}</dd></div>}
-        </dl>
+        <>
+          <dl>
+            <div><dt>Name</dt><dd><bdi>{item.name}</bdi></dd></div>
+            <div><dt>Path</dt><dd><bdi>/{item.path}</bdi></dd></div>
+            <div><dt>Type</dt><dd>{item.kind === 'folder' ? 'Folder' : 'File'}</dd></div>
+            {item.kind === 'file' && <div><dt>Size</dt><dd>{formatSize(item.size_bytes)}</dd></div>}
+            {item.modified_at && <div><dt>Modified</dt><dd>{modifiedTime(item.modified_at)}</dd></div>}
+          </dl>
+          {item.kind === 'file' && !item.hidden && (
+            <section className="drive-details-shares" aria-label="Share Links">
+              <ShareLinkManager userID={userID} item={item} compact openDialog={onShare ? () => onShare(item) : undefined} />
+            </section>
+          )}
+        </>
       ) : <p>Select one item to see its details.</p>}
     </aside>
   );

@@ -57,13 +57,20 @@ type Service struct {
 	unavailable     sync.Map // Workspace ID -> failed scan
 	indexing        sync.Map // Workspace ID -> pending scan
 
-	scanMu        sync.Mutex
-	scanCtx       context.Context
-	scanCancel    context.CancelFunc
-	scanWG        sync.WaitGroup
-	monitors      map[string]*workspaceMonitor
-	newWatcher    func() (*fsnotify.Watcher, error)
-	onWatchStatus func(string, WatchStatus)
+	scanMu             sync.Mutex
+	scanCtx            context.Context
+	scanCancel         context.CancelFunc
+	scanWG             sync.WaitGroup
+	monitors           map[string]*workspaceMonitor
+	newWatcher         func() (*fsnotify.Watcher, error)
+	onWatchStatus      func(string, WatchStatus)
+	onItemsInvalidated func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)
+}
+
+// SetOnItemsInvalidated registers a transactional hook invoked whenever Drive
+// items are moved to Trash or permanently expired from the index.
+func (s *Service) SetOnItemsInvalidated(fn func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)) {
+	s.onItemsInvalidated = fn
 }
 
 func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {

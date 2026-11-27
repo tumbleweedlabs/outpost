@@ -38,12 +38,13 @@ export function General({ userID }: { userID: string }) {
   });
   const settings = new Map(data.settings?.map((setting) => [setting.key, setting]));
   const name = settings.get('instance.name');
+  const sharesEnabled = settings.get('shares.enabled');
   const registration = settings.get('auth.registration_mode');
   const storage = settings.get('storage.local_root');
   const action = useAction();
   const stepUp = useStepUp();
   const [saved, setSaved] = useState(false);
-  const editable = [name, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
+  const editable = [name, sharesEnabled, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
     .some((setting) => setting && !setting.locked && !setting.managed_by_config);
 
   return (
@@ -55,8 +56,12 @@ export function General({ userID }: { userID: string }) {
         const instanceName = value(form, 'instance_name').trim();
         const mode = value(form, 'registration_mode');
         const storageRoot = value(form, 'storage_local_root');
+        const sharesChoice = value(form, 'shares_enabled');
         if (form.has('storage_local_root') && storageRoot !== storage?.value) patch.storage_local_root = storageRoot;
         if (form.has('instance_name') && instanceName !== name?.value) patch.instance_name = instanceName;
+        if ((sharesChoice === 'enabled' || sharesChoice === 'paused') && (sharesChoice === 'enabled') !== Boolean(sharesEnabled?.value)) {
+          patch.shares_enabled = sharesChoice === 'enabled';
+        }
         if ((mode === 'open' || mode === 'invite_only') && mode !== registration?.value) patch.registration_mode = mode;
         for (const [key] of lifetimes) {
           const days = Number(value(form, key));
@@ -68,11 +73,20 @@ export function General({ userID }: { userID: string }) {
           await queryClient.cancelQueries({ queryKey });
           queryClient.setQueryData(queryKey, updated);
           await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
+          await queryClient.invalidateQueries({ queryKey: ['capabilities'] });
+          await queryClient.invalidateQueries({ queryKey: ['shares'] });
           setSaved(true);
         }));
       })}>
         {name && <Field label="Instance name" name="instance_name" defaultValue={String(name.value)}
           disabled={Boolean(lockHint(name))} hint={lockHint(name)} maxLength={128} required />}
+        {sharesEnabled && <SelectField label="Share Links" name="shares_enabled"
+          defaultValue={sharesEnabled.value ? 'enabled' : 'paused'}
+          disabled={Boolean(lockHint(sharesEnabled))}
+          hint={lockHint(sharesEnabled) ?? 'Pausing blocks new Share Links and makes existing links unavailable until resumed.'}>
+          <option value="enabled">Enabled</option>
+          <option value="paused">Paused (Instance-wide)</option>
+        </SelectField>}
         {registration && <SelectField label="Registration" name="registration_mode" defaultValue={String(registration.value)}
           disabled={Boolean(lockHint(registration))} hint={lockHint(registration)}>
           <option value="invite_only">Invite only</option>
