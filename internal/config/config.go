@@ -112,6 +112,24 @@ func Schema() []FieldSpec {
 			Description:     "Managed Workspace roots by storage slug. Use a JSON object in the environment or a TOML table. An empty path locks a Workspace to the Instance default.",
 		},
 		{
+			Key:             "drive.archive_max_entries",
+			EnvVar:          "OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES",
+			Type:            TypeInt,
+			Default:         10_000,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Maximum number of files and folders in a Drive ZIP download.",
+		},
+		{
+			Key:             "drive.archive_max_bytes",
+			EnvVar:          "OUTPOST_DRIVE_ARCHIVE_MAX_BYTES",
+			Type:            TypeInt,
+			Default:         5 * 1024 * 1024 * 1024,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Maximum total uncompressed file bytes in a Drive ZIP download.",
+		},
+		{
 			Key:             "server.public_url",
 			EnvVar:          "OUTPOST_PUBLIC_URL",
 			Type:            TypeString,
@@ -335,6 +353,8 @@ type Config struct {
 	ListenAddr                 string
 	DataDir                    string
 	StorageLocalRoot           string
+	DriveArchiveMaxEntries     int
+	DriveArchiveMaxBytes       int64
 	PublicURL                  string
 	TrustedProxies             []string
 	TLSCertFile                string
@@ -650,6 +670,10 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.StorageLocalRoot = val.(string)
 	case "storage.workspace_local_roots":
 		// Resolved per storage slug, including TOML entries without an env override.
+	case "drive.archive_max_entries":
+		cfg.DriveArchiveMaxEntries = val.(int)
+	case "drive.archive_max_bytes":
+		cfg.DriveArchiveMaxBytes = int64(val.(int))
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":
@@ -710,6 +734,12 @@ func (c *Config) LocalStorageRoot() string {
 }
 
 func (c *Config) validate() error {
+	if c.DriveArchiveMaxEntries < 1 || c.DriveArchiveMaxEntries > 100_000 {
+		return errors.New("drive.archive_max_entries must be between 1 and 100000")
+	}
+	if c.DriveArchiveMaxBytes < 1 {
+		return errors.New("drive.archive_max_bytes must be positive")
+	}
 	if c.StorageLocalRoot != "" && (!filepath.IsAbs(c.StorageLocalRoot) || strings.ContainsRune(c.StorageLocalRoot, 0)) {
 		return errors.New("storage.local_root must be an absolute directory path")
 	}
