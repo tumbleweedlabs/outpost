@@ -37,6 +37,7 @@ type isolationTarget struct {
 	id              string
 	payload         any
 	query           url.Values
+	headers         map[string]string
 	assertUnchanged func(*testing.T)
 }
 
@@ -184,6 +185,49 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			queryID: "parent_id",
 			allowed: http.StatusCreated,
 		},
+		{http.MethodHead, tusUploadsPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				id := createTUSUploadID(t, f, f.aliceCookie, "", "head-iso.bin", 16, "", "")
+				return isolationTarget{
+					id:      id,
+					headers: map[string]string{"Tus-Resumable": "1.0.0"},
+				}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPatch, tusUploadsPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				id := createTUSUploadID(t, f, f.aliceCookie, "", "patch-iso.bin", 16, "", "")
+				return isolationTarget{
+					id:      id,
+					payload: rawRequestBody{contentType: "application/offset+octet-stream", bytes: []byte("part")},
+					headers: map[string]string{"Tus-Resumable": "1.0.0", "Upload-Offset": "0"},
+					assertUnchanged: func(t *testing.T) {
+						resp, _ := doJSONReq(t, f.ti, http.MethodHead, tusUploadsPath+"/"+id, nil, f.aliceCookie, map[string]string{"Tus-Resumable": "1.0.0"})
+						if resp.StatusCode != http.StatusOK || resp.Header.Get("Upload-Offset") != "0" {
+							t.Fatalf("denied PATCH modified upload offset: status=%d offset=%q", resp.StatusCode, resp.Header.Get("Upload-Offset"))
+						}
+					},
+				}
+			},
+			allowed: http.StatusNoContent,
+		},
+		{http.MethodDelete, tusUploadsPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				id := createTUSUploadID(t, f, f.aliceCookie, "", "delete-iso.bin", 16, "", "")
+				return isolationTarget{
+					id:      id,
+					headers: map[string]string{"Tus-Resumable": "1.0.0"},
+					assertUnchanged: func(t *testing.T) {
+						resp, _ := doJSONReq(t, f.ti, http.MethodHead, tusUploadsPath+"/"+id, nil, f.aliceCookie, map[string]string{"Tus-Resumable": "1.0.0"})
+						if resp.StatusCode != http.StatusOK {
+							t.Fatalf("denied DELETE removed Alice's upload: status=%d", resp.StatusCode)
+						}
+					},
+				}
+			},
+			allowed: http.StatusNoContent,
+		},
 		{http.MethodDelete, sessionPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				cookie, id := f.loginAlice(t)
@@ -277,7 +321,6 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	}
 
 	f := newIsolationFixture(t)
-	headers := sameOriginHeaders(f.ti)
 	for operation, test := range cases {
 		t.Run(operation.method+" "+operation.path, func(t *testing.T) {
 			target := test.target(t, f)
@@ -295,9 +338,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			if len(query) != 0 {
 				path += "?" + query.Encode()
 			}
+			reqHeaders := sameOriginHeaders(f.ti)
+			for key, value := range target.headers {
+				reqHeaders[key] = value
+			}
 			check := func(cookie *http.Cookie, status int, code string) {
 				t.Helper()
-				resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, headers)
+				resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, reqHeaders)
 				if operation.method == http.MethodHead {
 					if len(body) != 0 {
 						t.Fatalf("HEAD returned a body: %q", body)

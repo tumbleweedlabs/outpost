@@ -71,7 +71,8 @@ func registerDriveUpload(root chi.Router, api huma.API, deps Dependencies) {
 			problem(http.StatusUnsupportedMediaType, "unsupported_media_type", "Send file bytes as application/octet-stream.")
 			return
 		}
-		if r.ContentLength > drive.MaxSimpleUploadBytes {
+		maxSimple := maxSimpleUploadBytes(deps)
+		if r.ContentLength > maxSimple {
 			problem(http.StatusRequestEntityTooLarge, "body_too_large", "The file exceeds the simple upload limit.")
 			return
 		}
@@ -86,7 +87,7 @@ func registerDriveUpload(root chi.Router, api huma.API, deps Dependencies) {
 		if ifMatch != "" {
 			status = http.StatusOK
 		}
-		var source io.Reader = http.MaxBytesReader(w, r.Body, drive.MaxSimpleUploadBytes)
+		var source io.Reader = http.MaxBytesReader(w, r.Body, maxSimple)
 		options := drive.FileCommitOptions{
 			KeepBoth: policy == "keep_both",
 			IfMatch:  ifMatch,

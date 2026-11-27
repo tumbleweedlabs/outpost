@@ -15,10 +15,13 @@ type DriveSeed = { email: string; password: string };
 export const test = base.extend<{
   origin: string; dataDir: string; driveSeed: DriveSeed | null;
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
+  driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
 }>({
   driveSeed: [null, { option: true }],
   driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
+  driveMaxSimpleUploadBytes: [null, { option: true }],
+  driveTUSChunkBytes: [null, { option: true }],
   dataDir: async ({}, use) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
     try {
@@ -27,7 +30,7 @@ export const test = base.extend<{
       await rm(dataDir, { force: true, recursive: true });
     }
   },
-  origin: async ({ dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug }, use, testInfo) => {
+  origin: async ({ dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes }, use, testInfo) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
       ...env,
@@ -65,6 +68,8 @@ export const test = base.extend<{
         ...instanceEnv,
         ...(driveArchiveMaxEntries === null ? {} : { OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES: String(driveArchiveMaxEntries) }),
         ...(managedStorageSlug ? { OUTPOST_WORKSPACE_LOCAL_ROOTS: JSON.stringify({ [managedStorageSlug]: '' }) } : {}),
+        ...(driveMaxSimpleUploadBytes === null ? {} : { OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES: String(driveMaxSimpleUploadBytes) }),
+        ...(driveTUSChunkBytes === null ? {} : { OUTPOST_DRIVE_TUS_CHUNK_BYTES: String(driveTUSChunkBytes) }),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
