@@ -10,6 +10,7 @@ import { Dialog } from '../components/ui/dialog';
 import { DateTime, ListStatus, useCursorList } from '../account/pagination';
 import { CopyValue } from '../account/secret';
 import { useStepUp } from '../account/step-up';
+import { WorkspaceStorageDialog } from './workspace-storage';
 
 type User = components['schemas']['AdminUserRepresentation'];
 type UserPatch = components['schemas']['AdminUserPatch'];
@@ -72,6 +73,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
   const stepUp = useStepUp();
   const queryClient = useQueryClient();
   const [reset, setReset] = useState<ResetLink>();
+  const [storageOpen, setStorageOpen] = useState(false);
   const path = { id: user.id };
   const endpoint = '/api/v1/admin/users/{id}' as const;
   const active = user.status === 'active';
@@ -95,6 +97,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
         </div>
       </div>
       <div className="account-actions">
+        <button type="button" className="secondary-button" onClick={() => setStorageOpen(true)}>Workspace storage</button>
         <ConfirmButton title={user.is_admin ? 'Revoke Admin access?' : 'Grant Admin access?'}
           description={user.is_admin ? label + ' will lose access to Instance administration.' : label + ' will gain access to Instance administration.'}
           disabled={action.pending} confirm={() => update({ is_admin: !user.is_admin })}>
@@ -120,6 +123,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
             }))}>{kind === 'password' ? 'Password reset link' : 'TOTP reset link'}</button>
         ))}
       </div>
+      {storageOpen && <WorkspaceStorageDialog userID={user.id} label={label} close={() => setStorageOpen(false)} />}
       {reset && <Dialog variant="account" title={reset.kind === 'password' ? 'Password reset link' : 'TOTP reset link'}
         testID="reset-link-result" close={() => setReset(undefined)}>
         <p>Share with {label}. This link works once and expires <DateTime value={reset.expires_at} />.</p>

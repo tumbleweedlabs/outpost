@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -41,13 +42,21 @@ type Service struct {
 	sync    *wsync.Service
 	logger  *slog.Logger
 
+	storageData    localDirectory
+	storageUsers   localDirectory
+	managedStorage map[string]config.WorkspaceLocalRoot
+	managedRoots   map[string]localDirectory
+	workspaceRoots sync.Map // Workspace ID -> SQLite-backed root
+
 	mutations   sync.Mutex
 	unavailable sync.Map // Workspace ID -> failed scan
-	indexing    sync.Map // Workspace ID -> pending initial scan
+	indexing    sync.Map // Workspace ID -> pending scan
 
-	initialMu     sync.Mutex
-	initialCancel context.CancelFunc
-	initialDone   chan struct{}
+	scanMu         sync.Mutex
+	scanCtx        context.Context
+	scanCancel     context.CancelFunc
+	scanWG         sync.WaitGroup
+	initialStarted bool
 }
 
 func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
@@ -55,17 +64,22 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 	if err != nil {
 		return nil, err
 	}
-	return &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger}, nil
+	s := &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger}
+	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
+		users.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Service) Close() error {
-	s.initialMu.Lock()
-	cancel, done := s.initialCancel, s.initialDone
-	s.initialMu.Unlock()
-	if cancel != nil {
-		cancel()
-		<-done
+	s.scanMu.Lock()
+	if s.scanCancel != nil {
+		s.scanCancel()
+		s.scanCancel = nil
 	}
+	s.scanMu.Unlock()
+	s.scanWG.Wait()
 	return s.users.Close()
 }
 
@@ -91,6 +105,11 @@ func (s *Service) AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username
 		if used {
 			continue
 		}
+		// Config keys can outlive an account. A new account must not inherit
+		// a previously configured directory by requesting that username.
+		if _, reserved := s.managedStorage[slug]; reserved {
+			continue
+		}
 		existing, err := findEquivalentName(s.users, slug)
 		if err != nil {
 			return "", err
@@ -101,9 +120,16 @@ func (s *Service) AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username
 	}
 }
 
-func (s *Service) openWorkspace(slug string) (*os.Root, error) {
+func (s *Service) openWorkspace(workspaceID, slug string) (*os.Root, error) {
+	return s.openWorkspaceRoot(slug, s.workspaceOverride(workspaceID, slug))
+}
+
+func (s *Service) openWorkspaceRoot(slug string, dir localDirectory) (*os.Root, error) {
 	if err := checkSlug(slug); err != nil {
 		return nil, err
+	}
+	if dir.path != "" {
+		return dir.open()
 	}
 	return openDirectory(s.users, slug)
 }
@@ -118,15 +144,15 @@ func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	if err := s.users.Mkdir(slug, 0o750); err != nil {
 		return err
 	}
-	root, err := s.openWorkspace(slug)
+	root, err := s.openWorkspace(workspaceID, slug)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	return s.seedTx(ctx, q, root, workspaceID)
+	return s.seedTx(ctx, q, root, workspaceID, s.workspaceOverride(workspaceID, slug).binding())
 }
 
-func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root, workspaceID string) error {
+func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root, workspaceID string, binding sqlcgen.GetDriveStorageBindingRow) error {
 	for _, seed := range starterFolders {
 		name, info, created, err := ensureFolder(root, seed)
 		if err != nil {
@@ -144,17 +170,12 @@ func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root,
 			}
 		}
 	}
-	return q.RememberDriveProvisioned(ctx, workspaceID)
+	return rememberStorageBinding(ctx, q, workspaceID, binding)
 }
 
 // StartInitialScan enumerates Workspaces from SQLite and schedules filesystem
 // work after the Instance is ready to serve HTTP.
 func (s *Service) StartInitialScan(ctx context.Context) error {
-	s.initialMu.Lock()
-	defer s.initialMu.Unlock()
-	if s.initialDone != nil {
-		return errors.New("drive: initial scan already started")
-	}
 	var workspaces []sqlcgen.ListDriveWorkspacesRow
 	if err := s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
 		workspaces = append(workspaces, workspace)
@@ -162,29 +183,43 @@ func (s *Service) StartInitialScan(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if len(workspaces) == 0 {
-		return nil
+	s.scanMu.Lock()
+	if s.initialStarted {
+		s.scanMu.Unlock()
+		return errors.New("drive: initial scan already started")
 	}
+	// Start's context bounds scheduling. Workers run until Drive closes.
+	if s.scanCtx == nil {
+		s.scanCtx, s.scanCancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
+	s.initialStarted = len(workspaces) != 0
+	s.scanMu.Unlock()
 	for _, workspace := range workspaces {
 		s.indexing.Store(workspace.WorkspaceID, struct{}{})
 	}
-	// Start's context bounds scheduling. The worker runs until Drive closes.
-	scanCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	s.initialCancel, s.initialDone = cancel, done
+	s.startBackgroundScan(workspaces)
+	return nil
+}
+
+func (s *Service) startBackgroundScan(workspaces []sqlcgen.ListDriveWorkspacesRow) {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if s.scanCancel == nil || len(workspaces) == 0 {
+		return
+	}
+	s.scanWG.Add(1)
 	go func() {
-		defer close(done)
+		defer s.scanWG.Done()
 		for _, workspace := range workspaces {
 			s.mutations.Lock()
-			err := s.scanAndReport(scanCtx, workspace)
-			s.mutations.Unlock()
+			err := s.scanAndReport(s.scanCtx, workspace)
 			s.indexing.Delete(workspace.WorkspaceID)
+			s.mutations.Unlock()
 			if err != nil {
 				return
 			}
 		}
 	}()
-	return nil
 }
 
 func (s *Service) ScanExisting(ctx context.Context) error {
@@ -238,29 +273,29 @@ func (s *Service) workspaceStatus(workspaceID string) error {
 }
 
 func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) error {
-	provisioned, err := s.store.Queries().IsDriveProvisioned(ctx, workspaceID)
-	if err != nil {
+	dir := s.workspaceOverride(workspaceID, slug)
+	binding := dir.binding()
+	indexed, err := s.store.Queries().GetDriveStorageBinding(ctx, workspaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if !provisioned {
-		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	rebind := err != nil || !sameStorageDirectory(indexed, binding)
+	if err == nil && rebind && indexed.LocalRootConfiguredPath == binding.LocalRootConfiguredPath {
+		// An existing mountpoint can resolve successfully while its volume
+		// is absent. An unchanged setting never authorizes a new tree.
+		return fmt.Errorf("%w: restore the attached directory at its configured path", ErrUnavailable)
+	}
+	if rebind || indexed != binding {
+		err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			// The account can be removed while this background scan is
 			// queued. Check its live mapping before creating directories.
 			if _, err := q.GetDriveStorageSlug(ctx, workspaceID); err != nil {
 				return err
 			}
-			if err := checkSlug(slug); err != nil {
-				return err
+			if rebind {
+				return s.rebindWorkspaceTx(ctx, q, workspaceID, slug, dir)
 			}
-			if err := s.users.Mkdir(slug, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-				return err
-			}
-			root, err := s.openWorkspace(slug)
-			if err != nil {
-				return err
-			}
-			defer root.Close()
-			return s.seedTx(ctx, q, root, workspaceID)
+			return rememberStorageBinding(ctx, q, workspaceID, binding)
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -269,7 +304,7 @@ func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string) e
 			return err
 		}
 	}
-	root, err := s.openWorkspace(slug)
+	root, err := s.openWorkspace(workspaceID, slug)
 	if err != nil {
 		return err
 	}
@@ -313,7 +348,7 @@ func (s *Service) CreateFile(ctx context.Context, workspaceID, parentID, rawName
 		parentPath = parent.RelPath
 	}
 
-	root, err := s.openWorkspace(slug)
+	root, err := s.openWorkspace(workspaceID, slug)
 	if err != nil {
 		return Item{}, err
 	}

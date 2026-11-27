@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -42,6 +43,7 @@ const (
 	TypeBool       ValueType = "bool"
 	TypeInt        ValueType = "int"
 	TypeStringList ValueType = "string_list"
+	TypeStringMap  ValueType = "string_map"
 )
 
 // FieldSpec is the single-source-of-truth metadata declaration for every
@@ -99,6 +101,15 @@ func Schema() []FieldSpec {
 			Scope:           ScopeRuntime,
 			RestartRequired: true,
 			Description:     "Absolute path to the local Storage Backend. Empty uses storage under the data directory.",
+		},
+		{
+			Key:             "storage.workspace_local_roots",
+			EnvVar:          "OUTPOST_WORKSPACE_LOCAL_ROOTS",
+			Type:            TypeStringMap,
+			Default:         map[string]string{},
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Managed Workspace roots by storage slug. Use a JSON object in the environment or a TOML table. An empty path locks a Workspace to the Instance default.",
 		},
 		{
 			Key:             "server.public_url",
@@ -353,6 +364,7 @@ type Config struct {
 	trustedProxyPrefixes []netip.Prefix
 	resolved             map[string]ResolvedSetting
 	order                []string
+	workspaceLocalRoots  map[string]WorkspaceLocalRoot
 }
 
 // EnvMapFromOS snapshots the current process environment into a map.
@@ -388,7 +400,22 @@ func Resolve(in Input) (*Config, error) {
 	}
 
 	for _, spec := range schema {
-		val, src, err := resolveField(spec, in.Env, tomlValues, in.DBSettings)
+		var val any
+		var src Source
+		if spec.Key == "storage.workspace_local_roots" {
+			cfg.workspaceLocalRoots, err = resolveWorkspaceLocalRoots(in.Env[spec.EnvVar], tomlValues[spec.Key])
+			paths := make(map[string]string, len(cfg.workspaceLocalRoots))
+			src = SourceDefault
+			for slug, root := range cfg.workspaceLocalRoots {
+				paths[slug] = root.Path
+				if root.Source == SourceEnv || src == SourceDefault {
+					src = root.Source
+				}
+			}
+			val = paths
+		} else {
+			val, src, err = resolveField(spec, in.Env, tomlValues, in.DBSettings)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("config %s (%s): %w", spec.Key, spec.EnvVar, err)
 		}
@@ -449,6 +476,10 @@ func flattenTOML(prefix string, m map[string]any, out map[string]any) {
 			fullKey = prefix + "." + k
 		}
 		if sub, ok := v.(map[string]any); ok {
+			if fullKey == "storage.workspace_local_roots" {
+				out[fullKey] = sub
+				continue
+			}
 			flattenTOML(fullKey, sub, out)
 			continue
 		}
@@ -529,6 +560,12 @@ func coerceString(typ ValueType, raw string) (any, error) {
 			}
 		}
 		return out, nil
+	case TypeStringMap:
+		var values map[string]any
+		if err := json.Unmarshal([]byte(raw), &values); err != nil || values == nil {
+			return nil, errors.New("expected a JSON object of strings")
+		}
+		return coerceTOML(typ, values)
 	default:
 		return nil, fmt.Errorf("unsupported config type %q", typ)
 	}
@@ -584,6 +621,20 @@ func coerceTOML(typ ValueType, raw any) (any, error) {
 		default:
 			return nil, fmt.Errorf("expected string list, got %T", raw)
 		}
+	case TypeStringMap:
+		entries, ok := raw.(map[string]any)
+		if !ok {
+			return nil, errors.New("expected a table of strings")
+		}
+		out := make(map[string]string, len(entries))
+		for key, value := range entries {
+			path, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("expected a directory path for storage slug %q", key)
+			}
+			out[key] = path
+		}
+		return out, nil
 	default:
 		return nil, fmt.Errorf("unsupported config type %q", typ)
 	}
@@ -597,6 +648,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.DataDir = val.(string)
 	case "storage.local_root":
 		cfg.StorageLocalRoot = val.(string)
+	case "storage.workspace_local_roots":
+		// Resolved per storage slug, including TOML entries without an env override.
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":

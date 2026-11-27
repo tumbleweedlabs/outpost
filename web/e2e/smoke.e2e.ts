@@ -1,4 +1,7 @@
 import { createHmac } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { blockExternalRequests, expect, post, test } from './instance';
 import type { components } from '../src/api/schema';
@@ -176,5 +179,64 @@ test.describe('Drive', () => {
     await expect(root).toBeVisible();
     await page.goBack();
     await expect(contents).toBeVisible();
+  });
+});
+
+test.describe('Workspace storage', () => {
+  test.use({ driveSeed: admin, managedStorageSlug: 'drive-smoke' });
+
+  test('an Admin attaches a directory and only its Workspace owner can browse it', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/admin/users', regularUser);
+
+    const attached = await mkdtemp(join(tmpdir(), 'outpost-attachment-'));
+    const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const externalRequests = await blockExternalRequests(userContext, origin);
+      await mkdir(join(attached, 'Reports'));
+      await writeFile(join(attached, 'Reports', 'Private report.txt'), 'Existing file');
+
+      await page.goto('/admin');
+      const locked = page.getByTestId('admin-user-row').filter({ hasText: admin.email });
+      const lockedButton = locked.getByRole('button', { name: 'Workspace storage' });
+      await lockedButton.click();
+      const dialog = page.getByTestId('workspace-storage-dialog');
+      await expect(dialog.getByText('Managed by config · Environment')).toBeVisible();
+      await expect(dialog.getByLabel('Local directory override')).not.toBeEditable();
+      await expect(dialog.getByRole('button', { name: 'Save Workspace storage' })).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(lockedButton).toBeFocused();
+
+      const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      await owner.getByRole('button', { name: 'Workspace storage' }).click();
+      const path = dialog.getByLabel('Local directory override');
+      const save = dialog.getByRole('button', { name: 'Save Workspace storage' });
+      await path.fill('relative');
+      await save.click();
+      await expect(path).toBeFocused();
+      await expect(path).toHaveAttribute('aria-invalid', 'true');
+      await expect(path).toHaveAccessibleDescription(/enter an absolute path to an existing directory/i);
+      await path.fill(attached);
+      await save.click();
+      await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
+      await expect(dialog.getByText('Private report.txt')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await page.goto('/drive');
+      await expect(page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+      await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      const userPage = await userContext.newPage();
+      await userPage.goto('/drive');
+      const reports = userPage.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Reports', exact: true });
+      const folderLink = await reports.getAttribute('href');
+      await reports.click();
+      await expect(userPage.getByRole('cell', { name: 'Private report.txt', exact: true })).toBeVisible();
+      await expect(userPage.getByTestId('admin-nav')).toHaveCount(0);
+      await page.goto(folderLink!);
+      await expect(page.getByText('This folder is no longer available.')).toBeVisible();
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await userContext.close();
+      await rm(attached, { force: true, recursive: true });
+    }
   });
 });

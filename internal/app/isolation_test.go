@@ -48,6 +48,7 @@ type idIsolationCase struct {
 func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	t.Parallel()
 	discovered := authenticatedIDOperations(t)
+	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
@@ -121,6 +122,21 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodPatch, adminUserPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				return isolationTarget{id: f.alice.ID, payload: map[string]string{"status": "active"}}
+			},
+			adminOnly: true,
+			allowed:   http.StatusOK,
+		},
+		{http.MethodGet, adminUserPath + "/{id}/storage"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.alice.ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusOK,
+		},
+		{http.MethodPut, adminUserPath + "/{id}/storage"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				user := f.createUser(t, "storage-case")
+				return isolationTarget{id: user.ID, payload: map[string]string{"local_root": attachment}}
 			},
 			adminOnly: true,
 			allowed:   http.StatusOK,
