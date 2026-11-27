@@ -15,7 +15,9 @@ import (
 type workspaceStorageInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		LocalRoot string `json:"local_root" maxLength:"4096" doc:"Existing absolute directory on the server. Send an empty string to use the Instance default."`
+		Backend   string                  `json:"backend,omitempty" enum:"default,local,s3" doc:"Storage override mode. Omit to infer from local_root or s3."`
+		LocalRoot string                  `json:"local_root,omitempty" maxLength:"4096" doc:"Existing absolute directory on the server. Send an empty string to use the Instance default."`
+		S3        *drive.WorkspaceS3Patch `json:"s3,omitempty" doc:"Dedicated S3-compatible bucket/prefix override with credentials."`
 	}
 }
 
@@ -41,14 +43,18 @@ func registerAdminWorkspaceStorage(adminAPI, stepUpAPI huma.API, deps Dependenci
 		return &workspaceStorageOutput{CacheControl: "no-store", Body: storage}, nil
 	})
 
-	update := accountOperation("updateAdminWorkspaceStorage", http.MethodPut, path, "Set or clear a Workspace local storage override", adminTag)
-	update.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable}
+	update := accountOperation("updateAdminWorkspaceStorage", http.MethodPut, path, "Set or clear a Workspace storage override", adminTag)
+	update.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusBadGateway, http.StatusServiceUnavailable}
 	huma.Register(stepUpAPI, update, func(ctx context.Context, input *workspaceStorageInput) (*workspaceStorageOutput, error) {
 		svc, p, err := accountService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		storage, err := svc.UpdateWorkspaceStorage(ctx, p, input.ID, input.Body.LocalRoot, ClientInfoFromContext(ctx).IP)
+		storage, err := svc.UpdateWorkspaceStorageV2(ctx, p, input.ID, drive.WorkspaceStorageUpdate{
+			Backend:   input.Body.Backend,
+			LocalRoot: input.Body.LocalRoot,
+			S3:        input.Body.S3,
+		}, ClientInfoFromContext(ctx).IP)
 		if err != nil {
 			return nil, mapWorkspaceStorageError(ctx, deps, err)
 		}
@@ -63,10 +69,12 @@ func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error)
 		return mapAuthError(ctx, deps.Logger, auth.ErrNotFound)
 	case errors.Is(err, drive.ErrUnavailable):
 		return mapDriveError(ctx, deps, err)
-	case errors.Is(err, drive.ErrStoragePath):
+	case errors.Is(err, drive.ErrStoragePath), errors.Is(err, drive.ErrStorageS3Config):
 		problem = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, drive.ErrStorageOverlap):
 		problem = NewProblem(http.StatusConflict, "workspace_storage_overlap", err.Error())
+	case errors.Is(err, drive.ErrStorageS3Connect):
+		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", "Could not connect to S3-compatible storage with those settings.")
 	default:
 		return mapAuthError(ctx, deps.Logger, err)
 	}

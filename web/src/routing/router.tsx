@@ -17,6 +17,7 @@ import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
 import { AdminLayout } from '../admin/layout';
 import { OIDC } from '../admin/oidc';
+import { StorageSettings } from '../admin/storage';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
 import { Security } from '../settings/security';
@@ -198,6 +199,12 @@ const adminGeneral = createRoute({
   component: () => <LoadingSettings><General userID={adminGeneral.useRouteContext().user.id} /></LoadingSettings>,
 });
 
+const adminStorage = createRoute({
+  getParentRoute: () => admin,
+  path: '/storage',
+  component: () => <LoadingSettings><StorageSettings userID={adminStorage.useRouteContext().user.id} /></LoadingSettings>,
+});
+
 const adminOIDC = createRoute({
   getParentRoute: () => admin,
   path: '/oidc',
@@ -280,7 +287,7 @@ const routeTree = root.addChildren([
   workspace.addChildren([
     home, drive, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
     settings.addChildren([appearance, security, securityActivity, shortcutSettings]),
-    admin.addChildren([adminUsers, adminInvites, adminGeneral, adminOIDC]),
+    admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
   login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);

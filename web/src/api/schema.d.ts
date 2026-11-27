@@ -109,6 +109,24 @@ export interface paths {
         patch: operations["patchOIDCSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Instance default storage settings */
+        get: operations["getStorageSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Instance default storage settings */
+        patch: operations["patchStorageSettings"];
+        trace?: never;
+    };
     "/api/v1/admin/users": {
         parameters: {
             query?: never;
@@ -171,7 +189,7 @@ export interface paths {
         };
         /** Get Workspace storage setup and config lock */
         get: operations["getAdminWorkspaceStorage"];
-        /** Set or clear a Workspace local storage override */
+        /** Set or clear a Workspace storage override */
         put: operations["updateAdminWorkspaceStorage"];
         post?: never;
         delete?: never;
@@ -1348,6 +1366,7 @@ export interface components {
             name: string;
         };
         CapabilityOutputBody: {
+            drive: components["schemas"]["DriveStruct"];
             features: components["schemas"]["FeaturesStruct"];
             limits: components["schemas"]["LimitsStruct"];
         };
@@ -1425,6 +1444,11 @@ export interface components {
             /** @description Optional human-readable label for this Share Link. */
             label?: string;
         };
+        DriveStruct: {
+            /** @enum {string} */
+            backend: "local" | "s3";
+            read_only: boolean;
+        };
         DriveTrashImpactInputBody: {
             /** @description Drive item IDs in the current Workspace. */
             item_ids: string[] | null;
@@ -1476,6 +1500,7 @@ export interface components {
             app_passwords: boolean;
             dav: boolean;
             drive: boolean;
+            drive_write: boolean;
             previews: boolean;
             share_links: boolean;
             soft_quota: boolean;
@@ -2358,6 +2383,32 @@ export interface components {
              */
             step_up_expires_at: string;
         };
+        StorageSettingsPatch: {
+            access_key_id?: string;
+            /** @enum {string} */
+            backend?: "local" | "s3";
+            bucket?: string;
+            endpoint?: string;
+            local_root?: string;
+            path_style?: boolean;
+            prefix?: string;
+            region?: string;
+            secret_access_key?: string;
+        };
+        StorageSettingsView: {
+            access_key_id_set: boolean;
+            /** @enum {string} */
+            backend: "local" | "s3";
+            bucket: string;
+            endpoint: string;
+            local_root: string;
+            managed_fields: string[] | null;
+            path_style: boolean;
+            prefix: string;
+            region: string;
+            restart_required: boolean;
+            secret_access_key_set: boolean;
+        };
         SyncChangeItem: {
             /**
              * Format: date-time
@@ -2558,18 +2609,56 @@ export interface components {
             /** @enum {string} */
             state: "checking" | "ready" | "failed";
         };
+        WorkspaceS3Patch: {
+            access_key_id?: string;
+            bucket: string;
+            endpoint: string;
+            path_style?: boolean;
+            prefix?: string;
+            region?: string;
+            secret_access_key?: string;
+        };
+        WorkspaceS3View: {
+            access_key_id_set: boolean;
+            bucket: string;
+            endpoint: string;
+            path_style: boolean;
+            prefix: string;
+            region: string;
+            secret_access_key_set: boolean;
+        };
         WorkspaceStorage: {
+            /**
+             * @description Effective Storage Backend for this Workspace.
+             * @enum {string}
+             */
+            backend: "local" | "s3";
+            /**
+             * @description Instance default Storage Backend.
+             * @enum {string}
+             */
+            default_backend: "local" | "s3";
             default_path: string;
-            /** @description Override path. Empty uses the Instance default. */
+            default_s3?: components["schemas"]["WorkspaceS3View"];
+            /** @description Override path. Empty uses the Instance default or an S3 override. */
             local_root: string;
             locked: boolean;
+            /** @description S3 override configuration when overridden to S3. */
+            s3?: components["schemas"]["WorkspaceS3View"];
             /** @enum {string} */
             source: "default" | "db" | "toml" | "env";
             storage_slug: string;
         };
         WorkspaceStorageInputBody: {
+            /**
+             * @description Storage override mode. Omit to infer from local_root or s3.
+             * @enum {string}
+             */
+            backend?: "default" | "local" | "s3";
             /** @description Existing absolute directory on the server. Send an empty string to use the Instance default. */
-            local_root: string;
+            local_root?: string;
+            /** @description Dedicated S3-compatible bucket/prefix override with credentials. */
+            s3?: components["schemas"]["WorkspaceS3Patch"];
         };
     };
     responses: never;
@@ -2881,6 +2970,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OIDCSettingsView"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getStorageSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSettingsView"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchStorageSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StorageSettingsPatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSettingsView"];
                 };
             };
             /** @description Conflict */
@@ -3256,6 +3436,15 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3943,6 +4132,15 @@ export interface operations {
                     "application/json": components["schemas"]["Item"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -4009,6 +4207,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Not Found */
             404: {
@@ -4078,6 +4285,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TransferResult"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Not Found */
@@ -4375,6 +4591,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Not Found */
@@ -4982,6 +5207,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -5281,6 +5515,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -5343,6 +5586,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Not Found */
             404: {
@@ -5414,6 +5666,15 @@ export interface operations {
                     "application/json": components["schemas"]["TrashImpact"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -5479,6 +5740,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Not Found */
             404: {
@@ -5547,6 +5817,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RestoreResult"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Not Found */
@@ -5911,6 +6190,7 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
                 content: {

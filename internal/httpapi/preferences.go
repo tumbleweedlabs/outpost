@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 )
 
 type preferencesOutput struct {
@@ -27,7 +28,8 @@ type replaceShortcutsInput struct {
 }
 
 type capabilityOutput struct {
-	Body struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
 		Limits struct {
 			MaxSimpleUploadBytes int `json:"max_simple_upload_bytes"`
 			TUSChunkBytes        int `json:"tus_chunk_bytes"`
@@ -35,12 +37,17 @@ type capabilityOutput struct {
 		Features struct {
 			AppPasswords bool `json:"app_passwords"`
 			Drive        bool `json:"drive"`
+			DriveWrite   bool `json:"drive_write"`
 			DAV          bool `json:"dav"`
 			Uploads      bool `json:"uploads"`
 			Previews     bool `json:"previews"`
 			ShareLinks   bool `json:"share_links"`
 			SoftQuota    bool `json:"soft_quota"`
 		} `json:"features"`
+		Drive struct {
+			Backend  string `json:"backend" enum:"local,s3"`
+			ReadOnly bool   `json:"read_only"`
+		} `json:"drive"`
 	}
 }
 
@@ -67,13 +74,29 @@ func registerPreferences(api huma.API, deps Dependencies) {
 	huma.Register(api, shortcutsOp, func(ctx context.Context, input *replaceShortcutsInput) (*preferencesOutput, error) {
 		return updatePreferences(ctx, deps, input.IfMatch, auth.PreferencePatch{}, &input.Body.Shortcuts)
 	})
-	huma.Register(api, accountOperation("getMyCapabilities", http.MethodGet, "/api/v1/me/capabilities", "Get Workspace limits and feature flags", "Discovery"), func(context.Context, *struct{}) (*capabilityOutput, error) {
-		out := &capabilityOutput{}
+	huma.Register(api, accountOperation("getMyCapabilities", http.MethodGet, "/api/v1/me/capabilities", "Get Workspace limits and feature flags", "Discovery"), func(ctx context.Context, _ *struct{}) (*capabilityOutput, error) {
+		out := &capabilityOutput{CacheControl: "private, no-store"}
 		out.Body.Limits.MaxSimpleUploadBytes = int(maxSimpleUploadBytes(deps))
 		out.Body.Limits.TUSChunkBytes = int(tusChunkBytes(deps))
 		out.Body.Features.AppPasswords = true
-		out.Body.Features.Drive = deps.Drive != nil && deps.Drive() != nil
-		out.Body.Features.Uploads = out.Body.Features.Drive
+		out.Body.Drive.Backend = drive.StorageBackendLocal
+		if deps.Drive != nil {
+			if svc := deps.Drive(); svc != nil {
+				principal, err := requirePrincipal(ctx)
+				if err != nil {
+					return nil, err
+				}
+				caps, err := svc.WorkspaceCapabilities(ctx, principal.WorkspaceID)
+				if err != nil {
+					return nil, mapDriveError(ctx, deps, err)
+				}
+				out.Body.Features.Drive = true
+				out.Body.Drive.Backend = caps.Backend
+				out.Body.Drive.ReadOnly = caps.ReadOnly
+				out.Body.Features.DriveWrite = !caps.ReadOnly
+				out.Body.Features.Uploads = !caps.ReadOnly
+			}
+		}
 		sharesEnabled := true
 		if deps.Config != nil {
 			if cfg := deps.Config(); cfg != nil {

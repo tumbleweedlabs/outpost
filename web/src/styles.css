@@ -252,6 +252,13 @@
   .drive-trash-actions { @apply flex flex-wrap gap-2; }
   .drive-actions, .drive-selection { @apply flex w-full flex-wrap items-center gap-2; }
   .drive-actions { @apply gap-x-4; }
+  .drive-status-row { @apply flex flex-wrap items-center gap-x-3 gap-y-2; }
+  .drive-readonly {
+    @apply inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-hairline);
+  }
   .drive-watch { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; color: var(--text-secondary); }
   .drive-watch button[aria-disabled='true'] { cursor: default; }
   .drive-selection { @apply w-auto; }
@@ -786,7 +793,9 @@
     border: 1px solid var(--text-muted);
   }
   .account-field > :is(input, select, textarea):disabled { background: var(--bg-subtle); color: var(--text-secondary); }
-  .account-field > input[aria-invalid="true"] { border-color: var(--status-err); }
+  .account-field > :is(input, select, textarea)[aria-invalid="true"] { border-color: var(--status-err); }
+  .storage-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
+  .storage-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
   .password-field { @apply relative grid justify-items-start gap-1; }
   .password-field .account-field { inline-size: 100%; }
   .check-field { @apply flex items-start gap-2; }

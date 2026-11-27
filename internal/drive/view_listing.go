@@ -34,6 +34,7 @@ func (s *Service) ListView(ctx context.Context, workspaceID string, options List
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return listing, err
 	}
+	s.TouchWorkspace(workspaceID)
 	params, err := options.query(workspaceID)
 	if err != nil {
 		return listing, err

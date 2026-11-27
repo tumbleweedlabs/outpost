@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
@@ -31,15 +33,31 @@ var (
 
 var starterFolders = [...]string{"Files", "Photos", "Music", "Videos", "Notes"}
 
+// Options configures Drive service initialization.
+type Options struct {
+	Config       *config.Config
+	Store        *db.Store
+	Crypto       *crypto.Service
+	Clock        clock.Clock
+	Sync         *wsync.Service
+	Logger       *slog.Logger
+	S3HTTPClient *http.Client
+}
+
 // Service owns the pinned users directory, root provisioning, and all writes
 // to the Drive index. Scans and file commits serialize filesystem changes
 // against each other. SQLite transactions are kept out of file streaming.
 type Service struct {
+	defaultBackend string
+	defaultS3      config.S3Settings
 	users          *os.Root
 	rootID         string
+	stageID        string
 	dataDir        string
 	trashRetention time.Duration
 	store          *db.Store
+	crypto         *crypto.Service
+	s3HTTPClient   *http.Client
 	clock          clock.Clock
 	sync           *wsync.Service
 	jobs           *jobs.Manager
@@ -50,7 +68,9 @@ type Service struct {
 	storageUsers   localDirectory
 	managedStorage map[string]config.WorkspaceLocalRoot
 	managedRoots   map[string]localDirectory
-	workspaceRoots sync.Map // Workspace ID -> SQLite-backed root
+	managedS3      map[string]config.WorkspaceS3Override
+	workspaceRoots sync.Map // Workspace ID -> SQLite-backed localDirectory
+	workspaceS3    sync.Map // Workspace ID -> SQLite-backed s3WorkspaceTarget
 
 	storageUpdates  sync.Mutex // Serialize attachment overlap checks and binding publication.
 	mutationLocksMu sync.Mutex
@@ -67,6 +87,8 @@ type Service struct {
 	monitors           map[string]*workspaceMonitor
 	newWatcher         func() (*fsnotify.Watcher, error)
 	onWatchStatus      func(string, WatchStatus)
+	hasActiveSession   func(string) bool
+	lastActivity       sync.Map // Workspace ID -> time.Time
 	onItemsInvalidated func(ctx context.Context, q *sqlcgen.Queries, workspaceID string, itemIDs []string, reason string) ([]wsync.Change, error)
 }
 
@@ -77,22 +99,84 @@ func (s *Service) SetOnItemsInvalidated(fn func(ctx context.Context, q *sqlcgen.
 }
 
 func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
-	users, rootID, err := bindStorageRoot(ctx, cfg, store)
-	if err != nil {
-		return nil, err
+	return OpenWithOptions(ctx, Options{
+		Config: cfg, Store: store, Clock: clk, Sync: changes, Logger: logger,
+	})
+}
+
+func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
+	cfg := opts.Config
+	if cfg == nil {
+		return nil, errors.New("drive: config is required")
 	}
-	s := &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger,
+	backend := cfg.StorageBackend
+	if backend == "" {
+		backend = StorageBackendLocal
+	}
+	var users *os.Root
+	var rootID string
+	var defaultS3 config.S3Settings
+	var err error
+	if backend == StorageBackendS3 {
+		defaultS3, err = resolveInstanceS3Credentials(ctx, cfg, opts.Crypto)
+		if err != nil {
+			return nil, err
+		}
+		defaultS3, err = config.ValidateS3Settings(defaultS3, true)
+		if err != nil {
+			return nil, fmt.Errorf("validate S3 storage config: %w", err)
+		}
+	} else {
+		users, rootID, err = bindStorageRoot(ctx, cfg, opts.Store)
+		if err != nil {
+			return nil, err
+		}
+	}
+	stageID, err := uploadStagingID(ctx, opts.Store, rootID)
+	if err != nil {
+		if users != nil {
+			users.Close()
+		}
+		return nil, fmt.Errorf("identify upload staging: %w", err)
+	}
+	s3ClientHTTP := opts.S3HTTPClient
+	if s3ClientHTTP == nil {
+		s3ClientHTTP = defaultS3HTTPClient()
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = clock.RealClock{}
+	}
+	s := &Service{
+		defaultBackend: backend,
+		defaultS3:      defaultS3,
+		users:          users,
+		rootID:         rootID,
+		stageID:        stageID,
+		dataDir:        cfg.DataDir,
+		store:          opts.Store,
+		crypto:         opts.Crypto,
+		s3HTTPClient:   s3ClientHTTP,
+		clock:          clk,
+		sync:           opts.Sync,
+		logger:         opts.Logger,
 		trashRetention: time.Duration(cfg.DriveTrashRetentionDays) * 24 * time.Hour,
-		mutationLocks:  make(map[string]*workspaceMutationLock), uploadLocks: make(map[string]*workspaceMutationLock),
-		monitors:   make(map[string]*workspaceMonitor),
-		newWatcher: func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) }}
-	s.searchEnabled = detectDriveSearchTables(ctx, store)
+		mutationLocks:  make(map[string]*workspaceMutationLock),
+		uploadLocks:    make(map[string]*workspaceMutationLock),
+		monitors:       make(map[string]*workspaceMonitor),
+		newWatcher:     func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
+	}
+	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
-		users.Close()
+		if users != nil {
+			users.Close()
+		}
 		return nil, err
 	}
 	if err := s.reapPrivateUploads(ctx); err != nil {
-		users.Close()
+		if users != nil {
+			users.Close()
+		}
 		return nil, fmt.Errorf("clean up upload staging: %w", err)
 	}
 	return s, nil
@@ -106,7 +190,10 @@ func (s *Service) Close() error {
 	}
 	s.scanMu.Unlock()
 	s.scanWG.Wait()
-	return s.users.Close()
+	if s.users != nil {
+		return s.users.Close()
+	}
+	return nil
 }
 
 // AllocateSlug runs inside the account writer transaction. It never adopts
@@ -136,6 +223,12 @@ func (s *Service) AllocateSlug(ctx context.Context, q *sqlcgen.Queries, username
 		if _, reserved := s.managedStorage[slug]; reserved {
 			continue
 		}
+		if _, reserved := s.managedS3[slug]; reserved {
+			continue
+		}
+		if s.users == nil {
+			return slug, nil
+		}
 		existing, err := findEquivalentName(s.users, slug)
 		if err != nil {
 			return "", err
@@ -157,6 +250,9 @@ func (s *Service) openWorkspaceRoot(slug string, dir localDirectory) (*os.Root, 
 	if dir.path != "" {
 		return dir.open()
 	}
+	if s.users == nil {
+		return nil, ErrUnavailable
+	}
 	return openDirectory(s.users, slug)
 }
 
@@ -170,6 +266,9 @@ func (s *Service) openWorkspaceStorage(ctx context.Context, q *sqlcgen.Queries, 
 	if err != nil {
 		return nil, err
 	}
+	if s.isS3Workspace(workspaceID, slug) {
+		return nil, ErrReadOnly
+	}
 	return s.openWorkspace(workspaceID, slug)
 }
 
@@ -179,6 +278,15 @@ func (s *Service) openWorkspaceStorage(ctx context.Context, q *sqlcgen.Queries, 
 func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error {
 	if err := checkSlug(slug); err != nil {
 		return err
+	}
+	if target, isS3 := s.resolveS3Target(workspaceID, slug); isS3 {
+		if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {
+			return err
+		}
+		return rememberStorageBinding(ctx, q, workspaceID, target.binding())
+	}
+	if s.users == nil {
+		return ErrUnavailable
 	}
 	if err := s.users.Mkdir(slug, 0o750); err != nil {
 		return err
@@ -238,8 +346,14 @@ func (s *Service) StartInitialScan(ctx context.Context) error {
 func (s *Service) ScanExisting(ctx context.Context) error {
 	return s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
 		unlock := s.lockWorkspace(workspace.WorkspaceID)
-		defer unlock()
-		_, err := s.scanAndReport(ctx, workspace, false, nil)
+		var err error
+		if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
+			unlock()
+			_, err = s.scanS3Workspace(ctx, workspace)
+		} else {
+			_, err = s.scanAndReport(ctx, workspace, false, nil)
+			unlock()
+		}
 		if ctx.Err() != nil {
 			return err
 		}
@@ -295,8 +409,8 @@ func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string, s
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return scanOutcome{}, err
 	}
-	rebind := err != nil || !sameStorageDirectory(indexed, binding)
-	if err == nil && rebind && indexed.LocalRootConfiguredPath == binding.LocalRootConfiguredPath {
+	rebind := err != nil || isS3Binding(indexed) || !sameStorageDirectory(indexed, binding)
+	if err == nil && rebind && !isS3Binding(indexed) && indexed.LocalRootConfiguredPath == binding.LocalRootConfiguredPath {
 		// An existing mountpoint can resolve successfully while its volume
 		// is absent. An unchanged setting never authorizes a new tree.
 		return scanOutcome{}, fmt.Errorf("%w: restore the attached directory at its configured path", ErrUnavailable)

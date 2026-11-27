@@ -104,12 +104,13 @@ function formatHitType(hit: SearchHit): string {
 }
 
 export function DriveSearchBar({
-  params, folder, folderLabel, inTrash, onChange, onClear,
+  params, folder, folderLabel, inTrash, allowTrash, onChange, onClear,
 }: {
   params: DriveSearchParams;
   folder?: string;
   folderLabel?: string;
   inTrash: boolean;
+  allowTrash: boolean;
   onChange: (next: DriveSearchParams) => void;
   onClear: () => void;
 }) {
@@ -247,7 +248,7 @@ export function DriveSearchBar({
             In <bdi>{folderLabel}</bdi>
           </button>
         )}
-        {!inTrash && <button
+        {allowTrash && !inTrash && <button
           type="button"
           className="drive-chip"
           aria-pressed={params.scope === 'trash'}
