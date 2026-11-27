@@ -16,6 +16,7 @@ import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organiz
 import { DriveSearchBar, DriveSearchResults, isDriveSearchActive, type DriveSearchParams, type DriveSearchSort } from './search';
 import { DriveShareDialog, TrashRevokeWarningDialog, type TrashImpact } from './shares';
 import { canTransferTo, type DropTargetProps } from './transfer';
+import { droppedUploads, pickedUploads } from './upload-folders';
 import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
 import { DetailsInspector, DisplayControls } from './views';
@@ -136,6 +137,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
+  const folderPicker = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ location?: string; ids: Set<string>; anchor?: string }>({ ids: new Set() });
   const selected = selection.location === location ? selection.ids : new Set<string>();
@@ -340,13 +342,10 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
             setNotice(uploadsLoading ? 'Upload availability is still loading. Try again in a moment.' : 'Uploads are currently unavailable.');
             return;
           }
-          const entries = Array.from(event.dataTransfer.items).filter((item) => item.kind === 'file');
-          const directories = entries.filter((item) => item.webkitGetAsEntry?.()?.isDirectory);
-          const files = directories.length
-            ? entries.filter((item) => !directories.includes(item)).flatMap((item) => item.getAsFile() ?? [])
-            : Array.from(event.dataTransfer.files);
-          setNotice(directories.length ? 'Choose individual files to upload.' : '');
-          enqueue(files, destination);
+          setNotice('');
+          void droppedUploads(event.dataTransfer).then((sources) => enqueue(sources, destination)).catch(() => {
+            setNotice('Could not read the dropped files or folders. Check that they are accessible and try again.');
+          });
           return;
         }
         if (!accepts(event)) return;
@@ -426,11 +425,18 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
         <div className="drive-actions">
           {canWrite && showListing && storageDestination && limit && <>
             <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
-              enqueue(Array.from(event.currentTarget.files ?? []), folder);
+              enqueue(pickedUploads(event.currentTarget.files), folder);
               event.currentTarget.value = '';
             }} />
             <button type="button" className="secondary-button" onClick={() => filePicker.current?.click()}>
               <Upload size={16} aria-hidden="true" />Upload files
+            </button>
+            <input ref={folderPicker} type="file" webkitdirectory="" hidden aria-label="Folder to upload" onChange={(event) => {
+              enqueue(pickedUploads(event.currentTarget.files), folder);
+              event.currentTarget.value = '';
+            }} />
+            <button type="button" className="secondary-button" onClick={() => folderPicker.current?.click()}>
+              <Upload size={16} aria-hidden="true" />Upload folder
             </button>
           </>}
           {canWrite && showListing && storageDestination && <button type="button" className="secondary-button" disabled={busy}
