@@ -12,10 +12,13 @@ const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 
 type DriveSeed = { email: string; password: string };
 
-export const test = base.extend<{ origin: string; driveSeed: DriveSeed | null; managedStorageSlug: string | null }>({
+export const test = base.extend<{
+  origin: string; driveSeed: DriveSeed | null; driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
+}>({
   driveSeed: [null, { option: true }],
+  driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
-  origin: async ({ driveSeed, managedStorageSlug }, use, testInfo) => {
+  origin: async ({ driveSeed, driveArchiveMaxEntries, managedStorageSlug }, use, testInfo) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
@@ -57,6 +60,7 @@ export const test = base.extend<{ origin: string; driveSeed: DriveSeed | null; m
       cwd: dataDir,
       env: {
         ...instanceEnv,
+        ...(driveArchiveMaxEntries === null ? {} : { OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES: String(driveArchiveMaxEntries) }),
         ...(managedStorageSlug ? { OUTPOST_WORKSPACE_LOCAL_ROOTS: JSON.stringify({ [managedStorageSlug]: '' }) } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -272,6 +272,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerPreferences(authedAPI, deps)
 	registerDrive(authedAPI, deps)
+	registerDriveDownloads(root, api, deps)
 	registerAppPasswords(authedAPI, deps)
 	registerPublicAccountRoutes(api, deps)
 	adminAPI := huma.NewGroup(authedAPI)
@@ -471,6 +472,9 @@ func recoverMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
+					if rec == http.ErrAbortHandler {
+						panic(rec)
+					}
 					if logger != nil {
 						logging.FromContext(r.Context(), logger).Error("http handler panic recovered", "panic", rec)
 					}

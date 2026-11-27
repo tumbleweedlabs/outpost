@@ -8,6 +8,7 @@ import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { useShellState } from '../shell/state';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { downloadItemURL, downloadSelectionURL, DriveDownloadButton } from './download';
 import { DriveEntries, type DropTarget } from './entries';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
@@ -274,6 +275,8 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
         <div className="drive-actions">
           {query.data && !view && !currentFolderHidden && <button type="button" className="secondary-button" disabled={busy}
             onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>}
+          {folder && crumbs.at(-1)?.id === folder && !currentFolderHidden &&
+            <DriveDownloadButton href={downloadItemURL(folder)} label="Download folder" setNotice={setNotice} />}
           <DisplayControls sort={sort} order={order}
             setSort={(next) => setSorting({ location, sort: next, order: next === 'modified' ? 'desc' : 'asc' })}
             setOrder={() => setSorting({ location, sort, order: order === 'asc' ? 'desc' : 'asc' })}
@@ -284,6 +287,10 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
           {selectedItems.length > 0 && (
             <div className="drive-selection" role="group" aria-label="Selection actions">
               <span role="status">{selectedItems.length} selected</span>
+              {canOrganize && selectedItems.length <= 100 && (
+                <DriveDownloadButton href={singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id))}
+                  label={singleItem ? 'Download' : 'Download ZIP'} setNotice={setNotice} />
+              )}
               {singleItem && canOrganize && <button type="button" className="secondary-button" disabled={busy}
                 onClick={() => open({ kind: 'rename', item: singleItem })}>Rename</button>}
               <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
@@ -298,7 +305,7 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
             </div>
           )}
         </div>
-        {selectedItems.length > 100 && <p role="status">Select up to 100 items to move, copy, or star at once.</p>}
+        {selectedItems.length > 100 && <p role="status">Select up to 100 items to download, move, copy, or star at once.</p>}
         {(prefs.error || stars.error) && <p className="inline-error" role="alert">{(prefs.error ?? stars.error)?.message}</p>}
         <p className="drive-notice" role="status">{notice}</p>
         {query.isPending && <p>Loading files…</p>}
