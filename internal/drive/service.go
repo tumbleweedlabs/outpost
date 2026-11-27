@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -33,6 +33,7 @@ var starterFolders = [...]string{"Files", "Photos", "Music", "Videos", "Notes"}
 // against each other. SQLite transactions are kept out of file streaming.
 type Service struct {
 	users   *os.Root
+	rootID  string
 	dataDir string
 	store   *db.Store
 	clock   clock.Clock
@@ -43,23 +44,12 @@ type Service struct {
 	unavailable sync.Map // Workspace ID -> failed startup scan
 }
 
-func Open(root, dataDir string, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
-	if err := os.MkdirAll(root, 0o750); err != nil {
-		return nil, err
-	}
-	base, err := os.OpenRoot(root)
+func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
+	users, rootID, err := bindStorageRoot(ctx, cfg, store)
 	if err != nil {
 		return nil, err
 	}
-	defer base.Close()
-	if err := base.Mkdir("users", 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
-	users, err := openDirectory(base, "users")
-	if err != nil {
-		return nil, fmt.Errorf("open local users directory: %w", err)
-	}
-	return &Service{users: users, dataDir: dataDir, store: store, clock: clk, sync: changes, logger: logger}, nil
+	return &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger}, nil
 }
 
 func (s *Service) Close() error {

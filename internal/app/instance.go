@@ -271,7 +271,7 @@ func (i *Instance) Start(ctx context.Context) error {
 	}
 
 	syncSvc := wsync.NewService(store, i.clock)
-	driveSvc, err := drive.Open(cfg.LocalStorageRoot(), cfg.DataDir, store, i.clock, syncSvc, i.logger)
+	driveSvc, err := drive.Open(ctx, cfg, store, i.clock, syncSvc, i.logger)
 	if err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: open local Drive storage: %w", err)

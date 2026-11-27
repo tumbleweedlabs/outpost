@@ -44,9 +44,14 @@ numbered folder such as `Notes (2)`.
 Set an absolute storage root through `OUTPOST_STORAGE_LOCAL_ROOT`,
 `[storage] local_root` in `outpost.toml`, or the Admin → General setting.
 Outpost reads those sources in that order and applies storage changes at
-restart. Move or mount the existing `users/` tree at the new root before
-restarting an Instance that already has Workspaces. The database backup
-covers metadata. Keep separate backups of the plain file tree and the
+restart. Create or mount a configured storage directory before starting.
+Outpost binds that directory to the Instance using `.outpost-storage-id`.
+For an existing Instance, copy the marker and the complete `users/` tree
+to the destination before changing the setting. Stop writes before the final
+copy and restart. Startup rejects a missing or mismatched marker on a
+previously bound Instance. An unmarked legacy root can be adopted in place
+when its existing provisioned Workspace directories are present. The database
+backup covers metadata. Keep separate backups of the plain file tree and the
 Instance Master Key.
 
 Drive offers All Files, the folder tree, and a List view. It skips symlinks and
