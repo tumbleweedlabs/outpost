@@ -159,8 +159,10 @@ func (q *Queries) IsDriveProvisioned(ctx context.Context, workspaceID string) (b
 }
 
 const listDriveChildren = `-- name: ListDriveChildren :many
-SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items
-WHERE workspace_id = ? AND parent_id = ? AND classification = 'visible'
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key,
+    EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
+FROM drive_items
+WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible'
 AND (?3 = 0 OR sort_key < '1')
 AND (sort_key, id) > (?4, ?5)
 ORDER BY sort_key, id LIMIT ?6
@@ -175,7 +177,12 @@ type ListDriveChildrenParams struct {
 	PageSize     int64          `json:"page_size"`
 }
 
-func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenParams) ([]DriveItem, error) {
+type ListDriveChildrenRow struct {
+	DriveItem DriveItem `json:"drive_item"`
+	Starred   bool      `json:"starred"`
+}
+
+func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenParams) ([]ListDriveChildrenRow, error) {
 	rows, err := q.db.QueryContext(ctx, listDriveChildren,
 		arg.WorkspaceID,
 		arg.ParentID,
@@ -188,22 +195,23 @@ func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenPa
 		return nil, err
 	}
 	defer rows.Close()
-	items := []DriveItem{}
+	items := []ListDriveChildrenRow{}
 	for rows.Next() {
-		var i DriveItem
+		var i ListDriveChildrenRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.RelPath,
-			&i.ParentID,
-			&i.Name,
-			&i.Kind,
-			&i.SizeBytes,
-			&i.ModifiedNs,
-			&i.Classification,
-			&i.ScanGeneration,
-			&i.SelfWrite,
-			&i.SortKey,
+			&i.DriveItem.ID,
+			&i.DriveItem.WorkspaceID,
+			&i.DriveItem.RelPath,
+			&i.DriveItem.ParentID,
+			&i.DriveItem.Name,
+			&i.DriveItem.Kind,
+			&i.DriveItem.SizeBytes,
+			&i.DriveItem.ModifiedNs,
+			&i.DriveItem.Classification,
+			&i.DriveItem.ScanGeneration,
+			&i.DriveItem.SelfWrite,
+			&i.DriveItem.SortKey,
+			&i.Starred,
 		); err != nil {
 			return nil, err
 		}

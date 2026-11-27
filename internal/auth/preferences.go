@@ -17,18 +17,24 @@ import (
 )
 
 type Preferences struct {
-	Theme     string            `json:"theme"`
-	Mode      string            `json:"mode"`
-	Surface   string            `json:"surface"`
-	Shortcuts map[string]string `json:"shortcuts"`
-	ETag      string            `json:"etag"`
-	UpdatedAt *time.Time        `json:"updated_at,omitempty"`
+	Theme           string            `json:"theme"`
+	Mode            string            `json:"mode"`
+	Surface         string            `json:"surface"`
+	DriveLayout     string            `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
+	DriveRootLayout string            `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
+	ShowHiddenFiles bool              `json:"show_hidden_files"`
+	Shortcuts       map[string]string `json:"shortcuts"`
+	ETag            string            `json:"etag"`
+	UpdatedAt       *time.Time        `json:"updated_at,omitempty"`
 }
 
 type PreferencePatch struct {
-	Theme   *string `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
-	Mode    *string `json:"mode,omitempty" enum:"system,light,dark"`
-	Surface *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
+	Theme           *string `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
+	Mode            *string `json:"mode,omitempty" enum:"system,light,dark"`
+	Surface         *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
+	DriveLayout     *string `json:"drive_layout,omitempty" enum:"list,grid"`
+	DriveRootLayout *string `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
+	ShowHiddenFiles *bool   `json:"show_hidden_files,omitempty"`
 }
 
 type PreferenceConflict struct {
@@ -42,7 +48,7 @@ var ErrIfMatchRequired = errors.New("If-Match header is required")
 
 func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
 	prefs := Preferences{
-		Theme: "graphite", Mode: "system", Surface: "inset",
+		Theme: "graphite", Mode: "system", Surface: "inset", DriveLayout: "list", DriveRootLayout: "default",
 		Shortcuts: map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -107,6 +113,15 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.Surface != nil {
 			prefs.Surface = *patch.Surface
+		}
+		if patch.DriveLayout != nil {
+			prefs.DriveLayout = *patch.DriveLayout
+		}
+		if patch.DriveRootLayout != nil {
+			prefs.DriveRootLayout = *patch.DriveRootLayout
+		}
+		if patch.ShowHiddenFiles != nil {
+			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles
 		}
 		if shortcuts != nil {
 			prefs.Shortcuts = *shortcuts

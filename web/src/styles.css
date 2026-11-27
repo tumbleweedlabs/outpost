@@ -217,6 +217,38 @@
     outline: 2px solid var(--accent-text);
     outline-offset: -2px;
   }
+  .drive-folder-tree { @apply mt-2 pt-2; border-block-start: 1px solid var(--border-hairline); }
+  .drive-browser { container-type: inline-size; }
+  .drive-display { @apply flex flex-wrap items-center gap-1; }
+  .drive-sort { @apply flex items-center gap-2 text-sm; color: var(--text-secondary); }
+  .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
+  .drive-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
+  .drive-menu-choice[data-disabled] { color: var(--text-muted); }
+  .drive-menu-indicator { @apply grid w-4 place-items-center; }
+  .drive-content { @apply grid w-full min-w-0 items-start gap-4; }
+  @container (min-width: 48rem) {
+    .drive-content[data-inspector] { grid-template-columns: minmax(0, 1fr) minmax(14rem, 17rem); }
+  }
+  .drive-entries { @apply grid min-w-0 justify-items-start gap-3 text-sm; color: var(--text-secondary); }
+  .drive-star[aria-pressed="true"] { color: var(--accent-text); }
+  .drive-star[aria-pressed="true"] svg { fill: currentColor; }
+  .drive-star[aria-disabled="true"] { cursor: wait; }
+  .drive-grid { @apply grid w-full gap-3; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); }
+  .drive-card {
+    @apply grid min-w-0 content-start gap-2 rounded-lg p-2;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+  }
+  .drive-card[data-selected] { background: var(--selection-bg); }
+  .drive-card-actions { @apply flex items-center justify-between; }
+  .drive-card .drive-item-name { @apply min-w-0 flex-col items-center gap-3 rounded-md py-3 text-center; }
+  .drive-card .drive-item-name svg { @apply size-9; }
+  .drive-details { @apply grid min-w-0 gap-3 rounded-lg p-3 text-sm; border: 1px solid var(--border-hairline); }
+  .drive-details header { @apply flex items-center justify-between gap-2; }
+  .drive-details h3 { @apply font-semibold; }
+  .drive-details dl { @apply grid gap-3; }
+  .drive-details dt, .drive-details p { color: var(--text-secondary); }
+  .drive-details dd { overflow-wrap: anywhere; }
   .drive-picker-path { @apply text-sm font-semibold; overflow-wrap: anywhere; }
   .drive-picker-up { justify-self: start; }
   .drive-picker-folders { @apply grid; }

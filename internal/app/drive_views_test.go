@@ -1,0 +1,219 @@
+package app_test
+
+import (
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+)
+
+func TestDriveViewsSortAndRespectDiscoveryClassifications(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	old := time.Unix(-1, 0)
+	for _, file := range []struct {
+		path, data string
+		modified   time.Time
+	}{
+		{"Files/Alpha.txt", "aaa", old},
+		{"Files/Echo.txt", "eee", old},
+		{"Files/Zulu.md", "zzzzz", old.Add(time.Hour)},
+		{"Music/Latest.txt", "music", old.Add(2 * time.Hour)},
+		{"Files/.Dot/nested", "private", old.Add(3 * time.Hour)},
+		{"Files/.obsidian/config", "tool config", old},
+		{"Files/.DS_Store", "junk", old},
+		{"Files/.syncthing.transfer.tmp", "junk", old},
+		{"Files/.outpost.upload.tmp", "junk", old},
+		{"Files/~$Office.txt", "junk", old},
+		{".trash/removed.txt", "trash", old},
+		{".outpost/staged.txt", "reserved", old},
+	} {
+		path := filepath.Join(root, file.path)
+		driveFixtureFile(t, path, []byte(file.data))
+		if err := os.Chtimes(path, file.modified, file.modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"Folder", "Other"} {
+		if err := os.Mkdir(filepath.Join(root, "Files", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	parent := "?parent_id=" + files.ID
+
+	checkPages := func(query string, want []string) {
+		t.Helper()
+		query += "&limit=1"
+		var got []string
+		next := query
+		for {
+			page := listDrive(t, f.ti, f.aliceCookie, next)
+			if len(page.Items) != 1 {
+				t.Fatalf("%s expected exactly one item per page, got %+v", next, page)
+			}
+			got = append(got, page.Items[0].Name)
+			if page.NextCursor == nil {
+				break
+			}
+			if len(got) >= len(want) {
+				t.Fatalf("%s returned too many pages: %q", query, got)
+			}
+			next = query + "&cursor=" + url.QueryEscape(*page.NextCursor)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s names = %q, want %q", query, got, want)
+		}
+	}
+	checkPages(parent+"&sort=name&order=desc", []string{"Other", "Folder", "Zulu.md", "Echo.txt", "Alpha.txt"})
+	checkPages(parent+"&sort=size&order=desc", []string{"Folder", "Other", "Zulu.md", "Alpha.txt", "Echo.txt"})
+	checkPages(parent+"&sort=type&order=asc", []string{"Folder", "Other", "Zulu.md", "Alpha.txt", "Echo.txt"})
+	checkPages(parent+"&sort=modified&order=asc", []string{"Folder", "Other", "Alpha.txt", "Echo.txt", "Zulu.md"})
+	checkPages("?view=recent", []string{"Latest.txt", "Zulu.md", "Alpha.txt", "Echo.txt"})
+	checkPages(parent+"&show_hidden=true", []string{".Dot", ".obsidian", "Folder", "Other", "Alpha.txt", "Echo.txt", "Zulu.md"})
+	checkPages("?view=recent&show_hidden=true", []string{"nested", "Latest.txt", "Zulu.md", "Alpha.txt", "Echo.txt"})
+
+	visible := listDrive(t, f.ti, f.aliceCookie, parent+"&show_hidden=true")
+	dot := driveItemNamed(t, visible.Items, ".Dot")
+	tool := driveItemNamed(t, visible.Items, ".obsidian")
+	for _, hidden := range []struct {
+		folder drive.Item
+		child  string
+	}{{dot, "nested"}, {tool, "config"}} {
+		res, body := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"?parent_id="+hidden.folder.ID, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
+		list := listDrive(t, f.ti, f.aliceCookie, "?parent_id="+hidden.folder.ID+"&show_hidden=true")
+		item := driveItemNamed(t, list.Items, hidden.child)
+		if !item.Hidden || item.Path != hidden.folder.Path+"/"+hidden.child || !list.Breadcrumbs[1].Hidden {
+			t.Fatalf("hidden item metadata: item %+v, breadcrumbs %+v", item, list.Breadcrumbs)
+		}
+		res, body = doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+item.ID+"?show_hidden=true", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, body, http.StatusOK, "")
+	}
+	first := listDrive(t, f.ti, f.aliceCookie, parent+"&limit=1&sort=size")
+	for _, other := range []string{parent + "&sort=modified", parent + "&sort=size&order=desc", parent + "&sort=size&show_hidden=true"} {
+		res, body := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+other+"&cursor="+url.QueryEscape(*first.NextCursor), nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, body, http.StatusUnprocessableEntity, "invalid_cursor")
+	}
+}
+
+func TestDriveViewPreferencesAndStarsPersistByWorkspaceAndIdentity(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	const prefsPath = "/api/v1/me/preferences"
+	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	album := driveCreateFolder(t, f, files.ID, "Album", nil)
+	file := filepath.Join(root, "Files", "Album", "song.mp3")
+	original := []byte("sample\x00media")
+	driveFixtureFile(t, file, original)
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	music := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+album.ID).Items, "song.mp3")
+
+	starsPath := driveItemsPath + "/stars"
+	starPayload := func(starred bool, ids ...string) map[string]any {
+		return map[string]any{"starred": starred, "item_ids": ids}
+	}
+	headers := sameOriginHeaders(f.ti)
+	// A mixed selection rolls back completely if any ID is outside the Workspace.
+	resp, raw := doJSONReq(t, f.ti, http.MethodPut, starsPath, starPayload(true, album.ID, bobFiles.ID), f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+	if items := listDrive(t, f.ti, f.aliceCookie, "?view=starred").Items; len(items) != 0 {
+		t.Fatalf("partially applied rejected selection: %+v", items)
+	}
+	for _, cookie := range []*http.Cookie{f.bobCookie, f.adminCookie} {
+		resp, raw := doJSONReq(t, f.ti, http.MethodPut, starsPath, starPayload(true, album.ID), cookie, headers)
+		assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+	}
+	for _, scope := range []string{auth.ScopeRead, auth.ScopeWrite} {
+		status, token := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, scope))
+		if status != http.StatusOK || token.Access == "" {
+			t.Fatalf("Bob OAuth exchange returned %d", status)
+		}
+		resp, raw := doJSONReq(t, f.ti, http.MethodPut, starsPath, starPayload(true, album.ID), nil, bearer(token.Access))
+		if scope == auth.ScopeRead {
+			assertAccountStatus(t, resp, raw, http.StatusForbidden, "insufficient_scope")
+		} else {
+			assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+		}
+	}
+
+	before := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	for range 2 {
+		resp, raw := doJSONReq(t, f.ti, http.MethodPut, starsPath, starPayload(true, music.ID, album.ID), f.aliceCookie, headers)
+		assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	}
+	if changes := driveChangesSince(t, f, before); len(changes) != 2 {
+		t.Fatalf("star retry should leave one change per item: %+v", changes)
+	}
+	assertDriveBytes(t, file, original)
+	resp, raw = doJSONReq(t, f.ti, http.MethodPut, driveItemsPath+"/"+music.ID+"/layout",
+		map[string]string{"layout": "grid"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPut, driveItemsPath+"/"+album.ID+"/layout",
+		map[string]string{"layout": "grid"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, prefsPath,
+		map[string]any{"drive_layout": "grid", "drive_root_layout": "list", "show_hidden_files": true}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+album.ID,
+		map[string]string{"name": "Renamed album"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	if result := decodeIsolation[drive.Item](t, raw); !result.Starred || result.ID != album.ID {
+		t.Fatalf("star did not follow renamed item: %+v", result)
+	}
+
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
+	resp, raw = doJSONReq(t, after, http.MethodGet, prefsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	prefs := decodeIsolation[auth.Preferences](t, raw)
+	if prefs.DriveLayout != "grid" || prefs.DriveRootLayout != "list" || !prefs.ShowHiddenFiles {
+		t.Fatalf("preferences did not survive restart: %+v", prefs)
+	}
+	resp, raw = doJSONReq(t, after, http.MethodGet, prefsPath, nil, f.bobCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	prefs = decodeIsolation[auth.Preferences](t, raw)
+	if prefs.DriveLayout != "list" || prefs.DriveRootLayout != "default" || prefs.ShowHiddenFiles {
+		t.Fatalf("another User's preferences leaked: %+v", prefs)
+	}
+	if got := listDrive(t, after, f.aliceCookie, "?parent_id="+album.ID).FolderLayout; got != "grid" {
+		t.Fatalf("folder layout after rename and restart = %q", got)
+	}
+	starred := listDrive(t, after, f.aliceCookie, "?view=starred&sort=size&order=desc").Items
+	if len(starred) != 2 || starred[0].ID != album.ID || !starred[0].Starred ||
+		starred[1].ID != music.ID || starred[1].Path != "Files/Renamed album/song.mp3" {
+		t.Fatalf("starred listing after rename and restart: %+v", starred)
+	}
+	if list := listDrive(t, after, f.bobCookie, "?view=starred"); len(list.Items) != 0 {
+		t.Fatalf("another User's stars leaked: %+v", list.Items)
+	}
+	resp, raw = doJSONReq(t, after, http.MethodPut, starsPath, starPayload(false, album.ID, music.ID), f.aliceCookie, sameOriginHeaders(after))
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	resp, raw = doJSONReq(t, after, http.MethodPut, driveItemsPath+"/"+album.ID+"/layout",
+		map[string]string{"layout": "default"}, f.aliceCookie, sameOriginHeaders(after))
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	if got := listDrive(t, after, f.aliceCookie, "?parent_id="+album.ID).FolderLayout; got != "" {
+		t.Fatalf("reset folder layout = %q", got)
+	}
+	if items := listDrive(t, after, f.aliceCookie, "?view=starred").Items; len(items) != 0 {
+		t.Fatalf("unstarred items still listed: %+v", items)
+	}
+	assertDriveBytes(t, filepath.Join(root, "Files", "Renamed album", "song.mp3"), original)
+}

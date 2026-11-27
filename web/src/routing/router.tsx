@@ -10,6 +10,7 @@ import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { PillarFrame } from '../shell/pillar-frame';
 import { DriveBrowser } from '../drive/browser';
+import type { DriveView } from '../drive/listing';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
@@ -73,9 +74,14 @@ const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive').map((p
 const drive = createRoute({
   getParentRoute: () => workspace,
   path: '/drive',
-  validateSearch: (search: Record<string, unknown>): { folder?: string } =>
-    typeof search.folder === 'string' && search.folder ? { folder: search.folder } : {},
-  component: () => <DriveBrowser userID={drive.useRouteContext().user.id} folder={drive.useSearch().folder} />,
+  validateSearch: (search: Record<string, unknown>): { folder?: string; view?: DriveView } => {
+    if (typeof search.folder === 'string' && search.folder) return { folder: search.folder };
+    return search.view === 'recent' || search.view === 'starred' ? { view: search.view } : {};
+  },
+  component: () => {
+    const { folder, view } = drive.useSearch();
+    return <DriveBrowser userID={drive.useRouteContext().user.id} folder={folder} view={view} />;
+  },
 });
 
 function LoadingSettings({ children }: { children: React.ReactNode }) {
