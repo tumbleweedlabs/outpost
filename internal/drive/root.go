@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -179,5 +180,16 @@ func (s *Service) ValidateRoot(ctx context.Context, q *sqlcgen.Queries, path str
 		return errors.New("the destination must contain the existing users directory")
 	}
 	defer users.Close()
+	dir, err := inspectDirectory(filepath.Join(path, "users"))
+	if err != nil {
+		return err
+	}
+	rows, err := q.ListWorkspaceStorageOverrides(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.checkOtherStorageRoots(dir, "", rows); err != nil {
+		return err
+	}
 	return validateLegacyWorkspaces(ctx, q, users)
 }
