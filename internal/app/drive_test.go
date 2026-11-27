@@ -223,7 +223,7 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 	t.Parallel()
 	dataDir, dbRoot, tomlRoot, envRoot := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	before := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	_, cookie := setupAdminHTTP(t, before, "settings@example.test", "settings", isolationPassword)
+	admin, cookie := setupAdminHTTP(t, before, "settings@example.test", "settings", isolationPassword)
 	const settingsPath = "/api/v1/admin/settings"
 	change := func(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, root string, status int, code string) {
 		t.Helper()
@@ -231,17 +231,25 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 		assertAccountStatus(t, res, raw, status, code)
 	}
 	change(t, before, cookie, "relative/path", http.StatusUnprocessableEntity, "validation_failed")
-	change(t, before, cookie, dbRoot, http.StatusOK, "")
-	if _, err := os.Stat(filepath.Join(dbRoot, "users")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("new root was active before restart: %v", err)
+	change(t, before, cookie, dbRoot, http.StatusUnprocessableEntity, "validation_failed")
+	storage := before.Instance.Config().LocalStorageRoot()
+	driveFixtureFile(t, filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt"), []byte("original"))
+	for _, root := range []string{dbRoot, tomlRoot, envRoot} {
+		if err := os.CopyFS(root, os.DirFS(storage)); err != nil {
+			t.Fatal(err)
+		}
+		driveFixtureFile(t, filepath.Join(root, "users", "settings", filepath.Base(root)+"-drive.txt"), []byte(root))
 	}
-	if err := before.Instance.Close(); err != nil {
+	change(t, before, cookie, dbRoot, http.StatusOK, "")
+	if before.Instance.Config().LocalStorageRoot() != dbRoot {
+		t.Fatal("validated root setting was not persisted")
+	}
+	if _, err := before.Instance.Drive().CreateFile(t.Context(), admin.WorkspaceID, "", "still-on-old-root.txt", strings.NewReader("pinned")); err != nil {
 		t.Fatal(err)
 	}
-	// Prepare the same slug on each configured mount. An operator moves or
-	// mounts their users tree before switching the Instance setting.
-	for _, root := range []string{dbRoot, tomlRoot, envRoot} {
-		driveFixtureFile(t, filepath.Join(root, "users", "settings", filepath.Base(root)+"-drive.txt"), []byte(root))
+	assertDriveBytes(t, filepath.Join(storage, "users", "settings", "still-on-old-root.txt"), []byte("pinned"))
+	if err := before.Instance.Close(); err != nil {
+		t.Fatal(err)
 	}
 	toml := testutil.WithTOMLBytes(fmt.Appendf(nil, "[storage]\nlocal_root = %q\n", tomlRoot))
 	for _, trial := range []struct {
@@ -274,6 +282,89 @@ func TestLocalStorageSettingUsesExistingPrecedence(t *testing.T) {
 		if err := ti.Instance.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDriveRefusesMissingAndDifferentStorageRoots(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	root := filepath.Join(t.TempDir(), "mount")
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	opts := []testutil.Option{testutil.WithDataDir(dataDir), testutil.WithEnv(map[string]string{"OUTPOST_STORAGE_LOCAL_ROOT": root})}
+	before := testutil.NewTestInstance(t, opts...)
+	admin, cookie := setupAdminHTTP(t, before, "mount@example.test", "mount", isolationPassword)
+	original := filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt")
+	driveFixtureFile(t, original, []byte("preserve me"))
+	if err := before.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-offline"); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func() {
+		t.Helper()
+		ti := testutil.NewTestInstance(t, append(opts, testutil.WithDeferStart())...)
+		if err := ti.Instance.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "local Drive storage") {
+			t.Fatalf("expected a storage-root error, got %v", err)
+		}
+	}
+	refuse()
+	if _, err := os.Lstat(root); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("startup recreated missing mount path: %v", err)
+	}
+	if err := os.Mkdir(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	refuse()
+	if _, err := os.Lstat(filepath.Join(root, "users")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("startup provisioned on the underlying disk: %v", err)
+	}
+	foreign := filepath.Join(root, ".outpost-storage-id")
+	driveFixtureFile(t, foreign, []byte("11111111-2222-4333-8444-555555555555"))
+	refuse()
+	if _, err := os.Lstat(filepath.Join(root, "users")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("startup provisioned into another Instance's root: %v", err)
+	}
+	if err := os.Remove(foreign); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the empty mount point with the same marked tree.
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+"-offline", root); err != nil {
+		t.Fatal(err)
+	}
+	restored := testutil.NewTestInstance(t, opts...)
+	driveItemNamed(t, listDrive(t, restored, cookie, "").Items, "original.txt")
+	assertDriveBytes(t, original, []byte("preserve me"))
+}
+
+func TestDriveAdoptsExistingProvisionedRoot(t *testing.T) {
+	t.Parallel()
+	before := testutil.NewTestInstance(t)
+	admin, cookie := setupAdminHTTP(t, before, "legacy-drive@example.test", "legacy-drive", isolationPassword)
+	storage := before.Instance.Config().LocalStorageRoot()
+	file := filepath.Join(before.WorkspaceStoragePath(t, admin.WorkspaceID), "original.txt")
+	driveFixtureFile(t, file, []byte("original data"))
+
+	// Recreate the on-disk and database state of an Instance from #49.
+	if err := os.Remove(filepath.Join(storage, ".outpost-storage-id")); err != nil {
+		t.Fatal(err)
+	}
+	if err := before.DB.WriteQueries().DeleteSetting(t.Context(), "drive.local_root_id"); err != nil {
+		t.Fatal(err)
+	}
+	if err := before.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(before.DataDir))
+	driveItemNamed(t, listDrive(t, upgraded, cookie, "").Items, "original.txt")
+	assertDriveBytes(t, file, []byte("original data"))
+	if _, err := os.Stat(filepath.Join(storage, ".outpost-storage-id")); err != nil {
+		t.Fatal(err)
 	}
 }
 

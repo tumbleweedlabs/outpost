@@ -98,6 +98,11 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrValidation, err)
 		}
+		if s.drive != nil && patch.StorageLocalRoot != nil && resolved.LocalStorageRoot() != s.cfgFn().LocalStorageRoot() {
+			if err := s.drive.ValidateRoot(ctx, q, resolved.LocalStorageRoot()); err != nil {
+				return fmt.Errorf("%w: %v", ErrValidation, err)
+			}
+		}
 		if len(changes) == 0 {
 			return nil
 		}
