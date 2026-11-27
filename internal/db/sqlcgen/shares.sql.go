@@ -10,6 +10,35 @@ import (
 	"database/sql"
 )
 
+const addShareActivity = `-- name: AddShareActivity :exec
+UPDATE share_links
+SET view_count = view_count + ?1,
+    download_count = download_count + ?2,
+    last_accessed_at = CASE
+        WHEN last_accessed_at IS NULL OR last_accessed_at < ?3
+        THEN ?3
+        ELSE last_accessed_at
+    END
+WHERE id = ?4
+`
+
+type AddShareActivityParams struct {
+	Views      int64          `json:"views"`
+	Downloads  int64          `json:"downloads"`
+	AccessedAt sql.NullString `json:"accessed_at"`
+	ID         string         `json:"id"`
+}
+
+func (q *Queries) AddShareActivity(ctx context.Context, arg AddShareActivityParams) error {
+	_, err := q.db.ExecContext(ctx, addShareActivity,
+		arg.Views,
+		arg.Downloads,
+		arg.AccessedAt,
+		arg.ID,
+	)
+	return err
+}
+
 const clearUserShareLinkTokenCiphertext = `-- name: ClearUserShareLinkTokenCiphertext :execrows
 UPDATE share_links
 SET token_ciphertext = NULL
@@ -144,10 +173,10 @@ func (q *Queries) GetShareLinkForWorkspace(ctx context.Context, arg GetShareLink
 const insertShareLink = `-- name: InsertShareLink :one
 INSERT INTO share_links (
     id, workspace_id, user_id, item_id, token_hash, token_ciphertext,
-    label, permission, expires_at, created_at, updated_at
+    label, permission, password_hash, expires_at, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
-    ?, 'read', ?, ?, ?
+    ?, 'read', ?, ?, ?, ?
 )
 RETURNING id, workspace_id, user_id, item_id, token_hash, token_ciphertext, label, permission, password_hash, password_version, expires_at, revoked_at, revoked_reason, view_count, download_count, last_accessed_at, created_at, updated_at
 `
@@ -160,6 +189,7 @@ type InsertShareLinkParams struct {
 	TokenHash       string         `json:"token_hash"`
 	TokenCiphertext sql.NullString `json:"token_ciphertext"`
 	Label           string         `json:"label"`
+	PasswordHash    sql.NullString `json:"password_hash"`
 	ExpiresAt       sql.NullString `json:"expires_at"`
 	CreatedAt       string         `json:"created_at"`
 	UpdatedAt       string         `json:"updated_at"`
@@ -174,6 +204,7 @@ func (q *Queries) InsertShareLink(ctx context.Context, arg InsertShareLinkParams
 		arg.TokenHash,
 		arg.TokenCiphertext,
 		arg.Label,
+		arg.PasswordHash,
 		arg.ExpiresAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -200,6 +231,16 @@ func (q *Queries) InsertShareLink(ctx context.Context, arg InsertShareLinkParams
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const invalidateUserShareUnlocks = `-- name: InvalidateUserShareUnlocks :exec
+UPDATE share_links SET password_version = password_version + 1
+WHERE user_id = ? AND password_hash IS NOT NULL AND revoked_at IS NULL
+`
+
+func (q *Queries) InvalidateUserShareUnlocks(ctx context.Context, userID string) error {
+	_, err := q.db.ExecContext(ctx, invalidateUserShareUnlocks, userID)
+	return err
 }
 
 const listActiveShareLinkIDsForItem = `-- name: ListActiveShareLinkIDsForItem :many
@@ -526,22 +567,26 @@ func (q *Queries) RevokeShareLinkForWorkspace(ctx context.Context, arg RevokeSha
 
 const updateShareLinkForWorkspace = `-- name: UpdateShareLinkForWorkspace :execrows
 UPDATE share_links
-SET label = ?, expires_at = ?, updated_at = ?
+SET label = ?, expires_at = ?, password_hash = ?, password_version = ?, updated_at = ?
 WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL
 `
 
 type UpdateShareLinkForWorkspaceParams struct {
-	Label       string         `json:"label"`
-	ExpiresAt   sql.NullString `json:"expires_at"`
-	UpdatedAt   string         `json:"updated_at"`
-	WorkspaceID string         `json:"workspace_id"`
-	ID          string         `json:"id"`
+	Label           string         `json:"label"`
+	ExpiresAt       sql.NullString `json:"expires_at"`
+	PasswordHash    sql.NullString `json:"password_hash"`
+	PasswordVersion int64          `json:"password_version"`
+	UpdatedAt       string         `json:"updated_at"`
+	WorkspaceID     string         `json:"workspace_id"`
+	ID              string         `json:"id"`
 }
 
 func (q *Queries) UpdateShareLinkForWorkspace(ctx context.Context, arg UpdateShareLinkForWorkspaceParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateShareLinkForWorkspace,
 		arg.Label,
 		arg.ExpiresAt,
+		arg.PasswordHash,
+		arg.PasswordVersion,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,

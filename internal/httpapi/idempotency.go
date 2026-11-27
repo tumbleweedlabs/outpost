@@ -37,11 +37,16 @@ type creationWriter func(context.Context, func(context.Context, *sqlcgen.Queries
 // transactionalCreation wraps small creation endpoints. The mutation and the
 // encrypted byte-for-byte success response commit together, before any bytes
 // go to the client. Validation errors roll the transaction back.
-func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Context, func(huma.Context)) {
-	return transactionalCreationWithWriter(deps, admin, stepUp, nil)
+type creationOptions struct {
+	writer             func(string) creationWriter
+	protectRequestHash bool
 }
 
-func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writer func(string) creationWriter) func(huma.Context, func(huma.Context)) {
+func transactionalCreation(deps Dependencies, admin, stepUp bool) func(huma.Context, func(huma.Context)) {
+	return transactionalCreationWithOptions(deps, admin, stepUp, creationOptions{})
+}
+
+func transactionalCreationWithOptions(deps Dependencies, admin, stepUp bool, opts creationOptions) func(huma.Context, func(huma.Context)) {
 	return func(hc huma.Context, next func(huma.Context)) {
 		r, w := humachi.Unwrap(hc)
 		ctx := hc.Context()
@@ -98,8 +103,8 @@ func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writ
 		var replayBody []byte
 		rejected := errors.New("creation rejected")
 		write := creationWriter(store.WriteTx)
-		if writer != nil {
-			write = writer(principal.WorkspaceID)
+		if opts.writer != nil {
+			write = opts.writer(principal.WorkspaceID)
 			if write == nil {
 				WriteProblem(w, r, NewProblem(http.StatusServiceUnavailable, "storage_unavailable", "storage unavailable"))
 				return
@@ -119,7 +124,15 @@ func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writ
 					if err := svc.AuthorizeMutation(ctx, q, principal, admin, false); err != nil {
 						return err
 					}
-					if row.RequestHash != hash {
+					requestHash := row.RequestHash
+					if envelope, encrypted := strings.CutPrefix(requestHash, sealedRequestHashPrefix); encrypted {
+						plain, err := crypt.DecryptForUser(ctx, principal.UserID, retryRecordID(cacheKey), retryRequestHashPurpose, envelope)
+						if err != nil {
+							return NewProblem(http.StatusConflict, "idempotency_response_unavailable", "The request completed, but its saved response could not be recovered")
+						}
+						requestHash = string(plain)
+					}
+					if requestHash != hash {
 						return NewProblem(http.StatusUnprocessableEntity, "idempotency_key_reused", "Idempotency-Key was already used with a different request body")
 					}
 					if len(row.ResponseBody) == 0 {
@@ -159,9 +172,19 @@ func transactionalCreationWithWriter(deps Dependencies, admin, stepUp bool, writ
 			if err != nil {
 				return err
 			}
+			// A bare request digest can serve as an offline password verifier
+			// when the other fields are known. Seal digests for secret inputs.
+			storedHash := hash
+			if opts.protectRequestHash {
+				encrypted, err := crypt.EncryptWithExistingUserDEK(ctx, principal.UserID, retryRecordID(cacheKey), retryRequestHashPurpose, []byte(hash))
+				if err != nil {
+					return err
+				}
+				storedHash = sealedRequestHashPrefix + encrypted
+			}
 			return q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
 				WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: key,
-				RequestHash: hash, ResponseStatus: int64(response.status), ResponseHeadersJson: string(headers),
+				RequestHash: storedHash, ResponseStatus: int64(response.status), ResponseHeadersJson: string(headers),
 				ResponseBody: []byte(body), CreatedAt: nowStr, ExpiresAt: db.FormatTime(now.Add(idempotencyTTL)),
 			})
 		})
@@ -193,7 +216,11 @@ func idempotencyKey(values []string) (string, bool) {
 	return key.String(), true
 }
 
-const retryResponsePurpose = "idempotency_response"
+const (
+	retryResponsePurpose    = "idempotency_response"
+	retryRequestHashPurpose = "idempotency_request_hash"
+	sealedRequestHashPrefix = "sealed:"
+)
 
 func retryRecordID(key sqlcgen.GetIdempotencyKeyParams) string {
 	return strings.Join([]string{key.WorkspaceID, key.Method, key.Path, key.Key}, "\x00")
