@@ -204,6 +204,13 @@ func registerAdminInvites(adminAPI huma.API, deps Dependencies) {
 
 	create := accountOperation("createAdminInvite", http.MethodPost, path, "Create a single-use invite", adminTag)
 	create.DefaultStatus = http.StatusCreated
+	problemContent := map[string]*huma.MediaType{
+		ProblemContentType: {Schema: registerNamedSchema[Problem](adminAPI.OpenAPI().Components.Schemas, "Problem")},
+	}
+	create.Responses = map[string]*huma.Response{
+		"default": {Description: "Error", Content: problemContent},
+		"409":     {Description: "Conflict", Content: problemContent},
+	}
 	create.Middlewares = huma.Middlewares{transactionalCreation(deps, true, false)}
 	huma.Register(adminAPI, create, func(ctx context.Context, input *createInviteInput) (*inviteCreatedOutput, error) {
 		svc, p, err := accountService(ctx, deps)
