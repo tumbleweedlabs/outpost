@@ -28,7 +28,11 @@ export function useWorkspaceEvents(userID: string) {
           } catch {
             return;
           }
-          if (typeof pillar === 'string') void queryClient.invalidateQueries({ queryKey: [pillar] });
+          if (typeof pillar === 'string') {
+            void queryClient.invalidateQueries({ queryKey: [pillar] });
+            if (pillar === 'drive') void queryClient.invalidateQueries({ queryKey: ['notes'] });
+            if (pillar === 'notes') void queryClient.invalidateQueries({ queryKey: ['drive'] });
+          }
         }
       },
     });

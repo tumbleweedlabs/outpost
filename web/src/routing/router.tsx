@@ -11,6 +11,7 @@ import { useAppearance } from '../appearance/use-appearance';
 import { PillarFrame } from '../shell/pillar-frame';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
+import { NotesPage } from '../notes/notes-page';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
@@ -66,22 +67,45 @@ const home = createRoute({
   beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
 });
 
-const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive').map((pillar) => createRoute({
+const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes').map((pillar) => createRoute({
   getParentRoute: () => workspace,
   path: pillar.path,
   component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
 
+const notes = createRoute({
+  getParentRoute: () => workspace,
+  path: '/notes',
+  component: () => <NotesPage userID={notes.useRouteContext().user.id} />,
+});
+
+const notesIndex = createRoute({
+  getParentRoute: () => notes,
+  path: '/',
+  component: () => null,
+});
+
+const noteDetail = createRoute({
+  getParentRoute: () => notes,
+  path: '/$noteId',
+  component: () => null,
+});
+
+type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string };
 const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
 
 const drive = createRoute({
   getParentRoute: () => workspace,
   path: '/drive',
-  validateSearch: (search: Record<string, unknown>): ({ folder?: string; view?: DriveRouteView } & DriveSearchParams) => {
-    const out: { folder?: string; view?: DriveRouteView } & DriveSearchParams = {};
+  validateSearch: (search: Record<string, unknown>): DriveRouteParams => {
+    const out: DriveRouteParams = {};
     if (typeof search.folder === 'string' && search.folder) {
       out.folder = search.folder;
-    } else if (search.view === 'recent' || search.view === 'starred' || search.view === 'trash') {
+    }
+    if (typeof search.file === 'string' && search.file) {
+      return { ...out, file: search.file };
+    }
+    if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash')) {
       out.view = search.view;
     }
     if (typeof search.q === 'string' && search.q.trim()) out.q = search.q;
@@ -95,12 +119,13 @@ const drive = createRoute({
     return out;
   },
   component: () => {
-    const { folder, view, q, type, scope, hidden, sort } = drive.useSearch();
+    const { folder, view, file, q, type, scope, hidden, sort } = drive.useSearch();
     return (
       <DriveBrowser
         userID={drive.useRouteContext().user.id}
         folder={folder}
         view={view}
+        file={file}
         search={{ q, type, scope, hidden, sort }}
       />
     );
@@ -253,7 +278,7 @@ const publicShareCatchAll = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, drive, ...pillarRoutes,
+    home, drive, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
     settings.addChildren([appearance, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminOIDC]),
   ]),
