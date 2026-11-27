@@ -147,6 +147,66 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
 test.describe('Drive', () => {
   test.use({ driveSeed: admin });
 
+  test('uploads by picker and drop and keeps activity across pillars', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    let releaseCapabilities!: () => void;
+    const capabilities = new Promise<void>((resolve) => { releaseCapabilities = resolve; });
+    await page.route('**/api/v1/me/capabilities', async (route) => {
+      await capabilities;
+      await route.continue();
+    }, { times: 1 });
+    await page.goto('/drive');
+    const dataTransfer = await page.evaluateHandle(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['hello from a drop'], 'Launch.txt', { type: 'text/plain' }));
+      return transfer;
+    });
+    try {
+      await page.getByRole('region', { name: 'All Files', exact: true }).dispatchEvent('drop', { dataTransfer });
+      await expect(page.getByText('Upload availability is still loading. Try again in a moment.')).toBeVisible();
+    } finally {
+      releaseCapabilities();
+    }
+    const reports = async () => {
+      await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+      await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    };
+    await reports();
+    const picker = page.getByRole('button', { name: 'Upload files' });
+    const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const row = tray.getByRole('listitem').filter({ hasText: 'Launch.txt' });
+
+    // Hold the first request before it reaches the compiled server so the
+    // pending upload is observable even on a fast loopback connection.
+    let releaseUpload!: () => void;
+    const pending = new Promise<void>((resolve) => { releaseUpload = resolve; });
+    await page.route((url) => url.pathname === '/api/v1/drive/items/upload', async (route) => {
+      await pending;
+      await route.continue();
+    }, { times: 1 });
+    const chooser = page.waitForEvent('filechooser');
+    await picker.click();
+    await (await chooser).setFiles({ name: 'Launch.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from the picker') });
+    try {
+      await expect(row.getByRole('progressbar', { name: 'Upload progress for Launch.txt' })).toBeVisible();
+      await page.getByTestId('nav-notes').click();
+      await expect(page.getByRole('heading', { name: 'Notes', exact: true })).toBeVisible();
+      await expect(row.getByRole('progressbar')).toBeVisible();
+    } finally {
+      releaseUpload();
+    }
+    await expect(row.getByText('Uploaded', { exact: true })).toBeVisible();
+
+    await page.getByRole('link', { name: 'Drive', exact: true }).click();
+    await reports();
+    const table = page.getByRole('table', { name: 'Reports list' });
+    await expect(table.getByRole('cell', { name: 'Launch.txt', exact: true })).toBeVisible();
+    await page.getByRole('region', { name: 'Reports', exact: true }).dispatchEvent('drop', { dataTransfer });
+    await tray.getByRole('button', { name: 'Keep both', exact: true }).click();
+    await expect(tray.getByRole('listitem').filter({ hasText: 'Launch (1).txt' }).getByText('Uploaded', { exact: true })).toBeVisible();
+    await expect(table.getByRole('cell', { name: 'Launch (1).txt', exact: true })).toBeVisible();
+  });
+
   test('browses a plain file from the initial local scan', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/mail');

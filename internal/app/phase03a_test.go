@@ -24,6 +24,11 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
+type rawRequestBody struct {
+	contentType string
+	bytes       []byte
+}
+
 func doJSONReq(
 	t *testing.T,
 	ti *testutil.TestInstance,
@@ -35,19 +40,24 @@ func doJSONReq(
 	t.Helper()
 
 	var bodyReader io.Reader
+	contentType := "application/json"
 	if payload != nil {
-		b, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatalf("marshal payload for %s %s: %v", method, path, err)
+		if raw, ok := payload.(rawRequestBody); ok {
+			bodyReader, contentType = bytes.NewReader(raw.bytes), raw.contentType
+		} else {
+			b, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatalf("marshal payload for %s %s: %v", method, path, err)
+			}
+			bodyReader = bytes.NewReader(b)
 		}
-		bodyReader = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, ti.URL+path, bodyReader)
 	if err != nil {
 		t.Fatalf("NewRequest %s %s: %v", method, path, err)
 	}
 	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	if cookie != nil {
 		req.AddCookie(cookie)
