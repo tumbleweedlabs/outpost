@@ -22,6 +22,8 @@ type Preferences struct {
 	Surface         string            `json:"surface"`
 	DriveLayout     string            `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
 	DriveRootLayout string            `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
+	NotesLayout     string            `json:"notes_layout" enum:"compact,comfortable"`
+	NotesSort       string            `json:"notes_sort" enum:"modified,name,created"`
 	ShowHiddenFiles bool              `json:"show_hidden_files"`
 	Shortcuts       map[string]string `json:"shortcuts"`
 	ETag            string            `json:"etag"`
@@ -34,6 +36,8 @@ type PreferencePatch struct {
 	Surface         *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
 	DriveLayout     *string `json:"drive_layout,omitempty" enum:"list,grid"`
 	DriveRootLayout *string `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
+	NotesLayout     *string `json:"notes_layout,omitempty" enum:"compact,comfortable"`
+	NotesSort       *string `json:"notes_sort,omitempty" enum:"modified,name,created"`
 	ShowHiddenFiles *bool   `json:"show_hidden_files,omitempty"`
 }
 
@@ -49,6 +53,7 @@ var ErrIfMatchRequired = errors.New("If-Match header is required")
 func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (Preferences, int64, error) {
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", DriveLayout: "list", DriveRootLayout: "default",
+		NotesLayout: "compact", NotesSort: "modified",
 		Shortcuts: map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -119,6 +124,12 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.DriveRootLayout != nil {
 			prefs.DriveRootLayout = *patch.DriveRootLayout
+		}
+		if patch.NotesLayout != nil {
+			prefs.NotesLayout = *patch.NotesLayout
+		}
+		if patch.NotesSort != nil {
+			prefs.NotesSort = *patch.NotesSort
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

@@ -1,14 +1,23 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link, Outlet, useNavigate, useParams } from '@tanstack/react-router';
-import { BookOpen, FileText, Folder, Plus, Search } from 'lucide-react';
-import { useState } from 'react';
-import { APIError } from '../api/result';
+import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
+import { BookOpen, FolderPlus, Plus, Search } from 'lucide-react';
+import { useCallback, useRef, useState } from 'react';
+import { apiClient } from '../api/client';
+import { APIError, checkResponse } from '../api/result';
 import { isIndexing } from '../drive/listing';
+import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
+import { canTransferTo } from '../drive/transfer';
 import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
-import { createNoteRequest, newIdempotencyKey, useNoteFolders, useNotesList } from './api';
+import {
+  createNoteRequest, newIdempotencyKey, useNoteFolders,
+  type ListedNote, type NoteDocument, type NoteFolder,
+} from './api';
+import { AddNoteFolderDialog, NoteFolderManager } from './folders';
+import { NoteFolderTree, NoteRows, type NoteNavigation } from './navigation';
 import { NoteEditorPane } from './note-editor-pane';
+import { NotesViewControls, useNotesPreferences } from './preferences';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
@@ -19,167 +28,170 @@ export function NotesPage({ userID }: { userID: string }) {
   const { canWrite, readOnly } = useDriveUploads();
   const [filter, setFilter] = useState('');
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
-  const [createError, setCreateError] = useState('');
+  const [selectedFolder, setSelectedFolder] = useState<NoteFolder>();
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [newFolderParent, setNewFolderParent] = useState<string>();
+  const draggedNote = useRef<ListedNote>(null);
 
   const foldersQuery = useNoteFolders(userID);
-  const notesQuery = useNotesList(userID);
-
+  const prefs = useNotesPreferences(userID);
   const folders = foldersQuery.data ?? [];
-  const allNotes = notesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const activeFolder = selectedFolder && folders.some((root) =>
+    selectedFolder.id === root.id || selectedFolder.path.startsWith(root.path + '/'))
+    ? folders.find((root) => root.id === selectedFolder.id) ?? selectedFolder
+    : folders[0];
+  const indexing = isIndexing(foldersQuery.error);
   const normalizedFilter = filter.trim().toLowerCase();
-  const visibleNotes = normalizedFilter
-    ? allNotes.filter(
-        (note) =>
-          note.title.toLowerCase().includes(normalizedFilter) ||
-          (note.rel_path ?? note.path).toLowerCase().includes(normalizedFilter),
-      )
-    : allNotes;
 
-  const indexing = isIndexing(foldersQuery.error) || isIndexing(notesQuery.error);
+  async function refresh() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
+      queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
+    ]);
+  }
 
   const createNote = useMutation({
-    mutationFn: async () => createNoteRequest({ idempotencyKey: newIdempotencyKey() }),
-    onMutate: () => setCreateError(''),
+    mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
     onSuccess: (created) => {
+      setFilter('');
       setJustCreatedID(created.id);
-      void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+      void refresh();
       void navigate({ to: '/notes/$noteId', params: { noteId: created.id } });
-    },
-    onError: (error) => {
-      setCreateError(error instanceof APIError ? error.message : 'Could not create a new note.');
     },
   });
 
+  const pin = useMutation({
+    mutationFn: async (note: ListedNote) => {
+      checkResponse(await apiClient.PUT('/api/v1/notes/{id}/pin', {
+        params: { path: { id: note.id } }, body: { pinned: !note.pinned },
+      }));
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notes', userID, 'list'] }),
+  });
+
+  const dropMove = useMutation({
+    mutationFn: ({ note, folder }: { note: ListedNote; folder: NoteFolder }) =>
+      runDriveAction({ kind: 'move', items: [note] }, folder.id),
+    onSuccess: refresh,
+  });
+
+  const revealNote = useCallback((note: NoteDocument) => {
+    if (!note.parent_id) return;
+    const path = note.path.slice(0, note.path.lastIndexOf('/'));
+    const folder = { id: note.parent_id, path, name: path.slice(path.lastIndexOf('/') + 1) };
+    setSelectedFolder(folder);
+    setOpenFolders((previous) => ({ ...previous, [folder.id]: true }));
+  }, []);
+
+  const folderNav: NoteNavigation | undefined = activeFolder && {
+    userID, sort: prefs.sort, noteID, activeFolder, comfortable: prefs.layout === 'comfortable', open: openFolders,
+    onFolder: (folder, expanded) => {
+      setSelectedFolder(folder);
+      setOpenFolders((previous) => ({ ...previous, [folder.id]: expanded }));
+    },
+    pin: (note) => pin.mutate(note),
+    pinPending: pin.isPending,
+    startDrag: (event, note) => {
+      if (!canWrite || dropMove.isPending || note.id === noteID) {
+        event.preventDefault();
+        return;
+      }
+      draggedNote.current = note;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', note.title);
+    },
+    endDrag: () => { draggedNote.current = null; },
+    dragOver: (event, folder) => {
+      const note = draggedNote.current;
+      if (!note || !canTransferTo([note], folder.id, [])) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    },
+    drop: (event, folder) => {
+      const note = draggedNote.current;
+      if (!note || !canTransferTo([note], folder.id, [])) return;
+      event.preventDefault();
+      draggedNote.current = null;
+      dropMove.mutate({ note, folder });
+    },
+  };
+
+  const error = createNote.error ?? pin.error ?? dropMove.error;
   const sidebar = (
     <div className="notes-sidebar">
-      {canWrite && <button
-        type="button"
-        className="primary-button notes-new-button"
-        disabled={createNote.isPending || indexing}
-        data-testid="new-note-button"
-        onClick={() => createNote.mutate()}
-      >
-        <Plus size={16} aria-hidden="true" />
-        {createNote.isPending ? 'Creating…' : 'New note'}
-      </button>}
+      {canWrite && activeFolder && <div className="notes-capture-actions">
+        <button type="button" className="primary-button notes-new-button" disabled={createNote.isPending || indexing}
+          data-testid="new-note-button" onClick={() => createNote.mutate(activeFolder.id)}>
+          <Plus size={16} aria-hidden="true" />{createNote.isPending ? 'Creating…' : 'New note'}
+        </button>
+        <button type="button" className="icon-button" title="New subfolder" aria-label="New subfolder"
+          onClick={() => setNewFolderParent(activeFolder.id)}>
+          <FolderPlus size={17} aria-hidden="true" />
+        </button>
+      </div>}
       {readOnly && <p role="status">This Workspace is read-only.</p>}
-
-      {createError && <p className="drive-error" role="alert">{createError}</p>}
-
-      <label className="filter-field">
-        <Search aria-hidden="true" size={16} />
-        <input
-          id="pillar-filter"
-          data-testid="pillar-filter"
-          type="search"
-          placeholder="Filter notes"
-          aria-label="Filter Notes"
-          value={filter}
-          onChange={(event) => setFilter(event.currentTarget.value)}
-        />
-      </label>
-
+      {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : 'The Notes change could not be saved.'}</p>}
+      <details>
+        <summary>Manage Note Folders</summary>
+        <NoteFolderManager userID={userID} canRegister={canWrite} />
+      </details>
       {indexing && <p className="drive-tree-status" role="status">Indexing notes…</p>}
-
-      {folders.length > 0 && (
-        <div className="notes-folder-header">
-          <Folder size={15} aria-hidden="true" />
-          <span><bdi>{folders[0]!.name}</bdi></span>
-        </div>
-      )}
-
-      <nav aria-label="Notes list" className="notes-list-nav">
-        {notesQuery.isPending && !indexing && <p className="drive-tree-status">Loading notes…</p>}
-        {notesQuery.isError && !indexing && (
-          <div className="notes-sidebar-error">
-            <p className="drive-tree-status" role="status">Could not load notes.</p>
-            <button type="button" className="secondary-button" onClick={() => void notesQuery.refetch()}>
-              Try again
-            </button>
+      {foldersQuery.isPending && <p>Loading Note Folders…</p>}
+      {foldersQuery.isError && !indexing && <button type="button" className="secondary-button" onClick={() => void foldersQuery.refetch()}>
+        Retry loading Note Folders
+      </button>}
+      {folderNav && <>
+        <label className="filter-field">
+          <Search aria-hidden="true" size={16} />
+          <input id="pillar-filter" data-testid="pillar-filter" type="search" placeholder="Filter notes"
+            aria-label="Filter Notes" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} />
+        </label>
+        <NotesViewControls prefs={prefs} />
+        {normalizedFilter ? (
+          <nav className="notes-list-nav" aria-label="Notes list">
+            <NoteRows {...folderNav} filter={normalizedFilter} />
+          </nav>
+        ) : (
+          <div className="notes-browser" data-layout={prefs.layout}>
+            <nav aria-label="Note Folders">
+              <NoteFolderTree folders={folders} nav={folderNav} />
+            </nav>
+            {folderNav.comfortable && (
+              <nav className="notes-list-nav" aria-label="Notes list">
+                <NoteRows {...folderNav} parentID={folderNav.activeFolder.id} />
+              </nav>
+            )}
           </div>
         )}
-        {visibleNotes.length > 0 && (
-          <ul className="notes-list" data-testid="notes-list">
-            {visibleNotes.map((note) => {
-              const subtitle = note.rel_path && note.rel_path.includes('/')
-                ? note.rel_path.slice(0, note.rel_path.lastIndexOf('/'))
-                : '';
-              return (
-                <li key={note.id}>
-                  <Link
-                    to="/notes/$noteId"
-                    params={{ noteId: note.id }}
-                    className="notes-list-link"
-                    activeProps={{ 'aria-current': 'page' }}
-                  >
-                    <FileText size={15} aria-hidden="true" />
-                    <span className="notes-list-text">
-                      <bdi>{note.title}</bdi>
-                      {subtitle && <small><bdi>{subtitle}</bdi></small>}
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {notesQuery.data && visibleNotes.length === 0 && (
-          <p className="filter-empty" role="status">
-            {normalizedFilter ? 'No matching notes' : 'No notes yet'}
-          </p>
-        )}
-        {notesQuery.hasNextPage && (
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={notesQuery.isFetchingNextPage}
-            onClick={() => void notesQuery.fetchNextPage()}
-          >
-            {notesQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
-          </button>
-        )}
-      </nav>
+      </>}
     </div>
   );
 
+  const empty = foldersQuery.isSuccess && !activeFolder;
   return (
     <PillarLayout pillar={notesPillar} sidebar={sidebar}>
       {noteID ? (
-        <NoteEditorPane
-          key={noteID}
-          userID={userID}
-          itemID={noteID}
-          surface="notes"
-          autoFocusTitle={justCreatedID === noteID}
-          onTitleFocused={() => setJustCreatedID(null)}
-        />
+        <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote}
+          autoFocusTitle={justCreatedID === noteID} onTitleFocused={() => setJustCreatedID(null)} />
       ) : (
         <section className="work-surface pillar-surface" aria-label="Notes">
           <div className="empty-state">
             <span className="empty-icon"><BookOpen aria-hidden="true" size={26} strokeWidth={1.5} /></span>
-            <h2>{readOnly
-              ? (allNotes.length > 0 ? 'Select a note' : 'No registered Note Folders')
-              : (allNotes.length > 0 ? 'Select a note or start a new one' : 'Capture your first note')}</h2>
-            <p>
-              {readOnly
-                ? 'Open Markdown files as previews in Drive.'
-                : allNotes.length > 0
-                ? 'Choose a note from the sidebar, or create a new Markdown note right away.'
-                : 'Notes live as plain Markdown files in your Notes folder.'}
-            </p>
-            {canWrite && <button
-              type="button"
-              className="primary-button"
-              disabled={createNote.isPending || indexing}
-              onClick={() => createNote.mutate()}
-            >
-              <Plus size={16} aria-hidden="true" />
-              New note
+            <h2>{empty ? 'No registered Note Folders' : 'Select a note'}</h2>
+            {empty && <p>{readOnly
+              ? 'Open Markdown files as previews in Drive.'
+              : 'Add a Drive folder to browse its Markdown files here.'}</p>}
+            {canWrite && empty && <button type="button" className="primary-button" onClick={() => setPickerOpen(true)}>
+              <FolderPlus size={16} aria-hidden="true" />Add Note Folder
             </button>}
           </div>
         </section>
       )}
+      {pickerOpen && <AddNoteFolderDialog userID={userID} folders={folders} close={() => setPickerOpen(false)} />}
+      {newFolderParent && <DriveOrganizeDialog userID={userID} action={{ kind: 'new-folder', parent: newFolderParent }}
+        close={() => setNewFolderParent(undefined)} refresh={refresh}
+        submit={async (action, value) => { await runDriveAction(action, value); await refresh(); }} />}
       <Outlet />
     </PillarLayout>
   );

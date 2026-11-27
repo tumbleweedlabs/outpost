@@ -1,10 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
-import { AlertTriangle, ArrowLeft, Check, Copy, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Copy, FolderInput, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { APIError } from '../api/result';
 import { isIndexing } from '../drive/listing';
+import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import {
   getNoteRequest,
   NoteConflictError,
@@ -47,6 +48,7 @@ export interface NoteEditorPaneProps {
   backFolder?: string;
   autoFocusTitle?: boolean;
   onTitleFocused?: () => void;
+  onOpen?: (note: NoteDocument) => void;
 }
 
 export function NoteEditorPane({
@@ -56,6 +58,7 @@ export function NoteEditorPane({
   backFolder,
   autoFocusTitle = false,
   onTitleFocused,
+  onOpen,
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -65,6 +68,7 @@ export function NoteEditorPane({
   const [loadError, setLoadError] = useState('');
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const [mode, setMode] = useState<EditorMode>('styled');
+  const [moveOpen, setMoveOpen] = useState(false);
 
   const [titleValue, setTitleValue] = useState('');
   const [renameError, setRenameError] = useState('');
@@ -156,8 +160,8 @@ export function NoteEditorPane({
     }
   }, []);
 
-  const loadDocument = useCallback(async (signal?: AbortSignal) => {
-    setLoadState('loading');
+  const loadDocument = useCallback(async (signal?: AbortSignal, afterMove = false) => {
+    if (!afterMove) setLoadState('loading');
     setLoadError('');
     clearTimers();
     try {
@@ -178,7 +182,13 @@ export function NoteEditorPane({
         return;
       }
 
-      applyLoadedDocument(loaded, true);
+      if (afterMove && loaded.content === savedContentRef.current && loaded.name === savedNameRef.current) {
+        etagRef.current = loaded.etag;
+        setDoc(loaded);
+      } else {
+        applyLoadedDocument(loaded, true);
+      }
+      onOpen?.(loaded);
     } catch (error) {
       if (signal?.aborted || !mountedRef.current || activeItemRef.current !== itemID) return;
       if (isIndexing(error)) {
@@ -192,7 +202,7 @@ export function NoteEditorPane({
       setLoadState('error');
       setLoadError(error instanceof APIError ? error.message : 'Could not open this Markdown file.');
     }
-  }, [applyLoadedDocument, clearTimers, itemID, navigate, surface]);
+  }, [applyLoadedDocument, clearTimers, itemID, navigate, onOpen, surface]);
 
   useEffect(() => {
     activeItemRef.current = itemID;
@@ -530,6 +540,26 @@ export function NoteEditorPane({
     }
   };
 
+  async function refreshLocations() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['notes', userID] }),
+      queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
+    ]);
+  }
+
+  async function moveNote(destination?: string) {
+    if (!doc) return;
+    clearTimers();
+    await inFlightSaveRef.current;
+    if (!conflictRef.current && draftContentRef.current !== savedContentRef.current) await flushSave();
+    if (renamingRef.current || conflictRef.current || draftContentRef.current !== savedContentRef.current) {
+      throw new Error('Finish saving the note before moving it.');
+    }
+    await runDriveAction({ kind: 'move', items: [doc] }, destination);
+    await loadDocument(undefined, true);
+    void refreshLocations();
+  }
+
   const backTarget = backFolder ?? (doc?.parent_id || undefined);
 
   if (loadState === 'loading' || loadState === 'indexing') {
@@ -590,6 +620,10 @@ export function NoteEditorPane({
             {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'conflict' ? 'Autosave paused' : ''}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
+            {surface === 'notes' && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
+              disabled={renaming || Boolean(conflict)} onClick={() => setMoveOpen(true)}>
+              <FolderInput size={17} aria-hidden="true" />
+            </button>}
             <div role="group" aria-label="Editor mode" className="notes-mode-group">
               <button
                 type="button"
@@ -613,6 +647,9 @@ export function NoteEditorPane({
           </div>
         </div>
       </header>
+
+      {moveOpen && <DriveOrganizeDialog userID={userID} action={{ kind: 'move', items: [doc] }}
+        close={() => setMoveOpen(false)} refresh={refreshLocations} submit={async (_, destination) => moveNote(destination)} />}
 
       {conflict && (
         <div className="notes-conflict-banner" role="alert" data-testid="note-conflict-banner">
