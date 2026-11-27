@@ -1,0 +1,334 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/logging"
+)
+
+const notesBasePath = "/api/v1/notes"
+
+type noteFoldersOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         drive.NoteFolderList
+}
+
+type listNotesInput struct {
+	ParentID string `query:"parent_id" doc:"Optional registered Note Folder or subfolder ID."`
+	Cursor   string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
+	Limit    int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
+}
+
+type listNotesOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         drive.NoteList
+}
+
+type getNoteInput struct {
+	ID string `path:"id" doc:"Shared Drive/Notes item ID."`
+}
+
+type noteDocumentOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
+	Body         drive.NoteDocument
+}
+
+type createNoteInput struct {
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
+	Body           struct {
+		ParentID   string `json:"parent_id,omitempty" doc:"Optional destination folder inside a registered Note Folder. Defaults to the default Note Folder."`
+		Name       string `json:"name,omitempty" doc:"Optional .md filename. Defaults to auto-numbered Untitled.md."`
+		AutoNumber bool   `json:"auto_number,omitempty" doc:"Number the filename when a collision exists."`
+		Content    string `json:"content,omitempty" doc:"Optional initial UTF-8 Markdown content."`
+	}
+}
+
+type saveNoteInput struct {
+	ID      string `path:"id" doc:"Shared Drive/Notes item ID."`
+	IfMatch string `header:"If-Match" required:"false" doc:"Required strong ETag of the loaded note version."`
+	Body    struct {
+		Content string `json:"content" doc:"Complete UTF-8 Markdown content to write verbatim."`
+	}
+}
+
+type renameNoteInput struct {
+	ID      string `path:"id" doc:"Shared Drive/Notes item ID."`
+	IfMatch string `header:"If-Match" required:"false" doc:"Optional strong ETag guard to prevent adopting an unseen external edit."`
+	Body    struct {
+		Name string `json:"name" minLength:"1" doc:"Target .md filename within the same folder."`
+	}
+}
+
+type noteSaveOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
+	Body         drive.NoteSaveResult
+}
+
+func registerNotes(api huma.API, deps Dependencies) {
+	foldersOp := accountOperation("listNoteFolders", http.MethodGet, notesBasePath+"/folders", "List registered Note Folders", "Notes")
+	foldersOp.Errors = append(foldersOp.Errors, http.StatusServiceUnavailable)
+	huma.Register(api, foldersOp, func(ctx context.Context, _ *struct{}) (*noteFoldersOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		folders, err := svc.ListNoteFolders(ctx, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteFoldersOutput{CacheControl: "private, no-store", Body: folders}, nil
+	})
+
+	listOp := accountOperation("listNotes", http.MethodGet, notesBasePath, "List Markdown notes in registered Note Folders", "Notes")
+	listOp.Errors = append(listOp.Errors, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, listOp, func(ctx context.Context, input *listNotesInput) (*listNotesOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, input.ParentID, input.Cursor, input.Limit)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &listNotesOutput{CacheControl: "private, no-store", Body: listing}, nil
+	})
+
+	createOp := accountOperation("createNote", http.MethodPost, notesBasePath, "Create a Markdown note in a registered Note Folder", "Notes")
+	createOp.DefaultStatus = http.StatusCreated
+	createOp.MaxBodyBytes = drive.MaxNoteBytes + (64 << 10)
+	createOp.Errors = append(createOp.Errors, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, createOp, func(ctx context.Context, input *createNoteInput) (*noteDocumentOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		var key string
+		if input.IdempotencyKey != "" {
+			parsed, valid := idempotencyKey([]string{input.IdempotencyKey})
+			if !valid {
+				p := NewProblem(http.StatusUnprocessableEntity, "invalid_idempotency_key", "Supply one Idempotency-Key in UUID format.")
+				p.RequestID = logging.RequestIDFromContext(ctx)
+				return nil, p
+			}
+			key = parsed
+		}
+		if key != "" && (deps.Store == nil || deps.Store() == nil || deps.Crypto == nil || deps.Crypto() == nil) {
+			return nil, mapNoteError(ctx, deps, drive.ErrUnavailable)
+		}
+
+		options := drive.NoteCreateOptions{
+			AutoNumber: input.Body.AutoNumber,
+			Before: func(ctx context.Context, q *sqlcgen.Queries) (*drive.NoteDocument, error) {
+				if err := accounts.AuthorizeMutation(ctx, q, principal, false, false); err != nil {
+					return nil, mapAuthError(ctx, deps.Logger, err)
+				}
+				return nil, nil
+			},
+		}
+		if key != "" {
+			rawReq, _ := json.Marshal(input.Body)
+			sum := sha256.Sum256(rawReq)
+			hash := hex.EncodeToString(sum[:])
+			cacheKey := sqlcgen.GetIdempotencyKeyParams{
+				WorkspaceID: principal.WorkspaceID, Method: http.MethodPost, Path: notesBasePath, Key: key,
+			}
+			authorize := options.Before
+			options.Before = func(ctx context.Context, q *sqlcgen.Queries) (*drive.NoteDocument, error) {
+				if _, err := authorize(ctx, q); err != nil {
+					return nil, err
+				}
+				return replayNoteCreate(ctx, deps, q, principal.UserID, cacheKey, hash)
+			}
+			options.Remember = func(ctx context.Context, q *sqlcgen.Queries, doc drive.NoteDocument) error {
+				return rememberNoteCreate(ctx, deps, q, cacheKey, principal.UserID, hash, doc)
+			}
+		}
+
+		doc, err := svc.CreateNote(ctx, principal.WorkspaceID, input.Body.ParentID, input.Body.Name, []byte(input.Body.Content), options)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteDocumentOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
+	})
+
+	getOp := accountOperation("getNote", http.MethodGet, notesBasePath+"/{id}", "Read a Markdown note or standalone Drive Markdown file", "Notes")
+	getOp.Errors = append(getOp.Errors, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, getOp, func(ctx context.Context, input *getNoteInput) (*noteDocumentOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := svc.GetNote(ctx, principal.WorkspaceID, input.ID)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteDocumentOutput{CacheControl: "private, no-store", ETag: doc.ETag, Body: doc}, nil
+	})
+
+	saveOp := accountOperation("saveNote", http.MethodPut, notesBasePath+"/{id}", "Conditionally save Markdown note content against the live Storage Backend version", "Notes")
+	saveOp.MaxBodyBytes = drive.MaxNoteBytes + (64 << 10)
+	saveOp.Errors = append(saveOp.Errors, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
+	huma.Register(api, saveOp, func(ctx context.Context, input *saveNoteInput) (*noteSaveOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		if input.IfMatch == "" {
+			p := NewProblem(http.StatusPreconditionRequired, "if_match_required", "Send the current strong ETag in If-Match to save a note.")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
+		}
+		if !strongUploadETag(input.IfMatch) {
+			p := NewProblem(http.StatusUnprocessableEntity, "invalid_if_match", "Supply one strong ETag in If-Match.")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
+		}
+		result, err := svc.SaveNoteContent(ctx, principal.WorkspaceID, input.ID, input.IfMatch, []byte(input.Body.Content),
+			func(ctx context.Context, q *sqlcgen.Queries) error {
+				return accounts.AuthorizeMutation(ctx, q, principal, false, false)
+			})
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteSaveOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
+	})
+
+	renameOp := accountOperation("renameNote", http.MethodPatch, notesBasePath+"/{id}", "Rename a Markdown note inline without rewriting its body", "Notes")
+	renameOp.Errors = append(renameOp.Errors, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, renameOp, func(ctx context.Context, input *renameNoteInput) (*noteSaveOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		if input.IfMatch != "" && !strongUploadETag(input.IfMatch) {
+			p := NewProblem(http.StatusUnprocessableEntity, "invalid_if_match", "Supply one strong ETag in If-Match.")
+			p.RequestID = logging.RequestIDFromContext(ctx)
+			return nil, p
+		}
+		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch,
+			func(ctx context.Context, q *sqlcgen.Queries) error {
+				return accounts.AuthorizeMutation(ctx, q, principal, false, false)
+			})
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteSaveOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
+	})
+}
+
+func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
+	var problem *Problem
+	var conflict *drive.UploadConflict
+	switch {
+	case errors.As(err, &problem) && !errors.Is(err, drive.ErrPartialMutation):
+		if problem.RequestID == "" {
+			problem.RequestID = logging.RequestIDFromContext(ctx)
+		}
+		return problem
+	case errors.As(err, &conflict) && !errors.Is(err, drive.ErrPartialMutation):
+		p := NewProblem(http.StatusPreconditionFailed, "version_conflict", "This note changed in storage. Reload the latest version or copy your unsaved text.")
+		if conflict.Name != "" {
+			p.WithExtension("existing_name", conflict.Name)
+		}
+		if conflict.ETag != "" {
+			p.WithExtension("etag", conflict.ETag).
+				WithExtension("current_etag", conflict.ETag).
+				WithExtension("updated_at", conflict.ModifiedAt).
+				WithHeader("ETag", conflict.ETag)
+		}
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrNoteTooLarge):
+		p := NewProblem(http.StatusRequestEntityTooLarge, "note_too_large", "This Markdown file exceeds the editable size limit.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrNotMarkdown):
+		p := NewProblem(http.StatusUnprocessableEntity, "not_markdown", "Only Markdown (.md) files can be opened in the note editor.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrInvalidUTF8):
+		p := NewProblem(http.StatusUnprocessableEntity, "invalid_utf8", "This Markdown file contains non-UTF-8 bytes and cannot be edited here.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrNoNoteFolder):
+		p := NewProblem(http.StatusConflict, "no_note_folder", "No Note Folder is registered for this Workspace.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrContentChanged):
+		p := NewProblem(http.StatusConflict, "content_changed", "The note changed while it was being read. Try again.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	default:
+		return mapDriveError(ctx, deps, err)
+	}
+}
+
+func replayNoteCreate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, userID string, cacheKey sqlcgen.GetIdempotencyKeyParams, hash string) (*drive.NoteDocument, error) {
+	row, err := q.GetIdempotencyKey(ctx, cacheKey)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.ExpiresAt <= db.FormatTime(deps.Clock.Now()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.RequestHash != hash {
+		return nil, NewProblem(http.StatusUnprocessableEntity, "idempotency_key_reused", "Idempotency-Key was already used with a different note request.")
+	}
+	body, err := deps.Crypto().DecryptForUser(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, string(row.ResponseBody))
+	if err != nil {
+		return nil, err
+	}
+	var doc drive.NoteDocument
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+func rememberNoteCreate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cacheKey sqlcgen.GetIdempotencyKeyParams, userID, hash string, doc drive.NoteDocument) error {
+	now := deps.Clock.Now()
+	nowStr := db.FormatTime(now)
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	body, err := deps.Crypto().EncryptWithExistingUserDEK(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, raw)
+	if err != nil {
+		return err
+	}
+	if err := q.DeleteExpiredIdempotencyKey(ctx, sqlcgen.DeleteExpiredIdempotencyKeyParams{
+		WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: cacheKey.Key, ExpiresAt: nowStr,
+	}); err != nil {
+		return err
+	}
+	return q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
+		WorkspaceID: cacheKey.WorkspaceID, Method: cacheKey.Method, Path: cacheKey.Path, Key: cacheKey.Key, RequestHash: hash,
+		ResponseStatus: http.StatusCreated, ResponseHeadersJson: "{}", ResponseBody: []byte(body),
+		CreatedAt: nowStr, ExpiresAt: db.FormatTime(now.Add(idempotencyTTL)),
+	})
+}
