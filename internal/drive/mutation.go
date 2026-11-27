@@ -52,8 +52,9 @@ type storageMutation struct {
 }
 
 type appliedMutation struct {
-	entries []foundItem // Parent before children.
-	move    *sqlcgen.DriveItem
+	entries         []foundItem // Parent before children.
+	move            *sqlcgen.DriveItem
+	trashTransition string
 }
 
 func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*storageMutation) error) ([]Item, error) {
@@ -78,36 +79,15 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	// Finish indexing changes that reached disk, even after disconnection or
 	// a failure later in a batch. No SQLite writer is held during file IO.
 	indexCtx := context.WithoutCancel(ctx)
-	// Capture hashes from the committed version before entering SQLite's
-	// writer. If an external editor won the race, the original fingerprint
-	// still lets the next scan report that edit.
-	for _, op := range m.applied {
-		for i := range op.entries {
-			found := &op.entries[i]
-			if !found.info.IsDir() {
-				found.contentHash, _ = hashObservation(indexCtx, m.root, *found)
-			}
-		}
-	}
-	var items []Item
-	var changes []wsync.Change
-	err = s.store.WriteTx(indexCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		var err error
-		items, changes, err = s.indexMutation(ctx, q, m)
-		if err != nil || m.finalize == nil {
-			return err
-		}
-		return m.finalize(ctx, q, items)
-	})
+	items, err := s.commitMutation(indexCtx, m)
 	if err != nil {
-		clean, rollbackErr := m.rollbackMoves()
+		clean, rollbackErr := s.rollbackMoves(indexCtx, m)
 		s.logger.ErrorContext(indexCtx, "could not index committed Drive mutation", "workspace_id", workspaceID, "error", err)
 		if !clean {
 			return nil, errors.Join(ErrPartialMutation, applyErr, err, rollbackErr, s.recoverMutation(indexCtx, m))
 		}
 		return nil, errors.Join(applyErr, err)
 	}
-	s.notifyChanges(changes)
 	if applyErr != nil {
 		if m.needsScan {
 			applyErr = errors.Join(applyErr, s.recoverMutation(indexCtx, m))
@@ -117,12 +97,41 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	return items, nil
 }
 
+func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Item, error) {
+	// Capture hashes from the committed version before entering SQLite's
+	// writer. If an external editor won the race, the original fingerprint
+	// still lets the next scan report that edit.
+	for _, op := range m.applied {
+		for i := range op.entries {
+			found := &op.entries[i]
+			if !found.info.IsDir() {
+				found.contentHash, _ = hashObservation(ctx, m.root, *found)
+			}
+		}
+	}
+	var items []Item
+	var changes []wsync.Change
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		items, changes, err = s.indexMutation(ctx, q, m)
+		if err != nil || m.finalize == nil {
+			return err
+		}
+		return m.finalize(ctx, q, items)
+	})
+	if err == nil {
+		s.notifyChanges(changes)
+	}
+	return items, err
+}
+
 // Recover changed storage before releasing the mutation lock. A successful
 // scan leaves the Workspace available. Persistent storage/index errors can
 // still be retried by the next reconciliation or restart.
 func (s *Service) recoverMutation(ctx context.Context, m *storageMutation) error {
 	s.unavailable.Store(m.workspaceID, struct{}{})
-	if _, err := s.scan(context.WithoutCancel(ctx), m.root, m.workspaceID, false, nil); err != nil {
+	ctx = context.WithoutCancel(ctx)
+	if _, err := s.scan(ctx, m.root, m.workspaceID, false, nil); err != nil {
 		s.logger.ErrorContext(ctx, "could not recover Drive index after mutation", "workspace_id", m.workspaceID, "error", err)
 		return err
 	}
@@ -174,7 +183,7 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 	var changes []wsync.Change
 	for _, op := range m.applied {
 		target := op.entries[0].relPath
-		if !op.entries[0].preserveIdentity {
+		if !op.entries[0].preserveIdentity && op.trashTransition != trashMoving {
 			removed, err := s.removeStaleSubtree(ctx, q, m.workspaceID, target)
 			if err != nil {
 				return nil, nil, err
@@ -182,11 +191,18 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 			changes = append(changes, removed...)
 		}
 		if op.move != nil {
-			row, moved, err := s.relocateSubtree(ctx, q, m.workspaceID, *op.move, op.entries[0])
+			row, moved, err := s.relocateSubtree(ctx, q, m.workspaceID, *op.move, op.entries[0], op.trashTransition == trashMoving)
 			if err != nil {
 				return nil, nil, err
 			}
 			changes = append(changes, moved...)
+			if op.trashTransition != "" {
+				change, err := s.finishTrashMove(ctx, q, row, op.trashTransition)
+				if err != nil {
+					return nil, nil, err
+				}
+				changes = append(changes, change)
+			}
 			item, err := itemWithStar(ctx, q, row)
 			if err != nil {
 				return nil, nil, err
@@ -235,7 +251,7 @@ func (s *Service) removeStaleSubtree(ctx context.Context, q *sqlcgen.Queries, wo
 	return changes, nil
 }
 
-func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, workspaceID string, old sqlcgen.DriveItem, target foundItem) (sqlcgen.DriveItem, []wsync.Change, error) {
+func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, workspaceID string, old sqlcgen.DriveItem, target foundItem, toTrash bool) (sqlcgen.DriveItem, []wsync.Change, error) {
 	rows, err := driveSubtree(ctx, q, workspaceID, old.RelPath)
 	if err != nil {
 		return old, nil, err
@@ -243,13 +259,17 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 	if len(rows) == 0 || rows[0].ID != old.ID {
 		return old, nil, sql.ErrNoRows
 	}
-	parentID, err := parentItemID(ctx, q, workspaceID, target.relPath)
-	if err != nil {
-		return old, nil, err
+	var parentID string
+	if !toTrash {
+		parentID, err = parentItemID(ctx, q, workspaceID, target.relPath)
+		if err != nil {
+			return old, nil, err
+		}
 	}
 	classes := make(map[string]string, len(rows))
 	var changes []wsync.Change
 	for i, row := range rows {
+		previousParent := row.ParentID
 		row.RelPath = target.relPath + strings.TrimPrefix(row.RelPath, old.RelPath)
 		row.Name = path.Base(row.RelPath)
 		if i == 0 {
@@ -279,7 +299,11 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 			}
 		}
 		rows[i] = row
-		change, err := s.appendChange(ctx, q, workspaceID, row.ID, row.ParentID, wsync.OpUpsert)
+		op, eventParent := wsync.OpUpsert, row.ParentID
+		if toTrash {
+			op, eventParent = wsync.OpDelete, previousParent
+		}
+		change, err := s.appendChange(ctx, q, workspaceID, row.ID, eventParent, op)
 		if err != nil {
 			return old, nil, err
 		}

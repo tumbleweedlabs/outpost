@@ -43,6 +43,7 @@ func (q *Queries) DeleteDriveStar(ctx context.Context, arg DeleteDriveStarParams
 
 const getBrowsableDriveItem = `-- name: GetBrowsableDriveItem :one
 SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items WHERE workspace_id = ? AND id = ? AND missing_since = 0
+AND (rel_path < '.trash/' OR rel_path >= '.trash0')
 AND (classification = 'visible' OR (CAST(?3 AS INTEGER) = 1 AND classification IN ('hidden', 'external_tool')))
 `
 
@@ -152,7 +153,8 @@ WITH candidates AS (
             ELSE substr(i.sort_key, 2)
         END AS TEXT) AS sort_value
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
-    WHERE i.missing_since = 0 AND (i.classification = 'visible' OR
+    WHERE i.missing_since = 0 AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+    AND (i.classification = 'visible' OR
         (CAST(?11 AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
     AND (CAST(?12 AS INTEGER) = 0 OR i.kind = 'folder')
 )

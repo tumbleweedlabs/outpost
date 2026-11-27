@@ -394,6 +394,66 @@ test.describe('Drive', () => {
     await expect(currentTable('Music').getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
   });
 
+  test('trashes a selection, safely restores a file, and confirms permanent deletion', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    const moveToTrash = page.getByRole('button', { name: 'Move to Trash', exact: true });
+    const trash = page.getByRole('navigation', { name: 'Drive folders' }).getByRole('link', { name: 'Trash', exact: true });
+
+    await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
+    await moveToTrash.click();
+    await expect(page.getByText('2 items moved to Trash.')).toBeVisible();
+    await expect(reports.getByText('Budget [draft].txt', { exact: true })).toHaveCount(0);
+    await expect(reports.getByText('Summary.txt', { exact: true })).toHaveCount(0);
+
+    await trash.click();
+    await expect(page.getByRole('heading', { name: 'Trash', exact: true })).toBeFocused();
+    await page.reload();
+    const listing = page.getByRole('table', { name: 'Trashed items' });
+    const budget = listing.getByRole('row', { name: /Files\/Reports\/Budget/ });
+    const summary = listing.getByRole('row', { name: /Files\/Reports\/Summary/ });
+    await expect(budget.getByText('18 B', { exact: true })).toBeVisible();
+    await expect(budget.getByText('30 days', { exact: true })).toBeVisible();
+    await expect(summary).toBeVisible();
+
+    const directory = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
+    await writeFile(join(directory, 'Budget [draft].txt'), 'newer bytes');
+    await budget.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Restored to Files/Reports/Budget [draft] (restored).txt.' })).toBeVisible();
+    await page.getByRole('link', { name: 'Open containing folder' }).click();
+    await expect(reports.getByText('Budget [draft] (restored).txt', { exact: true })).toBeVisible();
+    expect(await readFile(join(directory, 'Budget [draft].txt'), 'utf8')).toBe('newer bytes');
+    expect(await readFile(join(directory, 'Budget [draft] (restored).txt'), 'utf8')).toBe('Existing test file');
+
+    await trash.click();
+    await summary.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    const deleteDialog = page.getByRole('dialog', { name: 'Delete permanently?' });
+    await expect(deleteDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(deleteDialog).toBeHidden();
+    await expect(summary).toBeVisible();
+    await summary.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    await deleteDialog.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    await expect(page.getByText('Trash is empty.')).toBeVisible();
+
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+    await moveToTrash.click();
+    await expect(page.getByText('Item moved to Trash.')).toBeVisible();
+    await trash.click();
+    await expect(listing.getByRole('rowheader', { name: /Files\/Reports/ })).toHaveCount(1);
+    await page.getByRole('button', { name: 'Empty Trash', exact: true }).click();
+    const emptyDialog = page.getByRole('dialog', { name: 'Empty Trash?' });
+    await expect(emptyDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await emptyDialog.getByRole('button', { name: 'Empty Trash', exact: true }).click();
+    await expect(page.getByText('Trash is empty.')).toBeVisible();
+  });
+
   test('personalizes layouts and hidden files and inspects a starred selection', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');

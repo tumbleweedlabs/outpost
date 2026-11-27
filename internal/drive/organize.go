@@ -225,6 +225,10 @@ func (m *storageMutation) moveItem(ctx context.Context, source, dest *os.Root, d
 	if err != nil {
 		return err
 	}
+	return m.moveObservedItem(ctx, source, dest, destPath, row, name, sameParent, info, "")
+}
+
+func (m *storageMutation) moveObservedItem(ctx context.Context, source, dest *os.Root, destPath string, row sqlcgen.DriveItem, name string, sameParent bool, info fs.FileInfo, trashTransition string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -239,19 +243,28 @@ func (m *storageMutation) moveItem(ctx context.Context, source, dest *os.Root, d
 		m.needsScan = true
 		return errors.Join(ErrUnsafePath, err)
 	}
-	m.applied = append(m.applied, appliedMutation{move: &row, entries: []foundItem{{
-		relPath: itemPath(destPath, name), info: committed, class: classify(name, committed.IsDir(), visible),
-	}}})
+	m.recordMove(row, itemPath(destPath, name), committed, trashTransition)
 	if sameParent {
 		return syncDirectory(dest)
 	}
 	return errors.Join(syncDirectory(dest), syncDirectory(source))
 }
 
+func (m *storageMutation) recordMove(row sqlcgen.DriveItem, target string, info fs.FileInfo, trashTransition string) {
+	class := classify(path.Base(target), info.IsDir(), visible)
+	if trashTransition == trashMoving {
+		class = hidden
+	}
+	m.applied = append(m.applied, appliedMutation{
+		move: &row, trashTransition: trashTransition,
+		entries: []foundItem{{relPath: target, info: info, class: class}},
+	})
+}
+
 // If index commit fails, restore moves while their original locations are
 // free. Preserve the moved bytes for reconciliation if an external writer
 // has occupied the old path, and leave creates/copies in place.
-func (m *storageMutation) rollbackMoves() (bool, error) {
+func (s *Service) rollbackMoves(ctx context.Context, m *storageMutation) (bool, error) {
 	clean := !m.needsScan
 	var rollbackErr error
 	for i := len(m.applied) - 1; i >= 0; i-- {
@@ -260,7 +273,11 @@ func (m *storageMutation) rollbackMoves() (bool, error) {
 			clean = false
 			continue
 		}
-		if err := m.rollbackMove(*op.move, op.entries[0]); err != nil {
+		err := m.rollbackMove(*op.move, op.entries[0])
+		if err == nil && op.trashTransition != "" {
+			err = resetTrashMove(ctx, s.store.WriteQueries(), m.workspaceID, op.move.ID, op.trashTransition)
+		}
+		if err != nil {
 			clean = false
 			rollbackErr = errors.Join(rollbackErr, err)
 		}
