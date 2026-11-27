@@ -240,6 +240,9 @@ func (s *Service) UpdateUser(ctx context.Context, p *authctx.Principal, userID s
 		}
 		suspended = before.Status != user.Status && user.Status == "suspended"
 		if suspended {
+			if err := q.InvalidateUserShareUnlocks(ctx, user.ID); err != nil {
+				return err
+			}
 			if err := revokeAccountCredentials(ctx, q, user.ID, user.WorkspaceID, now); err != nil {
 				return err
 			}

@@ -113,7 +113,7 @@ func registerDrive(api huma.API, deps Dependencies) {
 func registerDriveMutations(api huma.API, deps Dependencies) {
 	create := driveWriteOperation("createDriveFolder", http.MethodPost, driveItemsPath+"/folders", "Create a Drive folder")
 	create.DefaultStatus = http.StatusCreated
-	create.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func(workspaceID string) creationWriter {
+	create.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{writer: func(workspaceID string) creationWriter {
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {
 				return func(ctx context.Context, write func(context.Context, *sqlcgen.Queries) error) error {
@@ -122,7 +122,7 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 			}
 		}
 		return nil
-	})}
+	}})}
 	huma.Register(api, create, func(ctx context.Context, input *createDriveFolderInput) (*driveItemOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {

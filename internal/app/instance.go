@@ -293,14 +293,15 @@ func (i *Instance) Start(ctx context.Context) error {
 		return fmt.Errorf("app: open local Drive storage: %w", err)
 	}
 	sharesSvc, err := shares.NewService(shares.Options{
-		Store:     store,
-		Crypto:    cryptoSvc,
-		Drive:     driveSvc,
-		Sync:      syncSvc,
-		Config:    i.Config,
-		Clock:     i.clock,
-		Logger:    i.logger,
-		RateLimit: i.opts.ShareRateLimit,
+		Store:        store,
+		Crypto:       cryptoSvc,
+		Drive:        driveSvc,
+		Sync:         syncSvc,
+		Config:       i.Config,
+		Clock:        i.clock,
+		Logger:       i.logger,
+		RateLimit:    i.opts.ShareRateLimit,
+		Argon2Params: auth.Argon2Params(i.argon2),
 	})
 	if err != nil {
 		_ = driveSvc.Close()
@@ -348,7 +349,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		Clock:          i.clock,
 		Config:         i.Config,
 		ReloadConfig:   i.ReloadConfig,
-		ApplyConfig:    i.cfg.Store,
+		ApplyConfig:    i.applyConfig,
 		OIDCHTTPClient: i.oidcHTTPClient,
 		Logger:         i.logger,
 		Argon2Params: auth.Argon2Params{
@@ -509,8 +510,16 @@ func (i *Instance) ReloadConfig(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	i.cfg.Store(resolved)
+	i.applyConfig(resolved)
 	return nil
+}
+
+func (i *Instance) applyConfig(cfg *config.Config) {
+	if svc := i.Shares(); svc != nil {
+		svc.ApplyConfig(cfg, i.cfg.Store)
+		return
+	}
+	i.cfg.Store(cfg)
 }
 
 func (i *Instance) resolveConfig(dbSettings map[string]string) (*config.Config, error) {
@@ -779,6 +788,7 @@ func (i *Instance) Close() error {
 	mgr := i.jobsMgr
 	cryptoSvc := i.cryptoSvc
 	driveSvc := i.driveSvc
+	sharesSvc := i.sharesSvc
 	store := i.store
 	i.sseHub = nil
 	i.jobsMgr = nil
@@ -802,8 +812,11 @@ func (i *Instance) Close() error {
 		cryptoSvc.Close()
 	}
 	var err error
+	if sharesSvc != nil {
+		err = sharesSvc.Close()
+	}
 	if driveSvc != nil {
-		err = driveSvc.Close()
+		err = errors.Join(err, driveSvc.Close())
 	}
 	if store != nil {
 		err = errors.Join(err, store.Close())
