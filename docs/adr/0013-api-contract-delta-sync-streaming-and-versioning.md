@@ -49,6 +49,25 @@ Outpost standardizes its cross-pillar HTTP API under `/api/v1` for both the embe
   - **Capability discovery**: Unauthenticated `GET /api/v1/meta` returns `instance_name`, `server_version`, `api_version`, `min_client_api_version`, enabled login modes (`built_in`, `oidc`), and OAuth 2.0 PKCE endpoints so native apps can discover any self-hosted `Instance` before login. Authenticated `GET /api/v1/me/capabilities` exposes `Workspace`-relevant limits and feature flags (max simple upload size, recommended `tus` chunk size, detected preview capabilities, `Share Link` availability/max expiry, soft quota status).
   - **Live API docs**: `/api/v1/openapi.json` and interactive `/api/v1/docs` are enabled automatically in development mode and **disabled by default in production** (opt-in via `api.docs_enabled = true` / `OUTPOST_API_DOCS_ENABLED=true`), minimizing public production attack surface while keeping the full spec available via `outpost openapi dump` and Git.
 
+### Simple Drive upload
+
+`POST /api/v1/drive/items/upload` accepts raw `application/octet-stream`
+bytes, a filename in `name`, and an optional destination folder in
+`parent_id`. It creates the file with `201`. A live name collision returns
+`409 already_exists`. An existing regular file supplies a strong `ETag` and
+its current metadata. Use `collision=keep_both` to allocate a numbered name,
+or `collision=replace` with that `If-Match` value to preserve the file's
+indexed identity and receive `200`. A stale precondition returns `412`.
+On local storage the server compares the live fingerprint immediately before
+the atomic rename. Outpost writes serialize with each other, and external
+tools use the filesystem directly.
+
+A successful request with an `Idempotency-Key` replays for 24 hours. The key
+binds the bytes, destination, collision policy, and precondition. Reusing it
+with different inputs returns `422`. A reported partial commit requires a
+folder refresh before retrying. Startup removes abandoned simple-upload
+staging owned by this Instance.
+
 ## Considered Options
 
 - **Bare UUIDv7 IDs (no type prefix) or separate `note_id`s + `/s/{token}/api/...`**: Bare UUIDs parse natively into `UUID` structs in Swift/Kotlin/Rust, but sacrifice instant log/URL readability and runtime type-safety across five pillars; separate `note_id`s add a fragile 1:1 mapping layer on top of Drive's `item_id`; mounting `Share Link` APIs at `/s/{token}/api/...` splits API routing across two prefixes.
