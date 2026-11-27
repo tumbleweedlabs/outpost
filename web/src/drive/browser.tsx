@@ -16,6 +16,7 @@ import { canTransferTo, type DropTargetProps } from './transfer';
 import { formatUploadLimit, useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
 import { DetailsInspector, DisplayControls } from './views';
+import { DriveWatch } from './watch';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
 const viewLabels = { recent: 'Recent', starred: 'Starred' } as const;
@@ -109,8 +110,11 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
     ? sorting : view === 'recent' ? { sort: 'modified', order: 'desc' } as const : { sort: 'name', order: 'asc' } as const;
   const query = useListing(userID, folder, false, { view, sort, order, show_hidden: prefs.showHidden });
   const indexing = isIndexing(query.error);
-  const crumbs = query.data?.pages[0]?.breadcrumbs ?? [];
-  const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';
+  const missing = query.error instanceof APIError && query.error.status === 404;
+  const showListing = query.data && !unavailable && !missing;
+  const crumbs = showListing ? query.data?.pages[0]?.breadcrumbs ?? [] : [];
+  const items = showListing ? query.data?.pages.flatMap((page) => page.items ?? []) ?? [] : [];
   const label = view ? viewLabels[view] : crumbs.at(-1)?.name ?? (folder ? 'Folder' : 'All Files');
   const trail = new Set(crumbs.map((crumb) => crumb.id));
   const title = useRef<HTMLHeadingElement>(null);
@@ -135,7 +139,7 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
   const fallbackLayout = inheritedLayout(crumbs, prefs.fallback);
   const layout = view || folderLayout === 'default' ? fallbackLayout : folderLayout;
   const currentFolderHidden = !!crumbs.at(-1)?.hidden;
-  const storageDestination = !view && !currentFolderHidden && (!folder || crumbs.at(-1)?.id === folder);
+  const storageDestination = !view && !missing && !unavailable && !currentFolderHidden && (!folder || crumbs.at(-1)?.id === folder);
   const canOrganize = selectedItems.every((item) => !item.hidden);
 
   const stars = useMutation({
@@ -298,8 +302,9 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
         {...(storageDestination ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />}
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{label}</bdi></h2>
+        <DriveWatch userID={userID} />
         <div className="drive-actions">
-          {query.data && storageDestination && limit && <>
+          {showListing && storageDestination && limit && <>
             <input ref={filePicker} type="file" multiple hidden aria-label="Files to upload" onChange={(event) => {
               enqueue(Array.from(event.currentTarget.files ?? []), folder);
               event.currentTarget.value = '';
@@ -309,14 +314,14 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
             </button>
             <small>{formatUploadLimit(limit)} per file</small>
           </>}
-          {query.data && storageDestination && <button type="button" className="secondary-button" disabled={busy}
+          {showListing && storageDestination && <button type="button" className="secondary-button" disabled={busy}
             onClick={() => open({ kind: 'new-folder', parent: folder })}><FolderPlus size={16} aria-hidden="true" />New folder</button>}
           {folder && crumbs.at(-1)?.id === folder && !currentFolderHidden &&
             <DriveDownloadButton href={downloadItemURL(folder)} label="Download folder" setNotice={setNotice} />}
           <DisplayControls sort={sort} order={order}
             setSort={(next) => setSorting({ location, sort: next, order: next === 'modified' ? 'desc' : 'asc' })}
             setOrder={() => setSorting({ location, sort, order: order === 'asc' ? 'desc' : 'asc' })}
-            folderLayout={view || !query.data ? undefined : folderLayout} effectiveLayout={fallbackLayout} fallback={prefs.fallback}
+            folderLayout={view || !showListing ? undefined : folderLayout} effectiveLayout={fallbackLayout} fallback={prefs.fallback}
             showHidden={prefs.showHidden} disabled={!prefs.canSave}
             setFolderLayout={prefs.setFolderLayout} setFallback={prefs.setFallback} setHidden={setHidden}
             detailsID={detailsID} detailsOpen={detailsOpen} toggleDetails={toggleDetails} detailsButton={detailsButton} />
@@ -346,18 +351,17 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
         <p className="drive-notice" role="status">{notice}</p>
         {query.isPending && <p>Loading files…</p>}
         {indexing && <p role="status">Indexing files…</p>}
-        {query.isError && !indexing && !query.data && (
+        {query.isError && !indexing && !showListing && !unavailable && (
           <>
-            <p role="status">{query.error instanceof APIError && query.error.status === 404
-              ? 'This folder is no longer available.' : 'Could not load files.'}</p>
-            {query.error instanceof APIError && query.error.status === 404
+            <p role="status">{missing ? 'This folder is no longer available.' : 'Could not load files.'}</p>
+            {missing
               ? <FolderLink className="drive-back">Back to All Files</FolderLink>
               : <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Try again</button>}
           </>
         )}
         <div className="drive-content" data-inspector={detailsOpen || undefined}>
           <div className="drive-entries">
-            {query.data && (items.length > 0 ? (
+            {showListing && (items.length > 0 ? (
               <DriveEntries items={items} label={label} layout={layout} sort={sort} order={order}
                 selected={selected} select={select} startDrag={startDrag} endDrag={endDrag}
                 starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
@@ -367,8 +371,8 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
                   </FolderLink>
                 ) : <span className="drive-item-name"><File size={18} aria-hidden="true" /><bdi>{item.name}</bdi></span>} />
             ) : <p>{view === 'starred' ? 'No starred items yet.' : view === 'recent' ? 'No recent files yet.' : 'This folder is empty.'}</p>)}
-            {query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
-            {query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
+            {showListing && query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
+            {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
           </div>
           {detailsOpen && <DetailsInspector id={detailsID} item={singleItem} close={closeDetails} />}
         </div>

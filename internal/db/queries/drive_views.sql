@@ -2,13 +2,13 @@
 SELECT sqlc.embed(drive_items),
     EXISTS (SELECT 1 FROM drive_stars WHERE workspace_id = drive_items.workspace_id AND item_id = drive_items.id) AS starred
 FROM drive_items
-WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible'
+WHERE drive_items.workspace_id = ? AND parent_id = ? AND classification = 'visible' AND missing_since = 0
 AND (sqlc.arg(folders_only) = 0 OR sort_key < '1')
 AND (sort_key, id) > (sqlc.arg(after_sort_key), sqlc.arg(after_item_id))
 ORDER BY sort_key, id LIMIT sqlc.arg(page_size);
 
 -- name: GetBrowsableDriveItem :one
-SELECT * FROM drive_items WHERE workspace_id = ? AND id = ?
+SELECT * FROM drive_items WHERE workspace_id = ? AND id = ? AND missing_since = 0
 AND (classification = 'visible' OR (CAST(sqlc.arg(show_hidden) AS INTEGER) = 1 AND classification IN ('hidden', 'external_tool')));
 
 -- name: IsDriveItemStarred :one
@@ -57,7 +57,7 @@ WITH candidates AS (
             ELSE substr(i.sort_key, 2)
         END AS TEXT) AS sort_value
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
-    WHERE (i.classification = 'visible' OR
+    WHERE i.missing_since = 0 AND (i.classification = 'visible' OR
         (CAST(sqlc.arg(show_hidden) AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
     AND (CAST(sqlc.arg(folders_only) AS INTEGER) = 0 OR i.kind = 'folder')
 )

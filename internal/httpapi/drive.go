@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -102,6 +103,7 @@ func registerDrive(api huma.API, deps Dependencies) {
 		return &driveItemOutput{CacheControl: "private, no-store", Body: item}, nil
 	})
 
+	registerDriveWatch(api, deps)
 	registerDriveMutations(api, deps)
 	registerDriveViewMutations(api, deps)
 }
@@ -109,10 +111,12 @@ func registerDrive(api huma.API, deps Dependencies) {
 func registerDriveMutations(api huma.API, deps Dependencies) {
 	create := driveWriteOperation("createDriveFolder", http.MethodPost, driveItemsPath+"/folders", "Create a Drive folder")
 	create.DefaultStatus = http.StatusCreated
-	create.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func() creationWriter {
+	create.Middlewares = huma.Middlewares{transactionalCreationWithWriter(deps, false, false, func(workspaceID string) creationWriter {
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {
-				return svc.WriteFolderCreation
+				return func(ctx context.Context, write func(context.Context, *sqlcgen.Queries) error) error {
+					return svc.WriteFolderCreation(ctx, workspaceID, write)
+				}
 			}
 		}
 		return nil

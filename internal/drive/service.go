@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/fsnotify/fsnotify"
+
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -45,15 +47,19 @@ type Service struct {
 	managedRoots   map[string]localDirectory
 	workspaceRoots sync.Map // Workspace ID -> SQLite-backed root
 
-	mutations   sync.Mutex
-	unavailable sync.Map // Workspace ID -> failed scan
-	indexing    sync.Map // Workspace ID -> pending scan
+	storageUpdates  sync.Mutex // Serialize attachment overlap checks and binding publication.
+	mutationLocksMu sync.Mutex
+	mutationLocks   map[string]*workspaceMutationLock
+	unavailable     sync.Map // Workspace ID -> failed scan
+	indexing        sync.Map // Workspace ID -> pending scan
 
-	scanMu         sync.Mutex
-	scanCtx        context.Context
-	scanCancel     context.CancelFunc
-	scanWG         sync.WaitGroup
-	initialStarted bool
+	scanMu        sync.Mutex
+	scanCtx       context.Context
+	scanCancel    context.CancelFunc
+	scanWG        sync.WaitGroup
+	monitors      map[string]*workspaceMonitor
+	newWatcher    func() (*fsnotify.Watcher, error)
+	onWatchStatus func(string, WatchStatus)
 }
 
 func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Clock, changes *wsync.Service, logger *slog.Logger) (*Service, error) {
@@ -61,7 +67,9 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger}
+	s := &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger,
+		mutationLocks: make(map[string]*workspaceMutationLock), monitors: make(map[string]*workspaceMonitor),
+		newWatcher: func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) }}
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		users.Close()
 		return nil, err
@@ -187,8 +195,8 @@ func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root,
 	return rememberStorageBinding(ctx, q, workspaceID, binding)
 }
 
-// StartInitialScan enumerates Workspaces from SQLite and schedules filesystem
-// work after the Instance is ready to serve HTTP.
+// StartInitialScan schedules the startup sweep before serving HTTP and starts
+// following Workspaces created after the Instance came online.
 func (s *Service) StartInitialScan(ctx context.Context) error {
 	var workspaces []sqlcgen.ListDriveWorkspacesRow
 	if err := s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
@@ -198,49 +206,24 @@ func (s *Service) StartInitialScan(ctx context.Context) error {
 		return err
 	}
 	s.scanMu.Lock()
-	if s.initialStarted {
-		s.scanMu.Unlock()
-		return errors.New("drive: initial scan already started")
-	}
-	// Start's context bounds scheduling. Workers run until Drive closes.
 	if s.scanCtx == nil {
 		s.scanCtx, s.scanCancel = context.WithCancel(context.WithoutCancel(ctx))
+		s.scanWG.Go(s.discoverWorkspaces)
 	}
-	s.initialStarted = len(workspaces) != 0
 	s.scanMu.Unlock()
-	for _, workspace := range workspaces {
-		s.indexing.Store(workspace.WorkspaceID, struct{}{})
-	}
 	s.startBackgroundScan(workspaces, true)
 	return nil
 }
 
-func (s *Service) startBackgroundScan(workspaces []sqlcgen.ListDriveWorkspacesRow, startup bool) {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
-	if s.scanCancel == nil || len(workspaces) == 0 {
-		return
-	}
-	s.scanWG.Add(1)
-	go func() {
-		defer s.scanWG.Done()
-		for _, workspace := range workspaces {
-			s.mutations.Lock()
-			err := s.scanAndReport(s.scanCtx, workspace, startup)
-			s.indexing.Delete(workspace.WorkspaceID)
-			s.mutations.Unlock()
-			if err != nil {
-				return
-			}
-		}
-	}()
-}
-
 func (s *Service) ScanExisting(ctx context.Context) error {
-	s.mutations.Lock()
-	defer s.mutations.Unlock()
 	return s.forEachWorkspace(ctx, func(workspace sqlcgen.ListDriveWorkspacesRow) error {
-		return s.scanAndReport(ctx, workspace, false)
+		unlock := s.lockWorkspace(workspace.WorkspaceID)
+		defer unlock()
+		_, err := s.scanAndReport(ctx, workspace, false, nil)
+		if ctx.Err() != nil {
+			return err
+		}
+		return nil // Keep inspecting other Workspaces after a storage failure.
 	})
 }
 
@@ -260,20 +243,19 @@ func (s *Service) forEachWorkspace(ctx context.Context, visit func(sqlcgen.ListD
 	}
 }
 
-func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDriveWorkspacesRow, startup bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDriveWorkspacesRow, startup bool, observeDir func(*os.Root, string)) (scanOutcome, error) {
+	outcome, err := s.scanWorkspace(ctx, workspace.WorkspaceID, workspace.StorageSlug, startup, observeDir)
+	if ctx.Err() != nil {
+		return outcome, ctx.Err()
 	}
-	if err := s.scanWorkspace(ctx, workspace.WorkspaceID, workspace.StorageSlug, startup); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if err != nil {
+		if _, failed := s.unavailable.LoadOrStore(workspace.WorkspaceID, struct{}{}); !failed {
+			s.logger.ErrorContext(ctx, "could not scan Workspace storage", "workspace_id", workspace.WorkspaceID, "error", err)
 		}
-		s.unavailable.Store(workspace.WorkspaceID, struct{}{})
-		s.logger.ErrorContext(ctx, "could not scan Workspace storage", "workspace_id", workspace.WorkspaceID, "error", err)
 	} else {
 		s.unavailable.Delete(workspace.WorkspaceID)
 	}
-	return nil
+	return outcome, err
 }
 
 func (s *Service) workspaceStatus(workspaceID string) error {
@@ -286,18 +268,18 @@ func (s *Service) workspaceStatus(workspaceID string) error {
 	return nil
 }
 
-func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string, startup bool) error {
+func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string, startup bool, observeDir func(*os.Root, string)) (scanOutcome, error) {
 	dir := s.workspaceOverride(workspaceID, slug)
 	binding := dir.binding()
 	indexed, err := s.store.Queries().GetDriveStorageBinding(ctx, workspaceID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return scanOutcome{}, err
 	}
 	rebind := err != nil || !sameStorageDirectory(indexed, binding)
 	if err == nil && rebind && indexed.LocalRootConfiguredPath == binding.LocalRootConfiguredPath {
 		// An existing mountpoint can resolve successfully while its volume
 		// is absent. An unchanged setting never authorizes a new tree.
-		return fmt.Errorf("%w: restore the attached directory at its configured path", ErrUnavailable)
+		return scanOutcome{}, fmt.Errorf("%w: restore the attached directory at its configured path", ErrUnavailable)
 	}
 	if rebind || indexed != binding {
 		err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -312,21 +294,21 @@ func (s *Service) scanWorkspace(ctx context.Context, workspaceID, slug string, s
 			return rememberStorageBinding(ctx, q, workspaceID, binding)
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return scanOutcome{}, nil
 		}
 		if err != nil {
-			return err
+			return scanOutcome{}, err
 		}
 	}
 	root, err := s.openWorkspaceStorage(ctx, s.store.Queries(), workspaceID)
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		return scanOutcome{}, nil
 	}
 	if err != nil {
-		return err
+		return scanOutcome{}, err
 	}
 	defer root.Close()
-	return s.scan(ctx, root, workspaceID, startup)
+	return s.scan(ctx, root, workspaceID, startup, observeDir)
 }
 
 func parentItemID(ctx context.Context, q *sqlcgen.Queries, workspaceID, rel string) (string, error) {
