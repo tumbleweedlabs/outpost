@@ -15,7 +15,9 @@ const (
 	DefaultMaxRequestsPerIP       = 120
 	DefaultRateLimitWindow        = time.Minute
 
-	maxRateLimitBuckets = 10_000
+	maxRateLimitBuckets         = 10_000
+	maxPasswordAttemptsPerPair  = 6
+	maxPasswordAttemptsPerShare = 20
 )
 
 // RateLimitConfig tunes in-memory public Share Link rate limiting.
@@ -42,9 +44,11 @@ type TokenRateLimiter struct {
 	maxRequests int
 	window      time.Duration
 
-	mu       sync.Mutex
-	requests map[string][]time.Time
-	failures map[string][]time.Time
+	mu             sync.Mutex
+	requests       map[string][]time.Time
+	failures       map[string][]time.Time
+	passwordPairs  map[string][]time.Time
+	passwordShares map[string][]time.Time
 }
 
 func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter {
@@ -61,12 +65,14 @@ func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter
 		cfg.Window = DefaultRateLimitWindow
 	}
 	return &TokenRateLimiter{
-		clk:         clk,
-		maxFailures: cfg.MaxLookupFailuresPerIP,
-		maxRequests: cfg.MaxRequestsPerIP,
-		window:      cfg.Window,
-		requests:    make(map[string][]time.Time),
-		failures:    make(map[string][]time.Time),
+		clk:            clk,
+		maxFailures:    cfg.MaxLookupFailuresPerIP,
+		maxRequests:    cfg.MaxRequestsPerIP,
+		window:         cfg.Window,
+		requests:       make(map[string][]time.Time),
+		failures:       make(map[string][]time.Time),
+		passwordPairs:  make(map[string][]time.Time),
+		passwordShares: make(map[string][]time.Time),
 	}
 }
 
@@ -178,4 +184,23 @@ func clientKey(clientIP string) string {
 		return "unknown"
 	}
 	return ip
+}
+
+// Reserve an attempt before hashing so simultaneous requests cannot bypass either budget.
+func (l *TokenRateLimiter) allowPasswordAttempt(clientIP, shareID string) error {
+	now := l.clk.Now().UTC()
+	pair := clientKey(clientIP) + "|" + shareID
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	pairRetry := l.checkBucketLocked(l.passwordPairs, pair, maxPasswordAttemptsPerPair, now)
+	shareRetry := l.checkBucketLocked(l.passwordShares, shareID, maxPasswordAttemptsPerShare, now)
+	if retry := max(pairRetry, shareRetry); retry > 0 {
+		return &RateLimitedError{RetryAfter: retry}
+	}
+	l.ensureCapacityLocked(l.passwordPairs, pair, now)
+	l.ensureCapacityLocked(l.passwordShares, shareID, now)
+	l.passwordPairs[pair] = append(l.passwordPairs[pair], now)
+	l.passwordShares[shareID] = append(l.passwordShares[shareID], now)
+	return nil
 }

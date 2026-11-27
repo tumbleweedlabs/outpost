@@ -197,10 +197,10 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share patch.txt", "private").ID, "Before edit")
 				return isolationTarget{
 					id:      link.ID,
-					payload: map[string]string{"label": "After edit"},
+					payload: map[string]string{"label": "After edit", "password": "an owner-only password"},
 					assertUnchanged: func(t *testing.T) {
 						got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
-						if got.Label != "Before edit" {
+						if got.Label != "Before edit" || got.PasswordProtected {
 							t.Fatalf("denied PATCH modified Alice's Share Link: %+v", got)
 						}
 					},

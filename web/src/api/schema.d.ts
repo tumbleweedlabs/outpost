@@ -1220,7 +1220,7 @@ export interface paths {
         };
         /**
          * Read public Share Link metadata
-         * @description Resolves an opaque Share Link token against live storage without authentication. Invalid, expired, revoked, trashed, missing, suspended-owner, or paused links all return the same generic 404 response.
+         * @description Resolves an opaque Share Link token against live storage without an account. Password-protected links require an unlock cookie. Invalid, expired, revoked, trashed, missing, suspended-owner, or paused links all return the same generic 404 response.
          */
         get: operations["getPublicShare"];
         put?: never;
@@ -1246,6 +1246,26 @@ export interface paths {
         options?: never;
         /** Inspect public Share Link download headers */
         head: operations["headPublicShareDownload"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/shares/{token}/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unlock a password-protected Share Link
+         * @description Verifies the password and sets a short-lived, path-scoped HttpOnly cookie. Send a same-origin Origin or Sec-Fetch-Site header.
+         */
+        post: operations["unlockPublicShare"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -1479,6 +1499,8 @@ export interface components {
             item_id: string;
             /** @description Optional human-readable label for this Share Link. */
             label?: string;
+            /** @description Optional Share Link password, at least 8 characters and at most 1024 bytes. */
+            password?: string;
         };
         DriveStruct: {
             /** @enum {string} */
@@ -2377,6 +2399,11 @@ export interface components {
              */
             created_at: string;
             /**
+             * Format: int64
+             * @description Successful full or partial recipient download requests, updated in batches.
+             */
+            download_count: number;
+            /**
              * Format: date-time
              * @description Optional UTC expiration timestamp.
              */
@@ -2396,6 +2423,13 @@ export interface components {
             item_path?: string;
             /** @description Optional human-readable label for this Share Link. */
             label: string;
+            /**
+             * Format: date-time
+             * @description Most recent counted recipient access (UTC RFC 3339).
+             */
+            last_accessed_at?: string;
+            /** @description True when recipients must unlock this Share Link with a password. */
+            password_protected: boolean;
             /**
              * @description Access level granted by this Share Link.
              * @enum {string}
@@ -2420,6 +2454,11 @@ export interface components {
             updated_at: string;
             /** @description Full share URL when an encrypted copy is available and the link is not revoked. */
             url?: string;
+            /**
+             * Format: int64
+             * @description Successful recipient metadata requests, updated in batches.
+             */
+            view_count: number;
         };
         StepUpRequestBody: {
             /** @description Current User password. */
@@ -2612,9 +2651,15 @@ export interface components {
              */
             retention_days: number;
         };
+        UnlockShareInputBody: {
+            /** @description Password set by the Share Link owner. */
+            password: string;
+        };
         UpdateShareLinkInputBody: {
             /** @description Set true to remove expiration so the link never expires. */
             clear_expiration?: boolean;
+            /** @description Set true to allow access without a password. */
+            clear_password?: boolean;
             /**
              * Format: date-time
              * @description Optional updated UTC expiration timestamp.
@@ -2622,6 +2667,8 @@ export interface components {
             expires_at?: string;
             /** @description Optional updated label. */
             label?: string;
+            /** @description Set or replace the Share Link password. */
+            password?: string;
         };
         UserProfileResponse: {
             /**
@@ -7817,7 +7864,10 @@ export interface operations {
                 /** @description Opaque 128-bit Share Link token. */
                 token: string;
             };
-            cookie?: never;
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
         };
         requestBody?: never;
         responses: {
@@ -7832,6 +7882,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublicShare"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Not Found */
@@ -7889,7 +7948,10 @@ export interface operations {
                 /** @description Opaque 128-bit Share Link token. */
                 token: string;
             };
-            cookie?: never;
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
         };
         requestBody?: never;
         responses: {
@@ -7957,6 +8019,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -8017,7 +8088,10 @@ export interface operations {
                 /** @description Opaque 128-bit Share Link token. */
                 token: string;
             };
-            cookie?: never;
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
         };
         requestBody?: never;
         responses: {
@@ -8055,6 +8129,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -8082,6 +8163,104 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    unlockPublicShare: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnlockShareInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };

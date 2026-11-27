@@ -14,7 +14,7 @@ import { DriveLightbox } from './lightbox';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { DriveSearchBar, DriveSearchResults, isDriveSearchActive, type DriveSearchParams, type DriveSearchSort } from './search';
-import { DriveShareDialog, TrashRevokeWarningDialog, type TrashImpact } from './shares';
+import { DriveShareDialog, ShareLinkList, TrashRevokeWarningDialog, type TrashImpact } from './shares';
 import { canTransferTo, type DropTargetProps } from './transfer';
 import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
@@ -25,9 +25,9 @@ import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/ap
 import { NoteEditorPane } from '../notes/note-editor-pane';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
-export type DriveRouteView = DriveView | 'trash';
+export type DriveRouteView = DriveView | 'trash' | 'shared';
 
-const viewLabels = { recent: 'Recent', starred: 'Starred' } as const;
+const viewLabels = { recent: 'Recent', starred: 'Starred', shared: 'Shared' } as const;
 
 function FolderLink({ folder, view, className, children, dropTarget, ancestors }: {
   folder?: string; view?: DriveRouteView; className?: string; children: ReactNode; dropTarget?: DropTarget; ancestors?: readonly string[];
@@ -113,10 +113,11 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
   userID: string; folder?: string; view?: DriveRouteView; file?: string; search?: DriveSearchParams;
 }) {
   const inTrash = view === 'trash';
+  const inShared = view === 'shared';
   const { enqueue, limit, loading: uploadsLoading, readOnly, canWrite, backend } = useDriveUploads();
   const editingMarkdown = !inTrash && canWrite && file;
   const search = readOnly && requestedSearch.scope === 'trash' ? { ...requestedSearch, scope: undefined } : requestedSearch;
-  const searchActive = isDriveSearchActive(search);
+  const searchActive = !inShared && isDriveSearchActive(search);
   const location = view ?? folder;
   const router = useRouter();
   const prefs = useDrivePreferences(userID, folder);
@@ -125,7 +126,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
   const [sorting, setSorting] = useState<{ location?: string; sort: DriveSort; order: DriveOrder }>();
   const { sort, order } = sorting?.location === location && sorting
     ? sorting : view === 'recent' ? { sort: 'modified', order: 'desc' } as const : { sort: 'name', order: 'asc' } as const;
-  const query = useListing(userID, folder, false, { view: inTrash ? undefined : view, sort, order, show_hidden: prefs.showHidden }, !inTrash && !editingMarkdown);
+  const query = useListing(userID, folder, false, { view: inTrash || inShared ? undefined : view, sort, order, show_hidden: prefs.showHidden }, !inTrash && !inShared && !editingMarkdown);
   const indexing = isIndexing(query.error);
   const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';
   const missing = query.error instanceof APIError && query.error.status === 404;
@@ -200,7 +201,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
   }
 
   useShortcuts((action) => {
-    if (inTrash || editingMarkdown || searchActive) return;
+    if (inTrash || inShared || editingMarkdown || searchActive) return;
     if (action === 'drive.details') toggleDetails();
     if (action === 'drive.hiddenFiles' && prefs.canSave) setHidden(!prefs.showHidden);
   }, overlay !== null, prefs.shortcuts);
@@ -371,11 +372,11 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
     setPreviewID(undefined);
   }, [location]);
   useEffect(() => {
-    if (location !== previousLocation.current && (inTrash || !query.isPending)) {
+    if (location !== previousLocation.current && (inTrash || inShared || !query.isPending)) {
       previousLocation.current = location;
       title.current?.focus();
     }
-  }, [location, inTrash, query.isPending]);
+  }, [location, inTrash, inShared, query.isPending]);
 
   function updateSearch(next: DriveSearchParams) {
     const base = view ? { view } : folder ? { folder } : {};
@@ -397,6 +398,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
         <FolderLink className="drive-tree-link drive-tree-root" dropTarget={dropTarget}><FolderOpen size={18} aria-hidden="true" />All Files</FolderLink>
         <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
         <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
+        <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={18} aria-hidden="true" />Shared</FolderLink>
         {!readOnly && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>}
         <div className="drive-folder-tree">
           <FolderBranch userID={userID} trail={trail} dropTarget={dropTarget} showHidden={prefs.showHidden} />
@@ -409,12 +411,12 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
         {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />}
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi></h2>
-        <DriveSearchBar params={search} folder={folder} inTrash={inTrash} allowTrash={!readOnly}
-          folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />
+        {!inShared && <DriveSearchBar params={search} folder={folder} inTrash={inTrash} allowTrash={!readOnly}
+          folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />}
         {searchActive ? (
           <DriveSearchResults userID={userID} params={search} folder={folder} inTrash={inTrash}
             onSortChange={updateSearchSort} onClear={clearSearch} />
-        ) : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
+        ) : inShared ? <ShareLinkList userID={userID} /> : inTrash ? <DriveTrash userID={userID} title={title} /> : <>
         <div className="drive-status-row">
           <DriveWatch userID={userID} />
           {readOnly && (

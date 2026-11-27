@@ -145,7 +145,7 @@ func setAttachmentHeaders(w http.ResponseWriter, name, contentType string) {
 
 // serveByteContent leaves disposition, content type, and cache policy to the
 // caller. Only the current strong ETag can authorize a resumed range.
-func serveByteContent(w http.ResponseWriter, r *http.Request, content *drive.Content) {
+func serveByteContent(w http.ResponseWriter, r *http.Request, content *drive.Content) int {
 	w.Header().Set("ETag", content.ETag)
 	if r.Method == http.MethodHead && r.Header.Get("Range") != "" {
 		r = r.Clone(r.Context())
@@ -163,9 +163,11 @@ func serveByteContent(w http.ResponseWriter, r *http.Request, content *drive.Con
 			}
 		}
 	}
-	http.ServeContent(&byteContentResponse{
+	response := &byteContentResponse{
 		ResponseWriter: w, request: r, content: content, cache: w.Header().Get("Cache-Control"),
-	}, r, content.Name, time.Time{}, content.Reader)
+	}
+	http.ServeContent(response, r, content.Name, time.Time{}, content.Reader)
+	return response.status
 }
 
 type byteContentResponse struct {
@@ -173,15 +175,15 @@ type byteContentResponse struct {
 	request *http.Request
 	content *drive.Content
 	cache   string
-	failed  bool
+	status  int
 }
 
 func (w *byteContentResponse) WriteHeader(status int) {
+	w.status = status
 	if status < 400 {
 		w.ResponseWriter.WriteHeader(status)
 		return
 	}
-	w.failed = true
 	header := w.Header()
 	header.Del("Content-Disposition")
 	header.Set("Cache-Control", w.cache)
@@ -201,7 +203,7 @@ func (w *byteContentResponse) WriteHeader(status int) {
 }
 
 func (w *byteContentResponse) Write(data []byte) (int, error) {
-	if w.failed {
+	if w.status >= 400 {
 		// ServeContent writes a plain-text error body after WriteHeader.
 		return len(data), nil
 	}
