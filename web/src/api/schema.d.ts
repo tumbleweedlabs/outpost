@@ -1014,6 +1014,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Markdown notes in registered Note Folders */
+        get: operations["listNotes"];
+        put?: never;
+        /** Create a Markdown note in a registered Note Folder */
+        post: operations["createNote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notes/folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List registered Note Folders */
+        get: operations["listNoteFolders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a Markdown note or standalone Drive Markdown file */
+        get: operations["getNote"];
+        /** Conditionally save Markdown note content against the live Storage Backend version */
+        put: operations["saveNote"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Rename a Markdown note inline without rewriting its body */
+        patch: operations["renameNote"];
+        trace?: never;
+    };
     "/api/v1/oauth/authorize": {
         parameters: {
             query?: never;
@@ -1233,6 +1287,16 @@ export interface components {
         CreateInviteInputBody: {
             /** Format: email */
             email: string;
+        };
+        CreateNoteInputBody: {
+            /** @description Number the filename when a collision exists. */
+            auto_number?: boolean;
+            /** @description Optional initial UTF-8 Markdown content. */
+            content?: string;
+            /** @description Optional .md filename. Defaults to auto-numbered Untitled.md. */
+            name?: string;
+            /** @description Optional destination folder inside a registered Note Folder. Defaults to the default Note Folder. */
+            parent_id?: string;
         };
         CreateResetLinkInputBody: {
             /** @enum {string} */
@@ -1498,6 +1562,94 @@ export interface components {
             password: string;
             username?: string;
         };
+        NoteDocument: {
+            /** @description Exact UTF-8 Markdown document bytes. */
+            content: string;
+            /** @description Current strong ETag from live storage. */
+            etag: string;
+            /** @description Shared Drive/Notes item ID. */
+            id: string;
+            /** @description True when the Markdown file belongs to a registered Note Folder. */
+            in_note_folder: boolean;
+            /** Format: date-time */
+            modified_at: string;
+            /** @description Filename including the .md extension. */
+            name: string;
+            /** @description Owning registered Note Folder ID, if inside one. */
+            note_folder_id?: string;
+            /** @description Immediate parent folder ID. */
+            parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** @description Path relative to the owning Note Folder. */
+            rel_path?: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description Display title without the .md extension. */
+            title: string;
+        };
+        NoteFolder: {
+            /** @description Stable type-prefixed Drive folder ID. */
+            id: string;
+            name: string;
+            /** @description Workspace-relative folder path. */
+            path: string;
+        };
+        NoteFolderList: {
+            items: components["schemas"]["NoteFolder"][] | null;
+        };
+        NoteList: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["NoteSummary"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
+        NoteSaveResult: {
+            /** @description Updated strong ETag from live storage. */
+            etag: string;
+            /** @description Shared Drive/Notes item ID. */
+            id: string;
+            /** @description True when the Markdown file belongs to a registered Note Folder. */
+            in_note_folder: boolean;
+            /** Format: date-time */
+            modified_at: string;
+            /** @description Filename including the .md extension. */
+            name: string;
+            /** @description Owning registered Note Folder ID, if inside one. */
+            note_folder_id?: string;
+            /** @description Immediate parent folder ID. */
+            parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** @description Path relative to the owning Note Folder. */
+            rel_path?: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description Display title without the .md extension. */
+            title: string;
+        };
+        NoteSummary: {
+            /** @description Shared Drive/Notes item ID. */
+            id: string;
+            /** Format: date-time */
+            modified_at: string;
+            /** @description Filename including the .md extension. */
+            name: string;
+            /** @description Owning registered Note Folder ID, if inside one. */
+            note_folder_id?: string;
+            /** @description Immediate parent folder ID. */
+            parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** @description Path relative to the owning Note Folder. */
+            rel_path?: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description Display title without the .md extension. */
+            title: string;
+        };
         OAuthMeta: {
             /** @description OAuth 2.0 PKCE authorization endpoint. */
             authorization_endpoint: string;
@@ -1733,6 +1885,10 @@ export interface components {
         RenameDriveItemInputBody: {
             name: string;
         };
+        RenameNoteInputBody: {
+            /** @description Target .md filename within the same folder. */
+            name: string;
+        };
         ReplaceShortcutsInputBody: {
             shortcuts: {
                 [key: string]: string;
@@ -1815,6 +1971,10 @@ export interface components {
             pillar: string;
             /** @description Sync status state (syncing, idle, auth_error, error). */
             state: string;
+        };
+        SaveNoteInputBody: {
+            /** @description Complete UTF-8 Markdown content to write verbatim. */
+            content: string;
         };
         SecurityActivityResponse: {
             /** @description Security event action name. */
@@ -5860,6 +6020,442 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listNotes: {
+        parameters: {
+            query?: {
+                /** @description Optional registered Note Folder or subfolder ID. */
+                parent_id?: string;
+                /** @description Opaque pagination cursor. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteList"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createNote: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateNoteInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteDocument"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listNoteFolders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteFolderList"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getNote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteDocument"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    saveNote: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Required strong ETag of the loaded note version. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Shared Drive/Notes item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveNoteInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteSaveResult"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renameNote: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional strong ETag guard to prevent adopting an unseen external edit. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Shared Drive/Notes item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameNoteInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteSaveResult"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,0 +1,52 @@
+{
+  "fixtures": [
+    {
+      "file": "01-lf-frontmatter-ofm.md",
+      "lineEnding": "LF",
+      "hasFrontmatter": true,
+      "hasTrailingNewline": true,
+      "hasBOM": false,
+      "description": "LF Obsidian note with YAML comments, key order, mixed bullets/emphasis, callouts, tables, wikilinks, embeds, highlights, and hidden comments."
+    },
+    {
+      "file": "02-crlf-windows-obsidian.md",
+      "lineEnding": "CRLF",
+      "hasFrontmatter": true,
+      "hasTrailingNewline": true,
+      "hasBOM": false,
+      "description": "CRLF Windows Obsidian note with frontmatter comments, callouts, wikilinks, tasks, and trailing CRLF."
+    },
+    {
+      "file": "03-no-frontmatter-no-trailing-newline.md",
+      "lineEnding": "LF",
+      "hasFrontmatter": false,
+      "hasTrailingNewline": false,
+      "hasBOM": false,
+      "description": "Standalone Markdown without YAML frontmatter and without a trailing newline at EOF."
+    },
+    {
+      "file": "04-frontmatter-hr-and-comments.md",
+      "lineEnding": "LF",
+      "hasFrontmatter": true,
+      "hasTrailingNewline": true,
+      "hasBOM": false,
+      "description": "YAML frontmatter with comments and empty keys, body horizontal rules, multiline Obsidian comments, and fenced code blocks containing ---."
+    },
+    {
+      "file": "05-utf8-bom-and-unicode.md",
+      "lineEnding": "LF",
+      "hasFrontmatter": true,
+      "hasTrailingNewline": true,
+      "hasBOM": true,
+      "description": "UTF-8 BOM with frontmatter, NFC/NFD accents, CJK, emoji, and Obsidian syntax."
+    },
+    {
+      "file": "06-mixed-line-endings.md",
+      "lineEnding": "MIXED",
+      "hasFrontmatter": true,
+      "hasTrailingNewline": true,
+      "hasBOM": false,
+      "description": "Document mixing CRLF and LF line endings across frontmatter and body."
+    }
+  ]
+}

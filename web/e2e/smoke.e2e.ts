@@ -778,3 +778,145 @@ test.describe('Resumable Drive uploads', () => {
     expect(persisted.equals(payload)).toBe(true);
   });
 });
+
+test.describe('Notes and standalone Drive Markdown', () => {
+  test.use({ driveSeed: admin });
+
+  test('captures Untitled notes, edits Styled/Raw with shortcuts safe, handles 412 conflict, and routes Drive Markdown', async ({ page, context, origin, dataDir }) => {
+    const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(workspaceRoot, 'Notes', '.obsidian', 'plugins'), { recursive: true });
+    await writeFile(join(workspaceRoot, 'Notes', '.obsidian', 'plugins', 'ignored.md'), '# Hidden Obsidian Plugin\n');
+    await writeFile(join(workspaceRoot, 'Notes', '.hidden.md'), '# Hidden Dotfile\n');
+    await writeFile(
+      join(workspaceRoot, 'Notes', 'Fixture.md'),
+      '---\r\ntitle: "Seed" # keep comment\r\n---\r\n\r\n# Seed Heading\r\n\r\n' +
+        Array.from({ length: 70 }, (_, i) => `Line ${i + 1} with _underscore_ and *asterisk*`).join('\r\n') +
+        '\r\n',
+    );
+    await writeFile(join(workspaceRoot, 'Files', 'README.md'), '# Standalone Drive Doc\n\nUntouched *line*.\n');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    // Trigger a Drive rescan so the files written after bootstrap are indexed immediately.
+    await post(context, origin, '/drive/rescan');
+
+    // 1. Notes view applies discovery exclusions and immediately captures numbered Untitled notes.
+    await page.goto('/notes');
+    const notesList = page.getByTestId('notes-list');
+    await expect(notesList.getByRole('link', { name: 'Fixture' })).toBeVisible();
+    await expect(notesList.getByText('ignored')).toHaveCount(0);
+    await expect(notesList.getByText('.hidden')).toHaveCount(0);
+
+    await page.getByTestId('new-note-button').click();
+    const titleInput = page.getByTestId('note-title-input');
+    await expect(titleInput).toHaveValue('Untitled');
+    await expect(titleInput).toBeFocused();
+    await expect(page).toHaveURL(/\/notes\/itm_/);
+
+    // Inline rename updates filename without rewriting body bytes, and next New note creates Untitled 2.
+    await titleInput.fill('Quick Capture');
+    await titleInput.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Quick Capture.md');
+    await expect(notesList.getByRole('link', { name: 'Quick Capture' })).toBeVisible();
+
+    await page.getByTestId('new-note-button').click();
+    await expect(titleInput).toHaveValue('Untitled');
+    await page.getByTestId('new-note-button').click();
+    await expect(titleInput).toHaveValue('Untitled 2');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled 2.md');
+
+    // 2. Global single-key shortcuts stay out of CodeMirror input while editing.
+    const editorContent = page.locator('.cm-content');
+    await editorContent.click();
+    await page.keyboard.type('? [ \\ / i g d');
+    await expect(page.getByTestId('shortcut-guide')).toHaveCount(0);
+    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(page).toHaveURL(/\/notes\/itm_/);
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved', { timeout: 5_000 });
+    expect(await readFile(join(workspaceRoot, 'Notes', 'Untitled 2.md'), 'utf8')).toBe('? [ \\ / i g d');
+
+    // 3. Styled/Raw switching preserves cursor, selection, scroll, undo, and untouched CRLF bytes.
+    await notesList.getByRole('link', { name: 'Fixture' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
+    await expect(editorContent).toContainText('Seed Heading');
+
+    await editorContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' EDIT');
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press('Shift+ArrowLeft');
+    }
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('EDIT');
+
+    const scroller = page.locator('.cm-scroller');
+    await scroller.evaluate((el) => { el.scrollTop = 260; });
+    const scrollBefore = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollBefore).toBeGreaterThan(100);
+
+    const rawButton = page.getByRole('button', { name: 'Raw', exact: true });
+    const styledButton = page.getByRole('button', { name: 'Styled', exact: true });
+    await rawButton.click();
+    await expect(rawButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('markdown-editor')).toHaveAttribute('data-mode', 'raw');
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('EDIT');
+    const scrollInRaw = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollInRaw).toBeGreaterThan(150);
+    expect(Math.abs(scrollInRaw - scrollBefore)).toBeLessThanOrEqual(48);
+
+    // Undo after switching from Styled -> Raw reverts the edit cleanly and preserves untouched CRLF bytes.
+    await editorContent.focus();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(editorContent).not.toContainText('EDIT');
+    await styledButton.click();
+    await expect(styledButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(editorContent).not.toContainText('EDIT');
+    const scrollBackInStyled = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollBackInStyled).toBeGreaterThan(150);
+
+    // 4. Real external-edit 412 conflict pauses autosave, preserves external bytes, supports Copy + Reload latest.
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    const fixtureDiskPath = join(workspaceRoot, 'Notes', 'Fixture.md');
+    const externalText = '---\r\ntitle: "External Edit" # keep comment\r\n---\r\n\r\nExternal disk version wins.\r\n';
+    await writeFile(fixtureDiskPath, externalText);
+
+    await editorContent.click();
+    await page.keyboard.type('Unsaved browser text');
+    const conflictBanner = page.getByTestId('note-conflict-banner');
+    await expect(conflictBanner).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('note-save-status')).toHaveText('Autosave paused');
+    expect(await readFile(fixtureDiskPath, 'utf8')).toBe(externalText);
+
+    await conflictBanner.getByRole('button', { name: 'Copy unsaved text' }).click();
+    await expect(conflictBanner.getByRole('status')).toHaveText(/Copied/);
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain('Unsaved browser text');
+
+    await conflictBanner.getByRole('button', { name: 'Reload latest' }).click();
+    const confirmDialog = page.getByTestId('reload-latest-dialog');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await confirmDialog.getByRole('button', { name: 'Discard and reload' }).click();
+    await expect(conflictBanner).toHaveCount(0);
+    await expect(editorContent).toContainText('External disk version wins.');
+
+    // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
+    await page.goto('/drive');
+    const allFiles = page.getByRole('table', { name: 'All Files list' });
+    await allFiles.getByRole('link', { name: 'Notes', exact: true }).click();
+    const notesTable = page.getByRole('table', { name: 'Notes list' });
+    const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
+    const fixtureHref = await fixtureLink.getAttribute('href');
+    expect(fixtureHref).toMatch(/^\/notes\/itm_/);
+    await fixtureLink.click();
+    await expect(page).toHaveURL(origin + fixtureHref!);
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
+
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    const filesTable = page.getByRole('table', { name: 'Files list' });
+    await filesTable.getByRole('link', { name: 'README.md', exact: true }).click();
+    await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
+    await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
+    await expect(page.getByRole('link', { name: 'Back to folder' })).toBeVisible();
+    await expect(page.locator('.cm-content')).toContainText('Standalone Drive Doc');
+  });
+});

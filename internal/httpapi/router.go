@@ -272,6 +272,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerPreferences(authedAPI, deps)
 	registerDrive(authedAPI, deps)
+	registerNotes(authedAPI, deps)
 	registerDriveUpload(root, api, deps)
 	registerDriveTUS(root, api, deps)
 	registerDriveDownloads(root, api, deps)
