@@ -1120,7 +1120,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
 test.describe('Read-only file Share Links', () => {
   test.use({ driveSeed: admin });
 
-  test('owner manages named links, recipient downloads without an account, Admin pauses sharing, and Trash warns and revokes', async ({ page, context, browser, origin }) => {
+  test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
     await page.goto('/drive');
@@ -1144,6 +1144,7 @@ test.describe('Read-only file Share Links', () => {
     const shareDialog = page.getByTestId('drive-share-dialog');
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByLabel('Link name (optional)').fill('Partner link');
+    await shareDialog.getByLabel('Password (optional)', { exact: true }).fill('partner access password');
     await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
     const firstRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner link' });
     await expect(firstRow).toBeVisible();
@@ -1179,7 +1180,20 @@ test.describe('Read-only file Share Links', () => {
 
       const response = await recipientPage.goto(firstPath);
       expect(response?.status()).toBe(200);
+      await expect(recipientPage.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
+      await recipientPage.getByLabel('Password', { exact: true }).fill('wrong password');
+      await recipientPage.getByRole('button', { name: 'Unlock' }).click();
+      await expect(recipientPage.getByRole('alert')).toHaveText('Enter the correct password to unlock this Share Link');
+      await recipientPage.getByLabel('Password', { exact: true }).fill('partner access password');
+      await recipientPage.getByRole('button', { name: 'Unlock' }).click();
       await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      await recipientPage.reload();
+      await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      await recipientPage.evaluate(() => {
+        window.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('offline'));
+        window.dispatchEvent(new Event('online'));
+      });
       const downloadPromise = recipientPage.waitForEvent('download');
       await recipientPage.getByRole('link', { name: 'Download file' }).click();
       const download = await downloadPromise;
@@ -1190,7 +1204,12 @@ test.describe('Read-only file Share Links', () => {
 
       // Revoke only the first link; second link continues working.
       await details.getByRole('button', { name: 'Revoke Partner review' }).click();
-      await expect(details.getByTestId('share-link-row')).toHaveCount(1);
+      await expect(details.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
+      await page.getByRole('link', { name: 'Shared', exact: true }).click();
+      const revokedRow = page.getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+      await expect(revokedRow).toContainText('Revoked');
+      await expect(revokedRow).toContainText('2 views · 2 downloads', { timeout: 12_000 });
+      await expect(revokedRow).toContainText('Last access');
       const revokedResponse = await recipientPage.goto(firstPath);
       expect(revokedResponse?.status()).toBe(404);
       await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();

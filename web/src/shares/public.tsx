@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Download, File } from 'lucide-react';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
+import { ActionError, PasswordField, SubmitButton, submit, useAction, value } from '../account/controls';
 import { Standalone } from '../account/standalone';
 import { formatSize } from '../drive/views';
 
@@ -17,10 +18,35 @@ export function PublicShareUnavailable() {
   );
 }
 
+function ShareUnlockForm({ token, refresh }: { token: string; refresh: () => Promise<unknown> }) {
+  const action = useAction();
+  return (
+    <Standalone title="Unlock Share Link">
+      <form className="account-form" method="post" onSubmit={submit((form, element) => void action.run(async () => {
+        const result = await apiClient.POST('/api/v1/public/shares/{token}/unlock', {
+          params: { path: { token } },
+          body: { password: value(form, 'share_unlock_password') },
+        });
+        if (result.response.status !== 404) checkResponse(result);
+        element.reset();
+        await refresh();
+      }))}>
+        <PasswordField name="share_unlock_password" />
+        <ActionError error={action.error} />
+        <SubmitButton pending={action.pending}>Unlock</SubmitButton>
+      </form>
+    </Standalone>
+  );
+}
+
 export function PublicSharePage({ token }: { token: string }) {
   const query = useQuery({
     queryKey: ['public-share', token],
     retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/public/shares/{token}', {
       signal,
       params: { path: { token } },
@@ -32,6 +58,9 @@ export function PublicSharePage({ token }: { token: string }) {
   }
 
   if (query.isError) {
+    if (query.error instanceof APIError && query.error.code === 'share_locked') {
+      return <ShareUnlockForm token={token} refresh={query.refetch} />;
+    }
     if (query.error instanceof APIError && query.error.status === 429) {
       return (
         <Standalone title="Too many requests">
