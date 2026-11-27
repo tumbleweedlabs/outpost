@@ -1,0 +1,76 @@
+package crypto_test
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+)
+
+func TestResetUnreadableKeepsDEKsWrappedBySurvivingKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openTestDB(t)
+	lock, err := db.LockDataDir(filepath.Dir(store.DBPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	newService := func(keyRing string) *crypto.Service {
+		t.Helper()
+		ring, err := crypto.ParseKeyRing(keyRing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := crypto.NewService(store, ring, nil)
+		if err != nil {
+			ring.Zeroize()
+			t.Fatal(err)
+		}
+		t.Cleanup(svc.Close)
+		return svc
+	}
+
+	lost := "lost:" + randomKeyBase64(t)
+	surviving := "surviving:" + randomKeyBase64(t)
+	old := newService(lost)
+	const lostUser, survivingUser = "usr_lost", "usr_surviving"
+	const record, purpose = "test-record", "test-credential"
+	lostCiphertext, err := old.EncryptForUser(ctx, lostUser, record, purpose, []byte("lost example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := newService(surviving + "," + lost)
+	survivingCiphertext, err := before.EncryptForUser(ctx, survivingUser, record, purpose, []byte("surviving example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Use a valid replacement that reuses the old key ID to exercise AEAD
+	// detection of wrong key material, even though the ID is still present.
+	recovered := newService(surviving + ",lost:" + randomKeyBase64(t))
+	if err := recovered.VerifyStoredDEKs(ctx); !errors.Is(err, crypto.ErrMasterKeyMismatch) {
+		t.Fatalf("verify with wrong key before reset: %v", err)
+	}
+	result, err := crypto.ResetUnreadableOffline(ctx, store, recovered.Ring())
+	if err != nil || result.DEKs != 1 {
+		t.Fatalf("recovered %d DEKs: %v", result.DEKs, err)
+	}
+	if err := recovered.VerifyStoredDEKs(ctx); err != nil {
+		t.Fatalf("verify remaining DEKs: %v", err)
+	}
+	if _, err := recovered.DecryptForUser(ctx, lostUser, record, purpose, lostCiphertext); !errors.Is(err, crypto.ErrDEKNotFound) {
+		t.Fatalf("decrypt after reset of lost DEK: %v", err)
+	}
+	plaintext, err := recovered.DecryptForUser(ctx, survivingUser, record, purpose, survivingCiphertext)
+	if err != nil || string(plaintext) != "surviving example" {
+		t.Fatalf("decrypt with surviving DEK: %v", err)
+	}
+	result, err = crypto.ResetUnreadableOffline(ctx, store, recovered.Ring())
+	if err != nil || result != (crypto.RecoveryResult{}) {
+		t.Fatalf("repeat recovery should be a no-op, got %+v, err %v", result, err)
+	}
+}

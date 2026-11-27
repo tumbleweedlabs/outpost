@@ -81,7 +81,7 @@ func registerAppPasswords(authedAPI huma.API, deps Dependencies) {
 
 	create := accountOperation("createMyAppPassword", http.MethodPost, path, "Create a DAV App Password", tag)
 	create.DefaultStatus = http.StatusCreated
-	create.Errors = []int{http.StatusForbidden, http.StatusUnprocessableEntity}
+	create.Errors = []int{http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity}
 	create.Middlewares = huma.Middlewares{transactionalCreation(deps, false, true)}
 	huma.Register(authedAPI, create, func(ctx context.Context, input *createAppPasswordInput) (*createAppPasswordOutput, error) {
 		svc, p, err := accountService(ctx, deps)
