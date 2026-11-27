@@ -680,7 +680,7 @@ func TestRealSessionAuthGatesEventsSyncAndJobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendChange(own): %v", err)
 	}
-	syncResp, syncBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/sync/changes?since=0", nil, cookie, nil)
+	syncResp, syncBody := doJSONReq(t, ti, http.MethodGet, "/api/v1/sync/changes?since=0&pillars=notes", nil, cookie, nil)
 	if syncResp.StatusCode != http.StatusOK {
 		t.Fatalf("session GET sync changes = %d %s, want 200", syncResp.StatusCode, string(syncBody))
 	}

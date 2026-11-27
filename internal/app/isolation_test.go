@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -40,6 +41,7 @@ type isolationTarget struct {
 type idIsolationCase struct {
 	target    func(*testing.T, isolationFixture) isolationTarget
 	adminOnly bool
+	queryID   string
 	allowed   int
 }
 
@@ -58,6 +60,21 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 					t.Fatal(err)
 				}
 				return isolationTarget{id: job.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, driveItemsPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+				return isolationTarget{id: folder.ID}
+			},
+			queryID: "parent_id",
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, driveItemsPath + "/{id}"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+				return isolationTarget{id: folder.ID}
 			},
 			allowed: http.StatusOK,
 		},
@@ -147,6 +164,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				t.Fatal("expected an existing resource ID")
 			}
 			path := strings.ReplaceAll(operation.path, "{id}", target.id)
+			if test.queryID != "" {
+				path += "?" + test.queryID + "=" + target.id
+			}
 			check := func(cookie *http.Cookie, status int, code string) {
 				t.Helper()
 				resp, body := doJSONReq(t, f.ti, operation.method, path, target.payload, cookie, headers)
@@ -177,7 +197,11 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 	}
 	type securityRequirements []map[string][]string
 	type operation struct {
-		Security securityRequirements `json:"security"`
+		Security   securityRequirements `json:"security"`
+		Parameters []struct {
+			Name string `json:"name"`
+			In   string `json:"in"`
+		} `json:"parameters"`
 	}
 	var spec struct {
 		Security securityRequirements                  `json:"security"`
@@ -190,17 +214,21 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 	methods := []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 	result := make(map[isolationOperation]bool)
 	for path, item := range spec.Paths {
-		// The Phase 0.5 contract uses {id} for resource IDs. A route with
-		// an optional authentication alternative still needs isolation.
-		if !strings.Contains(path, "{id}") {
-			continue
-		}
 		for _, method := range methods {
 			data, ok := item[method]
 			if !ok {
 				continue
 			}
 			op := decodeIsolation[operation](t, data)
+			hasResourceID := strings.Contains(path, "{id}")
+			for _, param := range op.Parameters {
+				if param.In == "query" && param.Name == "parent_id" {
+					hasResourceID = true
+				}
+			}
+			if !hasResourceID {
+				continue
+			}
 			security := op.Security
 			if security == nil {
 				security = spec.Security
@@ -311,13 +339,16 @@ func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
 		return etag
 	}
 	// Give each stream history to replay, then deliver interleaved live changes.
+	aliceBase := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	bobBase := latestWorkspaceChange(t, f.ti, f.bob.WorkspaceID)
+	adminBase := latestWorkspaceChange(t, f.ti, f.admin.WorkspaceID)
 	aliceFirst := changeTheme(f.aliceCookie, "dark")
 	bobFirst := changeTheme(f.bobCookie, "light")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	aliceEvents := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil)
-	bobEvents := openWorkspaceStream(t, ctx, f.ti, nil, bearer(tokens.Access))
-	adminEvents := openWorkspaceStream(t, ctx, f.ti, f.adminCookie, nil)
+	aliceEvents := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, aliceBase)
+	bobEvents := openWorkspaceStream(t, ctx, f.ti, nil, bearer(tokens.Access), bobBase)
+	adminEvents := openWorkspaceStream(t, ctx, f.ti, f.adminCookie, nil, adminBase)
 
 	aliceSecond := changeTheme(f.aliceCookie, "light")
 	bobSecond := changeTheme(f.bobCookie, "dark")
@@ -327,11 +358,12 @@ func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
 		userID string
 		cookie *http.Cookie
 		oauth  map[string]string
+		base   int64
 		want   []string
 	}{
-		{aliceEvents, f.alice.ID, f.aliceCookie, nil, []string{aliceFirst, aliceSecond}},
-		{bobEvents, f.bob.ID, f.bobCookie, bearer(tokens.Access), []string{bobFirst, bobSecond}},
-		{adminEvents, f.admin.ID, f.adminCookie, nil, []string{adminFirst}},
+		{aliceEvents, f.alice.ID, f.aliceCookie, nil, aliceBase, []string{aliceFirst, aliceSecond}},
+		{bobEvents, f.bob.ID, f.bobCookie, bearer(tokens.Access), bobBase, []string{bobFirst, bobSecond}},
+		{adminEvents, f.admin.ID, f.adminCookie, nil, adminBase, []string{adminFirst}},
 	} {
 		// A final owner event follows all earlier writes, so a leaked frame
 		// already queued on this stream cannot hide after the last assertion.
@@ -346,7 +378,7 @@ func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
 		if check.oauth != nil {
 			cookie = nil
 		}
-		resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?since=0",
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, fmt.Sprintf("/api/v1/sync/changes?since=%d", check.base),
 			nil, cookie, check.oauth)
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
 		delta := decodeIsolation[httpapi.SyncChangesResponseBody](t, body)
@@ -361,7 +393,7 @@ func TestWorkspaceDeltaAndEventStreams(t *testing.T) {
 	}
 }
 
-func openWorkspaceStream(t *testing.T, ctx context.Context, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string) *bufio.Scanner {
+func openWorkspaceStream(t *testing.T, ctx context.Context, ti *testutil.TestInstance, cookie *http.Cookie, headers map[string]string, after int64) *bufio.Scanner {
 	t.Helper()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ti.URL+"/api/v1/events", nil)
 	if err != nil {
@@ -373,7 +405,7 @@ func openWorkspaceStream(t *testing.T, ctx context.Context, ti *testutil.TestIns
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	req.Header.Set("Last-Event-ID", "0")
+	req.Header.Set("Last-Event-ID", fmt.Sprint(after))
 	resp, err := ti.Client.Do(req)
 	if err != nil {
 		t.Fatal(err)

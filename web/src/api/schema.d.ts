@@ -347,6 +347,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a folder in the authenticated Workspace */
+        get: operations["listDriveItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/drive/items/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get an item in the authenticated Workspace */
+        get: operations["getDriveItem"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -823,6 +857,10 @@ export interface components {
             /** @enum {string} */
             scope: "dav";
         };
+        Breadcrumb: {
+            id: string;
+            name: string;
+        };
         CapabilityOutputBody: {
             features: components["schemas"]["FeaturesStruct"];
             limits: components["schemas"]["LimitsStruct"];
@@ -878,6 +916,7 @@ export interface components {
         FeaturesStruct: {
             app_passwords: boolean;
             dav: boolean;
+            drive: boolean;
             previews: boolean;
             share_links: boolean;
             soft_quota: boolean;
@@ -911,6 +950,7 @@ export interface components {
             session_idle_days?: number;
             /** Format: int64 */
             session_max_days?: number;
+            storage_local_root?: string;
         };
         InviteCreatedOutputBody: {
             /** Format: date-time */
@@ -942,6 +982,19 @@ export interface components {
             status: "pending" | "expired" | "used" | "revoked";
             /** Format: date-time */
             used_at: string | null;
+        };
+        Item: {
+            /** @description Stable type-prefixed Drive item ID. */
+            id: string;
+            /** @enum {string} */
+            kind: "folder" | "file";
+            /** Format: date-time */
+            modified_at?: string;
+            name: string;
+            /** @description Parent folder ID. Omitted for items at the root. */
+            parent_id?: string;
+            /** Format: int64 */
+            size_bytes: number;
         };
         JobResponseBody: {
             /**
@@ -988,6 +1041,16 @@ export interface components {
             max_simple_upload_bytes: number;
             /** Format: int64 */
             tus_chunk_bytes: number;
+        };
+        Listing: {
+            /** @description Folders from the root's first descendant to the current folder. */
+            breadcrumbs: components["schemas"]["Breadcrumb"][] | null;
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["Item"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
         };
         LoginRequestBody: {
             /** @description Email address or username. */
@@ -2542,6 +2605,131 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listDriveItems: {
+        parameters: {
+            query?: {
+                /** @description Parent folder ID. Omit to list the Workspace root. */
+                parent_id?: string;
+                /** @description Return folders only for folder tree navigation. */
+                folders_only?: boolean;
+                /** @description Opaque cursor returned by this listing. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Listing"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getDriveItem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed Drive item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -39,10 +39,11 @@ export function General({ userID }: { userID: string }) {
   const settings = new Map(data.settings?.map((setting) => [setting.key, setting]));
   const name = settings.get('instance.name');
   const registration = settings.get('auth.registration_mode');
+  const storage = settings.get('storage.local_root');
   const action = useAction();
   const stepUp = useStepUp();
   const [saved, setSaved] = useState(false);
-  const editable = [name, registration, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
+  const editable = [name, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
     .some((setting) => setting && !setting.locked && !setting.managed_by_config);
 
   return (
@@ -53,6 +54,8 @@ export function General({ userID }: { userID: string }) {
         const patch: Patch = {};
         const instanceName = value(form, 'instance_name').trim();
         const mode = value(form, 'registration_mode');
+        const storageRoot = value(form, 'storage_local_root');
+        if (form.has('storage_local_root') && storageRoot !== storage?.value) patch.storage_local_root = storageRoot;
         if (form.has('instance_name') && instanceName !== name?.value) patch.instance_name = instanceName;
         if ((mode === 'open' || mode === 'invite_only') && mode !== registration?.value) patch.registration_mode = mode;
         for (const [key] of lifetimes) {
@@ -80,6 +83,9 @@ export function General({ userID }: { userID: string }) {
           return setting && <Field key={key} label={label} name={key} type="number" min={1} required
             defaultValue={String(setting.value)} disabled={Boolean(lockHint(setting))} hint={lockHint(setting)} />;
         })}
+        {storage && <Field label="Local storage directory" name="storage_local_root" maxLength={4096} defaultValue={String(storage.value)}
+          disabled={Boolean(lockHint(storage))}
+          hint={lockHint(storage) ?? 'An absolute path. Leave blank to use the Instance data directory. Changes apply after restart.'} />}
         {editable && <SubmitButton pending={action.pending}>Save general settings</SubmitButton>}
         <ActionError error={action.error} />
         {saved && <p role="status">General settings saved.</p>}

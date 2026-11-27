@@ -33,6 +33,26 @@ type AuditLog struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+type DriveItem struct {
+	ID             string         `json:"id"`
+	WorkspaceID    string         `json:"workspace_id"`
+	RelPath        string         `json:"rel_path"`
+	ParentID       string         `json:"parent_id"`
+	Name           string         `json:"name"`
+	Kind           string         `json:"kind"`
+	SizeBytes      int64          `json:"size_bytes"`
+	ModifiedNs     int64          `json:"modified_ns"`
+	Classification string         `json:"classification"`
+	ScanGeneration int64          `json:"scan_generation"`
+	SelfWrite      string         `json:"self_write"`
+	SortKey        sql.NullString `json:"sort_key"`
+}
+
+type DriveWorkspace struct {
+	WorkspaceID    string `json:"workspace_id"`
+	ScanGeneration int64  `json:"scan_generation"`
+}
+
 type EncryptionKey struct {
 	OwnerID    string `json:"owner_id"`
 	WrappedDek string `json:"wrapped_dek"`
@@ -106,6 +126,11 @@ type MfaChallenge struct {
 	CreatedAt  string         `json:"created_at"`
 	ExpiresAt  string         `json:"expires_at"`
 	ConsumedAt sql.NullString `json:"consumed_at"`
+}
+
+type NoteFolder struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
 }
 
 type OauthApproval struct {

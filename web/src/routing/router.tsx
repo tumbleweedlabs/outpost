@@ -9,6 +9,7 @@ import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { PillarFrame } from '../shell/pillar-frame';
+import { DriveBrowser } from '../drive/browser';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
@@ -63,11 +64,19 @@ const home = createRoute({
   beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
 });
 
-const pillarRoutes = pillars.map((pillar) => createRoute({
+const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive').map((pillar) => createRoute({
   getParentRoute: () => workspace,
   path: pillar.path,
   component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
+
+const drive = createRoute({
+  getParentRoute: () => workspace,
+  path: '/drive',
+  validateSearch: (search: Record<string, unknown>): { folder?: string } =>
+    typeof search.folder === 'string' && search.folder ? { folder: search.folder } : {},
+  component: () => <DriveBrowser userID={drive.useRouteContext().user.id} folder={drive.useSearch().folder} />,
+});
 
 function LoadingSettings({ children }: { children: React.ReactNode }) {
   return <Suspense fallback={<p role="status">Loading settings…</p>}>{children}</Suspense>;
@@ -194,7 +203,7 @@ const resetRoutes = (['password', 'totp'] as const).map((kind) => createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, ...pillarRoutes,
+    home, drive, ...pillarRoutes,
     settings.addChildren([appearance, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminOIDC]),
   ]),

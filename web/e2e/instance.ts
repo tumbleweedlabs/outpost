@@ -1,27 +1,50 @@
-import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { expect, test as base, type BrowserContext } from '@playwright/test';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 
-export const test = base.extend<{ origin: string }>({
-  origin: async ({}, use, testInfo) => {
+type DriveSeed = { email: string; password: string };
+
+export const test = base.extend<{ origin: string; driveSeed: DriveSeed | null }>({
+  driveSeed: [null, { option: true }],
+  origin: async ({ driveSeed }, use, testInfo) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
+    const instanceEnv = {
+      ...env,
+      OUTPOST_DATA_DIR: dataDir,
+      OUTPOST_LISTEN_ADDR: '127.0.0.1:0',
+      OUTPOST_PUBLIC_URL: 'http://127.0.0.1',
+      OUTPOST_LOG_FORMAT: 'json',
+    };
+    if (driveSeed) {
+      try {
+        await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
+          cwd: dataDir,
+          env: {
+            ...instanceEnv,
+            OUTPOST_BOOTSTRAP_ADMIN_EMAIL: driveSeed.email,
+            OUTPOST_BOOTSTRAP_ADMIN_PASSWORD: driveSeed.password,
+          },
+        });
+        const reports = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
+        await mkdir(reports, { recursive: true });
+        await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
+      } catch (error) {
+        await rm(dataDir, { force: true, recursive: true });
+        throw error;
+      }
+    }
     const child = spawn(binary, ['serve'], {
       cwd: dataDir,
-      env: {
-        ...env,
-        OUTPOST_DATA_DIR: dataDir,
-        OUTPOST_LISTEN_ADDR: '127.0.0.1:0',
-        OUTPOST_PUBLIC_URL: 'http://127.0.0.1',
-        OUTPOST_LOG_FORMAT: 'json',
-      },
+      env: instanceEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let logs = '';
