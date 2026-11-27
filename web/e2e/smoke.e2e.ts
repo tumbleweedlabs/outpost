@@ -180,6 +180,93 @@ test.describe('Drive', () => {
     await page.goBack();
     await expect(contents).toBeVisible();
   });
+
+  test('organizes a selection with the keyboard and a folder drop', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    const create = page.getByRole('button', { name: 'New folder' });
+    await create.focus();
+    await page.keyboard.press('Enter');
+    const createDialog = page.getByRole('dialog', { name: 'New folder' });
+    const name = createDialog.getByRole('textbox', { name: 'Name' });
+    await expect(name).toBeFocused();
+    await name.fill('.Archive');
+    await expect(createDialog.getByText('This name starts with a dot and will be hidden in Drive.')).toBeVisible();
+    await name.fill('Archive');
+    await page.keyboard.press('Enter');
+    await expect(createDialog).toBeHidden();
+
+    const currentTable = (folder: string) => page.getByRole('table', { name: folder + ' list' });
+    await currentTable('All Files').getByRole('link', { name: 'Files', exact: true }).click();
+    await currentTable('Files').getByRole('link', { name: 'Reports', exact: true }).click();
+    const reports = currentTable('Reports');
+    await create.click();
+    await expect(createDialog).toBeVisible();
+    await page.goBack();
+    await expect(currentTable('Files')).toBeVisible();
+    await page.goForward();
+    await expect(reports).toBeVisible();
+    await expect(createDialog).toBeHidden();
+    const draft = reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true });
+    await draft.focus();
+    await page.keyboard.press('Space');
+    await expect(draft).toBeChecked();
+    const rename = page.getByRole('button', { name: 'Rename', exact: true });
+    await rename.focus();
+    await page.keyboard.press('Enter');
+    const renameDialog = page.getByRole('dialog', { name: 'Rename item' });
+    await renameDialog.getByRole('textbox', { name: 'Name' }).fill('Budget.txt');
+    await page.keyboard.press('Enter');
+    await expect(renameDialog).toBeHidden();
+    const budget = reports.getByRole('checkbox', { name: 'Select Budget.txt', exact: true });
+    await expect(budget).toBeChecked();
+    await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).click({ modifiers: ['Shift'] });
+    await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+
+    const summaryCell = reports.getByRole('cell', { name: 'Summary.txt', exact: true });
+    await summaryCell.click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.getByText('1 selected', { exact: true })).toBeVisible();
+    await summaryCell.click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.getByText('2 selected', { exact: true })).toBeVisible();
+
+    const copy = page.getByRole('button', { name: 'Copy to…' });
+    await copy.focus();
+    await page.keyboard.press('Enter');
+    const picker = page.getByRole('dialog', { name: 'Copy to folder' });
+    await expect(picker.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(copy).toBeFocused();
+    await page.keyboard.press('Enter');
+    await picker.getByRole('button', { name: 'Archive', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    const confirm = picker.getByRole('button', { name: 'Copy here' });
+    await expect(confirm).toBeEnabled();
+    await confirm.focus();
+    await page.keyboard.press('Enter');
+    await expect(picker).toBeHidden();
+
+    const tree = page.getByRole('navigation', { name: 'Drive folders' });
+    await tree.getByRole('link', { name: 'Archive', exact: true }).click();
+    const archive = currentTable('Archive');
+    await expect(archive.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+    await expect(archive.getByRole('cell', { name: 'Summary.txt', exact: true })).toBeVisible();
+    await archive.getByRole('cell', { name: 'Budget.txt', exact: true }).dragTo(tree.getByRole('link', { name: 'Photos', exact: true }));
+    await expect(archive.getByRole('cell', { name: 'Budget.txt', exact: true })).toHaveCount(0);
+    await tree.getByRole('link', { name: 'Photos', exact: true }).click();
+    const photos = currentTable('Photos');
+    await expect(photos.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+    await page.keyboard.down('Control');
+    try {
+      await photos.getByRole('cell', { name: 'Budget.txt', exact: true })
+        .dragTo(tree.getByRole('link', { name: 'Music', exact: true }));
+    } finally {
+      await page.keyboard.up('Control');
+    }
+    await expect(page.getByText('Items copied.', { exact: true })).toBeVisible();
+    await expect(photos.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+    await tree.getByRole('link', { name: 'Music', exact: true }).click();
+    await expect(currentTable('Music').getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
+  });
 });
 
 test.describe('Workspace storage', () => {

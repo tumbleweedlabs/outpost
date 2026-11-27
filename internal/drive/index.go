@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -25,7 +26,7 @@ type foundItem struct {
 	class   string
 }
 
-func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string) error {
+func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, startup bool) error {
 	generation, err := s.store.WriteQueries().AdvanceDriveScan(ctx, workspaceID)
 	if err != nil {
 		return err
@@ -61,6 +62,9 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string) e
 			s.logger.WarnContext(ctx, "Drive scan could not inspect path", "workspace_id", workspaceID, "path", rel, "error", cause)
 			return s.retainSubtree(ctx, workspaceID, generation, rel)
 		},
+	}
+	if startup {
+		walk.reapTransient = s.reapCopyStage
 	}
 	err = walk.discover(ctx, root, ".", visible)
 	if err != nil {
@@ -108,8 +112,9 @@ func (s *Service) retainSubtree(ctx context.Context, workspaceID string, generat
 }
 
 type discovery struct {
-	visit func(foundItem) error
-	skip  func(string, error) error
+	visit         func(foundItem) error
+	skip          func(string, error) error
+	reapTransient func(*os.Root, string, fs.FileInfo) error
 }
 
 func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited string) error {
@@ -142,6 +147,13 @@ func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited s
 				continue
 			}
 			class := classify(name, info.IsDir(), inherited)
+			if class == transient && d.reapTransient != nil {
+				if err := d.reapTransient(root, name, info); err != nil {
+					if err := d.skip(childPath, err); err != nil {
+						return err
+					}
+				}
+			}
 			if class == protected || class == transient {
 				continue
 			}
@@ -218,7 +230,9 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 		row = sqlcgen.DriveItem{}
 		created = true
 	}
-	changed := created || row.SizeBytes != size || row.ModifiedNs != modified ||
+	fingerprint := selfWriteFingerprint(found.info)
+	externalEdit := kind == "file" && strings.HasPrefix(row.SelfWrite, "v1:") && row.SelfWrite != fingerprint
+	changed := created || externalEdit || row.SizeBytes != size || row.ModifiedNs != modified ||
 		row.Classification != found.class || row.ParentID != parentID
 	if created {
 		row.ID, err = id.New(id.PrefixItem)
@@ -233,7 +247,7 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	row.Name, row.Kind, row.SizeBytes, row.ModifiedNs = path.Base(found.relPath), kind, size, modified
 	row.Classification, row.ScanGeneration = found.class, generation
 	if selfWrite {
-		row.SelfWrite = fmt.Sprintf("%s:%d:%d", kind, size, modified)
+		row.SelfWrite = fingerprint
 	} else if changed {
 		row.SelfWrite = ""
 	}
@@ -249,6 +263,13 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	}
 	change, err := s.appendChange(ctx, q, workspaceID, row.ID, parentID, wsync.OpUpsert)
 	return row, append(changes, change), err
+}
+
+// selfWriteFingerprint describes the observed post-write state at the indexed
+// path. A watcher can compare it under the mutation lock before suppressing
+// an echo, instead of suppressing every event for a path or a time window.
+func selfWriteFingerprint(info fs.FileInfo) string {
+	return fmt.Sprintf("v1:%s:%d:%d:%s", info.Mode().Type(), info.Size(), info.ModTime().UnixNano(), localIdentity(info))
 }
 
 func (s *Service) appendChange(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, parentID string, op wsync.Op) (wsync.Change, error) {
