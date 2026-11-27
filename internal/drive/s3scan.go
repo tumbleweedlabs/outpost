@@ -362,6 +362,11 @@ func (s *Service) recordReadThroughUpdated(ctx context.Context, workspaceID stri
 		}); err != nil {
 			return err
 		}
+		if s3RowETag(cur) != meta.ETag {
+			if err := s.syncDriveFTSTx(ctx, q, workspaceID, cur.ID, cur.Name, cur.RelPath, cur.Kind, cur.Classification, false, false); err != nil {
+				return err
+			}
+		}
 		change, err = s.appendChange(ctx, q, workspaceID, cur.ID, cur.ParentID, wsync.OpUpsert)
 		if err == nil {
 			changed = true

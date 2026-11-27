@@ -105,6 +105,7 @@ func registerDrive(api huma.API, deps Dependencies) {
 
 	registerDriveWatch(api, deps)
 	registerDriveTrash(api, deps)
+	registerDriveSearch(api, deps)
 	registerDriveMutations(api, deps)
 	registerDriveViewMutations(api, deps)
 }
@@ -192,6 +193,8 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 		problem = NewProblem(http.StatusForbidden, "storage_read_only", "Drive storage for this Workspace is read-only")
 	case errors.Is(err, drive.ErrInvalidView):
 		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_drive_view", "Recent and Starred cannot be restricted to a folder or folders only")
+	case errors.Is(err, drive.ErrInvalidSearch):
+		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_drive_search", "Invalid Drive search parameters")
 	case errors.Is(err, drive.ErrPartialMutation):
 		if deps.Logger != nil {
 			logging.FromContext(ctx, deps.Logger).ErrorContext(ctx, "Drive mutation partly committed", "error", err)

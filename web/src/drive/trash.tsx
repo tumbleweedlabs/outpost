@@ -25,7 +25,9 @@ function timeRemaining(expires: Date) {
   return dayFormat.format(Math.ceil(remaining / day));
 }
 
-export function DriveTrash({ userID, title, readOnly = false }: { userID: string; title: RefObject<HTMLHeadingElement | null>; readOnly?: boolean }) {
+export function DriveTrash({ userID, title, readOnly = false }: {
+  userID: string; title: RefObject<HTMLHeadingElement | null>; readOnly?: boolean;
+}) {
   const queryClient = useQueryClient();
   const query = useInfiniteQuery<TrashListing, Error, InfiniteData<TrashListing>, QueryKey, string | undefined>({
     queryKey: ['drive', userID, 'trash'],
@@ -86,8 +88,7 @@ export function DriveTrash({ userID, title, readOnly = false }: { userID: string
   }
 
   return (
-    <section className="work-surface drive-browser" aria-labelledby="drive-trash-title">
-      <h2 id="drive-trash-title" ref={title} tabIndex={-1}>Trash</h2>
+    <>
       {retention !== undefined && <p>Items in Trash are automatically deleted after {dayFormat.format(retention)}.</p>}
       {items.length > 0 && (
         <div className="drive-actions">
@@ -138,7 +139,7 @@ export function DriveTrash({ userID, title, readOnly = false }: { userID: string
         onClick={() => void query.fetchNextPage()}>Load more</button>}
       {purgeAction && <TrashConfirmation action={purgeAction} close={() => setPurgeAction(undefined)}
         purge={purge} refresh={refresh} finalFocus={title} />}
-    </section>
+    </>
   );
 }
 

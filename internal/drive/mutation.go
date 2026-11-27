@@ -270,6 +270,7 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 	var changes []wsync.Change
 	for i, row := range rows {
 		previousParent := row.ParentID
+		originalName, originalPath, originalClass := row.Name, row.RelPath, row.Classification
 		row.RelPath = target.relPath + strings.TrimPrefix(row.RelPath, old.RelPath)
 		row.Name = path.Base(row.RelPath)
 		if i == 0 {
@@ -295,6 +296,21 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 		}
 		if i == 0 {
 			if err := setDriveObservation(ctx, q, workspaceID, row.ID, target); err != nil {
+				return old, nil, err
+			}
+		}
+		if toTrash {
+			if i == 0 {
+				if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, originalName, originalPath, row.Kind, originalClass, false, true); err != nil {
+					return old, nil, err
+				}
+			} else {
+				if err := s.deleteDriveFTSTx(ctx, q, workspaceID, row.ID); err != nil {
+					return old, nil, err
+				}
+			}
+		} else {
+			if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, row.Name, row.RelPath, row.Kind, row.Classification, false, true); err != nil {
 				return old, nil, err
 			}
 		}

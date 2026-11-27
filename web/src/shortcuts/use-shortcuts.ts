@@ -1,12 +1,19 @@
 import { useEffect } from 'react';
 import { createShortcutMatcher, keyboardStroke, type ShortcutActionId, type ShortcutDefinition } from './registry';
 
-export function isEditingTarget(target: EventTarget | undefined) {
-  return target instanceof HTMLElement && (
-    target.isContentEditable ||
-    !!target.closest('[contenteditable="true"], .cm-editor, ' +
+export function isEditingTarget(target: EventTarget | undefined): boolean {
+  const element = target instanceof HTMLElement
+    ? target
+    : target instanceof Node
+      ? target.parentElement
+      : null;
+  if (!element) return false;
+  return (
+    element.isContentEditable ||
+    !!element.closest(
       'input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"]), ' +
-      'textarea, select, [role="textbox"], [role="combobox"]')
+      'textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], .cm-editor',
+    )
   );
 }
 

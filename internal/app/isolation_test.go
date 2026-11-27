@@ -77,6 +77,14 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			queryID: "parent_id",
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, driveSearchPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+				return isolationTarget{id: folder.ID, query: url.Values{"q": {"Files"}}}
+			},
+			queryID: "folder_id",
+			allowed: http.StatusOK,
+		},
 		{http.MethodGet, driveItemsPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
@@ -526,7 +534,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			op := decodeIsolation[operation](t, data)
 			hasResourceID := strings.Contains(path, "{id}")
 			for _, param := range op.Parameters {
-				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id") {
+				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id") {
 					hasResourceID = true
 				}
 			}
