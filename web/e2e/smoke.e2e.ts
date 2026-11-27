@@ -140,3 +140,41 @@ test('isolated Workspaces and shell behavior on deep-link reload', async ({ page
     await userContext.close();
   }
 });
+
+test.describe('Drive', () => {
+  test.use({ driveSeed: admin });
+
+  test('browses a plain file from the initial local scan', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/mail');
+    await page.getByRole('link', { name: 'Drive', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'All Files', exact: true })).toBeVisible();
+    const root = page.getByRole('table', { name: 'All Files list' });
+    for (const name of ['Files', 'Photos', 'Music', 'Videos', 'Notes']) {
+      await expect(root.getByRole('link', { name, exact: true })).toBeVisible();
+    }
+
+    const tree = page.getByRole('navigation', { name: 'Drive folders' });
+    const expand = tree.getByRole('button', { name: 'Expand Files', exact: true });
+    await expand.focus();
+    await page.keyboard.press('Space');
+    await expect(expand).toHaveCount(0);
+    await expect(tree.getByRole('button', { name: 'Collapse Files', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    const reports = tree.getByRole('link', { name: 'Reports', exact: true });
+    await reports.focus();
+    await page.keyboard.press('Enter');
+    const title = page.getByRole('heading', { name: 'Reports', exact: true });
+    await expect(title).toBeFocused();
+    const contents = page.getByRole('table', { name: 'Reports list' });
+    await expect(contents.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
+    const breadcrumbs = page.getByRole('navigation', { name: 'Drive breadcrumbs' });
+    await expect(breadcrumbs.getByRole('link', { name: 'Reports', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(breadcrumbs.getByRole('link', { name: 'Files', exact: true })).not.toHaveAttribute('aria-current');
+    await page.reload();
+    await expect(contents.getByRole('cell', { name: 'Budget [draft].txt', exact: true })).toBeVisible();
+    await breadcrumbs.getByRole('link', { name: 'All Files', exact: true }).click();
+    await expect(root).toBeVisible();
+    await page.goBack();
+    await expect(contents).toBeVisible();
+  });
+});

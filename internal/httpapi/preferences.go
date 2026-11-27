@@ -34,6 +34,7 @@ type capabilityOutput struct {
 		} `json:"limits"`
 		Features struct {
 			AppPasswords bool `json:"app_passwords"`
+			Drive        bool `json:"drive"`
 			DAV          bool `json:"dav"`
 			Uploads      bool `json:"uploads"`
 			Previews     bool `json:"previews"`
@@ -71,6 +72,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		out.Body.Limits.MaxSimpleUploadBytes = 25 << 20
 		out.Body.Limits.TUSChunkBytes = 16 << 20
 		out.Body.Features.AppPasswords = true
+		out.Body.Features.Drive = deps.Drive != nil && deps.Drive() != nil
 		return out, nil
 	})
 }

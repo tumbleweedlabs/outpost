@@ -31,6 +31,32 @@ operational settings from the Admin area. Registration defaults to invite only.
 You can enable open registration from Admin → General. Admin settings show
 which fields are managed by environment variables or TOML.
 
+## Local Drive storage
+
+Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`
+when the Instance starts. The default storage root is `<data.dir>/storage`.
+Each new Workspace gets Files, Photos, Music, Videos, and Notes. An upgrade
+keeps existing storage slugs and file bytes and saves the pre-migration SQLite
+snapshot under `<data.dir>/backups/pre-migration/`. If a legacy file or symlink
+occupies a starter folder name, Outpost leaves it in place and seeds a
+numbered folder such as `Notes (2)`.
+
+Set an absolute storage root through `OUTPOST_STORAGE_LOCAL_ROOT`,
+`[storage] local_root` in `outpost.toml`, or the Admin → General setting.
+Outpost reads those sources in that order and applies storage changes at
+restart. Move or mount the existing `users/` tree at the new root before
+restarting an Instance that already has Workspaces. The database backup
+covers metadata. Keep separate backups of the plain file tree and the
+Instance Master Key.
+
+Drive offers All Files, the folder tree, and a List view. It skips symlinks and
+transient files during discovery, keeps Trash out of ordinary listings, and
+hides dotfiles and tool directories by default. Files added externally appear
+after an Instance restart in this slice. If a Workspace's directory is missing
+or unreadable, Drive for that Workspace reports that storage is unavailable.
+The startup scan also recovers completed files if an interruption prevents
+their index update.
+
 ## Phase 0 verification
 
 Install the locked web dependencies and Playwright's Chromium headless shell

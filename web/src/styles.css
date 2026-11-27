@@ -171,6 +171,41 @@
     box-shadow: none;
   }
 
+  .drive-sidebar { @apply grid gap-1; }
+  .drive-tree-list { @apply grid gap-1; }
+  .drive-tree-list .drive-tree-list { padding-inline-start: 0.65rem; }
+  .drive-tree-row { @apply flex min-w-0 items-center; }
+  .drive-tree-row .drive-disclosure { @apply size-7 shrink-0; }
+  .drive-tree-link {
+    @apply flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm;
+    color: var(--text-secondary);
+  }
+  .drive-tree-root { @apply min-h-9 font-medium; }
+  .drive-tree-link svg, .drive-item-name svg { flex: none; }
+  .drive-tree-link bdi, .drive-item-name bdi, .drive-browser h2, .drive-breadcrumbs li { overflow-wrap: anywhere; }
+  .drive-tree-link:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .drive-tree-link[aria-current="page"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
+  .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
+  .drive-sidebar .secondary-button { @apply justify-self-start; }
+  .drive-browser { @apply flex flex-col items-start gap-4 p-4; }
+  .drive-browser h2 { @apply max-w-full text-xl font-semibold tracking-tight; }
+  .drive-browser > p { @apply text-sm; color: var(--text-secondary); }
+  .drive-breadcrumbs { @apply max-w-full text-sm; color: var(--text-secondary); }
+  .drive-breadcrumbs ol { @apply flex flex-wrap items-center gap-x-2 gap-y-1; }
+  .drive-breadcrumbs li + li::before { content: "/" / ""; margin-inline-end: 0.5rem; color: var(--text-muted); }
+  .drive-breadcrumbs a, .drive-back { @apply inline-flex min-h-6 items-center; }
+  .drive-breadcrumbs a:hover, .drive-breadcrumbs a:focus-visible, .drive-back, a.drive-item-name:hover { text-decoration: underline; }
+  .drive-breadcrumbs a[aria-current="page"] { color: var(--text-primary); font-weight: 600; }
+  .drive-table-scroll { @apply w-full overflow-x-auto; }
+  .drive-table { @apply w-full border-collapse text-start text-sm; }
+  .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
+  .drive-table th { @apply font-medium; background: var(--bg-subtle); }
+  .drive-table td:nth-child(n+2) { @apply whitespace-nowrap; color: var(--text-secondary); }
+  .drive-table td:nth-child(2) { font-variant-numeric: tabular-nums; }
+  .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2; }
+  .drive-item-name svg { color: var(--text-muted); }
+  a.drive-item-name { color: var(--accent-text); }
+
   .pillar-surface { @apply grid min-h-64 place-items-center p-6; }
   .empty-state { @apply mx-auto grid max-w-[22rem] justify-items-center gap-2 text-center; }
   .empty-icon {

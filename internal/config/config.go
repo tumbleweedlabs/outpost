@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,15 @@ func Schema() []FieldSpec {
 			Scope:           ScopeInfra,
 			RestartRequired: true,
 			Description:     "Directory holding outpost.db, pre-migration backups, auto-generated Master Key, and default local storage.",
+		},
+		{
+			Key:             "storage.local_root",
+			EnvVar:          "OUTPOST_STORAGE_LOCAL_ROOT",
+			Type:            TypeString,
+			Default:         "",
+			Scope:           ScopeRuntime,
+			RestartRequired: true,
+			Description:     "Absolute path to the local Storage Backend. Empty uses storage under the data directory.",
 		},
 		{
 			Key:             "server.public_url",
@@ -313,6 +323,7 @@ type Input struct {
 type Config struct {
 	ListenAddr                 string
 	DataDir                    string
+	StorageLocalRoot           string
 	PublicURL                  string
 	TrustedProxies             []string
 	TLSCertFile                string
@@ -584,6 +595,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.ListenAddr = val.(string)
 	case "data.dir":
 		cfg.DataDir = val.(string)
+	case "storage.local_root":
+		cfg.StorageLocalRoot = val.(string)
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":
@@ -635,7 +648,18 @@ func assignField(cfg *Config, key string, val any) {
 	}
 }
 
+// LocalStorageRoot returns the effective local Storage Backend directory.
+func (c *Config) LocalStorageRoot() string {
+	if c.StorageLocalRoot != "" {
+		return c.StorageLocalRoot
+	}
+	return filepath.Join(c.DataDir, "storage")
+}
+
 func (c *Config) validate() error {
+	if c.StorageLocalRoot != "" && (!filepath.IsAbs(c.StorageLocalRoot) || strings.ContainsRune(c.StorageLocalRoot, 0)) {
+		return errors.New("storage.local_root must be an absolute directory path")
+	}
 	if strings.TrimSpace(c.ListenAddr) == "" {
 		return fmt.Errorf("config server.listen_addr must not be empty")
 	}
