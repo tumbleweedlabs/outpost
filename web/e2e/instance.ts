@@ -38,6 +38,7 @@ export const test = base.extend<{ origin: string; driveSeed: DriveSeed | null; m
         const reports = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports');
         await mkdir(reports, { recursive: true });
         await writeFile(join(reports, 'Budget [draft].txt'), 'Existing test file');
+        await writeFile(join(reports, 'Summary.txt'), 'Second existing test file');
       } catch (error) {
         await rm(dataDir, { force: true, recursive: true });
         throw error;

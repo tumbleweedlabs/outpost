@@ -218,6 +218,61 @@ func (q *Queries) ListDriveChildren(ctx context.Context, arg ListDriveChildrenPa
 	return items, nil
 }
 
+const listDriveSubtree = `-- name: ListDriveSubtree :many
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key FROM drive_items
+WHERE workspace_id = ?1
+AND (rel_path = ?2 OR (rel_path >= ?3 AND rel_path < ?4))
+ORDER BY rel_path
+`
+
+type ListDriveSubtreeParams struct {
+	Workspace  string `json:"workspace"`
+	RootPath   string `json:"root_path"`
+	ChildStart string `json:"child_start"`
+	ChildEnd   string `json:"child_end"`
+}
+
+func (q *Queries) ListDriveSubtree(ctx context.Context, arg ListDriveSubtreeParams) ([]DriveItem, error) {
+	rows, err := q.db.QueryContext(ctx, listDriveSubtree,
+		arg.Workspace,
+		arg.RootPath,
+		arg.ChildStart,
+		arg.ChildEnd,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DriveItem{}
+	for rows.Next() {
+		var i DriveItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.RelPath,
+			&i.ParentID,
+			&i.Name,
+			&i.Kind,
+			&i.SizeBytes,
+			&i.ModifiedNs,
+			&i.Classification,
+			&i.ScanGeneration,
+			&i.SelfWrite,
+			&i.SortKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDriveWorkspaces = `-- name: ListDriveWorkspaces :many
 SELECT workspaces.id AS workspace_id, users.storage_slug
 FROM workspaces JOIN users ON users.id = workspaces.user_id
@@ -264,6 +319,39 @@ type RegisterNoteFolderParams struct {
 
 func (q *Queries) RegisterNoteFolder(ctx context.Context, arg RegisterNoteFolderParams) error {
 	_, err := q.db.ExecContext(ctx, registerNoteFolder, arg.WorkspaceID, arg.ItemID)
+	return err
+}
+
+const relocateDriveItem = `-- name: RelocateDriveItem :exec
+UPDATE drive_items
+SET rel_path = ?, parent_id = ?, name = ?, size_bytes = ?, modified_ns = ?, classification = ?, self_write = ?
+WHERE workspace_id = ? AND id = ?
+`
+
+type RelocateDriveItemParams struct {
+	RelPath        string `json:"rel_path"`
+	ParentID       string `json:"parent_id"`
+	Name           string `json:"name"`
+	SizeBytes      int64  `json:"size_bytes"`
+	ModifiedNs     int64  `json:"modified_ns"`
+	Classification string `json:"classification"`
+	SelfWrite      string `json:"self_write"`
+	WorkspaceID    string `json:"workspace_id"`
+	ID             string `json:"id"`
+}
+
+func (q *Queries) RelocateDriveItem(ctx context.Context, arg RelocateDriveItemParams) error {
+	_, err := q.db.ExecContext(ctx, relocateDriveItem,
+		arg.RelPath,
+		arg.ParentID,
+		arg.Name,
+		arg.SizeBytes,
+		arg.ModifiedNs,
+		arg.Classification,
+		arg.SelfWrite,
+		arg.WorkspaceID,
+		arg.ID,
+	)
 	return err
 }
 

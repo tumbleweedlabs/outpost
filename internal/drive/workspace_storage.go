@@ -329,7 +329,7 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 		s.workspaceRoots.Store(workspaceID, dir)
 	}
 	if queueScan {
-		s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: slug}})
+		s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: slug}}, false)
 	}
 	s.sync.NotifyChange(change)
 	return s.storageView(slug, dir.path), nil

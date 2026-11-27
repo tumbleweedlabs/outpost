@@ -200,8 +200,31 @@
   .drive-table { @apply w-full border-collapse text-start text-sm; }
   .drive-table th, .drive-table td { @apply px-3 py-2 text-start align-middle; border-block-end: 1px solid var(--border-hairline); }
   .drive-table th { @apply font-medium; background: var(--bg-subtle); }
-  .drive-table td:nth-child(n+2) { @apply whitespace-nowrap; color: var(--text-secondary); }
-  .drive-table td:nth-child(2) { font-variant-numeric: tabular-nums; }
+  .drive-table td:nth-child(n+3) { @apply whitespace-nowrap; color: var(--text-secondary); }
+  .drive-table td:nth-child(3) { font-variant-numeric: tabular-nums; }
+  .drive-actions, .drive-selection { @apply flex w-full flex-wrap items-center gap-2; }
+  .drive-actions { @apply gap-x-4; }
+  .drive-selection { @apply w-auto; }
+  .drive-selection > span { @apply px-1 text-sm; color: var(--text-secondary); }
+  .drive-table :is(th, td):first-child { @apply w-10 px-2; }
+  .drive-checkbox { @apply grid min-h-7 min-w-7 cursor-pointer place-items-center; }
+  .drive-checkbox input { @apply size-4; accent-color: var(--accent); }
+  .drive-table tr[data-selected] { background: var(--selection-bg); }
+  .drive-browser .drive-notice:empty { display: none; }
+  .drive-error { color: var(--status-err); }
+  [data-drive-drop="true"] {
+    background: var(--selection-bg);
+    outline: 2px solid var(--accent-text);
+    outline-offset: -2px;
+  }
+  .drive-picker-path { @apply text-sm font-semibold; overflow-wrap: anywhere; }
+  .drive-picker-up { justify-self: start; }
+  .drive-picker-folders { @apply grid; }
+  .drive-picker-folder { @apply flex min-h-9 w-full min-w-0 items-center gap-2 rounded px-2 text-start text-sm; }
+  .drive-picker-folder:not(:disabled):hover { background: var(--bg-hover); }
+  .drive-picker-folder:disabled { color: var(--text-muted); }
+  .drive-picker-folder bdi { @apply flex-1; overflow-wrap: anywhere; }
+  .drive-picker-folder svg { flex: none; }
   .drive-item-name { @apply flex min-h-7 min-w-24 items-center gap-2; }
   .drive-item-name svg { color: var(--text-muted); }
   a.drive-item-name { color: var(--accent-text); }
