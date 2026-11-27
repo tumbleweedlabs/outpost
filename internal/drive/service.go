@@ -52,6 +52,8 @@ type Service struct {
 	storageUpdates  sync.Mutex // Serialize attachment overlap checks and binding publication.
 	mutationLocksMu sync.Mutex
 	mutationLocks   map[string]*workspaceMutationLock
+	uploadLocksMu   sync.Mutex
+	uploadLocks     map[string]*workspaceMutationLock
 	unavailable     sync.Map // Workspace ID -> failed scan
 	indexing        sync.Map // Workspace ID -> pending scan
 
@@ -71,7 +73,8 @@ func Open(ctx context.Context, cfg *config.Config, store *db.Store, clk clock.Cl
 	}
 	s := &Service{users: users, rootID: rootID, dataDir: cfg.DataDir, store: store, clock: clk, sync: changes, logger: logger,
 		trashRetention: time.Duration(cfg.DriveTrashRetentionDays) * 24 * time.Hour,
-		mutationLocks:  make(map[string]*workspaceMutationLock), monitors: make(map[string]*workspaceMonitor),
+		mutationLocks:  make(map[string]*workspaceMutationLock), uploadLocks: make(map[string]*workspaceMutationLock),
+		monitors:   make(map[string]*workspaceMonitor),
 		newWatcher: func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) }}
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		users.Close()

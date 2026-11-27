@@ -694,3 +694,87 @@ test.describe('Workspace storage', () => {
     }
   });
 });
+
+test.describe('Resumable Drive uploads', () => {
+  test.use({ driveSeed: admin, driveMaxSimpleUploadBytes: 1024, driveTUSChunkBytes: 1024 });
+
+  test('interrupts, pauses, recovers offset via HEAD, and resumes a large tus upload', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
+
+    const payload = Buffer.alloc(4096);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
+
+    const patchOffsets: string[] = [];
+    let headCount = 0;
+    let abortedOnce = false;
+    let heldChunk2 = false;
+    let notifyChunk2Arrived!: () => void;
+    const chunk2Arrived = new Promise<void>((resolve) => { notifyChunk2Arrived = resolve; });
+    let releaseChunk2!: () => void;
+    const chunk2Hold = new Promise<void>((resolve) => { releaseChunk2 = resolve; });
+
+    await page.route('**/api/v1/uploads/*', async (route) => {
+      const request = route.request();
+      const method = request.method();
+      if (method === 'HEAD') {
+        headCount++;
+        await route.continue();
+        return;
+      }
+      if (method === 'PATCH') {
+        const offset = request.headers()['upload-offset'] ?? '';
+        patchOffsets.push(offset);
+        if (offset === '1024' && !abortedOnce) {
+          abortedOnce = true;
+          await route.abort('failed');
+          return;
+        }
+        if (offset === '2048' && !heldChunk2) {
+          heldChunk2 = true;
+          notifyChunk2Arrived();
+          await chunk2Hold;
+          await route.continue().catch(() => {});
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
+    const row = tray.getByRole('listitem').filter({ hasText: 'Resumed.bin' });
+
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Upload files' }).click();
+    await (await chooser).setFiles({ name: 'Resumed.bin', mimeType: 'application/octet-stream', buffer: payload });
+
+    try {
+      await expect(row.getByText('Failed', { exact: true })).toBeVisible();
+      await row.getByRole('button', { name: 'Retry Resumed.bin', exact: true }).click();
+
+      await chunk2Arrived;
+      await row.getByRole('button', { name: 'Pause Resumed.bin', exact: true }).click();
+      await expect(row.getByText('Paused', { exact: true })).toBeVisible();
+      await expect(row.getByRole('progressbar', { name: 'Upload progress for Resumed.bin' })).toHaveAttribute('value', '2048');
+    } finally {
+      releaseChunk2();
+    }
+
+    await row.getByRole('button', { name: 'Resume Resumed.bin', exact: true }).click();
+    await expect(row.getByText('Uploaded', { exact: true })).toBeVisible();
+
+    expect(headCount).toBeGreaterThanOrEqual(2);
+    expect(patchOffsets[0]).toBe('0');
+    expect(patchOffsets.filter((offset) => offset === '0')).toHaveLength(1);
+    expect(patchOffsets).toContain('1024');
+    expect(patchOffsets).toContain('2048');
+    expect(patchOffsets).toContain('3072');
+
+    const reports = page.getByRole('table', { name: 'Reports list' });
+    await expect(reports.getByRole('cell', { name: 'Resumed.bin', exact: true })).toBeVisible();
+    const persisted = await readFile(join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Reports', 'Resumed.bin'));
+    expect(persisted.equals(payload)).toBe(true);
+  });
+});
