@@ -63,6 +63,18 @@ type DriveStar struct {
 	ItemID      string `json:"item_id"`
 }
 
+type DriveTrashItem struct {
+	WorkspaceID     string `json:"workspace_id"`
+	ItemID          string `json:"item_id"`
+	OriginalPath    string `json:"original_path"`
+	Kind            string `json:"kind"`
+	SizeBytes       int64  `json:"size_bytes"`
+	ExpiresAt       int64  `json:"expires_at"`
+	StorageIdentity string `json:"storage_identity"`
+	State           string `json:"state"`
+	RestorePath     string `json:"restore_path"`
+}
+
 type DriveWorkspace struct {
 	WorkspaceID             string `json:"workspace_id"`
 	ScanGeneration          int64  `json:"scan_generation"`

@@ -16,9 +16,10 @@ export function isIndexing(error: unknown) {
   return error instanceof APIError && error.code === 'drive_indexing';
 }
 
-export function useListing(userID: string, folder: string | undefined, foldersOnly: boolean, options?: ViewOptions) {
+export function useListing(userID: string, folder: string | undefined, foldersOnly: boolean, options?: ViewOptions, enabled = true) {
   return useInfiniteQuery<Listing, Error, InfiniteData<Listing>, QueryKey, string | undefined>({
     queryKey: ['drive', userID, folder ?? null, foldersOnly, options],
+    enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,

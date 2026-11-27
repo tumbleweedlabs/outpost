@@ -1,0 +1,439 @@
+package drive
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	trashDirectory = ".trash"
+	trashMoving    = "moving"
+	trashReady     = "ready"
+	trashRestoring = "restoring"
+	trashPurging   = "purging"
+)
+
+var ErrTrashItemMissing = errors.New("drive: trashed item is missing from storage")
+
+type TrashItem struct {
+	ID           string    `json:"id"`
+	OriginalPath string    `json:"original_path" doc:"Workspace-relative path before the item was trashed."`
+	Kind         string    `json:"kind" enum:"folder,file"`
+	SizeBytes    int64     `json:"size_bytes" doc:"Total regular file bytes, including descendants for a folder."`
+	ExpiresAt    time.Time `json:"expires_at" doc:"Time when the item stops being recoverable."`
+}
+
+type TrashListing struct {
+	pagination.Page[TrashItem]
+	RetentionDays int `json:"retention_days" doc:"Retention applied to newly trashed items."`
+}
+
+type RestoreResult struct {
+	Item Item   `json:"item"`
+	Path string `json:"path" doc:"Actual Workspace-relative path, including any collision suffix."`
+}
+
+func (s *Service) ListTrash(ctx context.Context, workspaceID, rawCursor string, limit int) (TrashListing, error) {
+	var listing TrashListing
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return listing, err
+	}
+	size, err := pagination.NormalizeLimit(limit)
+	if err != nil {
+		return listing, err
+	}
+	now := s.clock.Now().Unix()
+	params := sqlcgen.ListDriveTrashParams{Workspace: workspaceID, Now: now, AfterExpiry: now, PageSize: int64(size + 1)}
+	scope := workspaceID + ":trash:"
+	if rawCursor != "" {
+		cursor, err := pagination.DecodeCursor(rawCursor)
+		if err != nil {
+			return listing, err
+		}
+		expiry, ok := strings.CutPrefix(cursor.Timestamp, scope)
+		at, parseErr := strconv.ParseInt(expiry, 10, 64)
+		if _, err := id.Parse(id.PrefixItem, cursor.ID); !ok || parseErr != nil || err != nil {
+			return listing, pagination.ErrInvalidCursor
+		}
+		params.AfterExpiry, params.AfterID = at, cursor.ID
+	}
+	rows, err := s.store.Queries().ListDriveTrash(ctx, params)
+	if err != nil {
+		return listing, err
+	}
+	items := make([]TrashItem, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, TrashItem{
+			ID: row.ItemID, OriginalPath: row.OriginalPath, Kind: row.Kind, SizeBytes: row.SizeBytes,
+			ExpiresAt: time.Unix(row.ExpiresAt, 0).UTC(),
+		})
+	}
+	listing.RetentionDays = int(s.trashRetention / (24 * time.Hour))
+	listing.Page, err = pagination.BuildPage(items, size, func(item TrashItem) pagination.Cursor {
+		return pagination.Cursor{Timestamp: scope + strconv.FormatInt(item.ExpiresAt.Unix(), 10), ID: item.ID}
+	})
+	return listing, err
+}
+
+func (s *Service) Trash(ctx context.Context, workspaceID string, ids []string) error {
+	if len(ids) == 0 || len(ids) > MaxTransferItems {
+		return ErrInvalidSelection
+	}
+	_, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
+		selection, err := m.planTrash(ctx, ids)
+		if err != nil {
+			return err
+		}
+		defer closeTransferSources(selection)
+		if err := m.root.Mkdir(trashDirectory, 0o700); err == nil {
+			if err := syncDirectory(m.root); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		dest, err := openDirectory(m.root, trashDirectory)
+		if err != nil {
+			return err
+		}
+		defer dest.Close()
+		expiresAt := s.clock.Now().Add(s.trashRetention).Unix()
+		for _, item := range selection {
+			if err := s.trashItem(ctx, m, dest, item, expiresAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return err
+}
+
+func (m *storageMutation) planTrash(ctx context.Context, ids []string) ([]transferItem, error) {
+	items := make([]transferItem, 0, len(ids))
+	paths := make(map[string]struct{}, len(ids))
+	for _, itemID := range ids {
+		row, err := findVisibleItem(ctx, m.queries, m.workspaceID, itemID)
+		if err != nil {
+			return nil, err
+		}
+		if _, duplicate := paths[row.RelPath]; duplicate {
+			return nil, ErrInvalidSelection
+		}
+		paths[row.RelPath] = struct{}{}
+		items = append(items, transferItem{row: row})
+	}
+	// When both a folder and its descendant are selected, the folder
+	// already contains the descendant's bytes and index rows.
+	items = slices.DeleteFunc(items, func(item transferItem) bool {
+		return underSkippedPath(path.Dir(item.row.RelPath), paths)
+	})
+	for i := range items {
+		item := &items[i]
+		var err error
+		item.source, err = m.openFolder(path.Dir(item.row.RelPath))
+		if err == nil {
+			item.info, err = liveItem(item.source, item.row)
+		}
+		if err != nil {
+			closeTransferSources(items[:i+1])
+			return nil, err
+		}
+	}
+	return items, nil
+}
+
+func (s *Service) trashItem(ctx context.Context, m *storageMutation, dest *os.Root, item transferItem, expiresAt int64) error {
+	size, err := trashSize(ctx, item)
+	if err != nil {
+		return err
+	}
+	row, identity := item.row, (foundItem{info: item.info}).identity()
+	live, err := liveItem(item.source, row)
+	if err != nil {
+		return err
+	}
+	if identity == "" || !os.SameFile(item.info, live) || row.LocalIdentity != "" && row.LocalIdentity != identity {
+		return ErrSourceChanged
+	}
+	if err := requireAvailableName(dest, row.ID); err != nil {
+		return err
+	}
+	if err := s.store.WriteQueries().InsertDriveTrashItem(ctx, sqlcgen.InsertDriveTrashItemParams{
+		WorkspaceID: m.workspaceID, ItemID: row.ID, OriginalPath: row.RelPath, Kind: row.Kind,
+		SizeBytes: size, ExpiresAt: expiresAt, StorageIdentity: identity,
+	}); err != nil {
+		return err
+	}
+	before := len(m.applied)
+	err = m.moveObservedItem(ctx, item.source, dest, trashDirectory, row, row.ID, false, live, trashMoving)
+	if err != nil && !m.needsScan && len(m.applied) == before {
+		cleanup := resetTrashMove(context.WithoutCancel(ctx), s.store.WriteQueries(), m.workspaceID, row.ID, trashMoving)
+		err = errors.Join(err, cleanup)
+	}
+	return err
+}
+
+func trashSize(ctx context.Context, item transferItem) (int64, error) {
+	if !item.info.IsDir() {
+		return item.info.Size(), nil
+	}
+	folder, err := openDirectory(item.source, item.row.Name)
+	if err != nil {
+		return 0, err
+	}
+	defer folder.Close()
+	var size int64
+	err = fs.WalkDir(folder.FS(), ".", func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() {
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			size += info.Size()
+		}
+		return nil
+	})
+	return size, err
+}
+
+func (s *Service) Restore(ctx context.Context, workspaceID, itemID string) (RestoreResult, error) {
+	var restoredPath string
+	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
+		trash, err := s.findRestorableTrash(ctx, m, itemID)
+		if err != nil {
+			return err
+		}
+		source, err := openDirectory(m.root, trashDirectory)
+		if errors.Is(err, fs.ErrNotExist) {
+			return s.retireMissingTrashItem(ctx, trash)
+		}
+		if err != nil {
+			return err
+		}
+		defer source.Close()
+		info, err := inspectTrashPath(source, itemID, trash)
+		if err != nil {
+			return err
+		}
+		if info == nil {
+			return s.retireMissingTrashItem(ctx, trash)
+		}
+		row, err := trashIndexRow(ctx, m, trash)
+		if err != nil {
+			return err
+		}
+		dest, destPath, err := m.restoreParent(ctx, path.Dir(trash.OriginalPath))
+		if err != nil {
+			return err
+		}
+		defer dest.Close()
+		for n := 0; ; n++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			name := restoreName(path.Base(trash.OriginalPath), n, !info.IsDir())
+			if err := requireAvailableName(dest, name); errors.Is(err, ErrNameTaken) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			restoredPath = itemPath(destPath, name)
+			if err := setTrashState(ctx, s.store.WriteQueries(), trash, trashRestoring, restoredPath); err != nil {
+				return err
+			}
+			before := len(m.applied)
+			err := m.moveObservedItem(ctx, source, dest, destPath, row, name, false, info, trashRestoring)
+			if err != nil && !m.needsScan && len(m.applied) == before {
+				if cleanup := resetTrashMove(context.WithoutCancel(ctx), s.store.WriteQueries(), m.workspaceID, itemID, trashRestoring); cleanup != nil {
+					return errors.Join(err, cleanup)
+				}
+			}
+			if !errors.Is(err, ErrNameTaken) {
+				return err
+			}
+		}
+	})
+	var item Item
+	if len(items) != 0 {
+		item = items[len(items)-1] // Recreated parents are indexed first.
+	}
+	return RestoreResult{Item: item, Path: restoredPath}, err
+}
+
+func restoreName(original string, attempt int, file bool) string {
+	name, err := normalizeName(original)
+	if err != nil {
+		name = "Restored folder"
+		if file {
+			name = "Restored file"
+		}
+	}
+	if attempt == 0 {
+		return name
+	}
+	suffix := " (restored)"
+	if attempt > 1 {
+		suffix = " (restored " + strconv.Itoa(attempt) + ")"
+	}
+	return suffixedName(name, suffix, file)
+}
+
+func (m *storageMutation) restoreParent(ctx context.Context, desired string) (*os.Root, string, error) {
+	dir, err := m.root.OpenRoot(".")
+	if err != nil {
+		return nil, "", err
+	}
+	actual := "."
+	if desired == "." {
+		return dir, actual, nil
+	}
+	for part := range strings.SplitSeq(desired, "/") {
+		name, child, created, err := restoreDirectory(ctx, dir, part)
+		dir.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		dir = child
+		actual = itemPath(actual, name)
+		if err := m.recordRestoreParent(ctx, dir, actual, created); err != nil {
+			dir.Close()
+			return nil, "", err
+		}
+	}
+	return dir, actual, nil
+}
+
+func restoreDirectory(ctx context.Context, parent *os.Root, original string) (string, *os.Root, bool, error) {
+	for n := 0; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return "", nil, false, err
+		}
+		name := restoreName(original, n, false)
+		existing, err := findEquivalentName(parent, name)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if existing != "" {
+			dir, err := openDirectory(parent, existing)
+			if errors.Is(err, ErrUnsafePath) || errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return existing, dir, false, err
+		}
+		if err := parent.Mkdir(name, 0o750); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", nil, false, err
+		}
+		if err := syncDirectory(parent); err != nil {
+			return "", nil, false, err
+		}
+		dir, err := openDirectory(parent, name)
+		return name, dir, true, err
+	}
+}
+
+// Restore can encounter unindexed parents created by an external writer or
+// an interrupted restore. Index those folders before moving the subtree.
+func (m *storageMutation) recordRestoreParent(ctx context.Context, dir *os.Root, rel string, created bool) error {
+	info, err := dir.Stat(".")
+	if err != nil {
+		return err
+	}
+	row, err := m.queries.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: m.workspaceID, RelPath: rel})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	found := foundItem{relPath: rel, info: info, class: visible}
+	found.preserveIdentity = !created && row.Kind == "folder" && row.LocalIdentity == found.identity()
+	if found.preserveIdentity && row.MissingSince == 0 && len(m.applied) == 0 {
+		return nil
+	}
+	m.applied = append(m.applied, appliedMutation{entries: []foundItem{found}})
+	return nil
+}
+
+func (s *Service) findRestorableTrash(ctx context.Context, m *storageMutation, itemID string) (sqlcgen.DriveTrashItem, error) {
+	if _, err := id.Parse(id.PrefixItem, itemID); err != nil {
+		return sqlcgen.DriveTrashItem{}, ErrNotFound
+	}
+	trash, err := m.queries.GetDriveTrashItem(ctx, sqlcgen.GetDriveTrashItemParams{WorkspaceID: m.workspaceID, ItemID: itemID})
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (trash.State != trashReady || trash.ExpiresAt <= s.clock.Now().Unix()) {
+		return trash, ErrNotFound
+	}
+	return trash, err
+}
+
+func trashIndexRow(ctx context.Context, m *storageMutation, trash sqlcgen.DriveTrashItem) (sqlcgen.DriveItem, error) {
+	rel := itemPath(trashDirectory, trash.ItemID)
+	if trash.State == trashMoving {
+		rel = trash.OriginalPath
+	}
+	row, err := m.queries.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: m.workspaceID, RelPath: rel})
+	if err == nil && row.ID != trash.ItemID {
+		return row, ErrNotFound
+	}
+	return row, err
+}
+
+// Match the directory entry without following symlinks or adopting bytes
+// placed at the same name by an external tool.
+func inspectTrashPath(parent *os.Root, name string, row sqlcgen.DriveTrashItem) (fs.FileInfo, error) {
+	info, err := parent.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (row.Kind == "folder" && info.IsDir() || row.Kind == "file" && info.Mode().IsRegular()) &&
+		(foundItem{info: info}).identity() == row.StorageIdentity {
+		return info, nil
+	}
+	return nil, nil
+}
+
+func setTrashState(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveTrashItem, state, restorePath string) error {
+	return q.SetDriveTrashState(ctx, sqlcgen.SetDriveTrashStateParams{
+		WorkspaceID: row.WorkspaceID, ItemID: row.ItemID, State: state, RestorePath: restorePath,
+	})
+}
+
+func (s *Service) finishTrashMove(ctx context.Context, q *sqlcgen.Queries, item sqlcgen.DriveItem, transition string) (wsync.Change, error) {
+	row := sqlcgen.DriveTrashItem{WorkspaceID: item.WorkspaceID, ItemID: item.ID}
+	if transition == trashMoving {
+		if err := setTrashState(ctx, q, row, trashReady, ""); err != nil {
+			return wsync.Change{}, err
+		}
+		return s.appendTrashChange(ctx, q, row, wsync.OpUpsert)
+	}
+	if err := q.DeleteDriveTrashItem(ctx, sqlcgen.DeleteDriveTrashItemParams{WorkspaceID: item.WorkspaceID, ItemID: item.ID}); err != nil {
+		return wsync.Change{}, err
+	}
+	return s.appendTrashChange(ctx, q, row, wsync.OpDelete)
+}
+
+func (s *Service) appendTrashChange(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveTrashItem, op wsync.Op) (wsync.Change, error) {
+	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+		WorkspaceID: row.WorkspaceID, Pillar: "drive", ResourceType: "trash_item", ResourceID: row.ItemID, Op: op,
+	})
+}

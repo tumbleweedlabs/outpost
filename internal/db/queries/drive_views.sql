@@ -9,6 +9,7 @@ ORDER BY sort_key, id LIMIT sqlc.arg(page_size);
 
 -- name: GetBrowsableDriveItem :one
 SELECT * FROM drive_items WHERE workspace_id = ? AND id = ? AND missing_since = 0
+AND (rel_path < '.trash/' OR rel_path >= '.trash0')
 AND (classification = 'visible' OR (CAST(sqlc.arg(show_hidden) AS INTEGER) = 1 AND classification IN ('hidden', 'external_tool')));
 
 -- name: IsDriveItemStarred :one
@@ -57,7 +58,8 @@ WITH candidates AS (
             ELSE substr(i.sort_key, 2)
         END AS TEXT) AS sort_value
     FROM drive_items AS i JOIN candidates ON candidates.id = i.id
-    WHERE i.missing_since = 0 AND (i.classification = 'visible' OR
+    WHERE i.missing_since = 0 AND (i.rel_path < '.trash/' OR i.rel_path >= '.trash0')
+    AND (i.classification = 'visible' OR
         (CAST(sqlc.arg(show_hidden) AS INTEGER) = 1 AND i.classification IN ('hidden', 'external_tool')))
     AND (CAST(sqlc.arg(folders_only) AS INTEGER) = 0 OR i.kind = 'folder')
 )

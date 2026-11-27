@@ -43,7 +43,7 @@ ON CONFLICT (workspace_id, rel_path) DO UPDATE SET
 DELETE FROM drive_items WHERE workspace_id = ? AND id = ?;
 
 -- name: ListDriveIndex :many
-SELECT * FROM drive_items WHERE workspace_id = ?;
+SELECT * FROM drive_items WHERE workspace_id = ? AND (rel_path < '.trash/' OR rel_path >= '.trash0');
 
 -- name: SetDriveObservation :exec
 UPDATE drive_items SET local_identity = ?, local_version = ?, content_hash = ?, missing_since = 0
