@@ -151,6 +151,18 @@ func serveByteContent(w http.ResponseWriter, r *http.Request, content *drive.Con
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
 	}
+	if r.Method == http.MethodGet {
+		if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
+			ifRange := strings.TrimSpace(r.Header.Get("If-Range"))
+			if ifRange == "" || ifRange == content.ETag {
+				if hinter, ok := content.Reader.(interface{ SetRangeHint(int64, int64) }); ok {
+					if start, end, ok := drive.ParseSingleByteRange(rangeHeader, content.Size); ok {
+						hinter.SetRangeHint(start, end)
+					}
+				}
+			}
+		}
+	}
 	http.ServeContent(&byteContentResponse{
 		ResponseWriter: w, request: r, content: content, cache: w.Header().Get("Cache-Control"),
 	}, r, content.Name, time.Time{}, content.Reader)

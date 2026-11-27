@@ -74,7 +74,7 @@ type ResolvedSetting struct {
 
 // Schema returns the canonical ordered list of all Outpost configuration fields.
 func Schema() []FieldSpec {
-	return append([]FieldSpec{
+	return append(append([]FieldSpec{
 		{
 			Key:             "server.listen_addr",
 			EnvVar:          "OUTPOST_LISTEN_ADDR",
@@ -372,7 +372,7 @@ func Schema() []FieldSpec {
 			RestartRequired: true,
 			Description:     "Optional headless first-run Admin display name.",
 		},
-	}, oidcFields()...)
+	}, oidcFields()...), s3Fields()...)
 }
 
 // Input supplies explicit configuration sources so resolution never reads
@@ -388,7 +388,9 @@ type Input struct {
 type Config struct {
 	ListenAddr                 string
 	DataDir                    string
+	StorageBackend             string
 	StorageLocalRoot           string
+	StorageS3                  S3Settings
 	DriveTrashRetentionDays    int
 	DriveArchiveMaxEntries     int
 	DriveArchiveMaxBytes       int64
@@ -425,6 +427,7 @@ type Config struct {
 	resolved             map[string]ResolvedSetting
 	order                []string
 	workspaceLocalRoots  map[string]WorkspaceLocalRoot
+	workspaceS3Overrides map[string]WorkspaceS3Override
 }
 
 // EnvMapFromOS snapshots the current process environment into a map.
@@ -473,6 +476,17 @@ func Resolve(in Input) (*Config, error) {
 				}
 			}
 			val = paths
+		} else if spec.Key == "storage.workspace_s3_overrides" {
+			cfg.workspaceS3Overrides, err = resolveWorkspaceS3Overrides(in.Env[spec.EnvVar], tomlValues[spec.Key])
+			summary := make(map[string]string, len(cfg.workspaceS3Overrides))
+			src = SourceDefault
+			for slug, rule := range cfg.workspaceS3Overrides {
+				summary[slug] = rule.Bucket
+				if rule.Source == SourceEnv || src == SourceDefault {
+					src = rule.Source
+				}
+			}
+			val = summary
 		} else {
 			val, src, err = resolveField(spec, in.Env, tomlValues, in.DBSettings)
 		}
@@ -492,6 +506,22 @@ func Resolve(in Input) (*Config, error) {
 		}
 		cfg.order = append(cfg.order, spec.Key)
 		assignField(cfg, spec.Key, val)
+	}
+
+	// Resolve cross-backend precedence per storage slug between workspace_local_roots and workspace_s3_overrides.
+	for slug, localRule := range cfg.workspaceLocalRoots {
+		s3Rule, clash := cfg.workspaceS3Overrides[slug]
+		if !clash {
+			continue
+		}
+		if localRule.Source == s3Rule.Source {
+			return nil, fmt.Errorf("config storage: slug %q cannot declare both local and S3 overrides at the same layer (%s)", slug, localRule.Source)
+		}
+		if localRule.Source == SourceEnv {
+			delete(cfg.workspaceS3Overrides, slug)
+		} else {
+			delete(cfg.workspaceLocalRoots, slug)
+		}
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -536,7 +566,7 @@ func flattenTOML(prefix string, m map[string]any, out map[string]any) {
 			fullKey = prefix + "." + k
 		}
 		if sub, ok := v.(map[string]any); ok {
-			if fullKey == "storage.workspace_local_roots" {
+			if fullKey == "storage.workspace_local_roots" || fullKey == "storage.workspace_s3_overrides" {
 				out[fullKey] = sub
 				continue
 			}
@@ -706,9 +736,11 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.ListenAddr = val.(string)
 	case "data.dir":
 		cfg.DataDir = val.(string)
+	case "storage.backend":
+		cfg.StorageBackend = strings.ToLower(strings.TrimSpace(val.(string)))
 	case "storage.local_root":
 		cfg.StorageLocalRoot = val.(string)
-	case "storage.workspace_local_roots":
+	case "storage.workspace_local_roots", "storage.workspace_s3_overrides":
 		// Resolved per storage slug, including TOML entries without an env override.
 	case "drive.trash_retention_days":
 		cfg.DriveTrashRetentionDays = val.(int)
@@ -769,7 +801,9 @@ func assignField(cfg *Config, key string, val any) {
 	case "bootstrap.admin_display_name":
 		cfg.BootstrapAdminDisplayName = strings.TrimSpace(val.(string))
 	default:
-		cfg.OIDC.assign(key, val)
+		if !cfg.StorageS3.assign(key, val) {
+			cfg.OIDC.assign(key, val)
+		}
 	}
 }
 
@@ -881,6 +915,9 @@ func (c *Config) validate() error {
 	}
 	if (c.BootstrapAdminEmail == "") != (c.BootstrapAdminPassword == "") {
 		return fmt.Errorf("config bootstrap.admin_email and bootstrap.admin_password must either both be set or both be empty")
+	}
+	if err := c.validateStorage(); err != nil {
+		return err
 	}
 	return c.OIDC.validate()
 }

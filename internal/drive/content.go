@@ -30,6 +30,32 @@ type LiveFileInfo struct {
 // regular file on the Storage Backend and returns its live metadata.
 func (s *Service) InspectLiveFile(ctx context.Context, workspaceID, itemID string) (LiveFileInfo, error) {
 	unlock := s.lockWorkspace(workspaceID)
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		unlock()
+		return LiveFileInfo{}, err
+	}
+	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	if err != nil {
+		unlock()
+		return LiveFileInfo{}, err
+	}
+	if isS3 {
+		row, err := findBrowsableItem(ctx, s.store.Queries(), workspaceID, itemID, false)
+		unlock()
+		if err != nil {
+			return LiveFileInfo{}, err
+		}
+		if row.Kind != "file" {
+			return LiveFileInfo{}, ErrNotFound
+		}
+		_, meta, err := s.validateS3File(ctx, workspaceID, target, row)
+		if err != nil {
+			return LiveFileInfo{}, err
+		}
+		return LiveFileInfo{
+			Name: row.Name, Size: meta.Size, ModifiedAt: meta.LastModified, ETag: s3ContentETag(meta),
+		}, nil
+	}
 	defer unlock()
 	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
 	if err != nil {
@@ -72,7 +98,25 @@ func (s *Service) OpenContent(ctx context.Context, workspaceID, itemID string) (
 }
 
 func (s *Service) OpenBrowsableContent(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Content, error) {
+	s.TouchWorkspace(workspaceID)
 	unlock := s.lockWorkspace(workspaceID)
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		unlock()
+		return nil, err
+	}
+	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	if isS3 {
+		row, err := findBrowsableItem(ctx, s.store.Queries(), workspaceID, itemID, showHidden)
+		unlock()
+		if err != nil {
+			return nil, err
+		}
+		return s.openS3Content(ctx, workspaceID, target, row)
+	}
 	defer unlock()
 	root, row, err := s.resolveBrowsableReadItem(ctx, workspaceID, itemID, showHidden)
 	if err != nil {

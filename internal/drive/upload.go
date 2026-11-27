@@ -75,6 +75,9 @@ func (s *Service) CommitFile(ctx context.Context, workspaceID, parentID, rawName
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return UploadResult{}, err
 	}
+	if err := s.CheckWritable(ctx, workspaceID); err != nil {
+		return UploadResult{}, err
+	}
 	staging, err := s.openUploadStaging()
 	if err != nil {
 		return UploadResult{}, err
@@ -222,7 +225,7 @@ func (s *Service) openUploadStaging() (*os.Root, error) {
 }
 
 func (s *Service) uploadStagePrefix() string {
-	return ".outpost.upload." + s.rootID + "."
+	return ".outpost.upload." + s.stageID + "."
 }
 
 func (s *Service) reapPrivateUploads(ctx context.Context) error {

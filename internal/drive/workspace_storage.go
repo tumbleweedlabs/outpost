@@ -28,11 +28,15 @@ var (
 
 // WorkspaceStorage describes setup only. It contains no listing or file metadata.
 type WorkspaceStorage struct {
-	StorageSlug string        `json:"storage_slug"`
-	DefaultPath string        `json:"default_path"`
-	LocalRoot   string        `json:"local_root" doc:"Override path. Empty uses the Instance default."`
-	Source      config.Source `json:"source" enum:"default,db,toml,env"`
-	Locked      bool          `json:"locked"`
+	StorageSlug    string           `json:"storage_slug"`
+	Backend        string           `json:"backend" enum:"local,s3" doc:"Effective Storage Backend for this Workspace."`
+	DefaultBackend string           `json:"default_backend" enum:"local,s3" doc:"Instance default Storage Backend."`
+	DefaultPath    string           `json:"default_path"`
+	DefaultS3      *WorkspaceS3View `json:"default_s3,omitempty"`
+	LocalRoot      string           `json:"local_root" doc:"Override path. Empty uses the Instance default or an S3 override."`
+	S3             *WorkspaceS3View `json:"s3,omitempty" doc:"S3 override configuration when overridden to S3."`
+	Source         config.Source    `json:"source" enum:"default,db,toml,env"`
+	Locked         bool             `json:"locked"`
 }
 
 type localDirectory struct {
@@ -72,6 +76,10 @@ func (d localDirectory) binding() sqlcgen.GetDriveStorageBindingRow {
 
 func sameStorageDirectory(a, b sqlcgen.GetDriveStorageBindingRow) bool {
 	return a.LocalRootPath == b.LocalRootPath && a.LocalRootInode == b.LocalRootInode
+}
+
+func isS3Binding(b sqlcgen.GetDriveStorageBindingRow) bool {
+	return b.LocalRootInode == StorageBackendS3
 }
 
 func rememberStorageBinding(ctx context.Context, q *sqlcgen.Queries, workspaceID string, binding sqlcgen.GetDriveStorageBindingRow) error {
@@ -131,15 +139,18 @@ func (s *Service) loadWorkspaceStorage(ctx context.Context, cfg *config.Config) 
 	if err != nil {
 		return err
 	}
-	users, err := filepath.Abs(s.users.Name())
-	if err != nil {
-		return err
-	}
-	s.storageUsers, err = inspectDirectory(users)
-	if err != nil {
-		return err
+	if s.users != nil {
+		users, err := filepath.Abs(s.users.Name())
+		if err != nil {
+			return err
+		}
+		s.storageUsers, err = inspectDirectory(users)
+		if err != nil {
+			return err
+		}
 	}
 	s.managedStorage = cfg.WorkspaceLocalRoots()
+	s.managedS3 = cfg.WorkspaceS3Overrides()
 	s.managedRoots = make(map[string]localDirectory, len(s.managedStorage))
 	for _, slug := range slices.Sorted(maps.Keys(s.managedStorage)) {
 		if err := checkSlug(slug); err != nil {
@@ -163,13 +174,16 @@ func (s *Service) loadWorkspaceStorage(ctx context.Context, cfg *config.Config) 
 		if _, managed := s.managedStorage[row.StorageSlug]; managed {
 			continue
 		}
+		if _, managedS3 := s.managedS3[row.StorageSlug]; managedS3 {
+			continue
+		}
 		dir, _ := inspectDirectory(row.LocalRootOverride)
 		if err := s.checkStorageOverlap(dir, row.WorkspaceID, "", rows); err != nil {
 			return fmt.Errorf("Workspace storage for slug %q: %w", row.StorageSlug, err)
 		}
 		s.workspaceRoots.Store(row.WorkspaceID, dir)
 	}
-	return nil
+	return s.checkWorkspaceS3ConflictOnInit(ctx)
 }
 
 func (s *Service) checkStorageOverlap(dir localDirectory, workspaceID, nextDefault string, rows []sqlcgen.ListWorkspaceStorageOverridesRow) error {
@@ -198,6 +212,9 @@ func (s *Service) checkOtherStorageRoots(dir localDirectory, workspaceID string,
 		if _, managed := s.managedStorage[row.StorageSlug]; managed {
 			continue
 		}
+		if _, managed := s.managedS3[row.StorageSlug]; managed {
+			continue
+		}
 		other, _ := inspectDirectory(row.LocalRootOverride)
 		if directoriesOverlap(dir, other) || directoriesOverlap(dir, s.workspaceOverride(row.WorkspaceID, row.StorageSlug)) {
 			return ErrStorageOverlap
@@ -211,19 +228,55 @@ func (s *Service) WorkspaceStorage(ctx context.Context, workspaceID string) (Wor
 	if errors.Is(err, sql.ErrNoRows) {
 		return WorkspaceStorage{}, ErrNotFound
 	}
-	return s.storageView(row.StorageSlug, row.LocalRootOverride), err
+	if err != nil {
+		return WorkspaceStorage{}, err
+	}
+	var dbS3 *s3WorkspaceTarget
+	if val, ok := s.workspaceS3.Load(workspaceID); ok {
+		t := val.(s3WorkspaceTarget)
+		dbS3 = &t
+	}
+	return s.storageViewForWorkspace(workspaceID, row.StorageSlug, row.LocalRootOverride, dbS3), nil
 }
 
-func (s *Service) storageView(slug, path string) WorkspaceStorage {
+func (s *Service) storageViewForWorkspace(_ string, slug, localPath string, dbS3 *s3WorkspaceTarget) WorkspaceStorage {
 	out := WorkspaceStorage{
-		StorageSlug: slug, DefaultPath: filepath.Join(s.storageUsers.path, slug),
-		LocalRoot: path, Source: config.SourceDefault,
+		StorageSlug:    slug,
+		Backend:        s.defaultBackend,
+		DefaultBackend: s.defaultBackend,
+		Source:         config.SourceDefault,
 	}
-	if path != "" {
-		out.Source = config.SourceDB
+	if s.defaultBackend == StorageBackendLocal && s.storageUsers.path != "" {
+		out.DefaultPath = filepath.Join(s.storageUsers.path, slug)
+	}
+	if s.defaultBackend == StorageBackendS3 {
+		out.DefaultS3 = s3View(s.defaultS3, config.S3WorkspacePrefix(s.defaultS3.Prefix, slug))
 	}
 	if managed, ok := s.managedStorage[slug]; ok {
 		out.LocalRoot, out.Source, out.Locked = managed.Path, managed.Source, true
+		if managed.Path != "" {
+			out.Backend = StorageBackendLocal
+		} else {
+			out.Backend = s.defaultBackend
+		}
+		return out
+	}
+	if managed, ok := s.managedS3[slug]; ok {
+		out.Backend = StorageBackendS3
+		out.S3 = s3View(managed.S3Settings, managed.Prefix)
+		out.Source, out.Locked = managed.Source, true
+		return out
+	}
+	if dbS3 != nil {
+		out.Backend = StorageBackendS3
+		out.S3 = s3View(dbS3.cfg, dbS3.prefix)
+		out.Source = config.SourceDB
+		return out
+	}
+	if localPath != "" {
+		out.Backend = StorageBackendLocal
+		out.LocalRoot = localPath
+		out.Source = config.SourceDB
 	}
 	return out
 }
@@ -242,6 +295,10 @@ func (s *Service) workspaceOverride(workspaceID, slug string) localDirectory {
 // Drive writes. authorize runs inside the writer transaction before any path
 // lookup. Once committed, the existing background scanner indexes the new root.
 func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path, nextDefault string, authorize func(context.Context, *sqlcgen.Queries) error) (WorkspaceStorage, error) {
+	return s.updateWorkspaceStorageToLocalOrDefault(ctx, workspaceID, path, nextDefault, authorize)
+}
+
+func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, workspaceID, path, nextDefault string, authorize func(context.Context, *sqlcgen.Queries) error) (WorkspaceStorage, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
 	s.storageUpdates.Lock()
@@ -264,6 +321,9 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 		}
 		slug = row.StorageSlug
 		if _, locked := s.managedStorage[slug]; locked {
+			return config.ErrSettingLocked
+		}
+		if _, locked := s.managedS3[slug]; locked {
 			return config.ErrSettingLocked
 		}
 		if path != "" {
@@ -300,7 +360,22 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err != nil || !sameStorageDirectory(indexed, dir.binding()) {
+		if path == "" && s.defaultBackend == StorageBackendS3 {
+			defaultTarget := s3WorkspaceTarget{
+				cfg:    s.defaultS3,
+				prefix: config.S3WorkspacePrefix(s.defaultS3.Prefix, slug),
+				source: config.SourceDefault,
+			}
+			newBinding := defaultTarget.binding()
+			if err != nil || !sameStorageDirectory(indexed, newBinding) {
+				if err := s.invalidateReboundIndexTx(ctx, q, workspaceID); err != nil {
+					return err
+				}
+				if err := rememberStorageBinding(ctx, q, workspaceID, newBinding); err != nil {
+					return err
+				}
+			}
+		} else if err != nil || !sameStorageDirectory(indexed, dir.binding()) {
 			if err := s.rebindWorkspaceTx(ctx, q, workspaceID, slug, dir); err != nil {
 				return err
 			}
@@ -309,14 +384,15 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 				return err
 			}
 		}
+		if err := q.DeleteWorkspaceS3Override(ctx, workspaceID); err != nil {
+			return err
+		}
 		if err := q.SetWorkspaceStorageOverride(ctx, sqlcgen.SetWorkspaceStorageOverrideParams{
 			ID: workspaceID, LocalRootOverride: dir.path,
 		}); err != nil {
 			return err
 		}
-		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
-			WorkspaceID: workspaceID, Pillar: "drive", ResourceType: "storage", ResourceID: workspaceID, Op: wsync.OpUpsert,
-		})
+		change, err = s.appendStorageChange(ctx, q, workspaceID)
 		return err
 	})
 	if err != nil {
@@ -325,6 +401,7 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 		}
 		return WorkspaceStorage{}, err
 	}
+	s.workspaceS3.Delete(workspaceID)
 	if dir.path == "" {
 		s.workspaceRoots.Delete(workspaceID)
 	} else {
@@ -334,15 +411,26 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 		s.startBackgroundScan([]sqlcgen.ListDriveWorkspacesRow{{WorkspaceID: workspaceID, StorageSlug: slug}}, false)
 	}
 	s.sync.NotifyChange(change)
-	return s.storageView(slug, dir.path), nil
+	return s.storageViewForWorkspace(workspaceID, slug, dir.path, nil), nil
+}
+
+func (s *Service) appendStorageChange(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (wsync.Change, error) {
+	return wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+		WorkspaceID: workspaceID, Pillar: "drive", ResourceType: "storage", ResourceID: workspaceID, Op: wsync.OpUpsert,
+	})
 }
 
 func (s *Service) rebindWorkspaceTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string, dir localDirectory) error {
 	if err := checkSlug(slug); err != nil {
 		return err
 	}
-	if err := s.users.Mkdir(slug, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+	if dir.path == "" {
+		if s.users == nil {
+			return ErrUnavailable
+		}
+		if err := s.users.Mkdir(slug, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
 	}
 	root, err := s.openWorkspaceRoot(slug, dir)
 	if err != nil {

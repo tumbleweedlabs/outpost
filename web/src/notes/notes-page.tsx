@@ -4,6 +4,7 @@ import { BookOpen, FileText, Folder, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import { APIError } from '../api/result';
 import { isIndexing } from '../drive/listing';
+import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { createNoteRequest, newIdempotencyKey, useNoteFolders, useNotesList } from './api';
@@ -15,6 +16,7 @@ export function NotesPage({ userID }: { userID: string }) {
   const { noteId: noteID } = useParams({ strict: false });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { canWrite, readOnly } = useDriveUploads();
   const [filter, setFilter] = useState('');
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
   const [createError, setCreateError] = useState('');
@@ -51,7 +53,7 @@ export function NotesPage({ userID }: { userID: string }) {
 
   const sidebar = (
     <div className="notes-sidebar">
-      <button
+      {canWrite && <button
         type="button"
         className="primary-button notes-new-button"
         disabled={createNote.isPending || indexing}
@@ -60,7 +62,8 @@ export function NotesPage({ userID }: { userID: string }) {
       >
         <Plus size={16} aria-hidden="true" />
         {createNote.isPending ? 'Creating…' : 'New note'}
-      </button>
+      </button>}
+      {readOnly && <p role="status">This Workspace is read-only.</p>}
 
       {createError && <p className="drive-error" role="alert">{createError}</p>}
 
@@ -155,13 +158,17 @@ export function NotesPage({ userID }: { userID: string }) {
         <section className="work-surface pillar-surface" aria-label="Notes">
           <div className="empty-state">
             <span className="empty-icon"><BookOpen aria-hidden="true" size={26} strokeWidth={1.5} /></span>
-            <h2>{allNotes.length > 0 ? 'Select a note or start a new one' : 'Capture your first note'}</h2>
+            <h2>{readOnly
+              ? (allNotes.length > 0 ? 'Select a note' : 'No registered Note Folders')
+              : (allNotes.length > 0 ? 'Select a note or start a new one' : 'Capture your first note')}</h2>
             <p>
-              {allNotes.length > 0
+              {readOnly
+                ? 'Open Markdown files as previews in Drive.'
+                : allNotes.length > 0
                 ? 'Choose a note from the sidebar, or create a new Markdown note right away.'
                 : 'Notes live as plain Markdown files in your Notes folder.'}
             </p>
-            <button
+            {canWrite && <button
               type="button"
               className="primary-button"
               disabled={createNote.isPending || indexing}
@@ -169,7 +176,7 @@ export function NotesPage({ userID }: { userID: string }) {
             >
               <Plus size={16} aria-hidden="true" />
               New note
-            </button>
+            </button>}
           </div>
         </section>
       )}

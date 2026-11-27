@@ -26,7 +26,14 @@ type UploadJob = {
   detail?: string;
 };
 
-const Uploads = createContext<{ limit?: number; loading: boolean; enqueue: (files: File[], parent?: string) => void } | null>(null);
+const Uploads = createContext<{
+  limit?: number;
+  loading: boolean;
+  readOnly: boolean;
+  canWrite: boolean;
+  backend?: 'local' | 's3';
+  enqueue: (files: File[], parent?: string) => void;
+} | null>(null);
 
 export function useDriveUploads() {
   const uploads = useContext(Uploads);
@@ -40,7 +47,10 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     queryKey: ['capabilities', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
   });
-  const limit = capabilities?.features.uploads ? capabilities.limits.max_simple_upload_bytes : undefined;
+  const backend = capabilities?.drive.backend;
+  const readOnly = Boolean(capabilities && (capabilities.drive.read_only || !capabilities.features.drive_write));
+  const canWrite = Boolean(capabilities?.features.drive_write && !capabilities?.drive.read_only);
+  const limit = canWrite && capabilities?.features.uploads ? capabilities.limits.max_simple_upload_bytes : undefined;
   const chunkBytes = capabilities?.limits.tus_chunk_bytes ?? defaultTusChunkBytes;
   const [jobs, setJobs] = useState<UploadJob[]>([]);
   const [open, setOpen] = useState(false);
@@ -76,7 +86,10 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     setJobs((current) => [...current, ...queued]);
     setOpen(true);
   }, [limit]);
-  const controls = useMemo(() => ({ limit, loading, enqueue }), [limit, loading, enqueue]);
+  const controls = useMemo(
+    () => ({ limit, loading, readOnly, canWrite, backend, enqueue }),
+    [limit, loading, readOnly, canWrite, backend, enqueue],
+  );
 
   const updateByID = useCallback((id: string, patch: Partial<UploadJob> | ((entry: UploadJob) => Partial<UploadJob>)) => {
     setJobs((current) => current.map((entry) => {
@@ -222,10 +235,12 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
       job.status === 'queued' || job.status === 'paused' || job.status === 'collision'));
   }
 
+  const showTray = !readOnly || jobs.length > 0;
+
   return (
     <Uploads.Provider value={controls}>
       {children}
-      <aside className="upload-tray" aria-label="Activity and uploads">
+      {showTray && <aside className="upload-tray" aria-label="Activity and uploads">
         <span className="sr-only" role="status">{announcement}</span>
         <button className="upload-tray-toggle" type="button" onClick={() => setOpen(!open)}
           aria-label="Activity & Uploads" aria-expanded={open} aria-controls={panelID}>
@@ -253,7 +268,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
             <button type="button" className="text-button" onClick={clearFinished}>Clear finished</button>
           )}
         </div>
-      </aside>
+      </aside>}
     </Uploads.Provider>
   );
 }

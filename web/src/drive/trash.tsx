@@ -25,11 +25,12 @@ function timeRemaining(expires: Date) {
   return dayFormat.format(Math.ceil(remaining / day));
 }
 
-export function DriveTrash({ userID, title }: { userID: string; title: RefObject<HTMLHeadingElement | null> }) {
+export function DriveTrash({ userID, title, readOnly = false }: { userID: string; title: RefObject<HTMLHeadingElement | null>; readOnly?: boolean }) {
   const queryClient = useQueryClient();
   const query = useInfiniteQuery<TrashListing, Error, InfiniteData<TrashListing>, QueryKey, string | undefined>({
     queryKey: ['drive', userID, 'trash'],
     initialPageParam: undefined,
+    enabled: !readOnly,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : 60_000,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
@@ -45,6 +46,16 @@ export function DriveTrash({ userID, title }: { userID: string; title: RefObject
   const [error, setError] = useState('');
   const [restored, setRestored] = useState<RestoreResult>();
   const [purgeAction, setPurgeAction] = useState<PurgeAction>();
+
+  if (readOnly) {
+    return (
+      <section className="work-surface drive-browser" aria-labelledby="drive-trash-title">
+        <h2 id="drive-trash-title" ref={title} tabIndex={-1}>Trash</h2>
+        <p role="status">Trash is not available because this Workspace uses read-only storage.</p>
+        <Link className="drive-back" to="/drive">Back to All Files</Link>
+      </section>
+    );
+  }
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['drive', userID] });
 

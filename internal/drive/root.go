@@ -18,10 +18,37 @@ import (
 )
 
 const (
-	rootIDSetting = "drive.local_root_id"
-	rootMarker    = ".outpost-storage-id"
-	pendingRoot   = "pending:"
+	rootIDSetting  = "drive.local_root_id"
+	stageIDSetting = "drive.stage_id"
+	rootMarker     = ".outpost-storage-id"
+	pendingRoot    = "pending:"
 )
+
+// uploadStagingID preserves the staging namespace when the Instance default
+// changes. S3-first Instances need a namespace for writable local overrides.
+func uploadStagingID(ctx context.Context, store *db.Store, rootID string) (string, error) {
+	q := store.Queries()
+	saved, err := q.GetSetting(ctx, stageIDSetting)
+	if err == nil {
+		return saved.Value, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if rootID != "" {
+		return rootID, nil
+	}
+	saved, err = q.GetSetting(ctx, rootIDSetting)
+	if err == nil {
+		rootID, _ := strings.CutPrefix(saved.Value, pendingRoot)
+		return rootID, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	stageID := uuid.NewString()
+	return stageID, store.SetOperationalSetting(ctx, stageIDSetting, stageID)
+}
 
 func bindStorageRoot(ctx context.Context, cfg *config.Config, store *db.Store) (*os.Root, string, error) {
 	saved, err := store.Queries().GetSetting(ctx, rootIDSetting)

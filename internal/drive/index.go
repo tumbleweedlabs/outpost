@@ -23,6 +23,11 @@ const indexBatchSize = 128
 type foundItem struct {
 	relPath          string
 	info             fs.FileInfo
+	isDir            bool
+	sizeBytes        int64
+	modifiedNs       int64
+	etag             string
+	remoteVersion    string
 	class            string
 	contentHash      string
 	preserveIdentity bool // A conditional write to an existing indexed file.
