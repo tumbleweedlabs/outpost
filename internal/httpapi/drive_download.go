@@ -56,16 +56,21 @@ func downloadDriveItem(w http.ResponseWriter, r *http.Request, deps Dependencies
 		writeDownloadProblem(w, r, deps, err)
 		return
 	}
-	item, err := svc.Get(r.Context(), principal.WorkspaceID, chi.URLParam(r, "id"))
+	showHidden := r.URL.Query().Get("show_hidden") == "true"
+	item, err := svc.GetBrowsable(r.Context(), principal.WorkspaceID, chi.URLParam(r, "id"), showHidden)
 	if err != nil {
 		writeDownloadProblem(w, r, deps, err)
 		return
 	}
 	if item.Kind == "folder" {
+		if showHidden && item.Hidden {
+			writeDownloadProblem(w, r, deps, drive.ErrNotFound)
+			return
+		}
 		downloadDriveArchive(w, r, deps, svc, principal.WorkspaceID, []string{item.ID}, item.Name+".zip")
 		return
 	}
-	content, err := svc.OpenContent(r.Context(), principal.WorkspaceID, item.ID)
+	content, err := svc.OpenBrowsableContent(r.Context(), principal.WorkspaceID, item.ID, showHidden)
 	if err != nil {
 		writeDownloadProblem(w, r, deps, err)
 		return

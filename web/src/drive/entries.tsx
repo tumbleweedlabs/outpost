@@ -38,8 +38,9 @@ export function DriveEntries({
       onDragStart: (event: DragEvent) => startDrag(event, item),
       onDragEnd: endDrag,
       onClickCapture: (event: MouseEvent) => {
-        if ((event.target as Element).closest('input, label, button') || !(event.shiftKey || event.metaKey || event.ctrlKey)) return;
+        if ((event.target as Element).closest('input, label, button:not(.drive-file-trigger)') || !(event.shiftKey || event.metaKey || event.ctrlKey)) return;
         event.preventDefault();
+        event.stopPropagation();
         select(item.id, event.shiftKey);
       },
     };

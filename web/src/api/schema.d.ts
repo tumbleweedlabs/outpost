@@ -491,6 +491,24 @@ export interface paths {
         patch: operations["renameDriveItem"];
         trace?: never;
     };
+    "/api/v1/drive/items/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream a Drive file for inline preview */
+        get: operations["getDriveItemContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** Inspect inline preview content headers */
+        head: operations["headDriveItemContent"];
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/items/{id}/download": {
         parameters: {
             query?: never;
@@ -519,6 +537,23 @@ export interface paths {
         get?: never;
         /** Set or reset a Drive folder layout */
         put: operations["setDriveFolderLayout"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/drive/items/{id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect preview metadata for a Drive file */
+        get: operations["getDriveItemMetadata"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1551,6 +1586,62 @@ export interface components {
             theme: string;
             /** Format: date-time */
             updated_at?: string;
+        };
+        PreviewMetadata: {
+            /** @enum {string} */
+            category: "image" | "text" | "code" | "table" | "document" | "office" | "archive" | "audio" | "video" | "binary";
+            /**
+             * @description Field delimiter for tabular previews.
+             * @enum {string}
+             */
+            delimiter?: "comma" | "tab";
+            /** @description Strong validator for the live file version. */
+            etag: string;
+            /**
+             * @description Reason a fallback metadata and download card is shown.
+             * @enum {string}
+             */
+            fallback_reason?: "unsupported" | "office" | "archive";
+            /**
+             * @description Lightbox preview handler selected by content inspection.
+             * @enum {string}
+             */
+            handler: "image" | "svg" | "text" | "table" | "fallback";
+            /**
+             * Format: int64
+             * @description Image height in pixels when available from native image headers.
+             */
+            height?: number;
+            /** @description Stable Drive item ID. */
+            item_id: string;
+            /** @description Detected source language for text or source previews. */
+            language?: string;
+            /**
+             * Format: int64
+             * @description Byte cap applied to bounded text or tabular previews.
+             */
+            max_preview_bytes?: number;
+            /**
+             * Format: int64
+             * @description Row cap applied to tabular previews.
+             */
+            max_preview_rows?: number;
+            /** @description Content-inspected media type. */
+            media_type: string;
+            /** Format: date-time */
+            modified_at: string;
+            name: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description True when the live file exceeds the bounded preview byte cap. */
+            truncated: boolean;
+            /**
+             * Format: int64
+             * @description Image width in pixels when available from native image headers.
+             */
+            width?: number;
         };
         Problem: {
             /** @description Stable snake_case machine-readable error code. */
@@ -3829,11 +3920,266 @@ export interface operations {
             };
         };
     };
+    getDriveItemContent: {
+        parameters: {
+            query?: {
+                /** @description Allow reading an indexed hidden item when hidden files are enabled. */
+                show_hidden?: boolean;
+            };
+            header?: {
+                /** @description Byte ranges for bounded preview reads or media seeking. */
+                Range?: string;
+                /** @description Resume a range if this strong ETag still matches. Otherwise return the full file. */
+                "If-Range"?: string;
+                /** @description Return 304 if the file ETag matches. */
+                "If-None-Match"?: string;
+                /** @description Return 412 if the file ETag has changed. */
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live file bytes served with content-inspected safe media type and sandbox headers. */
+            200: {
+                headers: {
+                    /** @description Bytes for range-addressable file content. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previewable types; attachment for non-image SVG navigation and unsupported binaries. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response body in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "image/*": string;
+                    "text/plain": string;
+                };
+            };
+            /** @description Partial file content. */
+            206: {
+                headers: {
+                    /** @description Bytes for range-addressable file content. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previewable types; attachment for non-image SVG navigation and unsupported binaries. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response body in bytes. */
+                    "Content-Length"?: number;
+                    /** @description Returned byte interval for a single range. */
+                    "Content-Range"?: string;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "image/*": string;
+                    "multipart/byteranges": string;
+                    "text/plain": string;
+                };
+            };
+            /** @description The file still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description Total size in the form bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    headDriveItemContent: {
+        parameters: {
+            query?: {
+                /** @description Allow reading an indexed hidden item when hidden files are enabled. */
+                show_hidden?: boolean;
+            };
+            header?: {
+                /** @description Return 304 if the file ETag matches. */
+                "If-None-Match"?: string;
+                /** @description Return 412 if the file ETag has changed. */
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Headers for the live file preview representation. */
+            200: {
+                headers: {
+                    /** @description Bytes for range-addressable file content. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previewable types; attachment for non-image SVG navigation and unsupported binaries. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response body in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The file still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for the live file version. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     downloadDriveItem: {
         parameters: {
             query?: {
                 /** @description Check live availability and archive limits. Returns 204 without starting the download. */
                 check?: boolean;
+                /** @description Allow downloading an indexed hidden file when hidden files are enabled. */
+                show_hidden?: boolean;
             };
             header?: {
                 /** @description Byte ranges for a file. */
@@ -4003,7 +4349,10 @@ export interface operations {
     };
     headDriveDownload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Allow downloading an indexed hidden file when hidden files are enabled. */
+                show_hidden?: boolean;
+            };
             header?: {
                 /** @description Return 304 if the file ETag matches. */
                 "If-None-Match"?: string;
@@ -4140,6 +4489,70 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getDriveItemMetadata: {
+        parameters: {
+            query?: {
+                /** @description Allow an indexed item shown only when hidden files are included. */
+                show_hidden?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Type-prefixed Drive item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewMetadata"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

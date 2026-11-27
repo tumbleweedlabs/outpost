@@ -10,6 +10,7 @@ import { useShellState } from '../shell/state';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, DriveDownloadButton } from './download';
 import { DriveEntries, type DropTarget } from './entries';
+import { DriveLightbox } from './lightbox';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { canTransferTo, type DropTargetProps } from './transfer';
@@ -136,6 +137,9 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
   const [dropHighlight, setDropHighlight] = useState<string>();
   const dialogAction = dialog && dialog.location === location ? dialog.action : undefined;
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [previewID, setPreviewID] = useState<string>();
+  const previewFiles = items.filter((item) => item.kind === 'file');
+  const previewItem = previewID ? previewFiles.find((item) => item.id === previewID) : undefined;
   const detailsID = useId();
   const detailsButton = useRef<HTMLButtonElement>(null);
   const overlay = useShellState((state) => state.overlay);
@@ -298,7 +302,10 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
     };
   }
   const previousLocation = useRef(location);
-  useEffect(() => { setDialog(undefined); }, [location]);
+  useEffect(() => {
+    setDialog(undefined);
+    setPreviewID(undefined);
+  }, [location]);
   useEffect(() => {
     if (location !== previousLocation.current && (inTrash || !query.isPending)) {
       previousLocation.current = location;
@@ -391,13 +398,20 @@ export function DriveBrowser({ userID, folder, view }: { userID: string; folder?
                   <FolderLink folder={item.id} className="drive-item-name">
                     <Folder size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
                   </FolderLink>
-                ) : <span className="drive-item-name"><File size={18} aria-hidden="true" /><bdi>{item.name}</bdi></span>} />
+                ) : (
+                  <button type="button" className="drive-item-name drive-file-trigger" draggable={false}
+                    onClick={() => setPreviewID(item.id)}>
+                    <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                  </button>
+                )} />
             ) : <p>{view === 'starred' ? 'No starred items yet.' : view === 'recent' ? 'No recent files yet.' : 'This folder is empty.'}</p>)}
             {showListing && query.isFetchNextPageError && <p role="status">Could not load more files.</p>}
             {showListing && query.hasNextPage && <PageButton pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} />}
           </div>
           {detailsOpen && <DetailsInspector id={detailsID} item={singleItem} close={closeDetails} />}
         </div>
+        {previewItem && <DriveLightbox items={previewFiles} active={previewItem}
+          onSelect={setPreviewID} close={() => setPreviewID(undefined)} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
           close={() => setDialog(undefined)} submit={submit}
           refresh={() => queryClient.invalidateQueries({ queryKey: ['drive', userID] })} />}

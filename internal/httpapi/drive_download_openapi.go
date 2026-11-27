@@ -54,11 +54,15 @@ func documentDriveDownloads(api huma.API) {
 		Name: "check", In: "query", Schema: &huma.Schema{Type: huma.TypeBoolean},
 		Description: "Check live availability and archive limits. Returns 204 without starting the download.",
 	}
+	showHiddenParam := &huma.Param{
+		Name: "show_hidden", In: "query", Schema: &huma.Schema{Type: huma.TypeBoolean},
+		Description: "Allow downloading an indexed hidden file when hidden files are enabled.",
+	}
 	checkOK := &huma.Response{Description: "Download check succeeded. No file bytes were sent."}
 	ifNoneMatch := &huma.Param{Name: "If-None-Match", In: "header", Description: "Return 304 if the file ETag matches.", Schema: stringType}
 	ifMatch := &huma.Param{Name: "If-Match", In: "header", Description: "Return 412 if the file ETag has changed.", Schema: stringType}
 	file := operation("downloadDriveItem", http.MethodGet, driveDownloadPath, "Download a file or a folder ZIP",
-		[]*huma.Param{itemParam, checkParam,
+		[]*huma.Param{itemParam, checkParam, showHiddenParam,
 			{Name: "Range", In: "header", Description: "Byte ranges for a file.", Schema: stringType},
 			{Name: "If-Range", In: "header", Description: "Resume a range if this strong ETag still matches. Otherwise return the full file.", Schema: stringType},
 			ifNoneMatch, ifMatch,
@@ -87,7 +91,7 @@ func documentDriveDownloads(api huma.API) {
 		"ETag":          fileHeaders["ETag"],
 	}
 	head := operation("headDriveDownload", http.MethodHead, driveDownloadPath, "Inspect download headers",
-		[]*huma.Param{itemParam, ifNoneMatch, ifMatch},
+		[]*huma.Param{itemParam, showHiddenParam, ifNoneMatch, ifMatch},
 		&huma.Response{Description: "Headers for the live file or bounded ZIP. A folder is checked against archive limits. ZIP responses omit ETag and file size.", Headers: fileHeaders},
 		append(downloadErrors, 412)...)
 	head.Responses["304"] = file.Responses["304"]
