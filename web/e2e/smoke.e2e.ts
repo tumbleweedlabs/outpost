@@ -547,6 +547,93 @@ test.describe('Drive', () => {
     await chooseLayout('This folder', 'Default (Grid)');
     await expect(page.getByRole('list', { name: 'Photos grid' })).toBeVisible();
   });
+
+  test('previews images, source, tables, SVG safely, and fallback cards in the lightbox', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    const previewDir = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files', 'Preview');
+    await mkdir(previewDir, { recursive: true });
+
+    const tinyPNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a50AAAAASUVORK5CYII=',
+      'base64',
+    );
+    const unsafeSVG = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><script>window.__svgExecuted = true;</script><rect width="32" height="24" fill="#2563eb"/></svg>';
+    const unsafeHTML = '<!DOCTYPE html><html><body><script>window.__htmlExecuted = true;</script><h1>Raw HTML Preview</h1></body></html>';
+    const csvLines = ['Name,Role'];
+    for (let i = 1; i <= 1005; i += 1) {
+      csvLines.push(`Member ${i},Role ${i}`);
+    }
+
+    await writeFile(join(previewDir, '01-photo.png'), tinyPNG);
+    await writeFile(join(previewDir, '02-vector.svg'), unsafeSVG);
+    await writeFile(join(previewDir, '03-page.html'), unsafeHTML);
+    await writeFile(join(previewDir, '04-data.csv'), csvLines.join('\n') + '\n');
+    await writeFile(join(previewDir, '05-binary.bin'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Preview', exact: true }).click();
+    const table = page.getByRole('table', { name: 'Preview list' });
+
+    const photoTrigger = table.getByRole('button', { name: '01-photo.png', exact: true });
+    await photoTrigger.focus();
+    await page.keyboard.press('Enter');
+
+    const lightbox = page.getByTestId('drive-lightbox');
+    await expect(lightbox).toBeVisible();
+    await expect(lightbox.getByRole('heading', { level: 1, name: '01-photo.png', exact: true })).toBeVisible();
+    await expect(lightbox.getByText('1 of 5', { exact: true })).toBeVisible();
+    const photoImg = lightbox.getByRole('img', { name: '01-photo.png', exact: true });
+    await expect.poll(() => photoImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+
+    await page.keyboard.press('i');
+    const metaAside = lightbox.getByRole('complementary', { name: 'File metadata', exact: true });
+    await expect(metaAside.getByText('/Files/Preview/01-photo.png', { exact: true })).toBeVisible();
+    await expect(metaAside.getByText('1 × 1 px', { exact: true })).toBeVisible();
+    await page.keyboard.press('i');
+    await expect(metaAside).toHaveCount(0);
+
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 1, name: '02-vector.svg', exact: true })).toBeVisible();
+    const svgImg = lightbox.getByRole('img', { name: '02-vector.svg', exact: true });
+    await expect.poll(() => svgImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(32);
+    await expect(lightbox.locator('.drive-lightbox-stage svg')).toHaveCount(0);
+    expect(await page.evaluate(() => Reflect.get(window, '__svgExecuted'))).toBeUndefined();
+    const directSvg = await page.request.get((await svgImg.getAttribute('src'))!);
+    expect(directSvg.headers()['content-disposition']).toContain('attachment');
+    expect(directSvg.headers()['content-security-policy']).toBe("default-src 'none'; sandbox");
+
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 1, name: '03-page.html', exact: true })).toBeVisible();
+    await expect(lightbox.getByText('HTML source', { exact: true })).toBeVisible();
+    await expect(lightbox.getByText('<h1>Raw HTML Preview</h1>')).toBeVisible();
+    expect(await page.evaluate(() => Reflect.get(window, '__htmlExecuted'))).toBeUndefined();
+
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 1, name: '04-data.csv', exact: true })).toBeVisible();
+    await expect(lightbox.getByRole('status')).toContainText('1,000 rows');
+    const csvTable = lightbox.getByRole('table', { name: '04-data.csv (CSV table)' });
+    await expect(csvTable.getByRole('cell', { name: 'Member 1', exact: true })).toBeVisible();
+    await lightbox.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(lightbox.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(lightbox.getByText('Member 1,Role 1')).toBeVisible();
+    await lightbox.getByRole('button', { name: 'Table', exact: true }).click();
+    await expect(csvTable).toBeVisible();
+
+    const downloadPromise = page.waitForEvent('download');
+    await lightbox.getByRole('button', { name: 'Download original', exact: true }).first().click();
+    expect((await downloadPromise).suggestedFilename()).toBe('04-data.csv');
+
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 2, name: 'Preview unavailable for this file', exact: true })).toBeVisible();
+
+    await page.keyboard.press('ArrowLeft');
+    await expect(lightbox.getByRole('heading', { level: 1, name: '04-data.csv', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(lightbox).toBeHidden();
+    await expect(photoTrigger).toBeFocused();
+  });
 });
 
 test.describe('Workspace storage', () => {

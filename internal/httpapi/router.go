@@ -274,6 +274,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerDrive(authedAPI, deps)
 	registerDriveUpload(root, api, deps)
 	registerDriveDownloads(root, api, deps)
+	registerDrivePreview(root, authedAPI, api, deps)
 	registerAppPasswords(authedAPI, deps)
 	registerPublicAccountRoutes(api, deps)
 	adminAPI := huma.NewGroup(authedAPI)
