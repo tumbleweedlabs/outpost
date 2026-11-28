@@ -37,9 +37,10 @@ type Metadata struct {
 // The tree's segments are relative to Body, which aliases the input.
 type Document struct {
 	Metadata
-	Body       []byte
-	BodyOffset int
-	Markdown   ast.Node
+	Body        []byte
+	BodyOffset  int
+	Markdown    ast.Node
+	initialLine int
 }
 
 const maxTagBytes = 256
@@ -76,6 +77,7 @@ func Parse(source []byte) Document {
 	doc := Document{
 		Metadata: Metadata{Headings: []Heading{}, Tags: []string{}, Aliases: []string{}},
 		Body:     source[bodyOffset:], BodyOffset: bodyOffset,
+		initialLine: 1 + bytes.Count(source[:bodyOffset], []byte{'\n'}),
 	}
 	tags := make(map[string]struct{})
 	addTag := func(raw string) {
@@ -86,7 +88,7 @@ func Parse(source []byte) Document {
 	readFrontmatter(&doc.Metadata, yamlSource, addTag)
 	doc.Markdown = markdown.Parser().Parse(text.NewReader(doc.Body))
 
-	line := 1 + bytes.Count(source[:bodyOffset], []byte{'\n'})
+	line := doc.initialLine
 	lineOffset := 0
 	_ = ast.Walk(doc.Markdown, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -219,7 +221,7 @@ func (n *tagNode) Dump(source []byte, level int) {
 
 type obsidianInline struct{}
 
-func (obsidianInline) Trigger() []byte { return []byte{'#', '[', '%'} }
+func (obsidianInline) Trigger() []byte { return []byte{'#', '[', '!', '%'} }
 
 func (obsidianInline) Parse(_ ast.Node, reader text.Reader, _ parser.Context) ast.Node {
 	line, segment := reader.PeekLine()
@@ -241,11 +243,21 @@ func (obsidianInline) Parse(_ ast.Node, reader text.Reader, _ parser.Context) as
 			reader.Advance(end)
 			return &tagNode{value: value}
 		}
-	case '[':
-		if bytes.HasPrefix(line, []byte("[[")) {
-			if end := bytes.Index(line[2:], []byte("]]")); end >= 0 {
-				reader.Advance(end + 4)
-				return ast.NewRawTextSegment(segment.WithStop(segment.Start + end + 4))
+	case '[', '!':
+		opener := 2
+		if line[0] == '!' {
+			opener = 3
+		}
+		if len(line) < opener || !bytes.HasPrefix(line[opener-2:], []byte("[[")) {
+			break
+		}
+		if end := bytes.Index(line[opener:], []byte("]]")); end > 0 {
+			stop := opener + end
+			if !bytes.ContainsAny(line[opener:stop], "[]\r\n") {
+				reader.Advance(stop + 2)
+				node := ast.NewRawTextSegment(segment.WithStop(segment.Start + stop + 2))
+				node.SetAttributeString(wikiReferenceAttribute, opener)
+				return node
 			}
 		}
 	case '%':

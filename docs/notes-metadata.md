@@ -37,3 +37,22 @@ the canonical Drive and Notes metadata. Existing reconciliation reads
 external edits and backfills earlier metadata in bounded batches. Matched
 moves reuse the indexed body and update path and filename in SQLite.
 Unregistering a Note Folder removes its projections and keeps the files.
+
+## Wikilinks and related Notes
+
+The Styled editor follows resolved wikilinks and creates missing Notes on click when the destination is writable. A bare new name creates a Note beside the referring Note. A qualified name uses an existing folder, checking the current Note Folder before a Workspace-relative path. An ambiguous target needs a more specific path. Completion works in Styled and Raw modes and inserts the shortest path that resolves back to the selected Note. It can insert a YAML alias as the display label and suggest headings after `#`.
+
+| Route | Behavior |
+| --- | --- |
+| `GET /api/v1/notes/{id}/wikilink?target=Note%23Heading` | Resolve a wikilink using the referring Note's folder and Workspace. Returns a resolved, missing, or ambiguous result and the indexed heading line when available. |
+| `GET /api/v1/notes/{id}/wikilink-suggestions?q=Note` | Suggest up to 20 Note targets or headings, including paths to distinguish matching names. |
+| `POST /api/v1/notes/{id}/wikilink` | Create a blank Note for a missing target. Rechecks resolution during the normal Drive mutation and uses create-only storage semantics. |
+| `GET /api/v1/notes/{id}/related` | Return linked backlinks with source line excerpts and outgoing links with resolved destinations where available. Each list returns up to 100 occurrences and reports truncation. |
+
+### Link index seam for incoming updates (#74)
+
+- `notemeta.Document.References()` extracts wikilinks, Obsidian embeds, relative Markdown links and images, and reference-style Markdown links. Each occurrence carries a one-based source line and an optional half-open byte span covering the encoded path alone. Offsets include the BOM and frontmatter. Multiple uses of a Markdown reference can share the same definition span. A span of `-1, -1` is unsuitable for an edit.
+- `writeNoteMetadataTx` publishes the occurrence rows and their source content version in the same transaction as the metadata, tag, and search projections. Local and S3 writes use that seam. Reconciliation backfills existing Notes and updates the projection after observed external edits. The projection uses the 2 MiB metadata input limit and keeps up to 4,096 bounded references per Note.
+- `IncomingNoteReferencesTx(ctx, q, workspaceID, targetID, visit)` takes a Workspace-scoped transaction snapshot and yields matching occurrences for a Note or attachment. Call it before mutating canonical paths. It returns the source Note identity and path, content version, syntax, fragment, label, and byte span through `IndexedNoteReference`. Fragment-only self references need no path update.
+- Resolution uses current folder membership and item paths even when an unchanged source keeps its existing projection. Collect matches before a move, deduplicate shared definition spans, validate the live source and version, and use the existing conditional write path for each source. Reconciliation updates resolution after external moves through the same canonical joins.
+- Migration `00019_note_links.sql` follows `00017` from #116 and `00018` from #83. The Notes backfill checks the link and search projections together. Both use the same parsed document and staged S3 bytes.

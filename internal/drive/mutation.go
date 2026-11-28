@@ -46,7 +46,7 @@ type storageMutation struct {
 	root            *os.Root
 	s3              *s3Mutation
 	workspaceID     string
-	indexNoteSearch bool
+	noteProjections noteProjectionOptions
 	queries         *sqlcgen.Queries
 	applied         []appliedMutation
 	needsScan       bool
@@ -194,7 +194,7 @@ func (s *Service) openMutation(ctx context.Context, q *sqlcgen.Queries, workspac
 		if err := s.RequireIdleS3StorageTx(ctx, q, workspaceID); err != nil {
 			return nil, err
 		}
-		return &storageMutation{workspaceID: workspaceID, indexNoteSearch: s.noteSearchEnabled, queries: q, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}, nil
+		return &storageMutation{workspaceID: workspaceID, noteProjections: s.noteProjectionOptions(), queries: q, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}, nil
 	}
 	root, err := s.openWorkspace(workspaceID, slug)
 	if errors.Is(err, fs.ErrNotExist) {

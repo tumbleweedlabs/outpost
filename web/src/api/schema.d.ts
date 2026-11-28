@@ -1411,6 +1411,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes/{id}/related": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read linked backlinks and outgoing links for a Note */
+        get: operations["getRelatedNoteLinks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/{id}/template": {
         parameters: {
             query?: never;
@@ -1422,6 +1439,41 @@ export interface paths {
         put?: never;
         /** Expand a Markdown template for insertion without changing the Note */
         post: operations["renderNoteTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notes/{id}/wikilink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve a wikilink from a registered Note */
+        get: operations["resolveWikilink"];
+        put?: never;
+        /** Create the missing Note named by a wikilink */
+        post: operations["createWikilinkNote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notes/{id}/wikilink-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Suggest wikilink targets and headings */
+        get: operations["suggestWikilinks"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1931,6 +1983,10 @@ export interface components {
             /** @description Optional Share Link password, at least 8 characters and at most 1024 bytes. */
             password?: string;
         };
+        CreateWikilinkInputBody: {
+            /** @description Wikilink text inside the brackets. */
+            target: string;
+        };
         DefaultStorageThreshold: {
             locked: boolean;
             /** @enum {string} */
@@ -2365,6 +2421,12 @@ export interface components {
         };
         NoteFolderList: {
             items: components["schemas"]["NoteFolder"][] | null;
+        };
+        NoteLinkTarget: {
+            id: string;
+            in_note_folder: boolean;
+            name: string;
+            path: string;
         };
         NoteList: {
             /** @description True when additional items exist beyond this page. */
@@ -2839,6 +2901,36 @@ export interface components {
             invite_token?: string;
             password: string;
             username?: string;
+        };
+        RelatedNoteLink: {
+            /** @description Destination text, including a heading when present. */
+            destination: string;
+            /** @description True for an Obsidian embed or Markdown image. */
+            embed: boolean;
+            /** @description Bounded source text around the reference. */
+            excerpt: string;
+            /**
+             * Format: int64
+             * @description One-based line of the matching destination heading.
+             */
+            heading_line?: number;
+            /** @description Explicit wikilink display label or embed modifier. */
+            label?: string;
+            /**
+             * Format: int64
+             * @description One-based line number of the reference.
+             */
+            line: number;
+            /** @description Note containing the reference. */
+            note: components["schemas"]["NoteLinkTarget"];
+            /** @description Current destination when resolved. */
+            target?: components["schemas"]["NoteLinkTarget"];
+        };
+        RelatedNoteLinks: {
+            backlinks: components["schemas"]["RelatedNoteLink"][] | null;
+            backlinks_truncated: boolean;
+            outgoing: components["schemas"]["RelatedNoteLink"][] | null;
+            outgoing_truncated: boolean;
         };
         RenameAppPasswordInputBody: {
             label: string;
@@ -3480,6 +3572,27 @@ export interface components {
             mode: "watch" | "polling";
             /** @enum {string} */
             state: "checking" | "ready" | "failed";
+        };
+        WikilinkResolution: {
+            /** @description The target names a missing Note in an existing folder where creation can be attempted. */
+            creatable: boolean;
+            /**
+             * Format: int64
+             * @description One-based source line of the matching heading, if indexed.
+             */
+            heading_line?: number;
+            /** @enum {string} */
+            status: "resolved" | "missing" | "ambiguous";
+            target?: components["schemas"]["NoteLinkTarget"];
+        };
+        WikilinkSuggestion: {
+            label: string;
+            path: string;
+            /** @description Text to insert inside the wikilink brackets. */
+            target: string;
+        };
+        WikilinkSuggestions: {
+            items: components["schemas"]["WikilinkSuggestion"][] | null;
         };
         WorkspaceS3Patch: {
             access_key_id?: string;
@@ -9550,6 +9663,66 @@ export interface operations {
             };
         };
     };
+    getRelatedNoteLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelatedNoteLinks"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     renderNoteTemplate: {
         parameters: {
             query?: never;
@@ -9596,6 +9769,206 @@ export interface operations {
             };
             /** @description Request Entity Too Large */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveWikilink: {
+        parameters: {
+            query: {
+                /** @description Wikilink text inside the brackets. May include a heading and display label. */
+                target: string;
+            };
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID of the referring Note. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikilinkResolution"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createWikilinkNote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID of the referring Note. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWikilinkInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteDocument"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    suggestWikilinks: {
+        parameters: {
+            query?: {
+                /** @description Filename, path, alias, or a Note target followed by a partial heading. */
+                q?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID of the referring Note. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikilinkSuggestions"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -133,17 +133,21 @@ func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, w
 	if err != nil {
 		return false, err
 	}
+	var searchWritten, linksWritten bool
 	if s.noteSearchEnabled {
-		written, err := writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0)
+		searchWritten, err = writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0)
 		if err != nil {
 			return false, err
 		}
-		if n == 0 {
-			return written, nil
+	}
+	if s.noteLinksEnabled {
+		linksWritten, err = writeNoteReferencesTx(ctx, q, workspaceID, itemID, version, projection.references)
+		if err != nil {
+			return false, err
 		}
 	}
 	if n == 0 {
-		return false, nil
+		return searchWritten || linksWritten, nil
 	}
 	if _, err := q.DB().ExecContext(ctx, `DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?`, workspaceID, itemID); err != nil {
 		return false, err
@@ -163,7 +167,7 @@ func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, w
 	return err == nil, err
 }
 
-func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem, search bool) (noteProjection, error) {
+func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem, options noteProjectionOptions) (noteProjection, error) {
 	file, info, err := openIndexedFile(root, row)
 	if err != nil {
 		return noteProjection{}, err
@@ -175,12 +179,12 @@ func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem, search bool) (n
 	}
 	return readNoteMetadata(&contentReader{
 		section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version,
-	}, info.Size(), search)
+	}, info.Size(), options)
 }
 
-func readNoteMetadata(reader io.Reader, size int64, search bool) (noteProjection, error) {
+func readNoteMetadata(reader io.Reader, size int64, options noteProjectionOptions) (noteProjection, error) {
 	if size > maxIndexedNoteBytes {
-		return parseNoteProjection(nil, search), nil
+		return parseNoteProjection(nil, options), nil
 	}
 	source, err := io.ReadAll(io.LimitReader(reader, maxIndexedNoteBytes+1))
 	if err != nil {
@@ -192,12 +196,12 @@ func readNoteMetadata(reader io.Reader, size int64, search bool) (noteProjection
 	if !utf8.Valid(source) {
 		source = nil
 	}
-	return parseNoteProjection(source, search), nil
+	return parseNoteProjection(source, options), nil
 }
 
 func (s *Service) refreshLocalNoteMetadata(ctx context.Context, root *os.Root, workspaceID string) error {
 	return s.refreshNoteMetadata(ctx, workspaceID, nil, func(row sqlcgen.DriveItem) (noteProjection, error) {
-		return readLocalNoteMetadata(root, row, s.noteSearchEnabled)
+		return readLocalNoteMetadata(root, row, s.noteProjectionOptions())
 	})
 }
 
@@ -221,7 +225,9 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 		}
 		// Keep only the small parsed payloads for a batch, not the source bytes.
 		updates := make([]noteMetadataUpdate, 0, len(rows))
+		refCount := 0
 		for _, row := range rows {
+			afterID = row.DriveItem.ID
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -233,6 +239,10 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 				continue // Retry this version on the next scan.
 			}
 			updates = append(updates, noteMetadataUpdate{id: row.DriveItem.ID, version: row.ContentVersion, meta: meta})
+			refCount += len(meta.references)
+			if refCount >= 4096 {
+				break
+			}
 		}
 		if len(updates) > 0 {
 			current, err := s.commitNoteMetadataBatch(ctx, workspaceID, target, updates)
@@ -240,14 +250,25 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 				return err
 			}
 		}
-		afterID = rows[len(rows)-1].DriveItem.ID
 	}
 }
 
-// listUnindexedNoteProjections also backfills Notes whose metadata predates
-// the search schema. An older schema still supports metadata on its own.
+// The link migration follows the search migration. Select the backfill query
+// for the installed schema so an existing index never prevents the other
+// projection from being populated.
 func (s *Service) listUnindexedNoteProjections(ctx context.Context, params sqlcgen.ListUnindexedNoteMetadataParams) ([]sqlcgen.ListUnindexedNoteMetadataRow, error) {
 	q := s.store.Queries()
+	if s.noteLinksEnabled {
+		rows, err := q.ListUnindexedNoteProjections(ctx, sqlcgen.ListUnindexedNoteProjectionsParams(params))
+		if err != nil {
+			return nil, err
+		}
+		out := make([]sqlcgen.ListUnindexedNoteMetadataRow, len(rows))
+		for i, row := range rows {
+			out[i] = sqlcgen.ListUnindexedNoteMetadataRow(row)
+		}
+		return out, nil
+	}
 	if !s.noteSearchEnabled {
 		return q.ListUnindexedNoteMetadata(ctx, params)
 	}
@@ -351,7 +372,7 @@ func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string,
 		}
 		reader := newS3ContentReader(ctx, client, target.objectKey(row.RelPath), s3ObjectMeta{ETag: etag, Size: row.SizeBytes})
 		defer reader.Close()
-		return readNoteMetadata(reader, row.SizeBytes, s.noteSearchEnabled)
+		return readNoteMetadata(reader, row.SizeBytes, s.noteProjectionOptions())
 	})
 }
 
@@ -371,7 +392,7 @@ func (s *Service) prepareNoteMetadata(root *os.Root, found *foundItem, folders [
 	}
 	meta, err := readLocalNoteMetadata(root, sqlcgen.DriveItem{
 		RelPath: found.relPath, Name: path.Base(found.relPath), Kind: "file", LocalVersion: found.version(),
-	}, s.noteSearchEnabled)
+	}, s.noteProjectionOptions())
 	if err == nil {
 		found.noteMetadata = &meta
 	}
