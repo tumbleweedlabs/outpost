@@ -27,6 +27,27 @@ func (s *Service) getS3Note(ctx context.Context, workspaceID string, target s3Wo
 	if err != nil {
 		return NoteDocument{}, err
 	}
+	return readS3NoteContent(row, folders, content)
+}
+
+// readIndexedNote is used with the Workspace lock held. The ordinary S3 read
+// path can acquire the lock again to record external changes.
+func (m *storageMutation) readIndexedNote(ctx context.Context, row sqlcgen.DriveItem, folders []sqlcgen.DriveItem) (NoteDocument, error) {
+	if m.s3 == nil {
+		return readLocalNote(m.root, row, folders)
+	}
+	meta, err := m.s3.liveFile(ctx, row)
+	if err != nil {
+		return NoteDocument{}, err
+	}
+	content := &Content{
+		Size: meta.Size, ModifiedAt: meta.LastModified, ETag: s3ContentETag(meta),
+		Reader: newS3ContentReader(ctx, m.s3.client, m.s3.target.objectKey(row.RelPath), meta),
+	}
+	return readS3NoteContent(row, folders, content)
+}
+
+func readS3NoteContent(row sqlcgen.DriveItem, folders []sqlcgen.DriveItem, content *Content) (NoteDocument, error) {
 	defer content.Reader.Close()
 	if content.Size > MaxNoteBytes {
 		return NoteDocument{}, ErrNoteTooLarge

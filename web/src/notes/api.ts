@@ -101,7 +101,13 @@ export async function getNoteRequest(itemID: string, signal?: AbortSignal): Prom
   }));
 }
 
-export async function createNoteRequest(params: { parentID?: string; name?: string; content?: string; idempotencyKey?: string } = {}): Promise<NoteDocument> {
+function localTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+export async function createNoteRequest(params: {
+  parentID?: string; name?: string; content?: string; templateID?: string; idempotencyKey?: string;
+} = {}): Promise<NoteDocument> {
   return requireData(await apiClient.POST('/api/v1/notes', {
     params: {
       header: params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : undefined,
@@ -110,8 +116,22 @@ export async function createNoteRequest(params: { parentID?: string; name?: stri
       parent_id: params.parentID,
       name: params.name,
       content: params.content,
+      template_id: params.templateID,
+      time_zone: params.templateID ? localTimeZone() : undefined,
     },
   }));
+}
+
+export async function openTodayRequest(): Promise<NoteDocument> {
+  return requireData(await apiClient.POST('/api/v1/notes/today', { body: { time_zone: localTimeZone() } }));
+}
+
+export async function renderNoteTemplate(itemID: string, templateID: string): Promise<string> {
+  const data = requireData(await apiClient.POST('/api/v1/notes/{id}/template', {
+    params: { path: { id: itemID } },
+    body: { template_id: templateID, time_zone: localTimeZone() },
+  }));
+  return data.content;
 }
 
 export async function saveNoteRequest(itemID: string, content: string, etag: string): Promise<NoteSaveResult> {
