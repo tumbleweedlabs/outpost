@@ -84,9 +84,13 @@ metadata are searchable without Poppler.
 
 ## Drive downloads
 
-Select a file or folder in Drive to download it. A folder or a multi-item
-selection streams as a ZIP. ZIP limits default to 10,000 entries (including
-folders) and 5 GiB of uncompressed files per download. Set
+Select a file to download it, or open or select a folder and choose **Download
+folder**. A folder ZIP starts with that folder’s contents and preserves nested
+paths. Multi-item selections stream as ZIPs. The Workspace root and selections
+containing every visible top-level item are unavailable as a single ZIP. You can
+still download a named folder when it is the only item at the root. ZIP limits
+default to 10,000 entries (including the selected folder and any subfolders)
+and 5 GiB of uncompressed files per download. Set
 `OUTPOST_DRIVE_ARCHIVE_MAX_ENTRIES` and `OUTPOST_DRIVE_ARCHIVE_MAX_BYTES`, or set
 `archive_max_entries` and `archive_max_bytes` in `[drive]` in `outpost.toml`.
 Restart Outpost to apply changes. Single-file downloads support HTTP byte ranges

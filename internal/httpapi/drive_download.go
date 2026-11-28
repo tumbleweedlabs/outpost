@@ -44,7 +44,7 @@ func registerDriveDownloads(root chi.Router, api huma.API, deps Dependencies) {
 			writeDownloadProblem(w, r, deps, drive.ErrInvalidSelection)
 			return
 		}
-		downloadDriveArchive(w, r, deps, svc, principal.WorkspaceID, query["item_id"], "Drive selection.zip")
+		downloadDriveArchive(w, r, deps, svc, principal.WorkspaceID, query["item_id"], "Drive selection.zip", false)
 	})
 	documentDriveDownloads(api)
 }
@@ -67,7 +67,7 @@ func downloadDriveItem(w http.ResponseWriter, r *http.Request, deps Dependencies
 			writeDownloadProblem(w, r, deps, drive.ErrNotFound)
 			return
 		}
-		downloadDriveArchive(w, r, deps, svc, principal.WorkspaceID, []string{item.ID}, item.Name+".zip")
+		downloadDriveArchive(w, r, deps, svc, principal.WorkspaceID, []string{item.ID}, item.Name+".zip", true)
 		return
 	}
 	content, err := svc.OpenBrowsableContent(r.Context(), principal.WorkspaceID, item.ID, showHidden)
@@ -84,8 +84,8 @@ func downloadDriveItem(w http.ResponseWriter, r *http.Request, deps Dependencies
 	serveByteContent(w, r, content)
 }
 
-func downloadDriveArchive(w http.ResponseWriter, r *http.Request, deps Dependencies, svc *drive.Service, workspaceID string, ids []string, name string) {
-	archive, err := svc.PrepareArchive(r.Context(), workspaceID, ids, deps.Config())
+func downloadDriveArchive(w http.ResponseWriter, r *http.Request, deps Dependencies, svc *drive.Service, workspaceID string, ids []string, name string, folderContents bool) {
+	archive, err := svc.PrepareArchive(r.Context(), workspaceID, ids, deps.Config(), folderContents)
 	if err != nil {
 		writeDownloadProblem(w, r, deps, err)
 		return
@@ -214,6 +214,8 @@ func writeDownloadProblem(w http.ResponseWriter, r *http.Request, deps Dependenc
 	var problem *Problem
 	var archiveName *drive.ArchiveNameError
 	switch {
+	case errors.Is(err, drive.ErrWorkspaceRootExport):
+		problem = NewProblem(http.StatusUnprocessableEntity, "workspace_root_export", "The entire Workspace cannot be downloaded as one ZIP. Choose a folder or a smaller selection.")
 	case errors.Is(err, drive.ErrArchiveLimit):
 		problem = NewProblem(http.StatusRequestEntityTooLarge, "archive_limit_exceeded", "The ZIP exceeds the file, folder, or byte limit. Download a smaller selection.")
 	case errors.As(err, &archiveName):
