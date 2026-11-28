@@ -4297,7 +4297,7 @@
             "type": "string"
           },
           "url": {
-            "description": "Full share URL when an encrypted copy is available and the link is not revoked.",
+            "description": "Full share URL when an encrypted copy is available and the link has neither expired nor been revoked.",
             "type": "string"
           },
           "view_count": {
@@ -18555,13 +18555,27 @@
             }
           },
           {
-            "description": "Include permanently revoked links in the response.",
+            "description": "Include permanently revoked links when lifecycle is omitted.",
             "explode": false,
             "in": "query",
             "name": "include_revoked",
             "schema": {
-              "description": "Include permanently revoked links in the response.",
+              "description": "Include permanently revoked links when lifecycle is omitted.",
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Current includes all unexpired, unrevoked links. Archived includes expired and revoked links. Overrides include_revoked.",
+            "explode": false,
+            "in": "query",
+            "name": "lifecycle",
+            "schema": {
+              "description": "Current includes all unexpired, unrevoked links. Archived includes expired and revoked links. Overrides include_revoked.",
+              "enum": [
+                "current",
+                "archived"
+              ],
+              "type": "string"
             }
           },
           {
@@ -18926,6 +18940,7 @@
         ]
       },
       "patch": {
+        "description": "Only unexpired, unrevoked Share Links can be updated. Expired links return 409 share_expired. Create a new Share Link to share the item again.",
         "operationId": "updateShareLink",
         "parameters": [
           {

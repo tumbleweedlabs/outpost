@@ -1782,7 +1782,10 @@ export interface paths {
         delete: operations["revokeShareLink"];
         options?: never;
         head?: never;
-        /** Update a Share Link in place without changing its URL */
+        /**
+         * Update a Share Link in place without changing its URL
+         * @description Only unexpired, unrevoked Share Links can be updated. Expired links return 409 share_expired. Create a new Share Link to share the item again.
+         */
         patch: operations["updateShareLink"];
         trace?: never;
     };
@@ -3357,7 +3360,7 @@ export interface components {
              * @description Last update timestamp (UTC RFC 3339).
              */
             updated_at: string;
-            /** @description Full share URL when an encrypted copy is available and the link is not revoked. */
+            /** @description Full share URL when an encrypted copy is available and the link has neither expired nor been revoked. */
             url?: string;
             /**
              * Format: int64
@@ -11822,8 +11825,10 @@ export interface operations {
             query?: {
                 /** @description Optional Drive item ID to filter links for one item. */
                 item_id?: string;
-                /** @description Include permanently revoked links in the response. */
+                /** @description Include permanently revoked links when lifecycle is omitted. */
                 include_revoked?: boolean;
+                /** @description Current includes all unexpired, unrevoked links. Archived includes expired and revoked links. Overrides include_revoked. */
+                lifecycle?: "current" | "archived";
                 /** @description Opaque cursor returned by this listing. */
                 cursor?: string;
                 limit?: number;
