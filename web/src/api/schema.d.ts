@@ -597,11 +597,11 @@ export interface paths {
         get: operations["getCalendarEvent"];
         put?: never;
         post?: never;
-        /** Delete a single event */
+        /** Delete an event or explicitly delete a series */
         delete: operations["deleteCalendarEvent"];
         options?: never;
         head?: never;
-        /** Edit a single event */
+        /** Edit an event or explicitly edit a series */
         patch: operations["editCalendarEvent"];
         trace?: never;
     };
@@ -616,6 +616,23 @@ export interface paths {
         put?: never;
         /** Duplicate an event or whole series into a local Calendar */
         post: operations["duplicateCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/occurrences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Calendar occurrences in a date range */
+        get: operations["listCalendarOccurrences"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2283,6 +2300,11 @@ export interface components {
             icalendar: string;
             id: string;
             location?: string;
+            occurrence_details?: components["schemas"]["Details"];
+            recurrence?: components["schemas"]["RecurrenceRule"];
+            /** @description Original instance start in the occurrence feed, even for moved exceptions. */
+            recurrence_id?: string;
+            recurrence_summary?: string;
             recurring: boolean;
             /** @description All-day date, floating wall time, or RFC3339 UTC instant. */
             start: string;
@@ -2304,6 +2326,9 @@ export interface components {
             end_zone?: string;
             etag: string;
             id: string;
+            occurrence_details?: components["schemas"]["Details"];
+            /** @description Original instance start in the occurrence feed, even for moved exceptions. */
+            recurrence_id?: string;
             recurring: boolean;
             /** @description All-day date, floating wall time, or RFC3339 UTC instant. */
             start: string;
@@ -2313,6 +2338,16 @@ export interface components {
         };
         CalendarName: {
             name: string;
+        };
+        CalendarOccurrencePage: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description An imported series could not be expanded fully on this page. */
+            incomplete: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["CalendarEventResource"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
         };
         CalendarPatch: {
             color?: string;
@@ -2428,6 +2463,8 @@ export interface components {
             end?: string;
             icalendar?: string;
             location?: string;
+            /** @description Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern. */
+            recurrence?: components["schemas"]["RecurrenceRule"];
             /** @description Start date or local wall time. */
             start?: string;
             summary?: string;
@@ -2517,6 +2554,19 @@ export interface components {
             other_date?: boolean;
             value: string;
         };
+        Details: {
+            attendees: string[] | null;
+            /** @enum {string} */
+            availability: "busy" | "free";
+            description?: string;
+            end_timezone?: string;
+            location?: string;
+            timezone?: string;
+            url?: string;
+            /** @description Exclusive source wall time, empty when no timed end is projected. */
+            wall_end?: string;
+            wall_start: string;
+        };
         DriveAcceptedJob: {
             /** @description Workspace job ID. Poll the Location URL for progress. */
             job_id: string;
@@ -2604,6 +2654,8 @@ export interface components {
             /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
             end?: string;
             location?: string;
+            /** @description Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern. */
+            recurrence?: components["schemas"]["RecurrenceRule"];
             /** @description Start date or local wall time. */
             start?: string;
             summary?: string;
@@ -3572,6 +3624,23 @@ export interface components {
         RecoveryCodesResponseBody: {
             /** @description Newly generated single-use recovery codes shown once. */
             recovery_codes: string[] | null;
+        };
+        RecurrenceRule: {
+            /** Format: int64 */
+            count?: number;
+            /** @enum {string} */
+            frequency: "none" | "daily" | "weekly" | "monthly" | "yearly";
+            /**
+             * Format: int64
+             * @description Defaults to one.
+             */
+            interval?: number;
+            /** @enum {string} */
+            monthly_by?: "date" | "weekday";
+            /** @description Inclusive date in the event's time zone, as YYYY-MM-DD. Mutually exclusive with count. */
+            until?: string;
+            /** @description Two-letter weekdays such as MO and FR, for daily or weekly rules. */
+            weekdays?: string[] | null;
         };
         RedeemResetLinkInputBody: {
             password?: string;
@@ -7115,7 +7184,10 @@ export interface operations {
     };
     deleteCalendarEvent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Required for mutating the entire recurring series. */
+                scope?: "series";
+            };
             header?: {
                 "If-Match"?: string;
             };
@@ -7236,7 +7308,10 @@ export interface operations {
     };
     editCalendarEvent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Required for mutating the entire recurring series. */
+                scope?: "series";
+            };
             header?: {
                 "If-Match"?: string;
             };
@@ -7391,6 +7466,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarEventDocument"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listCalendarOccurrences: {
+        parameters: {
+            query: {
+                after?: string;
+                limit?: number;
+                /** @description First date of the Calendar range, as YYYY-MM-DD. */
+                start: string;
+                /** @description Exclusive end date of the Calendar range, at most 93 days after start. */
+                end: string;
+                /** @description IANA time zone in which the range dates are interpreted. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarOccurrencePage"];
                 };
             };
             /** @description Bad Request */

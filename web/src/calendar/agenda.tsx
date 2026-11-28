@@ -13,7 +13,7 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  birthdaysCalendar, calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
+  addDays, birthdaysCalendar, calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView,
 } from './dates';
 import { EventDialog } from './event-dialog';
@@ -106,10 +106,21 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     queryFn: ({ signal }) => loadPages<Calendar>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } }))),
   });
+  const rangeStart = days[0]!;
+  const rangeEnd = addDays(days.at(-1)!, 1);
   const events = useQuery({
-    queryKey: ['calendar', userID, 'events'],
-    queryFn: ({ signal }) => loadPages<Event>(async (after) =>
-      requireData(await apiClient.GET('/api/v1/calendar/events', { signal, params: { query: { after } } }))),
+    queryKey: ['calendar', userID, 'occurrences', rangeStart, rangeEnd, clock.zone],
+    queryFn: async ({ signal }) => {
+      let incomplete = false;
+      const items = await loadPages<Event>(async (after) => {
+        const page = requireData(await apiClient.GET('/api/v1/calendar/occurrences', {
+          signal, params: { query: { start: rangeStart, end: rangeEnd, timezone: clock.zone, after } },
+        }));
+        incomplete ||= page.incomplete;
+        return page;
+      });
+      return { items, incomplete };
+    },
   });
   const showBirthdays = prefs?.calendar_birthdays_hidden === false;
   const from = days[0]!;
@@ -269,7 +280,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
 
   const scheduled = useMemo(() => scheduleEvents(
-    events.data ?? [], calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
+    events.data?.items ?? [], calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
   ), [events.data, calendars.data, clock, showBirthdays, birthdays.data]);
   const timeZones = useMemo(() => [...new Set([
     'UTC', browserZone, clock.zone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
@@ -360,6 +371,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           <span>{clock.zone}</span>
         </div>
         {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
+        {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
         {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
         {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
         {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}

@@ -14,6 +14,12 @@ type ScheduleProps = {
   onEvent: (event: CalendarEvent) => void;
 };
 
+function occurrenceKey(item: ScheduleItem) {
+  if ('contactID' in item) return item.contactID + '/' + item.firstDay;
+  const { event } = item;
+  return event.recurrence_id ? event.id + '/' + event.recurrence_id : event.id;
+}
+
 export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
@@ -69,7 +75,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDa
         </div>
         <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
           <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
-          {strips.map(({ item, row, start, end }) => <EventButton key={item.event.id} {...{ item, format, busy, onEvent }}
+          {strips.map(({ item, row, start, end }) => <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent }}
             style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
         </section>
       </div>
@@ -81,7 +87,7 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDa
           const blocks = layoutTimedEvents(events.filter((item) => item.firstDay === day && item.lastDay === day && !item.allDay));
           return (
             <div key={day} className="calendar-time-column" role="group" aria-label={formatDate(day, { dateStyle: 'full' })}>
-              {blocks.map(({ item, start, end, column, columns }) => <EventButton key={item.event.id}
+              {blocks.map(({ item, start, end, column, columns }) => <EventButton key={occurrenceKey(item)}
                 {...{ item, format, busy, onEvent }} showTime={end - start >= 45} style={{
                   insetBlockStart: `${start / 14.4}%`,
                   blockSize: `${(end - start) / 14.4}%`,
@@ -115,7 +121,7 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, date, on
           <button className="calendar-date-button" type="button" aria-label={formatDate(day, { dateStyle: 'full' })}
             aria-current={day === today ? 'date' : undefined} onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
           {events.filter((item) => item.firstDay <= day && item.lastDay >= day).map((item) => (
-            <EventButton key={item.event.id} {...{ item, format, busy, onEvent }} />
+            <EventButton key={occurrenceKey(item)} {...{ item, format, busy, onEvent }} />
           ))}
         </div>
       ))}
@@ -142,7 +148,7 @@ export function AgendaList({ days, events, format, busy, onEvent, loading }: Sch
           <h3><time dateTime={day}>{formatDate(day, { dateStyle: 'full' })}</time></h3>
           <ul className="agenda-events">
             {items.map((item) => (
-              <li key={item.event.id} style={calendarColor(item.calendar.color)}>
+              <li key={occurrenceKey(item)} style={calendarColor(item.calendar.color)}>
                 {!item.allDay && <time dateTime={item.event.start}>{eventTimeLabel(item, format)}</time>}
                 <EventButton {...{ item, format, busy, onEvent }} />
                 <span>{item.allDay ? 'All day · ' : ''}{item.calendar.name}</span>

@@ -16,7 +16,12 @@
   saved in the Workspace. Quick-created timed events use floating wall-clock
   time. Open event details to edit times and other fields, follow a meeting
   link, delete a single event, or duplicate an event or series into a local
-  Calendar. Editing or deleting a recurring event requires a series editor.
+  Calendar. Use More options to set a recurrence preset or customize the
+  interval, weekdays, and end. Calendar displays occurrences with their
+  exceptions. Open any occurrence to edit or delete the whole series. Imported
+  recurrence exceptions are preserved unless you replace the schedule.
+  Occurrences in the spring-forward gap use the pre-transition UTC offset and
+  count toward the series limit, as clarified by RFC 5545 erratum 4271.
 - `/api/v1/calendars` includes `color` and `hidden`. The ETag-protected Calendar
   PATCH accepts either setting alongside an optional rename. Calendar events
   include an exclusive `end` and optional unresolved `end_zone`. The existing
@@ -26,7 +31,9 @@
   description, availability, and attendee addresses. Event PATCH accepts these
   fields and can move a single event by `calendar_id`. Use
   `POST /api/v1/calendar/events/{id}/duplicate` with the source ETag to copy an
-  event or a whole series with a fresh UID.
+  event or a whole series with a fresh UID. Use `scope=series` on event PATCH
+  or DELETE to change the entire series. The date-range occurrence feed is
+  `GET /api/v1/calendar/occurrences`.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

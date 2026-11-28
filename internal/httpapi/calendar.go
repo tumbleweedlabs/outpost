@@ -36,21 +36,25 @@ type CalendarResource struct {
 }
 
 type CalendarEventResource struct {
-	ID            string `json:"id"`
-	CalendarID    string `json:"calendar_id"`
-	Summary       string `json:"summary"`
-	Start         string `json:"start" doc:"All-day date, floating wall time, or RFC3339 UTC instant."`
-	StartZone     string `json:"start_zone,omitempty" doc:"Source time zone if the start could not be converted to an instant."`
-	End           string `json:"end" doc:"Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start."`
-	EndZone       string `json:"end_zone,omitempty" doc:"Source time zone if the end could not be converted to an instant."`
-	EditableStart bool   `json:"editable_start"`
-	Recurring     bool   `json:"recurring"`
-	ETag          string `json:"etag"`
+	ID                string          `json:"id"`
+	CalendarID        string          `json:"calendar_id"`
+	Summary           string          `json:"summary"`
+	Start             string          `json:"start" doc:"All-day date, floating wall time, or RFC3339 UTC instant."`
+	StartZone         string          `json:"start_zone,omitempty" doc:"Source time zone if the start could not be converted to an instant."`
+	End               string          `json:"end" doc:"Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start."`
+	EndZone           string          `json:"end_zone,omitempty" doc:"Source time zone if the end could not be converted to an instant."`
+	EditableStart     bool            `json:"editable_start"`
+	Recurring         bool            `json:"recurring"`
+	RecurrenceID      string          `json:"recurrence_id,omitempty" doc:"Original instance start in the occurrence feed, even for moved exceptions."`
+	OccurrenceDetails *agenda.Details `json:"occurrence_details,omitempty"`
+	ETag              string          `json:"etag"`
 }
 
 type CalendarEventDocument struct {
 	CalendarEventResource
-	ICalendar string `json:"icalendar"`
+	ICalendar         string                 `json:"icalendar"`
+	Recurrence        *agenda.RecurrenceRule `json:"recurrence,omitempty"`
+	RecurrenceSummary string                 `json:"recurrence_summary,omitempty"`
 	agenda.Details
 }
 
@@ -83,13 +87,18 @@ type CalendarConditional struct {
 	CalendarPath
 	IfMatch string `header:"If-Match" required:"false"`
 }
-type calendarPageInput struct {
+type CalendarPageInput struct {
 	After string `query:"after" maxLength:"256"`
 	Limit int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
 }
 type calendarPage[T any] struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         pagination.Page[T]
+}
+
+type CalendarEventConditional struct {
+	CalendarConditional
+	Scope string `query:"scope" enum:"series" doc:"Required for mutating the entire recurring series."`
 }
 
 func readCalendarCursor(after string, prefix id.Prefix) (pagination.Cursor, error) {
@@ -132,7 +141,7 @@ func eventJSON(row sqlcgen.CalendarEvent) *calendarEventOutput {
 	}
 	return &calendarEventOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarEventDocument{
 		CalendarEventResource: CalendarEventResource{ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt, StartZone: row.UnresolvedStartZone, End: end, EndZone: zone, EditableStart: row.EditableStart, Recurring: row.Recurring, ETag: tag},
-		ICalendar:             row.Ical, Details: payload.Details,
+		ICalendar:             row.Ical, Details: payload.Details, Recurrence: payload.Recurrence, RecurrenceSummary: payload.RecurrenceSummary,
 	}}
 }
 
@@ -247,12 +256,13 @@ func calendarOperation(name, method, path, summary string) huma.Operation {
 func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendars(api, deps)
 	registerCalendarEvents(api, deps)
+	registerCalendarOccurrences(api, deps)
 	registerCalendarEventDuplicate(api, deps)
 	registerBirthdayOccurrences(api, deps)
 }
 
 func registerCalendars(api huma.API, deps Dependencies) {
-	huma.Register(api, calendarOperation("listCalendars", http.MethodGet, calendarsPath, "List Calendars"), func(ctx context.Context, in *calendarPageInput) (*calendarPage[CalendarResource], error) {
+	huma.Register(api, calendarOperation("listCalendars", http.MethodGet, calendarsPath, "List Calendars"), func(ctx context.Context, in *CalendarPageInput) (*calendarPage[CalendarResource], error) {
 		store, p, err := calendarStore(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -379,7 +389,7 @@ type createCalendarEventInput struct {
 }
 
 func registerCalendarEvents(api huma.API, deps Dependencies) {
-	huma.Register(api, calendarOperation("listCalendarEvents", http.MethodGet, eventsPath, "List Agenda events by start date (UTC for resolved times)"), func(ctx context.Context, in *calendarPageInput) (*calendarPage[CalendarEventResource], error) {
+	huma.Register(api, calendarOperation("listCalendarEvents", http.MethodGet, eventsPath, "List Agenda events by start date (UTC for resolved times)"), func(ctx context.Context, in *CalendarPageInput) (*calendarPage[CalendarEventResource], error) {
 		store, p, err := calendarStore(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -443,8 +453,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		}
 		return eventJSON(row), nil
 	})
-	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit a single event"), func(ctx context.Context, in *struct {
-		CalendarConditional
+	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event or explicitly edit a series"), func(ctx context.Context, in *struct {
+		CalendarEventConditional
 		Body struct {
 			agenda.Fields
 			CalendarID *string `json:"calendar_id,omitempty" doc:"Move the event to this local Calendar."`
@@ -458,7 +468,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
-			payload, err := agenda.Patch(row.Ical, in.Body.Fields)
+			payload, err := agenda.Patch(row.Ical, in.Body.Fields, in.Scope == "series")
 			if err != nil {
 				return nil, calendarFieldsError(err)
 			}
@@ -473,9 +483,9 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return eventJSON(row), nil
 		})
 	})
-	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete a single event")
+	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event or explicitly delete a series")
 	remove.DefaultStatus = http.StatusNoContent
-	huma.Register(api, remove, func(ctx context.Context, in *CalendarConditional) (*struct{}, error) {
+	huma.Register(api, remove, func(ctx context.Context, in *CalendarEventConditional) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
@@ -484,7 +494,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
-			if row.Recurring {
+			if row.Recurring && in.Scope != "series" {
 				return nil, calendarFieldsError(agenda.ErrRecurring)
 			}
 			return nil, deleteCalendarEventTx(ctx, deps, q, row)
