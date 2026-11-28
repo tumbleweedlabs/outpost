@@ -160,7 +160,7 @@ func (m *storageMutation) commitFile(ctx context.Context, staging, parent *os.Ro
 		info, err := commitStagedFile(ctx, staging, parent, stage, target, sibling, validateReplace)
 		if info != nil {
 			rel := itemPath(parentPath, target)
-			m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
+			m.applied = append(m.applied, appliedMutation{uploaded: true, entries: []foundItem{{
 				relPath: rel, info: info, class: classify(target, false, visible), preserveIdentity: preserve,
 			}}})
 			return uploadETag(m.workspaceID, rel, info), err

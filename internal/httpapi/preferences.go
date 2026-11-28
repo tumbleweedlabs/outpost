@@ -92,6 +92,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 					return nil, mapDriveError(ctx, deps, err)
 				}
 				out.Body.Features.Drive = true
+				out.Body.Features.Previews = true
 				out.Body.Drive.Backend = caps.Backend
 				out.Body.Drive.ReadOnly = caps.ReadOnly
 				out.Body.Features.DriveWrite = !caps.ReadOnly

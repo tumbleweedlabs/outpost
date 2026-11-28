@@ -162,6 +162,24 @@ func Schema() []FieldSpec {
 			Description:     "Recommended chunk size in bytes advertised to clients for tus v1.0 resumable uploads.",
 		},
 		{
+			Key:             "drive.preview_cache_bytes",
+			EnvVar:          "OUTPOST_DRIVE_PREVIEW_CACHE_BYTES",
+			Type:            TypeInt,
+			Default:         2 * 1024 * 1024 * 1024,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Maximum disk usage in bytes for cached Drive previews.",
+		},
+		{
+			Key:             "drive.preview_workers",
+			EnvVar:          "OUTPOST_DRIVE_PREVIEW_WORKERS",
+			Type:            TypeInt,
+			Default:         0,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Concurrent preview workers, from 1 to 8. Zero chooses up to two based on CPU availability.",
+		},
+		{
 			Key:             "server.public_url",
 			EnvVar:          "OUTPOST_PUBLIC_URL",
 			Type:            TypeString,
@@ -409,6 +427,8 @@ type Config struct {
 	DriveArchiveMaxBytes       int64
 	DriveMaxSimpleUploadBytes  int64
 	DriveTUSChunkBytes         int64
+	DrivePreviewCacheBytes     int64
+	DrivePreviewWorkers        int
 	PublicURL                  string
 	TrustedProxies             []string
 	TLSCertFile                string
@@ -766,6 +786,10 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.DriveMaxSimpleUploadBytes = int64(val.(int))
 	case "drive.tus_chunk_bytes":
 		cfg.DriveTUSChunkBytes = int64(val.(int))
+	case "drive.preview_cache_bytes":
+		cfg.DrivePreviewCacheBytes = int64(val.(int))
+	case "drive.preview_workers":
+		cfg.DrivePreviewWorkers = val.(int)
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":
@@ -849,6 +873,12 @@ func (c *Config) validate() error {
 	}
 	if c.DriveTUSChunkBytes < 1 || c.DriveTUSChunkBytes > 64*1024*1024 {
 		return errors.New("drive.tus_chunk_bytes must be between 1 and 67108864")
+	}
+	if c.DrivePreviewCacheBytes < 1 {
+		return errors.New("drive.preview_cache_bytes must be positive")
+	}
+	if c.DrivePreviewWorkers < 0 || c.DrivePreviewWorkers > 8 {
+		return errors.New("drive.preview_workers must be between 0 and 8")
 	}
 	if c.StorageLocalRoot != "" && (!filepath.IsAbs(c.StorageLocalRoot) || strings.ContainsRune(c.StorageLocalRoot, 0)) {
 		return errors.New("storage.local_root must be an absolute directory path")

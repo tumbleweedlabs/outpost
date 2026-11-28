@@ -55,6 +55,7 @@ type appliedMutation struct {
 	entries         []foundItem // Parent before children.
 	move            *sqlcgen.DriveItem
 	trashTransition string
+	uploaded        bool
 }
 
 func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*storageMutation) error) ([]Item, error) {
@@ -121,6 +122,11 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 	})
 	if err == nil {
 		s.notifyChanges(changes)
+		for i, op := range m.applied {
+			if op.uploaded {
+				s.queueUploadedThumbnail(m.workspaceID, items[i])
+			}
+		}
 	}
 	return items, err
 }
