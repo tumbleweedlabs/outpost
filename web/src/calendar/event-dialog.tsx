@@ -5,6 +5,7 @@ import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { addDays, formatDate, formatMinutes, wallMinutes, type CalendarEvent, type CalendarResource, type TimeFormat } from './dates';
 
+import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
@@ -25,6 +26,7 @@ type Draft = {
   availability: 'busy' | 'free';
   attendees: string;
   recurrence?: RecurrenceRule;
+  alarms: AlarmDraft[];
 };
 
 function initialDraft(date: string, calendar: string, timezone: string, event?: EventDocument): Draft {
@@ -35,12 +37,18 @@ function initialDraft(date: string, calendar: string, timezone: string, event?: 
     end: event?.wall_end ?? '', timezone: !event || allDay ? timezone : event.timezone ?? '',
     location: event?.location ?? '', url: event?.url ?? '', description: event?.description ?? '',
     availability: event?.availability ?? 'busy', attendees: (event?.attendees ?? []).join(', '),
+    alarms: (event?.alarm_offsets ?? []).map((alarm, index) => ({
+      key: index + 1, position: alarm.position, minutes: String(alarm.minutes_before),
+    })),
   };
 }
 
 function payload(draft: Draft, original?: Draft) {
   const attendees = draft.attendees.split(/[,\n]/).map((part) => part.trim()).filter(Boolean);
+  const alarmOffsets = draft.alarms.map(({ position, minutes }) => ({ position, minutes_before: Number(minutes) }));
+  const alarmsChanged = JSON.stringify(draft.alarms) !== JSON.stringify(original?.alarms ?? []);
   return {
+    ...(alarmsChanged ? { alarm_offsets: alarmOffsets } : {}),
     ...(!original || original.calendar_id !== draft.calendar_id ? { calendar_id: draft.calendar_id } : {}),
     ...(!original || original.summary !== draft.summary ? { summary: draft.summary.trim() } : {}),
     ...(!original || original.start !== draft.start ? { start: draft.start } : {}),
@@ -258,6 +266,8 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
               {shown.description && <><dt>Description</dt><dd className="calendar-event-description">{shown.description}</dd></>}
               <dt>Availability</dt><dd>{shown.availability === 'free' ? 'Free' : 'Busy'}</dd>
               {!!shown.attendees?.length && <><dt>Attendees</dt><dd>{shown.attendees.join(', ')}</dd></>}
+              {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
+                .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
               {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
             </dl>
           )}
@@ -303,6 +313,9 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
                 {full && <>
                   <RecurrenceEditor original={snapshot?.recurrence} advancedSummary={advancedSummary} start={draft.start}
                     onChange={updateRecurrence} />
+                  <AlarmEditor alarms={draft.alarms} otherAlarms={snapshot?.other_alarms ?? 0}
+                    onChange={(alarms) => update('alarms', alarms)} />
+                  {seriesAction && mode === 'edit' && <p>Occurrences with their own reminders keep those reminders.</p>}
                   <label>Meeting URL<input inputMode="url" value={draft.url} onChange={(change) => update('url', change.currentTarget.value)} /></label>
                   <label>Description<textarea rows={3} value={draft.description} onChange={(change) => update('description', change.currentTarget.value)} /></label>
                   <label>Availability<select value={draft.availability} onChange={(change) => update('availability', change.currentTarget.value === 'free' ? 'free' : 'busy')}>
