@@ -21,6 +21,7 @@ const (
 	EventItemChanged    = "item.changed"
 	EventJobUpdated     = "job.updated"
 	EventSyncStatus     = "sync.status"
+	EventPreviewReady   = "preview.ready"
 	EventAuthExpired    = "auth.expired"
 	EventResyncRequired = "resync.required"
 
@@ -55,6 +56,12 @@ type SyncStatusEvent struct {
 	ConnectionID string `json:"connection_id,omitempty" doc:"Optional Mail Account or Sync Connection ID."`
 	State        string `json:"state" doc:"Sync status state (syncing, idle, auth_error, error)."`
 	Detail       string `json:"detail,omitempty" doc:"Optional short human-readable status message."`
+}
+
+// PreviewReadyEvent tells a Workspace client which derived representation is ready.
+type PreviewReadyEvent struct {
+	ItemID  string `json:"item_id" doc:"Stable Drive item ID."`
+	Variant string `json:"variant" enum:"thumb" doc:"Generated preview variant."`
 }
 
 // AuthExpiredEvent is emitted right before closing an SSE stream whose Bearer
@@ -381,6 +388,16 @@ func (h *Hub) PublishSyncStatus(workspaceID string, ev SyncStatusEvent) {
 	}
 	h.deliver(workspaceID, "", outboundMessage{
 		frame: formatEvent("", EventSyncStatus, ev),
+	})
+}
+
+// PublishThumbnailReady sends a transient notification to the owning Workspace.
+func (h *Hub) PublishThumbnailReady(workspaceID, itemID string) {
+	if workspaceID == "" {
+		return
+	}
+	h.deliver(workspaceID, "drive", outboundMessage{
+		frame: formatEvent("", EventPreviewReady, PreviewReadyEvent{ItemID: itemID, Variant: "thumb"}),
 	})
 }
 

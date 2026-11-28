@@ -1,9 +1,13 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Check, Info, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useRef, type ReactNode, type Ref } from 'react';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
 import { Menu, MenuTrigger } from '../components/ui/menu';
 import type { DriveOrder, DriveSort, Item } from './listing';
 import { ShareLinkManager } from './shares';
+import { DriveThumbnail } from './thumbnails';
 import type { FolderLayout, Layout } from './view-state';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -84,6 +88,15 @@ export function DetailsInspector({ id, userID, item, close, onShare }: {
   id: string; userID: string; item?: Item; close: () => void; onShare?: (item: Item) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const metadata = useQuery({
+    queryKey: ['drive', 'details-metadata', userID, item?.id, item?.hidden, item?.modified_at, item?.size_bytes],
+    enabled: item?.kind === 'file',
+    retry: false,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/items/{id}/metadata', {
+      signal,
+      params: { path: { id: item!.id }, query: item?.hidden ? { show_hidden: true } : undefined },
+    })),
+  }).data;
   useEffect(() => { heading.current?.focus(); }, []);
   return (
     <aside id={id} className="drive-details" aria-labelledby={id + '-title'}>
@@ -95,11 +108,16 @@ export function DetailsInspector({ id, userID, item, close, onShare }: {
       </header>
       {item ? (
         <>
+          {metadata?.thumbnail_supported && <DriveThumbnail userID={userID} item={item} />}
           <dl>
             <div><dt>Name</dt><dd><bdi>{item.name}</bdi></dd></div>
             <div><dt>Path</dt><dd><bdi>/{item.path}</bdi></dd></div>
             <div><dt>Type</dt><dd>{item.kind === 'folder' ? 'Folder' : 'File'}</dd></div>
-            {item.kind === 'file' && <div><dt>Size</dt><dd>{formatSize(item.size_bytes)}</dd></div>}
+            {metadata?.category === 'image' && <div><dt>Format</dt><dd>{metadata.media_type}</dd></div>}
+            {metadata?.width && metadata.height && (
+              <div><dt>Dimensions</dt><dd>{metadata.width} × {metadata.height} px</dd></div>
+            )}
+            {item.kind === 'file' && <div><dt>Size</dt><dd>{formatSize(metadata?.size_bytes ?? item.size_bytes)}</dd></div>}
             {item.modified_at && <div><dt>Modified</dt><dd>{modifiedTime(item.modified_at)}</dd></div>}
           </dl>
           {item.kind === 'file' && !item.hidden && (

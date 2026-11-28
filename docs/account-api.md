@@ -4,7 +4,7 @@ Generate the full OpenAPI contract with `outpost openapi dump`. Web session muta
 
 | Route | Behavior |
 | --- | --- |
-| `GET /api/v1/me/capabilities` | Discover Workspace limits and available features. Flags for the DAV server, uploads, previews, Share Links and quotas are disabled until those features ship. |
+| `GET /api/v1/me/capabilities` | Discover Workspace limits and available features. Use `features.previews` to discover Drive preview support on local or S3-backed storage. |
 | `GET/PATCH /api/v1/me/preferences` | Read preferences and their ETag or patch appearance fields. PATCH accepts an optional `If-Match`. |
 | `PUT /api/v1/me/preferences/shortcuts` | Replace the complete `shortcuts` action-to-binding map. An empty object restores defaults. Use the preferences ETag as `If-Match`. Missing and stale preconditions return 428 and 412, respectively. Successful writes emit a `settings` Workspace change. |
 | `GET/POST /api/v1/me/app-passwords` | Page through credentials or generate a DAV App Password. Creation requires step-up and returns the secret with the label and `read_write` (default) or `read_only` access. |
@@ -93,3 +93,17 @@ Omit `--config` if you do not use a config file. The command permanently discard
 - An affected idempotent creation may have completed before recovery. An exact retry returns 409 `idempotency_response_unavailable` until the original key expires. Check the existing resource before submitting a new request.
 
 The command reports counts and records a redacted audit event when it changes credentials.
+
+
+## Drive thumbnail API
+
+`GET /api/v1/drive/items/{id}/thumbnail` returns a 400 px-or-smaller raster
+thumbnail with a representation ETag. It returns `202 Accepted` with
+`Retry-After` if generation is still running. The authenticated Workspace
+event stream sends `preview.ready` with the item ID and the `thumb` variant
+when the result is ready. Clients can also retry using `Retry-After` if they
+miss the event. If the generation queue is full, the request returns `503`
+with `Retry-After`.
+
+`GET /api/v1/drive/items/{id}/metadata` reports dimensions when available
+and includes `thumbnail_supported` for eligible standard raster images.

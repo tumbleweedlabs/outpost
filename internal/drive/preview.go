@@ -5,10 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"image"
 	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"net/http"
 	"path"
@@ -32,23 +29,24 @@ const (
 // PreviewMetadata describes a live file after content inspection so clients
 // choose the appropriate lightbox handler and enforce safe serving semantics.
 type PreviewMetadata struct {
-	ItemID          string    `json:"item_id" doc:"Stable Drive item ID."`
-	Name            string    `json:"name"`
-	Path            string    `json:"path" doc:"Workspace-relative item path."`
-	SizeBytes       int64     `json:"size_bytes"`
-	ModifiedAt      time.Time `json:"modified_at"`
-	ETag            string    `json:"etag" doc:"Strong validator for the live file version."`
-	MediaType       string    `json:"media_type" doc:"Content-inspected media type."`
-	Category        string    `json:"category" enum:"image,text,code,table,document,office,archive,audio,video,binary"`
-	Handler         string    `json:"handler" enum:"image,svg,text,table,fallback" doc:"Lightbox preview handler selected by content inspection."`
-	Language        string    `json:"language,omitempty" doc:"Detected source language for text or source previews."`
-	Delimiter       string    `json:"delimiter,omitempty" enum:"comma,tab" doc:"Field delimiter for tabular previews."`
-	FallbackReason  string    `json:"fallback_reason,omitempty" enum:"unsupported,office,archive" doc:"Reason a fallback metadata and download card is shown."`
-	Width           *int      `json:"width,omitempty" doc:"Image width in pixels when available from native image headers."`
-	Height          *int      `json:"height,omitempty" doc:"Image height in pixels when available from native image headers."`
-	MaxPreviewBytes *int64    `json:"max_preview_bytes,omitempty" doc:"Byte cap applied to bounded text or tabular previews."`
-	MaxPreviewRows  *int      `json:"max_preview_rows,omitempty" doc:"Row cap applied to tabular previews."`
-	Truncated       bool      `json:"truncated" doc:"True when the live file exceeds the bounded preview byte cap."`
+	ItemID             string    `json:"item_id" doc:"Stable Drive item ID."`
+	Name               string    `json:"name"`
+	Path               string    `json:"path" doc:"Workspace-relative item path."`
+	SizeBytes          int64     `json:"size_bytes"`
+	ModifiedAt         time.Time `json:"modified_at"`
+	ETag               string    `json:"etag" doc:"Strong validator for the live file version."`
+	MediaType          string    `json:"media_type" doc:"Content-inspected media type."`
+	Category           string    `json:"category" enum:"image,text,code,table,document,office,archive,audio,video,binary"`
+	Handler            string    `json:"handler" enum:"image,svg,text,table,fallback" doc:"Lightbox preview handler selected by content inspection."`
+	Language           string    `json:"language,omitempty" doc:"Detected source language for text or source previews."`
+	Delimiter          string    `json:"delimiter,omitempty" enum:"comma,tab" doc:"Field delimiter for tabular previews."`
+	FallbackReason     string    `json:"fallback_reason,omitempty" enum:"unsupported,office,archive" doc:"Reason a fallback metadata and download card is shown."`
+	Width              *int      `json:"width,omitempty" doc:"Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image."`
+	Height             *int      `json:"height,omitempty" doc:"Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image."`
+	ThumbnailSupported bool      `json:"thumbnail_supported,omitempty" doc:"True for standard raster images within thumbnail input limits."`
+	MaxPreviewBytes    *int64    `json:"max_preview_bytes,omitempty" doc:"Byte cap applied to bounded text or tabular previews."`
+	MaxPreviewRows     *int      `json:"max_preview_rows,omitempty" doc:"Row cap applied to tabular previews."`
+	Truncated          bool      `json:"truncated" doc:"True when the live file exceeds the bounded preview byte cap."`
 }
 
 // InlineContentType returns the safe Content-Type header for GET/HEAD /content.
@@ -158,7 +156,25 @@ func inspectPreview(content *Content, ra io.ReaderAt, withDimensions bool) (Prev
 	isText := len(head) > 0 && isTextContent(head, content.Size > int64(len(head)))
 
 	// 1. Magic-byte inspection always takes precedence over filename extension.
-	if handled := inspectMagic(&meta, head, ext, content.Size, ra, withDimensions, isText); handled {
+	if handled := inspectMagic(&meta, head, ext, withDimensions, isText); handled {
+		if withDimensions && meta.Handler == "image" {
+			if meta.Width == nil {
+				headerEnd := min(content.Size, maxImageHeaderRead)
+				if meta.MediaType == "image/avif" {
+					headerEnd = avifMetadataEnd(ra, content.Size)
+				}
+				input := io.NewSectionReader(ra, 0, headerEnd)
+				if cfg, err := decodeThumbnailConfig(input, meta.MediaType); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+					meta.Width, meta.Height = &cfg.Width, &cfg.Height
+				}
+			}
+			if meta.Width != nil && meta.Height != nil {
+				meta.ThumbnailSupported = content.Size <= maxThumbnailBytes && thumbnailDimensionsOK(*meta.Width, *meta.Height)
+				if imageOrientation(ra, content.Size, meta.MediaType) >= 5 {
+					meta.Width, meta.Height = meta.Height, meta.Width
+				}
+			}
+		}
 		return meta, nil
 	}
 
@@ -225,33 +241,24 @@ func applyTextBounds(meta *PreviewMetadata) {
 	meta.Truncated = meta.SizeBytes > MaxTextPreviewBytes
 }
 
-func inspectMagic(meta *PreviewMetadata, head []byte, ext string, size int64, ra io.ReaderAt, withDimensions, isText bool) bool {
+func inspectMagic(meta *PreviewMetadata, head []byte, ext string, withDimensions, isText bool) bool {
 	// Native web images
 	if bytes.HasPrefix(head, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
 		meta.MediaType = "image/png"
 		meta.Category = "image"
 		meta.Handler = "image"
-		if withDimensions {
-			setStdImageDimensions(meta, ra, size)
-		}
 		return true
 	}
 	if bytes.HasPrefix(head, []byte{0xff, 0xd8, 0xff}) {
 		meta.MediaType = "image/jpeg"
 		meta.Category = "image"
 		meta.Handler = "image"
-		if withDimensions {
-			setStdImageDimensions(meta, ra, size)
-		}
 		return true
 	}
 	if !isText && (bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a"))) {
 		meta.MediaType = "image/gif"
 		meta.Category = "image"
 		meta.Handler = "image"
-		if withDimensions {
-			setStdImageDimensions(meta, ra, size)
-		}
 		return true
 	}
 	if !isText && len(head) >= 12 && bytes.Equal(head[0:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")) {
@@ -539,15 +546,6 @@ func inspectISOBMFF(head []byte) (kind, mediaType string) {
 		}
 	}
 	return "", ""
-}
-
-func setStdImageDimensions(meta *PreviewMetadata, ra io.ReaderAt, size int64) {
-	sr := io.NewSectionReader(ra, 0, min(size, maxImageHeaderRead))
-	cfg, _, err := image.DecodeConfig(sr)
-	if err == nil && cfg.Width > 0 && cfg.Height > 0 {
-		w, h := cfg.Width, cfg.Height
-		meta.Width, meta.Height = &w, &h
-	}
 }
 
 func parseWebPDimensions(head []byte) (int, int, bool) {

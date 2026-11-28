@@ -91,6 +91,10 @@ type Content struct {
 	ModifiedAt time.Time
 	ETag       string
 	Reader     io.ReadSeekCloser
+
+	contentHash     string
+	thumbnailOrigin string
+	thumbnailS3Tag  string
 }
 
 func (s *Service) OpenContent(ctx context.Context, workspaceID, itemID string) (*Content, error) {
@@ -131,10 +135,15 @@ func (s *Service) OpenBrowsableContent(ctx context.Context, workspaceID, itemID 
 		return nil, err
 	}
 	version := selfWriteFingerprint(info)
+	var hash string
+	if row.LocalVersion == version {
+		hash = row.ContentHash
+	}
 	return &Content{
 		ID: row.ID, Name: row.Name, Path: row.RelPath, Size: info.Size(),
 		ModifiedAt: info.ModTime().UTC(), ETag: contentETag(version),
-		Reader: &contentReader{section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version},
+		contentHash: hash,
+		Reader:      &contentReader{section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version},
 	}, nil
 }
 
