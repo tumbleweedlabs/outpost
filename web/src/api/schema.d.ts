@@ -1710,6 +1710,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Drive and Notes in the authenticated Workspace
+         * @description Returns up to five relevance-ranked matches per pillar with plain-text excerpts and highlight spans. Use a leading drive: or notes: prefix to select a pillar. Paginate with the dedicated Drive or Notes search endpoint.
+         */
+        get: operations["searchWorkspace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/shares": {
         parameters: {
             query?: never;
@@ -3611,6 +3631,12 @@ export interface components {
             prefix: string;
             region: string;
             secret_access_key_set: boolean;
+        };
+        WorkspaceSearchResults: {
+            /** @description Drive matches in relevance order, with duplicates of returned Notes removed. */
+            drive: components["schemas"]["SearchHit"][];
+            /** @description Registered Note matches in relevance order. */
+            notes: components["schemas"]["NoteSearchHit"][];
         };
         WorkspaceStorage: {
             /**
@@ -11703,6 +11729,77 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchWorkspace: {
+        parameters: {
+            query?: {
+                /** @description Search query using each pillar's terms and filters. Start with drive: or notes: to search only that pillar, especially when using a pillar-specific filter. */
+                q?: string;
+                /** @description Maximum number of results per pillar. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceSearchResults"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

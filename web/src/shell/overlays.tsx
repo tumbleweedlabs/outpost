@@ -1,27 +1,119 @@
-import { useRef, useState } from 'react';
+import { skipToken, useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
+import { useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { ArrowUpRight, Command, Search } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Command, File, Folder, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Dialog } from '../components/ui/dialog';
+import { isIndexing } from '../drive/listing';
+import { HighlightedTextView, searchDriveRequest, type HighlightedText } from '../drive/search';
+import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
+import { searchNotesRequest } from '../notes/search';
 import { shortcutLabel, type ShortcutDefinition } from '../shortcuts/registry';
 
 export interface PaletteEntry {
   id: string;
   label: string;
-  kind: 'command' | 'navigation';
+  kind: 'command' | 'navigation' | 'result';
   icon: LucideIcon;
   binding?: string;
+  highlight?: HighlightedText;
+  path?: string;
+  snippet?: HighlightedText;
   run: () => void;
 }
 
-export function CommandPalette({ entries, close }: { entries: PaletteEntry[]; close: () => void }) {
+const paletteLimit = 5;
+
+export function CommandPalette({ entries, userID, canSearch, close }: {
+  entries: PaletteEntry[]; userID: string; canSearch: boolean; close: () => void;
+}) {
   const [search, setSearch] = useState('');
+  const [settledQuery, setSettledQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
   const term = search.trimStart();
   const commandsOnly = term.startsWith('>');
-  const query = (commandsOnly ? term.slice(1) : term).trim().toLowerCase();
-  const visible = entries.filter(({ label, kind }) =>
-    (!commandsOnly || kind === 'command') && label.toLowerCase().includes(query));
+  const prefix = canSearch ? term.match(/^(drive|notes):/i) : null;
+  const pillar = prefix?.[1]?.toLowerCase();
+  const q = (commandsOnly ? term.slice(1) : term.slice(prefix?.[0].length ?? 0)).trim();
+  const local = pillar ? [] : entries.filter(({ label, kind }) =>
+    (!commandsOnly || kind === 'command') && label.toLowerCase().includes(q.toLowerCase()));
+  const searching = canSearch && !commandsOnly && q !== '';
+  const ready = searching && q === settledQuery;
+  const driveQ = ready && pillar !== 'notes' ? q : '';
+  const notesQ = ready && pillar !== 'drive' ? q : '';
+  // Leave room for Drive hits that also appear in the Notes group.
+  const driveLimit = notesQ ? paletteLimit * 2 : paletteLimit;
+
+  useEffect(() => {
+    if (!searching) return;
+    const timer = window.setTimeout(() => setSettledQuery(q), 180);
+    return () => window.clearTimeout(timer);
+  }, [q, searching]);
+
+  const drive = useQuery({
+    queryKey: ['drive', userID, 'search', 'palette', driveQ, driveLimit],
+    queryFn: driveQ ? ({ signal }) => searchDriveRequest({ q: driveQ, limit: driveLimit }, signal) : skipToken,
+    retry: false,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
+  });
+  const notes = useQuery({
+    queryKey: ['notes', userID, 'search', 'palette', notesQ],
+    queryFn: notesQ ? ({ signal }) => searchNotesRequest({ q: notesQ, limit: paletteLimit }, signal) : skipToken,
+    retry: false,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
+  });
+  const driveHits = drive.data?.items ?? [];
+  const needsNoteFolders = driveHits.some((hit) => hit.kind === 'file' && !hit.hidden && !hit.in_trash && isMarkdownFile(hit.name));
+  const noteFolders = useNoteFolders(userID, needsNoteFolders);
+  const pending = searching && (!ready || (!!driveQ && drive.isPending) || (!!notesQ && notes.isPending)
+    || (needsNoteFolders && noteFolders.isPending));
+  const noteHits = pending ? [] : notes.data?.items ?? [];
+  const noteIDs = new Set(noteHits.map((hit) => hit.id));
+  const noteEntries: PaletteEntry[] = noteHits.map((hit) => ({
+    id: hit.id, label: hit.title, kind: 'result', icon: BookOpen, path: hit.path,
+    highlight: hit.title_highlight, snippet: hit.snippet,
+    run: () => void navigate({ to: '/notes/$noteId', params: { noteId: hit.id }, search: {} }),
+  }));
+  const uniqueDriveHits = pending ? [] : driveHits.filter((hit) => !noteIDs.has(hit.id)).slice(0, paletteLimit);
+  const driveEntries: PaletteEntry[] = uniqueDriveHits.map((hit) => ({
+    id: hit.id, label: hit.name, kind: 'result', icon: hit.kind === 'folder' ? Folder : File,
+    highlight: hit.name_highlight, path: hit.path, snippet: hit.body_snippet,
+    run: () => {
+      if (hit.in_trash) {
+        void navigate({ to: '/drive', search: { view: 'trash', q } });
+      } else if (hit.kind === 'folder') {
+        void navigate({ to: '/drive', search: { folder: hit.id } });
+      } else if (!hit.hidden && isMarkdownFile(hit.name)) {
+        if (isPathInNoteFolders(hit.path, noteFolders.data ?? [])) {
+          void navigate({ to: '/notes/$noteId', params: { noteId: hit.id }, search: {} });
+        } else {
+          void navigate({ to: '/drive', search: { folder: hit.parent_id, file: hit.id } });
+        }
+      } else {
+        void navigate({ to: '/drive', search: { folder: hit.parent_id, preview: hit.id, hidden: hit.hidden || undefined } });
+      }
+    },
+  }));
+  if (noteHits.length) noteEntries.push({
+    id: 'all-notes', label: 'See all in Notes', kind: 'navigation', icon: Search,
+    run: () => void navigate({ to: '/notes', search: { q } }),
+  });
+  if (!pending && driveHits.length) driveEntries.push({
+    id: 'all-drive', label: 'See all in Drive', kind: 'navigation', icon: Search,
+    run: () => void navigate({ to: '/drive', search: { q } }),
+  });
+  const groups = [
+    { title: 'Notes', entries: noteEntries },
+    { title: 'Drive', entries: driveEntries },
+  ].filter((group) => group.entries.length > 0);
+  const visible = [...local, ...groups.flatMap((group) => group.entries)];
+  const errorText = [
+    driveQ && drive.isError ? (isIndexing(drive.error) ? 'Indexing Drive…' : 'Could not search Drive.') : '',
+    notesQ && notes.isError ? (isIndexing(notes.error) ? 'Indexing Notes…' : 'Could not search Notes.') : '',
+  ].filter(Boolean).join(' ');
+  const emptyText = pillar && !q ? 'Enter a search term' : 'No matches';
 
   return (
     <Dialog title="Search and commands" testID="command-palette" close={close} initialFocus={input}>
@@ -35,23 +127,43 @@ export function CommandPalette({ entries, close }: { entries: PaletteEntry[]; cl
         }}>
         <div className="palette-field">
           <Search size={18} aria-hidden="true" />
-          <Combobox.Input ref={input} aria-label="Search navigation and commands" data-testid="command-input"
-            placeholder="Search or type > for commands" />
+          <Combobox.Input ref={input} aria-label="Search and commands" data-testid="command-input" maxLength={1024}
+            placeholder={canSearch ? 'Search or type drive:, notes:, or >' : 'Search or type > for commands'}
+            aria-description={canSearch ? 'Use drive: or notes: to search one pillar. Type > for commands.' : 'Type > for commands.'}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventBaseUIHandler();
+            }} />
         </div>
-        <Combobox.Empty className="palette-empty">No matches</Combobox.Empty>
+        <div className="palette-empty" role="status">{errorText}</div>
+        {pending && !local.length && !errorText && <div className="palette-empty">Searching…</div>}
+        <Combobox.Empty className="palette-empty">{!pending && !errorText ? emptyText : null}</Combobox.Empty>
         <Combobox.List className="palette-results">
-          {(entry: PaletteEntry) => {
-            const Icon = entry.icon;
-            const Kind = entry.kind === 'command' ? Command : ArrowUpRight;
-            return <Combobox.Item key={entry.id} value={entry} className="palette-item">
-              <Icon size={17} aria-hidden="true" />
-              <span>{entry.label}</span>
-              {entry.binding ? <kbd>{shortcutLabel(entry.binding)}</kbd> : <Kind size={14} aria-hidden="true" />}
-            </Combobox.Item>;
-          }}
+          {local.map((entry) => <PaletteOption key={entry.id} entry={entry} />)}
+          {groups.map((group) => (
+            <Combobox.Group key={group.title}>
+              <Combobox.GroupLabel className="palette-group-label">{group.title}</Combobox.GroupLabel>
+              {group.entries.map((entry) => <PaletteOption key={entry.id} entry={entry} />)}
+            </Combobox.Group>
+          ))}
         </Combobox.List>
       </Combobox.Root>
     </Dialog>
+  );
+}
+
+function PaletteOption({ entry }: { entry: PaletteEntry }) {
+  const Icon = entry.icon;
+  const Kind = entry.kind === 'command' ? Command : ArrowUpRight;
+  return (
+    <Combobox.Item value={entry} className="palette-item">
+      <Icon size={17} aria-hidden="true" />
+      <span className="palette-item-text">
+        <bdi>{entry.highlight ? <HighlightedTextView value={entry.highlight} /> : entry.label}</bdi>
+        {entry.path && <bdi>{entry.path}</bdi>}
+        {entry.snippet && <bdi><HighlightedTextView value={entry.snippet} /></bdi>}
+      </span>
+      {entry.binding ? <kbd>{shortcutLabel(entry.binding)}</kbd> : <Kind size={14} aria-hidden="true" />}
+    </Combobox.Item>
   );
 }
 
