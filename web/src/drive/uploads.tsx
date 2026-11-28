@@ -74,6 +74,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   const [announcement, setAnnouncement] = useState('');
   const [progress, setProgress] = useState<{ jobID: string; runKey: string; value: UploadProgress }>();
   const panelID = useId();
+  const trayToggle = useRef<HTMLButtonElement>(null);
   const storage = useQuery({
     queryKey: ['jobs', userID, 'drive-storage'],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/jobs', { signal })),
@@ -302,13 +303,15 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   }
 
   function clearFinished() {
-    for (const job of jobs) {
-      if (job.status === 'queued' || job.status === 'paused' || job.status === 'collision') continue;
+    const finished = jobs.filter(canClearUpload);
+    const finishedIDs = new Set(finished.map((job) => job.id));
+    for (const job of finished) {
       if (job.tusURL) terminateTusUpload(job.tusURL);
       job.onFinished?.();
     }
-    setJobs((current) => current.filter((job) =>
-      job.status === 'queued' || job.status === 'paused' || job.status === 'collision'));
+    setJobs((current) => current.filter((job) => !finishedIDs.has(job.id)));
+    if (finished.length === jobs.length && storageJobs.length === 0) setOpen(false);
+    trayToggle.current?.focus();
   }
 
   const showTray = !readOnly || jobs.length > 0 || storageJobs.length > 0;
@@ -318,7 +321,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
       {children}
       {showTray && <aside className="upload-tray" aria-label="Activity and uploads">
         <span className="sr-only" role="status">{announcement}</span>
-        <button className="upload-tray-toggle" type="button" onClick={() => setOpen(!open)}
+        <button ref={trayToggle} className="upload-tray-toggle" type="button" onClick={() => setOpen(!open)}
           aria-label="Activity & Uploads" aria-expanded={open} aria-controls={panelID}>
           <Upload size={16} aria-hidden="true" />
           Activity &amp; Uploads
@@ -350,7 +353,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
                 resolve={(choice, apply) => resolve(job, choice, apply)} />)}
             </ul>
           )}
-          {jobs.some((job) => job.status !== 'queued' && job.status !== 'paused' && job.status !== 'collision') && (
+          {jobs.some(canClearUpload) && (
             <button type="button" className="text-button" onClick={clearFinished}>Clear finished</button>
           )}
         </div>
@@ -438,6 +441,11 @@ function resolveCollision(choice: CollisionChoice, conflict: Collision): Partial
   };
 }
 
+function canClearUpload(job: UploadJob) {
+  return job.status === 'complete' || job.status === 'skipped' || job.status === 'canceled'
+    || (job.status === 'failed' && !job.source);
+}
+
 function canUseBatchChoice(job: UploadJob) {
   return job.source?.file && (job.status === 'queued' || job.status === 'paused' || job.status === 'failed');
 }
@@ -491,7 +499,7 @@ function UploadRow({ job, active, progress, canApply, pause, resume, cancel, ret
         {job.status === 'paused' && job.source && (
           <button type="button" className="primary-button" aria-label={'Resume ' + job.name} onClick={resume}>Resume</button>
         )}
-        {(job.status === 'queued' && !sent || job.status === 'paused' || (job.status === 'failed' && job.tusURL)) && (
+        {(job.status === 'queued' && !sent || job.status === 'paused' || (job.status === 'failed' && (job.source || job.tusURL))) && (
           <button type="button" className="secondary-button" aria-label={'Cancel ' + job.name} onClick={cancel}>Cancel</button>
         )}
         {job.status === 'failed' && job.source && (
