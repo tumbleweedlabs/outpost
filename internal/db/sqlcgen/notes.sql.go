@@ -43,6 +43,20 @@ func (q *Queries) DeleteNoteFolderRegistration(ctx context.Context, arg DeleteNo
 	return result.RowsAffected()
 }
 
+const deleteNoteLinks = `-- name: DeleteNoteLinks :exec
+DELETE FROM note_links WHERE workspace_id = ? AND item_id = ?
+`
+
+type DeleteNoteLinksParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) DeleteNoteLinks(ctx context.Context, arg DeleteNoteLinksParams) error {
+	_, err := q.db.ExecContext(ctx, deleteNoteLinks, arg.WorkspaceID, arg.ItemID)
+	return err
+}
+
 const deleteNotePin = `-- name: DeleteNotePin :execrows
 DELETE FROM note_pins WHERE workspace_id = ? AND item_id = ?
 `
@@ -58,6 +72,20 @@ func (q *Queries) DeleteNotePin(ctx context.Context, arg DeleteNotePinParams) (i
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteNoteTagPaths = `-- name: DeleteNoteTagPaths :exec
+DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?
+`
+
+type DeleteNoteTagPathsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
+func (q *Queries) DeleteNoteTagPaths(ctx context.Context, arg DeleteNoteTagPathsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteNoteTagPaths, arg.WorkspaceID, arg.ItemID)
+	return err
 }
 
 const findWikiAttachmentMatches = `-- name: FindWikiAttachmentMatches :many
