@@ -128,6 +128,27 @@ func (q *Queries) GetDAVPrincipal(ctx context.Context, arg GetDAVPrincipalParams
 	return handle, err
 }
 
+const hasDAVCalendarEventName = `-- name: HasDAVCalendarEventName :one
+SELECT EXISTS (
+    SELECT 1 FROM calendar_events
+    WHERE workspace_id = ?1 AND calendar_id = ?2
+      AND coalesce(dav_name, id || '.ics') = CAST(?3 AS TEXT)
+) AS name_exists
+`
+
+type HasDAVCalendarEventNameParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+	Name        string `json:"name"`
+}
+
+func (q *Queries) HasDAVCalendarEventName(ctx context.Context, arg HasDAVCalendarEventNameParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasDAVCalendarEventName, arg.WorkspaceID, arg.CalendarID, arg.Name)
+	var name_exists bool
+	err := row.Scan(&name_exists)
+	return name_exists, err
+}
+
 const listDAVCalendarObjects = `-- name: ListDAVCalendarObjects :many
 SELECT id, dav_name, version, CAST(length(CAST(ical AS BLOB)) AS INTEGER) AS byte_length
 FROM calendar_events

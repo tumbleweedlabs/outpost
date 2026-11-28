@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Pencil, Plus } from 'lucide-react';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
-import { APIError, checkResponse, requireData } from '../api/result';
+import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { PillarLayout } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
@@ -16,6 +16,7 @@ import {
   calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
   type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView,
 } from './dates';
+import { EventDialog } from './event-dialog';
 import { MiniMonth } from './mini-month';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 
@@ -112,11 +113,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   const [eventForm, setEventForm] = useState<Event | 'new'>();
-  const [allDay, setAllDay] = useState(false);
-  const [eventStart, setEventStart] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const confirmation = useRef<HTMLDialogElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const newEventButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
@@ -127,10 +125,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     retry.current = undefined;
     setEventForm(event);
     setCalendarForm(undefined);
-    setAllDay(event !== 'new' && event.start.length === 10);
-    setEventStart(event === 'new' ? date + 'T09:00' : clock.project(event.start));
     setError('');
-  }, [clock, date]);
+  }, []);
 
   function openCalendar(calendar: Calendar | 'new') {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -249,39 +245,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'preferences');
   }
 
-  function submitEvent(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const summary = String(data.get('summary')).trim();
-    const value = String(data.get('start') ?? '');
-    const start = value.length === 16 ? value + ':00' : value;
-    const editing = eventForm && eventForm !== 'new' ? eventForm : undefined;
-    void save(async () => {
-      let saved: components['schemas']['CalendarEventDocument'];
-      if (editing) {
-        saved = requireData(await apiClient.PATCH('/api/v1/calendar/events/{id}', {
-          body: { summary, ...(editing.editable_start && start !== editing.start && { start }) },
-          params: { path: { id: editing.id }, header: { 'If-Match': editing.etag } },
-        }));
-      } else {
-        const body = { summary, start, calendar_id: String(data.get('calendar')) };
-        saved = requireData(await apiClient.POST('/api/v1/calendar/events', {
-          body, params: { header: { 'Idempotency-Key': retryKey(body) } },
-        }));
-      }
-      const savedDay = clock.project(saved.start).slice(0, 10);
-      if (saved.start !== editing?.start && !days.includes(savedDay)) goToDate(savedDay);
-    });
+  function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
+    const savedDay = clock.project(saved.start).slice(0, 10);
+    if (!days.includes(savedDay)) goToDate(savedDay);
   }
 
-  const editing = eventForm && eventForm !== 'new' ? eventForm : undefined;
-  const displayedStart = allDay ? eventStart.slice(0, 10)
-    : eventStart.length === 10 ? eventStart + 'T09:00' : eventStart;
   const scheduled = useMemo(() => scheduleEvents(events.data ?? [], calendars.data ?? [], clock.project),
     [events.data, calendars.data, clock]);
   const timeZones = useMemo(() => [...new Set([
-    'UTC', browserZone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
-  ])].sort(), [browserZone, prefs?.calendar_timezone]);
+    'UTC', browserZone, clock.zone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
+  ])].sort(), [browserZone, clock.zone, prefs?.calendar_timezone]);
   const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent };
   const onDay = (day: string) => goToView('day', day);
 
@@ -359,7 +332,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         </div>
         {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
         {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
-        {error && <p role="alert">{error}</p>}
+        {error && !eventForm && <p role="alert">{error}</p>}
         {calendarForm && (
           <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color])} onSubmit={submitCalendar}>
             <fieldset disabled={pending}>
@@ -376,45 +349,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             </fieldset>
           </form>
         )}
-        {eventForm && (
-          <form className="calendar-editor" key={editing?.id ?? 'new-event'} onSubmit={submitEvent}>
-            <fieldset disabled={pending}>
-              <legend>{editing ? 'Edit event' : 'New event'}</legend>
-              <label>Event title<input name="summary" required maxLength={255} autoFocus defaultValue={editing?.summary} /></label>
-              {!editing && (
-                <label>Calendar<select name="calendar" required>
-                  {calendars.data?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-                </select></label>
-              )}
-              <label><input type="checkbox" checked={allDay} disabled={editing?.editable_start === false} onChange={(change) => setAllDay(change.currentTarget.checked)} /> All day</label>
-              <label>Start<input key={allDay ? 'date' : 'date-time'} name="start" type={allDay ? 'date' : 'datetime-local'} step={allDay ? undefined : 1} required disabled={editing?.editable_start === false} value={displayedStart} onChange={(change) => setEventStart(change.currentTarget.value)} /></label>
-              {editing?.editable_start === false && <p>Changing this start requires the full event editor.</p>}
-              <button className="primary-button" type="submit">Save event</button>
-              {editing && <button className="secondary-button" type="button" onClick={() => {
-                const dialog = confirmation.current;
-                if (!dialog) return;
-                dialog.returnValue = '';
-                dialog.showModal();
-              }}>Delete event</button>}
-              <button className="secondary-button" type="button" onClick={closeForms}>Cancel</button>
-            </fieldset>
-          </form>
-        )}
-        {editing && (
-          <dialog ref={confirmation} className="agenda-confirm" aria-labelledby="agenda-delete-heading" onClose={(closeEvent) => {
-            if (closeEvent.currentTarget.returnValue !== 'delete') return;
-            void save(async () => checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
-              params: { path: { id: editing.id }, header: { 'If-Match': editing.etag } },
-            })));
-          }}>
-            <h2 id="agenda-delete-heading">Delete event?</h2>
-            <p>{editing.summary || 'Untitled event'}</p>
-            <form method="dialog">
-              <button type="submit" className="secondary-button" value="cancel" autoFocus>Cancel</button>
-              <button type="submit" className="primary-button" value="delete">Delete event</button>
-            </form>
-          </dialog>
-        )}
+        {eventForm && <EventDialog selection={eventForm} userID={userID} calendars={calendars.data ?? []}
+          date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
+          onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
         {calendars.isSuccess && events.isSuccess && (
           view === 'agenda' ? <AgendaList {...schedule} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />
