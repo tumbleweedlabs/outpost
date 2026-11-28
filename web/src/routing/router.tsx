@@ -97,7 +97,7 @@ const noteDetail = createRoute({
   component: () => null,
 });
 
-type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string };
+type DriveRouteParams = DriveSearchParams & { folder?: string; view?: DriveRouteView; file?: string; preview?: string };
 const validDriveSearchSorts = new Set<DriveSearchSort>(['relevance', 'newest', 'oldest', 'name', 'size']);
 
 const drive = createRoute({
@@ -111,6 +111,10 @@ const drive = createRoute({
     if (typeof search.file === 'string' && search.file) {
       return { ...out, file: search.file };
     }
+    if (search.hidden === true || search.hidden === 'true') out.hidden = true;
+    if (typeof search.preview === 'string' && search.preview) {
+      return { ...out, preview: search.preview };
+    }
     if (!out.folder && (search.view === 'recent' || search.view === 'starred' || search.view === 'trash' || search.view === 'shared')) {
       out.view = search.view;
     }
@@ -118,21 +122,22 @@ const drive = createRoute({
     if (typeof search.type === 'string' && search.type.trim()) out.type = search.type.trim();
     if (search.scope === 'trash' && out.view !== 'trash') out.scope = 'trash';
     if (search.scope === 'folder' && out.folder) out.scope = 'folder';
-    if (search.hidden === true || search.hidden === 'true') out.hidden = true;
     if (typeof search.sort === 'string' && validDriveSearchSorts.has(search.sort as DriveSearchSort)) {
       out.sort = search.sort as DriveSearchSort;
     }
     return out;
   },
   component: () => {
-    const { folder, view, file, q, type, scope, hidden, sort } = drive.useSearch();
+    const { folder, view, file, preview, q, type, scope, hidden, sort } = drive.useSearch();
     return (
       <DriveBrowser
         userID={drive.useRouteContext().user.id}
         folder={folder}
         view={view}
         file={file}
-        search={{ q, type, scope, hidden, sort }}
+        preview={preview}
+        showHiddenPreview={preview ? hidden : undefined}
+        search={{ q, type, scope, hidden: preview ? undefined : hidden, sort }}
       />
     );
   },
