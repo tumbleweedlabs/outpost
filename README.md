@@ -53,14 +53,17 @@ default local Drive storage. Keep the volume when replacing containers. Plain
 If you use a host directory in place of the named volume, give the container's
 UID/GID access to that directory and its contents before starting Outpost.
 
-The image includes FFmpeg, libvips with HEIC support, and Poppler tools.
-See `/usr/share/doc/outpost/` inside the image for Outpost's license, notices,
-Go dependency attributions, and versioned Debian source links.
+The image includes FFmpeg, libvips with the libheif/libde265 HEIC decoder,
+and Poppler. Outpost runs the media tools as separate processes. See
+`/usr/share/doc/outpost/` inside the image for Outpost's license, notices, Go
+dependency attributions, and exact Debian source links for the bundled packages.
+Debian package license files are under `/usr/share/doc/<package>/copyright`.
 
 Run the **Docker smoke** GitHub Actions workflow manually, or run
 `bash scripts/test-docker.sh` locally with Docker Compose, curl, and jq. It builds
-the image and checks setup and sign-in across a restart and container replacement
-using a disposable Compose project. The regular PR workflow runs independently.
+the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
+and sign-in across a restart and container replacement using a disposable
+Compose project. The regular PR workflow runs independently.
 
 ## Drive search
 
@@ -216,29 +219,40 @@ in `outpost.toml` to change the retention for newly trashed items. Outpost
 purges expired items during storage checks. Empty Trash leaves entries created
 in `.trash/` by external tools alone.
 
-## Drive image thumbnails
+## Drive media previews
 
-Drive Grid and Details display thumbnails for JPEG, PNG, GIF, WebP, BMP, and
-AVIF. Thumbnails fit within 400 pixels, apply orientation metadata, and
-contain only the derived image pixels. Animated files show a still. Details
-reports the image format and dimensions when available. These previews work in
-the standalone binary without optional tools.
+Drive Grid and Details display raster thumbnails up to 400 pixels. The
+lightbox opens standard images directly. It uses a WebP display preview up to
+1920 pixels for HEIC, TIFF, supported camera RAW files, and eligible native
+images over 10 MB or 24 megapixels. Generated images apply orientation and
+drop EXIF and other original metadata. The lightbox preserves GIF and
+animated WebP playback. Thumbnails are still images.
 
-Outpost queues thumbnail generation after uploads and when requested for
-existing or externally added files. Only files up to 200 MiB and 100 million
-pixels qualify. Thumbnails are disposable and live under `cache/previews/`
-in the Instance data directory. Keep that directory out of backups.
+The standalone binary handles JPEG, PNG, GIF, WebP, BMP, AVIF, and embedded
+JPEGs in supported DNG, CR2, CR3, NEF, and ARW files. RAW files without a
+supported embedded JPEG show a download card. A Linux installation can add
+`prlimit` and these optional tools on the Outpost service's `PATH`:
 
-The standalone encoder drops embedded color profiles. Wide-gamut originals
-may display different colors in thumbnail form. Jobs that exceed the processing
-deadline are skipped for that file version. Shutdown drains a running software
-decode before closing Drive storage.
+- `vips thumbnail` and `vipsheader` with libheif decoding for HEIC and TIFF.
+- `pdftoppm` for PDF page-one covers. PDF.js continues to read the original.
+- `ffmpeg` for video posters and `ffprobe` for duration, dimensions, and codec
+  metadata. The browser plays supported originals over HTTP byte ranges.
 
-The cache defaults to 2 GiB and evicts least-recently-used entries first.
-Set `OUTPOST_DRIVE_PREVIEW_CACHE_BYTES` or `preview_cache_bytes` in
-`[drive]` to adjust its size. Outpost uses up to two workers by default.
-Set `OUTPOST_DRIVE_PREVIEW_WORKERS` or `preview_workers` in `[drive]`
-to use a specific worker count from 1 to 8.
+Outpost queues generation after uploads and on demand for externally added
+files. Image input is limited to 200 MiB and 100 megapixels. PDF covers accept
+up to 200 MiB. Jobs have a 30-second budget. Each helper has an address-space
+limit of 1 GiB and an output file limit of 16 MiB. A timeout kills the helper
+process group. For video,
+each helper can read up to 4 MiB in bounded ranges from the inspected version,
+including when the source is on S3. Media that exceeds these limits can still
+be downloaded.
+
+Derived data lives under `cache/previews/` in the Instance data directory.
+Exclude it from backups. The cache defaults to 2 GiB and evicts
+least-recently-used entries first. Set `OUTPOST_DRIVE_PREVIEW_CACHE_BYTES` or
+`preview_cache_bytes` in `[drive]` to adjust its size. Outpost uses up to two
+workers by default. Set `OUTPOST_DRIVE_PREVIEW_WORKERS` or `preview_workers`
+in `[drive]` to use a specific worker count from 1 to 8.
 
 ## S3-compatible Drive storage
 

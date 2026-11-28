@@ -1,8 +1,10 @@
 package drive
 
 import (
+	"bytes"
 	"container/list"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,7 +51,7 @@ func openPreviewCache(dir string, limit int64) (*previewCache, error) {
 			_ = os.Remove(filepath.Join(dir, file.Name()))
 			continue
 		}
-		if !strings.HasPrefix(file.Name(), "thumb-") || !file.Type().IsRegular() {
+		if (!strings.HasPrefix(file.Name(), "thumb-") && !strings.HasPrefix(file.Name(), "preview-")) || !file.Type().IsRegular() {
 			continue
 		}
 		if info, err := file.Info(); err == nil {
@@ -97,7 +99,7 @@ func (c *previewCache) read(key string) []byte {
 	return data
 }
 
-func (c *previewCache) get(source thumbnailSource) *Thumbnail {
+func (c *previewCache) get(variant PreviewVariant, source thumbnailSource) *Thumbnail {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	hash := source.hash
@@ -105,7 +107,7 @@ func (c *previewCache) get(source thumbnailSource) *Thumbnail {
 		if source.alias == "" {
 			return nil
 		}
-		ref := c.read(source.alias)
+		ref := c.read(source.aliasKey(variant))
 		if len(ref) != 64 {
 			return nil
 		}
@@ -114,15 +116,22 @@ func (c *previewCache) get(source thumbnailSource) *Thumbnail {
 		}
 		hash = string(ref)
 	}
-	data := c.read(thumbnailCachePrefix + hash)
-	if len(data) < 8 {
+	key := source.cacheKey(variant, hash)
+	data := c.read(key)
+	result := &Thumbnail{ETag: `"` + key + `"`}
+	if video, ok := bytes.CutPrefix(data, []byte(videoCacheHeader)); ok {
+		metadata, picture, ok := bytes.Cut(video, []byte("\n"))
+		if !ok || json.Unmarshal(metadata, &result.video) != nil {
+			return nil
+		}
+		data = picture
+	}
+	result.Bytes = data
+	result.MediaType = previewImageType(data)
+	if result.MediaType == "" && (len(data) > 0 || result.video == nil) {
 		return nil
 	}
-	mediaType := "image/png"
-	if data[0] == 0xff && data[1] == 0xd8 {
-		mediaType = "image/jpeg"
-	}
-	return &Thumbnail{Bytes: data, MediaType: mediaType, ETag: `"` + thumbnailCachePrefix + hash + `"`}
+	return result
 }
 
 func (c *previewCache) evict(additional int64) bool {
@@ -139,11 +148,21 @@ func (c *previewCache) evict(additional int64) bool {
 	return true
 }
 
-func (c *previewCache) put(source thumbnailSource, hash string, data []byte) {
+const videoCacheHeader = "outpost-video-v1\n"
+
+func (c *previewCache) put(variant PreviewVariant, source thumbnailSource, hash string, result *Thumbnail) {
+	data := result.Bytes
+	if result.video != nil {
+		metadata, err := json.Marshal(result.video)
+		if err != nil {
+			return
+		}
+		data = append(append(append([]byte(videoCacheHeader), metadata...), '\n'), data...)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.write(thumbnailCachePrefix+hash, data) && source.alias != "" && max(int64(len(data)), cacheMinEntryBytes)+cacheMinEntryBytes <= c.limit {
-		c.write(source.alias, []byte(hash))
+	if c.write(source.cacheKey(variant, hash), data) && source.alias != "" && max(int64(len(data)), cacheMinEntryBytes)+cacheMinEntryBytes <= c.limit {
+		c.write(source.aliasKey(variant), []byte(hash))
 	}
 }
 

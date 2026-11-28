@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,6 +24,7 @@ type Thumbnail struct {
 	Bytes     []byte
 	MediaType string
 	ETag      string
+	video     *VideoPreviewMetadata
 }
 
 var (
@@ -31,16 +34,32 @@ var (
 	ErrThumbnailBusy        = errors.New("drive: thumbnail queue is full")
 )
 
+type PreviewVariant string
+
+const (
+	ThumbnailVariant      PreviewVariant = "thumb"
+	DisplayPreviewVariant PreviewVariant = "preview"
+)
+
+func (v PreviewVariant) cachePrefix() string {
+	if v == DisplayPreviewVariant {
+		return "preview-v1-"
+	}
+	return thumbnailCachePrefix
+}
+
 type thumbnailItem struct {
 	workspaceID string
 	itemID      string
 	showHidden  bool
+	variant     PreviewVariant
 }
 
 type thumbnailSource struct {
 	version string
 	hash    string // Verified SHA-256 of the live local version, if indexed.
 	alias   string // Provisional live version key when the hash is unknown.
+	profile string // Decoder profile for TIFF-based RAW filename hints.
 }
 
 type thumbnailProbe struct {
@@ -50,6 +69,7 @@ type thumbnailProbe struct {
 
 type thumbnailJob struct {
 	item   thumbnailItem
+	eager  bool
 	probe  thumbnailProbe
 	done   chan struct{}
 	source thumbnailSource
@@ -67,7 +87,7 @@ type thumbnailPool struct {
 	mu      sync.Mutex
 	jobs    map[thumbnailItem]*thumbnailJob
 	skipped map[thumbnailItem]thumbnailFailure
-	onReady func(workspaceID, itemID string)
+	onReady func(workspaceID, itemID, variant string)
 }
 
 type thumbnailFailure struct {
@@ -114,16 +134,17 @@ func (s *Service) startThumbnailPool(workers int, cacheBytes int64) {
 	}
 }
 
-func (s *Service) SetOnThumbnailReady(fn func(workspaceID, itemID string)) {
+func (s *Service) SetOnPreviewReady(fn func(workspaceID, itemID, variant string)) {
 	s.thumbnails.mu.Lock()
 	defer s.thumbnails.mu.Unlock()
 	s.thumbnails.onReady = fn
 }
 
 func (s *Service) queueUploadedThumbnail(workspaceID string, item Item) {
-	if item.Kind == "file" && item.SizeBytes > 0 && item.SizeBytes <= maxThumbnailBytes {
-		s.thumbnails.queue(thumbnailItem{workspaceID, item.ID, item.Hidden}, s.thumbnails.eager, thumbnailProbe{})
+	if item.Kind != "file" || item.SizeBytes <= 0 {
+		return
 	}
+	s.thumbnails.queue(thumbnailItem{workspaceID, item.ID, item.Hidden, ThumbnailVariant}, s.thumbnails.eager, thumbnailProbe{})
 }
 
 func (p *thumbnailPool) queue(item thumbnailItem, queue chan *thumbnailJob, probe thumbnailProbe) *thumbnailJob {
@@ -132,7 +153,7 @@ func (p *thumbnailPool) queue(item thumbnailItem, queue chan *thumbnailJob, prob
 	if job := p.jobs[item]; job != nil {
 		return job
 	}
-	job := &thumbnailJob{item: item, probe: probe, done: make(chan struct{})}
+	job := &thumbnailJob{item: item, eager: queue == p.eager, probe: probe, done: make(chan struct{})}
 	select {
 	case queue <- job:
 		p.jobs[item] = job
@@ -157,7 +178,10 @@ func (s *Service) runThumbnails(ctx context.Context) {
 			}
 		}
 		jobCtx, cancel := context.WithTimeout(ctx, thumbnailTimeout)
-		job.source, job.result, job.err = s.generateThumbnail(jobCtx, job.item, job.probe)
+		job.source, job.result, job.err = s.generateThumbnail(jobCtx, job)
+		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+			job.result, job.err = nil, ErrThumbnailTimedOut
+		}
 		cancel()
 		if errors.Is(job.err, ErrThumbnailUnsupported) || errors.Is(job.err, ErrThumbnailTooLarge) || errors.Is(job.err, ErrThumbnailTimedOut) {
 			p.rememberFailure(job.item, job.source, job.err)
@@ -167,14 +191,28 @@ func (s *Service) runThumbnails(ctx context.Context) {
 		notify := p.onReady
 		close(job.done)
 		p.mu.Unlock()
-		if job.err == nil && notify != nil {
-			notify(job.item.workspaceID, job.item.itemID)
+		if job.err == nil && len(job.result.Bytes) != 0 && notify != nil {
+			notify(job.item.workspaceID, job.item.itemID, string(job.item.variant))
 		}
 	}
 }
 
 func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Thumbnail, error) {
-	item := thumbnailItem{workspaceID, itemID, showHidden}
+	thumbnail, err := s.OpenDerivedPreview(ctx, workspaceID, itemID, showHidden, ThumbnailVariant, "")
+	if thumbnail != nil && len(thumbnail.Bytes) == 0 {
+		return nil, ErrThumbnailUnsupported
+	}
+	return thumbnail, err
+}
+
+// OpenDerivedPreview returns a cached or newly generated representation of a
+// live Drive item. Callers authorize the item before calling this method. An
+// optional source version pins the result to previously inspected metadata.
+func (s *Service) OpenDerivedPreview(ctx context.Context, workspaceID, itemID string, showHidden bool, variant PreviewVariant, version string) (*Thumbnail, error) {
+	if variant != ThumbnailVariant && variant != DisplayPreviewVariant {
+		return nil, ErrThumbnailUnsupported
+	}
+	item := thumbnailItem{workspaceID, itemID, showHidden, variant}
 	waitCtx, cancel := context.WithTimeout(ctx, thumbnailWait)
 	defer cancel()
 	content, err := s.OpenBrowsableContent(waitCtx, workspaceID, itemID, showHidden)
@@ -182,12 +220,15 @@ func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string,
 		return nil, err
 	}
 	defer content.Reader.Close()
-	if content.Size > maxThumbnailBytes {
+	if version != "" && version != content.ETag {
+		return nil, ErrContentChanged
+	}
+	if item.variant == DisplayPreviewVariant && content.Size > maxThumbnailBytes {
 		return nil, ErrThumbnailTooLarge
 	}
 	source := content.thumbnailSource()
 	p := s.thumbnails
-	if thumbnail := p.cache.get(source); thumbnail != nil {
+	if thumbnail := s.cachedDerivedPreview(item.variant, source); thumbnail != nil {
 		return thumbnail, nil
 	}
 	p.mu.Lock()
@@ -198,7 +239,7 @@ func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string,
 		return nil, skipped.err
 	}
 	if job == nil {
-		mediaType, err := probeThumbnail(content)
+		mediaType, err := s.probeThumbnail(content, item.variant)
 		if err != nil && waitCtx.Err() == nil {
 			if errors.Is(err, ErrThumbnailUnsupported) {
 				p.rememberFailure(item, source, err)
@@ -244,7 +285,7 @@ func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string,
 
 // Probe with a bounded range so a non-image does not enter the worker queue
 // or start an open-ended S3 transfer.
-func probeThumbnail(content *Content) (string, error) {
+func (s *Service) probeThumbnail(content *Content, variant PreviewVariant) (string, error) {
 	head := make([]byte, min(content.Size, sniffBufferSize))
 	if len(head) == 0 {
 		return "", ErrThumbnailUnsupported
@@ -257,32 +298,98 @@ func probeThumbnail(content *Content) (string, error) {
 		return "", err
 	}
 	meta := PreviewMetadata{}
-	if !inspectMagic(&meta, head, "", false, isTextContent(head, content.Size > int64(len(head)))) || meta.Handler != "image" {
+	inspectMagic(&meta, head, strings.ToLower(path.Ext(content.Name)), false, isTextContent(head, content.Size > int64(len(head))))
+	caps := s.PreviewToolCapabilities()
+	if meta.Handler == "video" && variant == ThumbnailVariant && (caps.VideoPoster || caps.VideoMetadata) {
+		return meta.MediaType, nil
+	}
+	if content.Size > maxThumbnailBytes {
+		return "", ErrThumbnailTooLarge
+	}
+	if variant == DisplayPreviewVariant && meta.PreserveAnimation {
 		return "", ErrThumbnailUnsupported
+	}
+	switch meta.MediaType {
+	case rawPreviewMediaType:
+		return meta.MediaType, nil
+	case "image/heic", "image/tiff":
+		if caps.HEICTIFF {
+			return meta.MediaType, nil
+		}
+	case "application/pdf":
+		if caps.PDFCover && variant == ThumbnailVariant {
+			return meta.MediaType, nil
+		}
+	}
+	if meta.Handler != "image" {
+		return "", ErrThumbnailUnsupported
+	}
+	if variant == DisplayPreviewVariant && content.Size <= displayPreviewBytes {
+		inspectNativeImage(&meta.PreviewDetails, content, readerAt)
+		if !oversizedImage(meta.PreviewDetails) {
+			return "", ErrThumbnailUnsupported
+		}
 	}
 	return meta.MediaType, nil
 }
 
-func (s *Service) generateThumbnail(ctx context.Context, item thumbnailItem, probe thumbnailProbe) (thumbnailSource, *Thumbnail, error) {
+func (s *Service) generateThumbnail(ctx context.Context, job *thumbnailJob) (thumbnailSource, *Thumbnail, error) {
+	item, probe := job.item, job.probe
+	eagerThumbnail := job.eager && item.variant == ThumbnailVariant
 	content, err := s.OpenBrowsableContent(ctx, item.workspaceID, item.itemID, item.showHidden)
 	if err != nil {
 		return thumbnailSource{}, nil, err
 	}
 	defer content.Reader.Close()
 	source := content.thumbnailSource()
-	if content.Size > maxThumbnailBytes {
+	if item.variant == DisplayPreviewVariant && content.Size > maxThumbnailBytes {
 		return source, nil, ErrThumbnailTooLarge
 	}
-	if thumbnail := s.thumbnails.cache.get(source); thumbnail != nil {
-		return source, thumbnail, nil
+	cached := s.cachedDerivedPreview(item.variant, source)
+	if cached != nil && !eagerThumbnail {
+		return source, cached, nil
 	}
 
 	mediaType := probe.mediaType
 	if mediaType == "" || probe.version != source.version {
-		mediaType, err = probeThumbnail(content)
+		mediaType, err = s.probeThumbnail(content, item.variant)
 		if err != nil {
 			return source, nil, err
 		}
+	}
+	if eagerThumbnail && strings.HasPrefix(mediaType, "image/") {
+		// Only an image may need a second representation. Queue it after
+		// inspecting the upload so text and other thumbnails leave room.
+		if mediaType, err := s.probeThumbnail(content, DisplayPreviewVariant); err == nil {
+			display := item
+			display.variant = DisplayPreviewVariant
+			s.thumbnails.queue(display, s.thumbnails.eager, thumbnailProbe{source.version, mediaType})
+		}
+	}
+	if cached != nil {
+		return source, cached, nil
+	}
+	if strings.HasPrefix(mediaType, "video/") {
+		result, err := s.previewTools.renderVideo(ctx, content, mediaType)
+		if err != nil {
+			return source, nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return source, nil, err
+		}
+		hash := source.hash
+		if hash == "" && source.alias == "" {
+			return source, nil, ErrThumbnailUnsupported
+		}
+		if hash == "" {
+			// A bounded read cannot establish a whole-object hash. Keep the
+			// provisional version key until a full content hash is known.
+			hash = fmt.Sprintf("%x", sha256.Sum256([]byte("video-version:"+source.alias)))
+		}
+		profile := source.videoProfile(s.PreviewToolCapabilities())
+		result.ETag = `"` + profile.cacheKey(item.variant, hash) + `"`
+		s.thumbnails.cache.put(item.variant, profile, hash, result)
+		return source, result, nil
 	}
 	raw := make([]byte, content.Size)
 	input := cancelableCopy{ctx: ctx, input: content.Reader}
@@ -292,14 +399,26 @@ func (s *Service) generateThumbnail(ctx context.Context, item thumbnailItem, pro
 	hash := source.hash
 	if hash == "" {
 		hash = fmt.Sprintf("%x", sha256.Sum256(raw))
-		if thumbnail := s.thumbnails.cache.get(thumbnailSource{hash: hash}); thumbnail != nil {
-			s.thumbnails.cache.put(source, hash, thumbnail.Bytes)
+		if thumbnail := s.thumbnails.cache.get(item.variant, thumbnailSource{hash: hash, profile: source.profile}); thumbnail != nil {
+			s.thumbnails.cache.put(item.variant, source, hash, thumbnail)
 			return source, thumbnail, nil
 		}
 	}
-	data, outputType, err := renderThumbnail(ctx, raw, mediaType)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return source, nil, ErrThumbnailTimedOut
+	orientation := 0
+	if mediaType == rawPreviewMediaType {
+		raw, orientation = embeddedRawJPEG(raw)
+		if raw == nil {
+			return source, nil, ErrThumbnailUnsupported
+		}
+		mediaType = "image/jpeg"
+	}
+	var data []byte
+	var outputType string
+	switch mediaType {
+	case "image/heic", "image/tiff", "application/pdf":
+		data, outputType, err = s.previewTools.renderPhotoOrPDF(ctx, raw, mediaType, item.variant)
+	default:
+		data, outputType, err = renderThumbnail(ctx, raw, mediaType, item.variant, orientation)
 	}
 	if err != nil {
 		return source, nil, err
@@ -307,15 +426,18 @@ func (s *Service) generateThumbnail(ctx context.Context, item thumbnailItem, pro
 	if err := ctx.Err(); err != nil {
 		return source, nil, err
 	}
-	s.thumbnails.cache.put(source, hash, data)
-	return source, &Thumbnail{
-		Bytes: data, MediaType: outputType, ETag: `"` + thumbnailCachePrefix + hash + `"`,
-	}, nil
+	result := &Thumbnail{Bytes: data, MediaType: outputType, ETag: `"` + source.cacheKey(item.variant, hash) + `"`}
+	s.thumbnails.cache.put(item.variant, source, hash, result)
+	return source, result, nil
 }
 
 func (c *Content) thumbnailSource() thumbnailSource {
 	version := c.ETag + "\x00" + c.thumbnailOrigin
 	source := thumbnailSource{version: version, hash: c.contentHash}
+	if rawTIFFExtension(strings.ToLower(path.Ext(c.Name))) {
+		source.profile = "raw-"
+		source.version += "\x00raw"
+	}
 	if source.hash != "" {
 		return source
 	}
@@ -328,6 +450,32 @@ func (c *Content) thumbnailSource() thumbnailSource {
 		}
 		provisional = fmt.Sprintf("s3:%s\x00%d\x00%s", c.thumbnailOrigin, c.Size, c.thumbnailS3Tag)
 	}
-	source.alias = thumbnailCachePrefix + "ref-" + fmt.Sprintf("%x", sha256.Sum256([]byte(provisional)))
+	source.alias = fmt.Sprintf("%x", sha256.Sum256([]byte(provisional)))
 	return source
+}
+
+func (s thumbnailSource) cacheKey(variant PreviewVariant, hash string) string {
+	return variant.cachePrefix() + s.profile + hash
+}
+
+func (s thumbnailSource) aliasKey(variant PreviewVariant) string {
+	return s.cacheKey(variant, "ref-"+s.alias)
+}
+
+func (s thumbnailSource) videoProfile(caps PreviewToolCapabilities) thumbnailSource {
+	// Adding a helper should make previously partial video results eligible
+	// for regeneration without invalidating standard image cache entries.
+	s.profile += fmt.Sprintf("video-%t-%t-", caps.VideoPoster, caps.VideoMetadata)
+	return s
+}
+
+func (s *Service) cachedDerivedPreview(variant PreviewVariant, source thumbnailSource) *Thumbnail {
+	cache := s.thumbnails.cache
+	if result := cache.get(variant, source); result != nil {
+		return result
+	}
+	if caps := s.PreviewToolCapabilities(); variant == ThumbnailVariant && (caps.VideoPoster || caps.VideoMetadata) {
+		return cache.get(variant, source.videoProfile(caps))
+	}
+	return nil
 }

@@ -17,10 +17,13 @@ import (
 )
 
 const (
-	thumbnailEdge      = 400
-	maxThumbnailBytes  = 200 * 1024 * 1024
-	maxThumbnailPixels = 100_000_000
-	maxEXIFBytes       = 64 * 1024
+	thumbnailEdge        = 400
+	displayPreviewEdge   = 1920
+	displayPreviewBytes  = 10_000_000
+	displayPreviewPixels = 24_000_000
+	maxThumbnailBytes    = 200 * 1024 * 1024
+	maxThumbnailPixels   = 100_000_000
+	maxEXIFBytes         = 64 * 1024
 )
 
 func thumbnailDimensionsOK(width, height int) bool {
@@ -41,7 +44,11 @@ func decodeThumbnailConfig(r io.Reader, mediaType string) (image.Config, error) 
 	}
 }
 
-func renderThumbnail(ctx context.Context, raw []byte, mediaType string) ([]byte, string, error) {
+func renderThumbnail(ctx context.Context, raw []byte, mediaType string, variant PreviewVariant, inheritedOrientation int) ([]byte, string, error) {
+	edge := thumbnailEdge
+	if variant == DisplayPreviewVariant {
+		edge = displayPreviewEdge
+	}
 	source := bytes.NewReader(raw)
 	cfg, err := decodeThumbnailConfig(source, mediaType)
 	if err != nil {
@@ -80,23 +87,30 @@ func renderThumbnail(ctx context.Context, raw []byte, mediaType string) ([]byte,
 		return nil, "", ErrThumbnailTooLarge
 	}
 	width, height := bounds.Dx(), bounds.Dy()
-	if factor := max(width, height) / thumbnailEdge; factor >= 2 {
+	if factor := max(width, height) / edge; factor >= 2 {
 		reduced, err := reduceThumbnail(ctx, decoded, factor)
 		if err != nil {
 			return nil, "", err
 		}
 		decoded, bounds = reduced, reduced.Bounds()
 	}
-	if longest := max(width, height); longest > thumbnailEdge {
-		width = max(1, (width*thumbnailEdge+longest/2)/longest)
-		height = max(1, (height*thumbnailEdge+longest/2)/longest)
+	if longest := max(width, height); longest > edge {
+		width = max(1, (width*edge+longest/2)/longest)
+		height = max(1, (height*edge+longest/2)/longest)
 	}
 	scaled := image.NewNRGBA(image.Rect(0, 0, width, height))
 	draw.BiLinear.Scale(scaled, scaled.Bounds(), decoded, bounds, draw.Src, nil)
 	orientation := imageOrientation(bytes.NewReader(raw), int64(len(raw)), mediaType)
+	if orientation == 0 && inheritedOrientation > 1 {
+		orientation = inheritedOrientation
+	}
 	picture := orientedImage{scaled, orientation}
 
 	var result bytes.Buffer
+	if variant == DisplayPreviewVariant {
+		err := webp.Encode(&result, picture, webp.EncodeOptions{Quality: 85, Method: 2, Threads: 1})
+		return result.Bytes(), "image/webp", err
+	}
 	if mediaType == "image/jpeg" {
 		err := jpeg.Encode(&result, picture, &jpeg.Options{Quality: 85})
 		return result.Bytes(), "image/jpeg", err
@@ -242,7 +256,7 @@ func imageOrientation(r io.ReaderAt, size int64, mediaType string) int {
 	case "image/webp":
 		offset = 12
 	default:
-		return 1 // AVIF's decoder applies the container transforms.
+		return 0 // AVIF's decoder applies the container transforms.
 	}
 	var chunk [8]byte
 	for count := 0; count < 64 && offset+int64(len(chunk)) <= size; count++ {
@@ -255,7 +269,7 @@ func imageOrientation(r io.ReaderAt, size int64, mediaType string) int {
 		case "image/jpeg":
 			// JPEG segments before Start of Scan carry the metadata.
 			if chunk[0] != 0xff || chunk[1] == 0xda || chunk[1] == 0xd9 {
-				return 1
+				return 0
 			}
 			if chunk[1] == 0xff {
 				offset++
@@ -291,7 +305,7 @@ func imageOrientation(r io.ReaderAt, size int64, mediaType string) int {
 		}
 		offset += length + padding
 	}
-	return 1
+	return 0
 }
 
 func tiffOrientation(data []byte) int {
@@ -324,4 +338,17 @@ func tiffOrientation(data []byte) int {
 		}
 	}
 	return 0
+}
+
+func previewImageType(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8}):
+		return "image/jpeg"
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	default:
+		return ""
+	}
 }

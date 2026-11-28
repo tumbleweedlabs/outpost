@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Item } from './listing';
 
@@ -44,6 +44,28 @@ export async function fetchThumbnail(href: string, signal: AbortSignal): Promise
   }
 }
 
+export function derivedImageURL(id: string, showHidden: boolean, variant: 'thumbnail' | 'preview', version?: string) {
+  const path = '/api/v1/drive/items/' + encodeURIComponent(id) + '/' + variant;
+  const query = new URLSearchParams();
+  if (showHidden) query.set('show_hidden', 'true');
+  if (version) query.set('version', version);
+  return query.size ? path + '?' + query : path;
+}
+
+export function useDerivedImage(queryKey: QueryKey, href: string | undefined) {
+  const query = useQuery({
+    queryKey,
+    enabled: !!href,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: ({ signal }) => fetchThumbnail(href!, signal),
+    refetchInterval: ({ state }) => thumbnailRetryInterval(state.data),
+  });
+  const objectURL = useThumbnailURL(query.data);
+  const url = href ? objectURL : undefined;
+  return { url, pending: !!href && (query.isPending || (!!query.data && !url)) };
+}
+
 export function DriveThumbnail({ userID, item, fallback }: {
   userID: string; item: Item; fallback?: ReactNode;
 }) {
@@ -62,21 +84,14 @@ export function DriveThumbnail({ userID, item, fallback }: {
     return () => observer.disconnect();
   }, [item.kind, visible]);
 
-  const href = '/api/v1/drive/items/' + encodeURIComponent(item.id) + '/thumbnail' + (item.hidden ? '?show_hidden=true' : '');
-  const thumbnail = useQuery({
-    queryKey: ['drive', 'thumbnail', userID, item.id, item.hidden, item.modified_at, item.size_bytes],
-    enabled: visible && item.kind === 'file',
-    staleTime: 30_000,
-    retry: false,
-    queryFn: ({ signal }) => fetchThumbnail(href, signal),
-    refetchInterval: ({ state }) => thumbnailRetryInterval(state.data),
-  });
-
-  const imageURL = useThumbnailURL(thumbnail.data);
+  const thumbnail = useDerivedImage(
+    ['drive', 'thumbnail', userID, item.id, item.hidden, item.modified_at, item.size_bytes],
+    visible && item.kind === 'file' ? derivedImageURL(item.id, item.hidden, 'thumbnail') : undefined,
+  );
 
   return (
     <span className="drive-thumbnail" ref={frame} aria-hidden="true">
-      {imageURL ? <img src={imageURL} alt="" decoding="async" draggable={false} /> : fallback}
+      {thumbnail.url ? <img src={thumbnail.url} alt="" decoding="async" draggable={false} /> : fallback}
     </span>
   );
 }

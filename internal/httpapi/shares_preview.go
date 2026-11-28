@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	publicShareMetadataPath  = publicSharesBasePath + "/metadata"
-	publicShareContentPath   = publicSharesBasePath + "/content"
-	publicShareThumbnailPath = publicSharesBasePath + "/thumbnail"
+	publicShareMetadataPath       = publicSharesBasePath + "/metadata"
+	publicShareContentPath        = publicSharesBasePath + "/content"
+	publicShareThumbnailPath      = publicSharesBasePath + "/thumbnail"
+	publicShareDisplayPreviewPath = publicSharesBasePath + "/preview"
 )
 
 type publicPreviewMetadataOutput struct {
@@ -77,28 +78,32 @@ func registerPublicSharePreview(root chi.Router, api huma.API, deps Dependencies
 	root.Get(publicShareContentPath, contentHandler)
 	root.Head(publicShareContentPath, contentHandler)
 
-	root.Get(publicShareThumbnailPath, func(w http.ResponseWriter, r *http.Request) {
-		setPublicSharePrivacyHeaders(w)
-		ctx := r.Context()
-		svc := resolveSharesService(deps)
-		if svc == nil {
-			writePublicShareProblem(w, r, publicUnavailableProblem(ctx))
-			return
-		}
-		thumb, err := svc.OpenPublicThumbnail(ctx, chi.URLParam(r, "token"), ClientInfoFromContext(ctx).IP, publicUnlockCookie(r))
-		if errors.Is(err, context.Canceled) {
-			return
-		}
-		if err != nil {
-			var problem *Problem
-			if !errors.As(thumbnailProblem(err), &problem) {
-				problem = mapPublicShareProblem(ctx, deps, err)
+	derivedHandler := func(variant drive.PreviewVariant) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			setPublicSharePrivacyHeaders(w)
+			ctx := r.Context()
+			svc := resolveSharesService(deps)
+			if svc == nil {
+				writePublicShareProblem(w, r, publicUnavailableProblem(ctx))
+				return
 			}
-			writePublicShareProblem(w, r, problem)
-			return
+			thumb, err := svc.OpenPublicDerivedPreview(ctx, chi.URLParam(r, "token"), ClientInfoFromContext(ctx).IP, publicUnlockCookie(r), variant, r.URL.Query().Get("version"))
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			if err != nil {
+				var problem *Problem
+				if !errors.As(derivedPreviewProblem(err, variant), &problem) {
+					problem = mapPublicShareProblem(ctx, deps, err)
+				}
+				writePublicShareProblem(w, r, problem)
+				return
+			}
+			servePreviewThumbnail(w, r, thumb)
 		}
-		servePreviewThumbnail(w, r, thumb)
-	})
+	}
+	root.Get(publicShareThumbnailPath, derivedHandler(drive.ThumbnailVariant))
+	root.Get(publicShareDisplayPreviewPath, derivedHandler(drive.DisplayPreviewVariant))
 	documentPublicSharePreviewStreams(api)
 }
 
@@ -164,9 +169,9 @@ func documentPublicSharePreviewStreams(api huma.API) {
 				Headers:     map[string]*huma.Header{"Content-Range": header("Total size as bytes */<size>.")},
 			}
 		}
-		if path == publicShareThumbnailPath {
+		if path == publicShareThumbnailPath || path == publicShareDisplayPreviewPath {
 			retry := map[string]*huma.Header{"Retry-After": header("Seconds until the next polling attempt.")}
-			responses["202"] = &huma.Response{Description: "Thumbnail generation is pending.", Headers: retry}
+			responses["202"] = &huma.Response{Description: "Preview generation is pending.", Headers: retry}
 			responses["503"].Headers = retry
 		}
 		api.OpenAPI().AddOperation(&huma.Operation{
@@ -180,5 +185,7 @@ func documentPublicSharePreviewStreams(api huma.API) {
 	add("headPublicSharePreviewContent", http.MethodHead, publicShareContentPath, "Inspect live shared file preview headers",
 		append(scope, version), nil)
 	add("getPublicShareThumbnail", http.MethodGet, publicShareThumbnailPath, "Get an orientation-correct, metadata-stripped shared thumbnail",
-		append(scope, ranges...), map[string]*huma.MediaType{"image/png": binary, "image/jpeg": binary}, 413, 415, 503)
+		append(append(scope, version), ranges...), map[string]*huma.MediaType{"image/png": binary, "image/jpeg": binary, "image/webp": binary}, 413, 415, 503)
+	add("getPublicShareDisplayPreview", http.MethodGet, publicShareDisplayPreviewPath, "Get a selective metadata-stripped shared display preview",
+		append(append(scope, version), ranges...), map[string]*huma.MediaType{"image/webp": binary}, 413, 415, 503)
 }

@@ -46,8 +46,9 @@ type capabilityOutput struct {
 			SoftQuota    bool `json:"soft_quota"`
 		} `json:"features"`
 		Drive struct {
-			Backend  string `json:"backend" enum:"local,s3"`
-			ReadOnly bool   `json:"read_only"`
+			Backend      string                         `json:"backend" enum:"local,s3"`
+			ReadOnly     bool                           `json:"read_only"`
+			PreviewTools *drive.PreviewToolCapabilities `json:"preview_tools,omitempty"`
 		} `json:"drive"`
 	}
 }
@@ -95,6 +96,8 @@ func registerPreferences(api huma.API, deps Dependencies) {
 				out.Body.Features.Previews = true
 				out.Body.Drive.Backend = caps.Backend
 				out.Body.Drive.ReadOnly = caps.ReadOnly
+				previewTools := svc.PreviewToolCapabilities()
+				out.Body.Drive.PreviewTools = &previewTools
 				out.Body.Features.DriveWrite = !caps.ReadOnly
 				out.Body.Features.Uploads = !caps.ReadOnly
 			}

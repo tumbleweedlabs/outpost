@@ -599,6 +599,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/items/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a selective metadata-stripped display preview
+         * @description Returns a display image up to 1920 pixels on its longest edge for oversized or non-browser photos. Retry after a 202 response or a preview.ready signal.
+         */
+        get: operations["getDriveItemDisplayPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/items/{id}/thumbnail": {
         parameters: {
             query?: never;
@@ -607,7 +627,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get a metadata-stripped standard image thumbnail
+         * Get a metadata-stripped thumbnail or poster
          * @description Returns a thumbnail up to 400 pixels on its longest edge. Retry after a 202 response or when a preview.ready signal arrives for this item.
          */
         get: operations["getDriveItemThumbnail"];
@@ -1392,6 +1412,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/shares/{token}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a selective metadata-stripped shared display preview */
+        get: operations["getPublicShareDisplayPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/shares/{token}/thumbnail": {
         parameters: {
             query?: never;
@@ -1686,6 +1723,7 @@ export interface components {
         DriveStruct: {
             /** @enum {string} */
             backend: "local" | "s3";
+            preview_tools?: components["schemas"]["PreviewToolCapabilities"];
             read_only: boolean;
         };
         DriveTrashImpactInputBody: {
@@ -2269,6 +2307,8 @@ export interface components {
              * @enum {string}
              */
             delimiter?: "comma" | "tab";
+            /** @description True when this file is eligible for a generated display preview. */
+            display_preview_supported?: boolean;
             /** @description Strong validator for the live file version. */
             etag: string;
             /**
@@ -2303,12 +2343,18 @@ export interface components {
             /** Format: date-time */
             modified_at: string;
             name: string;
+            /** @description Use the original for playback of GIF or animated WebP in native image viewers. */
+            preserve_animation?: boolean;
             /** Format: int64 */
             size_bytes: number;
-            /** @description True for standard raster images within thumbnail input limits. */
+            /** @description True when this file is eligible for a generated thumbnail under the current preview capabilities. */
             thumbnail_supported?: boolean;
             /** @description True when the live file exceeds the bounded preview byte cap. */
             truncated: boolean;
+            /** @description Video dimensions, duration and codecs when available. */
+            video?: components["schemas"]["VideoPreviewMetadata"];
+            /** @description True while the video metadata worker is still running. */
+            video_metadata_pending?: boolean;
             /**
              * Format: int64
              * @description Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
@@ -2325,6 +2371,8 @@ export interface components {
              * @enum {string}
              */
             delimiter?: "comma" | "tab";
+            /** @description True when this file is eligible for a generated display preview. */
+            display_preview_supported?: boolean;
             /** @description Strong validator for the live file version. */
             etag: string;
             /**
@@ -2363,17 +2411,33 @@ export interface components {
             name: string;
             /** @description Workspace-relative item path. */
             path: string;
+            /** @description Use the original for playback of GIF or animated WebP in native image viewers. */
+            preserve_animation?: boolean;
             /** Format: int64 */
             size_bytes: number;
-            /** @description True for standard raster images within thumbnail input limits. */
+            /** @description True when this file is eligible for a generated thumbnail under the current preview capabilities. */
             thumbnail_supported?: boolean;
             /** @description True when the live file exceeds the bounded preview byte cap. */
             truncated: boolean;
+            /** @description Video dimensions, duration and codecs when available. */
+            video?: components["schemas"]["VideoPreviewMetadata"];
+            /** @description True while the video metadata worker is still running. */
+            video_metadata_pending?: boolean;
             /**
              * Format: int64
              * @description Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
              */
             width?: number;
+        };
+        PreviewToolCapabilities: {
+            /** @description Isolated HEIC and TIFF rendering tools are installed. */
+            heic_tiff: boolean;
+            /** @description The isolated PDF cover renderer is installed. */
+            pdf_cover: boolean;
+            /** @description The isolated video metadata reader is installed. */
+            video_metadata: boolean;
+            /** @description The isolated video poster renderer is installed. */
+            video_poster: boolean;
         };
         Problem: {
             /** @description Stable snake_case machine-readable error code. */
@@ -2542,10 +2606,12 @@ export interface components {
             status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
         };
         SSEPreviewReadyEvent: {
+            /** @description True when the 1920 px display preview is ready. Otherwise the grid thumbnail is ready. */
+            display_preview?: boolean;
             /** @description Stable Drive item ID. */
             item_id: string;
             /**
-             * @description Generated preview variant.
+             * @description Legacy preview variant discriminator.
              * @enum {string}
              */
             variant: "thumb";
@@ -3018,6 +3084,22 @@ export interface components {
             username: string;
             /** @description Auth-derived Workspace identifier. */
             workspace_id: string;
+        };
+        VideoPreviewMetadata: {
+            audio_codec?: string;
+            /** Format: double */
+            duration_seconds?: number;
+            /**
+             * Format: int64
+             * @description Encoded video height in pixels.
+             */
+            height?: number;
+            video_codec?: string;
+            /**
+             * Format: int64
+             * @description Encoded video width in pixels.
+             */
+            width?: number;
         };
         WatchStatus: {
             /** Format: date-time */
@@ -5854,11 +5936,178 @@ export interface operations {
             };
         };
     };
+    getDriveItemDisplayPreview: {
+        parameters: {
+            query?: {
+                /** @description Allow reading an indexed hidden item when hidden files are enabled. */
+                show_hidden?: boolean;
+                /** @description Optional source file ETag from the metadata response. */
+                version?: string;
+            };
+            header?: {
+                Range?: string;
+                "If-Range"?: string;
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Orientation-correct thumbnail pixels. */
+            200: {
+                headers: {
+                    /** @description Bytes for range-addressable thumbnail content. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline. */
+                    "Content-Disposition"?: string;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+            /** @description Thumbnail generation is pending. */
+            202: {
+                headers: {
+                    /** @description Seconds until the next polling attempt. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial thumbnail content. */
+            206: {
+                headers: {
+                    /** @description Returned byte interval for a single range. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                    "multipart/byteranges": string;
+                };
+            };
+            /** @description The thumbnail still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description Total size in the form bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description Seconds until the next attempt when the queue is full or Drive is indexing. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getDriveItemThumbnail: {
         parameters: {
             query?: {
                 /** @description Allow reading an indexed hidden item when hidden files are enabled. */
                 show_hidden?: boolean;
+                /** @description Optional source file ETag from the metadata response. */
+                version?: string;
             };
             header?: {
                 Range?: string;
@@ -5895,6 +6144,7 @@ export interface operations {
                 content: {
                     "image/jpeg": string;
                     "image/png": string;
+                    "image/webp": string;
                 };
             };
             /** @description Thumbnail generation is pending. */
@@ -5918,6 +6168,7 @@ export interface operations {
                 content: {
                     "image/jpeg": string;
                     "image/png": string;
+                    "image/webp": string;
                     "multipart/byteranges": string;
                 };
             };
@@ -9377,9 +9628,199 @@ export interface operations {
             };
         };
     };
+    getPublicShareDisplayPreview: {
+        parameters: {
+            query?: {
+                /** @description Require this strong ETag on requests from native media players. */
+                version?: string;
+            };
+            header?: {
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+                Range?: string;
+                "If-Range"?: string;
+            };
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live preview representation. */
+            200: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+            /** @description Preview generation is pending. */
+            202: {
+                headers: {
+                    /** @description Seconds until the next polling attempt. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial preview bytes. */
+            206: {
+                headers: {
+                    /** @description Returned byte interval. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                    "multipart/byteranges": string;
+                };
+            };
+            /** @description The authorized representation still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested byte range is unavailable. */
+            416: {
+                headers: {
+                    /** @description Total size as bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description Seconds until the next polling attempt. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getPublicShareThumbnail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Require this strong ETag on requests from native media players. */
+                version?: string;
+            };
             header?: {
                 "If-Match"?: string;
                 "If-None-Match"?: string;
@@ -9424,9 +9865,10 @@ export interface operations {
                 content: {
                     "image/jpeg": string;
                     "image/png": string;
+                    "image/webp": string;
                 };
             };
-            /** @description Thumbnail generation is pending. */
+            /** @description Preview generation is pending. */
             202: {
                 headers: {
                     /** @description Seconds until the next polling attempt. */
@@ -9447,6 +9889,7 @@ export interface operations {
                 content: {
                     "image/jpeg": string;
                     "image/png": string;
+                    "image/webp": string;
                     "multipart/byteranges": string;
                 };
             };
