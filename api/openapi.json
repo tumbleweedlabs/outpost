@@ -337,7 +337,26 @@
       "CalendarEventDocument": {
         "additionalProperties": false,
         "properties": {
+          "attendees": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability": {
+            "enum": [
+              "busy",
+              "free"
+            ],
+            "type": "string"
+          },
           "calendar_id": {
+            "type": "string"
+          },
+          "description": {
             "type": "string"
           },
           "editable_start": {
@@ -345,6 +364,9 @@
           },
           "end": {
             "description": "Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start.",
+            "type": "string"
+          },
+          "end_timezone": {
             "type": "string"
           },
           "end_zone": {
@@ -360,6 +382,9 @@
           "id": {
             "type": "string"
           },
+          "location": {
+            "type": "string"
+          },
           "recurring": {
             "type": "boolean"
           },
@@ -373,6 +398,19 @@
           },
           "summary": {
             "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "wall_end": {
+            "description": "Exclusive source wall time, empty when no timed end is projected.",
+            "type": "string"
+          },
+          "wall_start": {
+            "type": "string"
           }
         },
         "required": [
@@ -384,7 +422,10 @@
           "end",
           "editable_start",
           "recurring",
-          "etag"
+          "etag",
+          "wall_start",
+          "availability",
+          "attendees"
         ],
         "type": "object"
       },
@@ -748,18 +789,53 @@
       "CreateCalendarEventInputBody": {
         "additionalProperties": false,
         "properties": {
+          "attendees": {
+            "description": "Attendee email addresses. An empty list removes email attendees.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability": {
+            "enum": [
+              "busy",
+              "free"
+            ],
+            "type": "string"
+          },
           "calendar_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "end": {
+            "description": "Exclusive end date or local wall time. Empty clears the explicit end and duration.",
             "type": "string"
           },
           "icalendar": {
             "type": "string"
           },
+          "location": {
+            "type": "string"
+          },
           "start": {
-            "description": "Date (YYYY-MM-DD) or floating local date and time (YYYY-MM-DDTHH:MM[:SS]).",
+            "description": "Start date or local wall time.",
             "type": "string"
           },
           "summary": {
             "maxLength": 255,
+            "type": "string"
+          },
+          "timezone": {
+            "description": "IANA time zone for timed events. Empty means floating time.",
+            "type": "string"
+          },
+          "url": {
+            "description": "HTTP or HTTPS meeting URL.",
             "type": "string"
           }
         },
@@ -1200,6 +1276,18 @@
         ],
         "type": "object"
       },
+      "DuplicateCalendarEventRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "calendar_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "calendar_id"
+        ],
+        "type": "object"
+      },
       "Edit": {
         "additionalProperties": false,
         "properties": {
@@ -1239,6 +1327,59 @@
           },
           "organization": {
             "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "EditCalendarEventRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "attendees": {
+            "description": "Attendee email addresses. An empty list removes email attendees.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability": {
+            "enum": [
+              "busy",
+              "free"
+            ],
+            "type": "string"
+          },
+          "calendar_id": {
+            "description": "Move the event to this local Calendar.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "end": {
+            "description": "Exclusive end date or local wall time. Empty clears the explicit end and duration.",
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "start": {
+            "description": "Start date or local wall time.",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "timezone": {
+            "description": "IANA time zone for timed events. Empty means floating time.",
+            "type": "string"
+          },
+          "url": {
+            "description": "HTTP or HTTPS meeting URL.",
             "type": "string"
           }
         },
@@ -1311,20 +1452,6 @@
         "required": [
           "message"
         ],
-        "type": "object"
-      },
-      "Fields": {
-        "additionalProperties": false,
-        "properties": {
-          "start": {
-            "description": "Date (YYYY-MM-DD) or floating local date and time (YYYY-MM-DDTHH:MM[:SS]).",
-            "type": "string"
-          },
-          "summary": {
-            "maxLength": 255,
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "GeneralSetting": {
@@ -9784,7 +9911,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Fields"
+                "$ref": "#/components/schemas/EditCalendarEventRequest"
               }
             }
           },
@@ -9933,6 +10060,193 @@
           }
         ],
         "summary": "Edit a single event",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/events/{id}/duplicate": {
+      "post": {
+        "operationId": "duplicateCalendarEvent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateCalendarEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarEventDocument"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Duplicate an event or whole series into a local Calendar",
         "tags": [
           "Calendar"
         ]

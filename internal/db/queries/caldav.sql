@@ -23,6 +23,13 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND calendar_id = sqlc.arg(calendar_
 SELECT id, dav_name FROM calendar_events
 WHERE workspace_id = ? AND calendar_id = ? AND uid = ?;
 
+-- name: HasDAVCalendarEventName :one
+SELECT EXISTS (
+    SELECT 1 FROM calendar_events
+    WHERE workspace_id = sqlc.arg(workspace_id) AND calendar_id = sqlc.arg(calendar_id)
+      AND coalesce(dav_name, id || '.ics') = CAST(sqlc.arg(name) AS TEXT)
+) AS name_exists;
+
 -- name: ListDAVCalendarObjects :many
 SELECT id, dav_name, version, CAST(length(CAST(ical AS BLOB)) AS INTEGER) AS byte_length
 FROM calendar_events

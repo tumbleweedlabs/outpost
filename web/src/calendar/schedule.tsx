@@ -28,14 +28,14 @@ function EventButton({ item, format, busy, onEvent, style, showTime = false }: {
   const name = item.event.summary || 'Untitled event';
   const time = eventTimeLabel(item, format);
   const sourceZone = item.event.start_zone || item.event.end_zone;
-  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone].filter(Boolean).join(', ');
-  const content = <><span>{name}</span>{showTime && <span className="calendar-event-time">{time}</span>}</>;
+  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone, item.event.recurring && 'Repeats'].filter(Boolean).join(', ');
+  const content = <><span>{name}</span>{showTime && <span className="calendar-event-time">{time}</span>}
+    {item.event.recurring && <span className="calendar-event-time">Repeats</span>}</>;
   const props = {
     className: 'calendar-event',
     style: { ...calendarColor(item.calendar.color), ...style },
     title: [name, description].join(' · '),
   };
-  if (item.event.recurring) return <div {...props}>{content}<span className="calendar-event-time">Repeats</span></div>;
   return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
     onClick={() => onEvent(item.event)}>{content}</button>;
 }

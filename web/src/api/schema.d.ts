@@ -567,6 +567,23 @@ export interface paths {
         patch: operations["editCalendarEvent"];
         trace?: never;
     };
+    "/api/v1/calendar/events/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Duplicate an event or whole series into a local Calendar */
+        post: operations["duplicateCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendars": {
         parameters: {
             query?: never;
@@ -2116,21 +2133,32 @@ export interface components {
             name: string;
         };
         CalendarEventDocument: {
+            attendees: string[] | null;
+            /** @enum {string} */
+            availability: "busy" | "free";
             calendar_id: string;
+            description?: string;
             editable_start: boolean;
             /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
             end: string;
+            end_timezone?: string;
             /** @description Source time zone if the end could not be converted to an instant. */
             end_zone?: string;
             etag: string;
             icalendar: string;
             id: string;
+            location?: string;
             recurring: boolean;
             /** @description All-day date, floating wall time, or RFC3339 UTC instant. */
             start: string;
             /** @description Source time zone if the start could not be converted to an instant. */
             start_zone?: string;
             summary: string;
+            timezone?: string;
+            url?: string;
+            /** @description Exclusive source wall time, empty when no timed end is projected. */
+            wall_end?: string;
+            wall_start: string;
         };
         CalendarEventResource: {
             calendar_id: string;
@@ -2234,11 +2262,23 @@ export interface components {
             scope: "dav";
         };
         CreateCalendarEventInputBody: {
+            /** @description Attendee email addresses. An empty list removes email attendees. */
+            attendees?: string[] | null;
+            /** @enum {string} */
+            availability?: "busy" | "free";
             calendar_id: string;
+            description?: string;
+            /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
+            end?: string;
             icalendar?: string;
-            /** @description Date (YYYY-MM-DD) or floating local date and time (YYYY-MM-DDTHH:MM[:SS]). */
+            location?: string;
+            /** @description Start date or local wall time. */
             start?: string;
             summary?: string;
+            /** @description IANA time zone for timed events. Empty means floating time. */
+            timezone?: string;
+            /** @description HTTP or HTTPS meeting URL. */
+            url?: string;
         };
         CreateDriveFolderInputBody: {
             name: string;
@@ -2381,6 +2421,9 @@ export interface components {
             size_bytes: number;
             starred: boolean;
         };
+        DuplicateCalendarEventRequest: {
+            calendar_id: string;
+        };
         Edit: {
             department?: string;
             details?: components["schemas"]["Detail"][] | null;
@@ -2390,6 +2433,25 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization?: string;
+        };
+        EditCalendarEventRequest: {
+            /** @description Attendee email addresses. An empty list removes email attendees. */
+            attendees?: string[] | null;
+            /** @enum {string} */
+            availability?: "busy" | "free";
+            /** @description Move the event to this local Calendar. */
+            calendar_id?: string;
+            description?: string;
+            /** @description Exclusive end date or local wall time. Empty clears the explicit end and duration. */
+            end?: string;
+            location?: string;
+            /** @description Start date or local wall time. */
+            start?: string;
+            summary?: string;
+            /** @description IANA time zone for timed events. Empty means floating time. */
+            timezone?: string;
+            /** @description HTTP or HTTPS meeting URL. */
+            url?: string;
         };
         FeaturesStruct: {
             app_passwords: boolean;
@@ -2410,11 +2472,6 @@ export interface components {
             location?: string;
             /** @description Human-readable validation message. */
             message: string;
-        };
-        Fields: {
-            /** @description Date (YYYY-MM-DD) or floating local date and time (YYYY-MM-DDTHH:MM[:SS]). */
-            start?: string;
-            summary?: string;
         };
         GeneralSetting: {
             key: string;
@@ -6659,12 +6716,143 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Fields"];
+                "application/json": components["schemas"]["EditCalendarEventRequest"];
             };
         };
         responses: {
             /** @description OK */
             200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventDocument"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    duplicateCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DuplicateCalendarEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
                 headers: {
                     "Cache-Control"?: string;
                     ETag?: string;
