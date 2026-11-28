@@ -681,6 +681,10 @@
             "maxLength": 512,
             "type": "string"
           },
+          "has_photo": {
+            "description": "Whether the canonical vCard has a PHOTO property, including photos unavailable for display.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -702,6 +706,10 @@
           },
           "organization": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "photo_url": {
+            "description": "Same-origin URL for a supported embedded Contact photo.",
             "type": "string"
           }
         },
@@ -750,6 +758,10 @@
           },
           "organization": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "photo_url": {
+            "description": "Same-origin URL for a supported embedded Contact photo.",
             "type": "string"
           }
         },
@@ -1391,6 +1403,10 @@
           },
           "organization": {
             "maxLength": 512,
+            "type": "string"
+          },
+          "photo": {
+            "description": "A cropped JPEG or PNG data URI. Omit to preserve the photo or send an empty string to remove it.",
             "type": "string"
           }
         },
@@ -12339,6 +12355,170 @@
           }
         ],
         "summary": "List a Contact's Contact Groups and imported categories",
+        "tags": [
+          "Contacts"
+        ]
+      }
+    },
+    "/api/v1/contacts/{id}/photo": {
+      "get": {
+        "operationId": "getContactPhoto",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/gif": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Embedded raster photo",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get a Contact's embedded photo",
         "tags": [
           "Contacts"
         ]
