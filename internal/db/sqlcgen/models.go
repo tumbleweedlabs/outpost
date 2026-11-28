@@ -157,6 +157,15 @@ type IdempotencyKey struct {
 	ExpiresAt           string `json:"expires_at"`
 }
 
+type IndexedNoteLinkSource struct {
+	WorkspaceID    string      `json:"workspace_id"`
+	ItemID         string      `json:"item_id"`
+	NoteFolderID   string      `json:"note_folder_id"`
+	ContentVersion interface{} `json:"content_version"`
+	Name           string      `json:"name"`
+	RelPath        string      `json:"rel_path"`
+}
+
 type IndexedNoteMetadatum struct {
 	WorkspaceID    string      `json:"workspace_id"`
 	ItemID         string      `json:"item_id"`
@@ -235,6 +244,28 @@ type NoteFolder struct {
 	WorkspaceID string `json:"workspace_id"`
 	ItemID      string `json:"item_id"`
 	Position    int64  `json:"position"`
+}
+
+type NoteLink struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+	Ordinal     int64  `json:"ordinal"`
+	LookupKey   string `json:"lookup_key"`
+	Syntax      string `json:"syntax"`
+	Embed       int64  `json:"embed"`
+	Target      string `json:"target"`
+	Fragment    string `json:"fragment"`
+	Label       string `json:"label"`
+	Line        int64  `json:"line"`
+	Excerpt     string `json:"excerpt"`
+	TargetStart int64  `json:"target_start"`
+	TargetEnd   int64  `json:"target_end"`
+}
+
+type NoteLinkSource struct {
+	WorkspaceID    string `json:"workspace_id"`
+	ItemID         string `json:"item_id"`
+	ContentVersion string `json:"content_version"`
 }
 
 type NoteMetadatum struct {
