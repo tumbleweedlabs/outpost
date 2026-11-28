@@ -7,6 +7,7 @@ import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
+import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -263,7 +264,10 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
             ) : card && (
               <>
-                <h2>{displayName(card)}</h2>
+                <div className="contact-detail-heading">
+                  <ContactAvatar src={card.photo_url} size={72} label="Contact photo" />
+                  <h2>{displayName(card)}</h2>
+                </div>
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
                 {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} />}
@@ -362,7 +366,7 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
   if (rows[focused] && focused < start) visible.unshift({ row: rows[focused], index: focused });
   if (rows[focused] && focused >= end) visible.push({ row: rows[focused], index: focused });
   return (
-    <div className="contact-list-scroll" ref={viewport} onScroll={(e) => {
+    <div className="contacts-list-scroll" ref={viewport} onScroll={(e) => {
       setBounds({ offset: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight });
     }}>
       <ul style={{ height: rows.length * rowHeight }}>
@@ -391,7 +395,10 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
                 }
                 setBounds({ offset: node.scrollTop, height: node.clientHeight });
               }}
-              onClick={() => onSelect(row.id)}>{displayName(row)}</button>
+              onClick={() => onSelect(row.id)}>
+              <ContactAvatar src={row.photo_url} size={28} />
+              <span className="contact-list-name">{displayName(row)}</span>
+            </button>
           </li>
         ))}
       </ul>
@@ -408,12 +415,14 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
   const nextDetail = useRef(details.length);
   const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
   const [kind, setKind] = useState<DetailChoice>('EMAIL');
+  const [photo, setPhoto] = useState<string>();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (changed) return;
     const form = new FormData(event.currentTarget);
     const original = originalCard?.details ?? [];
     const body: Edit = {};
+    if (photo !== undefined) body.photo = photo;
     for (const [field] of identityFields) {
       const value = String(form.get(field) ?? '').trim();
       if (originalCard ? value !== (originalCard[field] ?? '') : !!value) body[field] = value;
@@ -439,6 +448,8 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
     <form className="contact-edit" aria-labelledby="edit-contact-heading" onSubmit={submit}>
       <h2 id="edit-contact-heading">{card ? 'Edit Contact' : 'New Contact'}</h2>
       <fieldset disabled={pending}>
+        <ContactPhotoEditor src={photo ?? originalCard?.photo_url}
+          hasPhoto={photo === undefined ? !!originalCard?.has_photo : !!photo} onChange={setPhoto} />
         {identityFields.map(([field, label, autocomplete]) => (
           <div className="contact-identity-field" key={field}>
             <label htmlFor={'contact-' + field}>{label}</label>
