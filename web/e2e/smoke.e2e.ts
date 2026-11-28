@@ -2675,3 +2675,83 @@ test('Agenda shows and sorts zoned events in the browser timezone', async ({ bro
     await context.close();
   }
 });
+
+test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
+  await page.goto('/setup');
+  await page.getByLabel('Email', { exact: true }).fill(admin.email);
+  await page.getByLabel('Password', { exact: true }).fill(admin.password);
+  await page.getByRole('button', { name: 'Create admin', exact: true }).click();
+  await expect(page.getByTestId('workspace-shell')).toBeVisible();
+  await page.goto('/contacts');
+  await page.getByLabel('Address Book name').fill('Friends');
+  await page.getByRole('button', { name: 'Create Address Book' }).click();
+  await page.getByRole('button', { name: 'New Contact' }).click();
+  await page.getByLabel('First name').fill('Ada');
+  await page.getByLabel('Last name').fill('Lovelace');
+  await page.getByRole('button', { name: 'Add detail' }).click();
+  await page.getByLabel('Label', { exact: true }).fill('Personal');
+  await page.getByLabel('Email', { exact: true }).fill('ada@example.test');
+  await page.getByLabel('Detail type').selectOption('ADR');
+  await page.getByRole('button', { name: 'Add detail' }).click();
+  await page.getByLabel('Street address').fill('1 Main St\nSuite 2');
+  await page.getByLabel('City').fill('Springfield');
+  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Ada Lovelace' }).click();
+  await page.setViewportSize({ width: 640, height: 900 });
+  await expect(page.getByRole('button', { name: 'Back to Contacts' })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByLabel('First name').fill('Augusta Ada');
+  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(page.getByRole('heading', { name: 'Augusta Ada Lovelace' })).toBeVisible();
+  await expect(page.getByText('Email · Personal')).toBeVisible();
+  await expect(page.getByText('ada@example.test')).toBeVisible();
+  await expect(page.getByText('1 Main St Suite 2 Springfield')).toBeVisible();
+  await page.getByRole('button', { name: 'Delete Contact' }).click();
+  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+});
+
+test('reloads a stale Contact before saving or deleting it', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const contact = await post<{ id: string }>(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Ada', last_name: 'Lovelace',
+  });
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Ada Lovelace' }).click();
+  const path = '/api/v1/contacts/' + contact.id;
+  const updateElsewhere = async (firstName: string) => {
+    const current = await page.request.get(path);
+    await expect(current).toBeOK();
+    const etag = current.headers().etag;
+    if (!etag) throw new Error('Contact GET did not return an ETag');
+    const update = await page.request.patch(path, {
+      headers: { Origin: origin, 'If-Match': etag },
+      data: { first_name: firstName },
+    });
+    await expect(update).toBeOK();
+  };
+  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByLabel('First name').fill('Draft');
+  await updateElsewhere('Augusta');
+  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(page.getByRole('alert')).toContainText('changed');
+  await expect(page.getByLabel('First name')).toHaveValue('Draft');
+  await expect(page.getByRole('button', { name: 'Save Contact' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Reload Contact' }).click();
+  await expect(page.getByLabel('First name')).toHaveValue('Augusta');
+  await page.getByLabel('Last name').fill('Byron');
+  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(page.getByRole('heading', { name: 'Augusta Byron' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Delete Contact' }).click();
+  await updateElsewhere('Ada Augusta');
+  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  await expect(page.getByRole('button', { name: 'Confirm deletion' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Reload Contact' }).click();
+  await expect(page.getByText('Delete Ada Augusta Byron from this Address Book?')).toBeVisible();
+  await page.getByRole('button', { name: 'Confirm deletion' }).click();
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+});
