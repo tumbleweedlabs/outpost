@@ -47,6 +47,7 @@ type capabilityOutput struct {
 		} `json:"features"`
 		Drive struct {
 			Backend      string                         `json:"backend" enum:"local,s3"`
+			CanDelete    bool                           `json:"can_delete"`
 			ReadOnly     bool                           `json:"read_only"`
 			PreviewTools *drive.PreviewToolCapabilities `json:"preview_tools,omitempty"`
 		} `json:"drive"`
@@ -97,6 +98,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 				out.Body.Features.SoftQuota = true
 				out.Body.Drive.Backend = caps.Backend
 				out.Body.Drive.ReadOnly = caps.ReadOnly
+				out.Body.Drive.CanDelete = caps.CanDelete
 				previewTools := svc.PreviewToolCapabilities()
 				out.Body.Drive.PreviewTools = &previewTools
 				out.Body.Features.DriveWrite = !caps.ReadOnly

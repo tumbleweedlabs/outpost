@@ -339,8 +339,12 @@ func (m *s3Mutation) exactFileConflict(ctx context.Context, parent, name string,
 
 func (m *s3Mutation) putFile(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
 	if size > s3MaxPutSize {
-		probe := m.target.objectKey(".outpost/multipart-" + uuid.NewString())
-		if err := m.client.verifyMultipartConditions(ctx, probe); err != nil {
+		cleanupEnabled := m.target.permissions != s3Write
+		probe := m.target.objectKey(".outpost/multipart-write")
+		if cleanupEnabled {
+			probe = m.target.objectKey(".outpost/multipart-" + uuid.NewString())
+		}
+		if err := m.client.verifyMultipartConditions(ctx, probe, cleanupEnabled); err != nil {
 			return err
 		}
 	}

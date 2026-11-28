@@ -31,8 +31,22 @@ var (
 	ErrStorageS3Connect = errors.New("could not connect to S3-compatible storage with those settings")
 )
 
+const (
+	s3Legacy int64 = iota
+	s3Read
+	s3Write
+	s3Delete
+)
+
+type S3PermissionError string
+
+func (e S3PermissionError) Error() string { return string(e) }
+func (e S3PermissionError) Unwrap() error { return ErrStorageS3Connect }
+
 // WorkspaceS3View exposes non-secret S3 setup metadata for Admin configuration.
 type WorkspaceS3View struct {
+	Write              bool   `json:"write"`
+	Delete             bool   `json:"delete"`
 	Endpoint           string `json:"endpoint"`
 	Region             string `json:"region"`
 	Bucket             string `json:"bucket"`
@@ -44,6 +58,8 @@ type WorkspaceS3View struct {
 
 // WorkspaceS3Patch supplies S3-compatible override fields from Admin configuration.
 type WorkspaceS3Patch struct {
+	Write           *bool   `json:"write,omitempty" doc:"Allow uploads and edits. Read access is required."`
+	Delete          *bool   `json:"delete,omitempty" doc:"Allow removals and relocations. Requires write."`
 	Endpoint        string  `json:"endpoint" minLength:"1" maxLength:"2048"`
 	Region          string  `json:"region,omitempty" maxLength:"128"`
 	Bucket          string  `json:"bucket" minLength:"1" maxLength:"255"`
@@ -62,15 +78,17 @@ type WorkspaceStorageUpdate struct {
 
 // WorkspaceCapabilities reports effective Drive backend capabilities for capability discovery.
 type WorkspaceCapabilities struct {
-	Backend  string
-	ReadOnly bool
+	Backend   string
+	ReadOnly  bool
+	CanDelete bool
 }
 
 type s3WorkspaceTarget struct {
-	cfg    config.S3Settings
-	prefix string // Effective Workspace prefix within Bucket (without leading/trailing '/').
-	source config.Source
-	locked bool
+	permissions int64
+	cfg         config.S3Settings
+	prefix      string // Effective Workspace prefix within Bucket (without leading/trailing '/').
+	source      config.Source
+	locked      bool
 }
 
 func (t s3WorkspaceTarget) bindingKey() string {
@@ -104,8 +122,10 @@ func s3BindingKey(endpoint, bucket, prefix string) string {
 	return config.S3BucketIdentity(endpoint, bucket) + "\x00" + prefix
 }
 
-func s3View(cfg config.S3Settings, effectivePrefix string) *WorkspaceS3View {
+func s3View(cfg config.S3Settings, effectivePrefix string, permissions int64) *WorkspaceS3View {
 	return &WorkspaceS3View{
+		Write:              permissions != s3Read,
+		Delete:             permissions == s3Legacy || permissions == s3Delete,
 		Endpoint:           cfg.Endpoint,
 		Region:             cfg.Region,
 		Bucket:             cfg.Bucket,
@@ -226,9 +246,10 @@ func (s *Service) WorkspaceCapabilities(ctx context.Context, workspaceID string)
 		return WorkspaceCapabilities{}, err
 	}
 	if target, ok := s.resolveS3Target(workspaceID, slug); ok {
-		return WorkspaceCapabilities{Backend: StorageBackendS3, ReadOnly: !s.cachedS3Writable(target)}, nil
+		verified := s.cachedS3Permissions(target)
+		return WorkspaceCapabilities{Backend: StorageBackendS3, ReadOnly: verified&s3VerifiedWrite == 0, CanDelete: verified&s3VerifiedDelete != 0}, nil
 	}
-	return WorkspaceCapabilities{Backend: StorageBackendLocal, ReadOnly: false}, nil
+	return WorkspaceCapabilities{Backend: StorageBackendLocal, CanDelete: true}, nil
 }
 
 // CheckWritable returns ErrReadOnly if the Workspace is currently backed by read-only storage.
@@ -336,7 +357,8 @@ func (s *Service) checkWorkspaceS3ConflictOnInit(ctx context.Context) error {
 	if err != nil {
 		// Allow pre-migration upgrade fixtures running an older schema to boot
 		// when no S3 configuration is active.
-		if s.defaultBackend == StorageBackendLocal && len(s.managedS3) == 0 && strings.Contains(err.Error(), "no such table: workspace_s3_overrides") {
+		if s.defaultBackend == StorageBackendLocal && len(s.managedS3) == 0 && (strings.Contains(err.Error(), "no such table: workspace_s3_overrides") ||
+			strings.Contains(err.Error(), "no such column: w.permissions")) {
 			return nil
 		}
 		return err
@@ -366,9 +388,10 @@ func (s *Service) checkWorkspaceS3ConflictOnInit(ctx context.Context) error {
 			return fmt.Errorf("Workspace storage for slug %q: %w", row.StorageSlug, err)
 		}
 		s.workspaceS3.Store(row.WorkspaceID, s3WorkspaceTarget{
-			cfg:    cfg,
-			prefix: cfg.Prefix,
-			source: config.SourceDB,
+			cfg:         cfg,
+			permissions: row.Permissions,
+			prefix:      cfg.Prefix,
+			source:      config.SourceDB,
 		})
 	}
 	return nil
@@ -512,10 +535,34 @@ func (s *Service) updateWorkspaceStorageToS3(
 		return WorkspaceStorage{}, err
 	}
 
-	// Verify credentials & bucket reachability outside the SQLite write transaction.
-	target := s3WorkspaceTarget{cfg: validated, prefix: validated.Prefix, source: config.SourceDB}
-	if err := s.newS3Client(validated).CheckAccess(ctx, target.listPrefix()); err != nil {
-		return WorkspaceStorage{}, fmt.Errorf("%w: %v", ErrStorageS3Connect, err)
+	permissions := s3Read
+	if existing, ok := s.workspaceS3.Load(workspaceID); ok {
+		permissions = existing.(s3WorkspaceTarget).permissions
+	}
+	if patch.Write != nil || patch.Delete != nil {
+		write := permissions != s3Read
+		remove := permissions == s3Legacy || permissions == s3Delete
+		if patch.Write != nil {
+			write = *patch.Write
+			remove = write && remove
+		}
+		if patch.Delete != nil {
+			remove = *patch.Delete
+		}
+		switch {
+		case remove && !write:
+			return WorkspaceStorage{}, fmt.Errorf("%w: Delete requires Write", ErrStorageS3Config)
+		case remove:
+			permissions = s3Delete
+		case write:
+			permissions = s3Write
+		default:
+			permissions = s3Read
+		}
+	}
+	target := s3WorkspaceTarget{cfg: validated, prefix: validated.Prefix, source: config.SourceDB, permissions: permissions}
+	if err := s.verifyS3Assignment(ctx, target); err != nil {
+		return WorkspaceStorage{}, err
 	}
 
 	akEnc, err := s.crypto.EncryptWithExistingUserDEK(ctx, wsRow.UserID, workspaceID, s3WorkspaceAKPurpose, []byte(validated.AccessKeyID))
@@ -579,6 +626,7 @@ func (s *Service) updateWorkspaceStorageToS3(
 		}
 		if err := q.UpsertWorkspaceS3Override(ctx, sqlcgen.UpsertWorkspaceS3OverrideParams{
 			WorkspaceID:        workspaceID,
+			Permissions:        permissions,
 			Endpoint:           validated.Endpoint,
 			Region:             validated.Region,
 			Bucket:             validated.Bucket,

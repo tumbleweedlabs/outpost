@@ -1,3 +1,4 @@
+import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
@@ -55,6 +56,8 @@ export function NoteEditorPane({
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { data: capabilities } = useDriveCapabilities(userID);
+  const canDelete = Boolean(capabilities?.features.drive_write && capabilities.drive.can_delete);
   const session = useNoteSession(userID, itemID);
   const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>('styled');
@@ -150,7 +153,7 @@ export function NoteEditorPane({
   }, []);
 
   async function commitRename(focusBodyAfter = false) {
-    if (!doc || problem || session.offline) return;
+    if (!canDelete || !doc || problem || session.offline) return;
     const nextFileName = toMarkdownFilename(titleValue);
     if (!nextFileName) {
       setRenameError('Enter a note title.');
@@ -313,7 +316,7 @@ export function NoteEditorPane({
               : session.status === 'saving' ? 'Saving…' : session.notice || (session.status === 'saved' ? 'Saved' : '')}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
-            {surface === 'notes' && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
+            {surface === 'notes' && canDelete && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
               disabled={working || Boolean(problem) || session.offline} onClick={() => { setMoveNotice(''); setMoveOpen(true); }}>
               <FolderInput size={17} aria-hidden="true" />
             </button>}
@@ -416,7 +419,7 @@ export function NoteEditorPane({
             data-testid="note-title-input"
             value={titleValue}
             disabled={Boolean(problem) || session.offline}
-            readOnly={working}
+            readOnly={working || !canDelete}
             aria-invalid={renameError ? 'true' : undefined}
             aria-describedby={renameError ? titleErrorID : undefined}
             placeholder="Untitled"

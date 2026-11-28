@@ -117,7 +117,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
 }) {
   const inTrash = view === 'trash';
   const inShared = view === 'shared';
-  const { enqueue, limit, loading: uploadsLoading, readOnly, canWrite, backend } = useDriveUploads();
+  const { enqueue, limit, loading: uploadsLoading, readOnly, canWrite, canDelete, backend } = useDriveUploads();
   const editingMarkdown = !inTrash && canWrite && file;
   const prefs = useDrivePreferences(userID, folder);
   const previewFileID = preview ?? (readOnly ? file : undefined);
@@ -131,7 +131,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
   });
   const openedFile = previewQuery.data?.kind === 'file' ? previewQuery.data : undefined;
-  const search = readOnly && requestedSearch.scope === 'trash' ? { ...requestedSearch, scope: undefined } : requestedSearch;
+  const search = !canDelete && requestedSearch.scope === 'trash' ? { ...requestedSearch, scope: undefined } : requestedSearch;
   const searchActive = !inShared && isDriveSearchActive(search);
   const location = view ?? folder;
   const router = useRouter();
@@ -323,7 +323,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   function dropTarget(destination?: string, ancestors: readonly string[] = []): DropTargetProps {
     const key = destination ?? '';
     function operation(event: DragEvent) {
-      return event.altKey || event.ctrlKey ? 'copy' : 'move';
+      return !canDelete || event.altKey || event.ctrlKey ? 'copy' : 'move';
     }
     function accepts(event: DragEvent) {
       return canWrite && event.dataTransfer.types.includes('application/x-outpost-drive-items') &&
@@ -418,14 +418,14 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         <FolderLink view="recent" className="drive-tree-link drive-tree-root"><Clock size={18} aria-hidden="true" />Recent</FolderLink>
         <FolderLink view="starred" className="drive-tree-link drive-tree-root"><Star size={18} aria-hidden="true" />Starred</FolderLink>
         <FolderLink view="shared" className="drive-tree-link drive-tree-root"><Link2 size={18} aria-hidden="true" />Shared</FolderLink>
-        {!readOnly && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>}
+        {canDelete && <FolderLink view="trash" className="drive-tree-link drive-tree-root"><Trash2 size={18} aria-hidden="true" />Trash</FolderLink>}
         <div className="drive-folder-tree">
           <FolderBranch userID={userID} trail={trail} dropTarget={dropTarget} showHidden={prefs.showHidden} />
         </div>
         <DriveStorageUsage userID={userID} showHidden={prefs.showHidden} />
       </nav>
     }>
-      {inTrash && readOnly ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
+      {inTrash && !canDelete ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
         <NoteEditorPane key={editingMarkdown} userID={userID} itemID={editingMarkdown} surface="drive" backFolder={folder} />
       ) : <section className="work-surface drive-browser" aria-labelledby="drive-folder-title"
         {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
@@ -434,7 +434,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
         {previewFileID && !previewItem && (previewQuery.isPending || isIndexing(previewQuery.error)
           ? <p>Opening file…</p>
           : <p role="status">Could not open this file.</p>)}
-        {!inShared && <DriveSearchBar params={search} folder={folder} inTrash={inTrash} allowTrash={!readOnly}
+        {!inShared && <DriveSearchBar params={search} folder={folder} inTrash={inTrash} allowTrash={canDelete}
           folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />}
         {searchActive ? (
           <DriveSearchResults userID={userID} params={search} folder={folder} inTrash={inTrash}
@@ -489,9 +489,9 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
                   <Link2 size={15} aria-hidden="true" />Share
                 </button>
               )}
-              {canWrite && singleItem && canOrganize && <button type="button" className="secondary-button" disabled={busy}
+              {canDelete && singleItem && canOrganize && <button type="button" className="secondary-button" disabled={busy}
                 onClick={() => open({ kind: 'rename', item: singleItem })}>Rename</button>}
-              {canWrite && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
+              {canDelete && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
                 onClick={() => open({ kind: 'move', items: selectedItems })}>Move to…</button>}
               {canWrite && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
                 onClick={() => open({ kind: 'copy', items: selectedItems })}>Copy to…</button>}
@@ -499,7 +499,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
                 onClick={() => stars.mutate({ items: selectedItems, starred: !selectedItems.every((item) => item.starred) })}>
                 {selectedItems.every((item) => item.starred) ? 'Unstar selection' : 'Star selection'}
               </button>
-              {canWrite && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
+              {canDelete && <button type="button" className="secondary-button" disabled={busy || !canOrganize || selectedItems.length > 100}
                 onClick={() => void moveSelectionToTrash()}>Move to Trash</button>}
               <button type="button" className="secondary-button" disabled={busy} onClick={() => setSelection({ location, ids: new Set() })}>Clear selection</button>
             </div>

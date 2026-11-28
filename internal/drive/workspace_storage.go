@@ -28,6 +28,8 @@ var (
 
 // WorkspaceStorage describes setup only. It contains no listing or file metadata.
 type WorkspaceStorage struct {
+	VerifiedWrite  bool             `json:"verified_write"`
+	VerifiedDelete bool             `json:"verified_delete"`
 	StorageSlug    string           `json:"storage_slug"`
 	Backend        string           `json:"backend" enum:"local,s3" doc:"Effective Storage Backend for this Workspace."`
 	DefaultBackend string           `json:"default_backend" enum:"local,s3" doc:"Instance default Storage Backend."`
@@ -239,18 +241,23 @@ func (s *Service) WorkspaceStorage(ctx context.Context, workspaceID string) (Wor
 	return s.storageViewForWorkspace(workspaceID, row.StorageSlug, row.LocalRootOverride, dbS3), nil
 }
 
-func (s *Service) storageViewForWorkspace(_ string, slug, localPath string, dbS3 *s3WorkspaceTarget) WorkspaceStorage {
+func (s *Service) storageViewForWorkspace(workspaceID string, slug, localPath string, dbS3 *s3WorkspaceTarget) WorkspaceStorage {
 	out := WorkspaceStorage{
 		StorageSlug:    slug,
 		Backend:        s.defaultBackend,
 		DefaultBackend: s.defaultBackend,
 		Source:         config.SourceDefault,
 	}
+	if target, remote := s.resolveS3Target(workspaceID, slug); remote {
+		verified := s.cachedS3Permissions(target)
+		out.VerifiedWrite = verified&s3VerifiedWrite != 0
+		out.VerifiedDelete = verified&s3VerifiedDelete != 0
+	}
 	if s.defaultBackend == StorageBackendLocal && s.storageUsers.path != "" {
 		out.DefaultPath = filepath.Join(s.storageUsers.path, slug)
 	}
 	if s.defaultBackend == StorageBackendS3 {
-		out.DefaultS3 = s3View(s.defaultS3, config.S3WorkspacePrefix(s.defaultS3.Prefix, slug))
+		out.DefaultS3 = s3View(s.defaultS3, config.S3WorkspacePrefix(s.defaultS3.Prefix, slug), s3Legacy)
 	}
 	if managed, ok := s.managedStorage[slug]; ok {
 		out.LocalRoot, out.Source, out.Locked = managed.Path, managed.Source, true
@@ -263,13 +270,13 @@ func (s *Service) storageViewForWorkspace(_ string, slug, localPath string, dbS3
 	}
 	if managed, ok := s.managedS3[slug]; ok {
 		out.Backend = StorageBackendS3
-		out.S3 = s3View(managed.S3Settings, managed.Prefix)
+		out.S3 = s3View(managed.S3Settings, managed.Prefix, s3Legacy)
 		out.Source, out.Locked = managed.Source, true
 		return out
 	}
 	if dbS3 != nil {
 		out.Backend = StorageBackendS3
-		out.S3 = s3View(dbS3.cfg, dbS3.prefix)
+		out.S3 = s3View(dbS3.cfg, dbS3.prefix, dbS3.permissions)
 		out.Source = config.SourceDB
 		return out
 	}
