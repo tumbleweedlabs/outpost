@@ -3,6 +3,7 @@ package app_test
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path/filepath"
@@ -169,6 +170,71 @@ func TestCalendarCollectionRetryHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, 422, "invalid_calendar_event")
 }
 
+func TestCalendarViewSettingsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	cal := createCalendarHTTP(t, f)
+	path := calendarsPath + "/" + cal.ID
+	headers := sameOriginHeaders(f.ti)
+	settings := map[string]any{"color": "#a21caf", "hidden": true}
+	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, settings, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 428, "precondition_required")
+	headers["If-Match"] = cal.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, settings, f.bobCookie, headers)
+	assertAccountStatus(t, resp, body, 404, "not_found")
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, settings, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	updated := decodeIsolation[struct {
+		ID, Name, Color, ETag string
+		Hidden                bool
+	}](t, body)
+	if updated.Color != "#a21caf" || !updated.Hidden || updated.Name != cal.Name || updated.ETag == cal.ETag {
+		t.Fatalf("unexpected Calendar settings: %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]bool{"hidden": false}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 412, "precondition_failed")
+	headers["If-Match"] = updated.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]bool{"hidden": false}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	list := decodeIsolation[struct {
+		Items []struct {
+			Color  string
+			Hidden bool
+		}
+	}](t, body)
+	if len(list.Items) != 1 || list.Items[0].Color != "#a21caf" || list.Items[0].Hidden {
+		t.Fatalf("unexpected Calendar settings on reload: %s", body)
+	}
+
+	const prefsPath = "/api/v1/me/preferences"
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, prefsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	headers["If-Match"] = resp.Header.Get("ETag")
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, prefsPath, map[string]string{"calendar_timezone": "Mars/Olympus_Mons"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 422, "validation_failed")
+	prefs := map[string]string{"calendar_week_start": "monday", "calendar_time_format": "24h", "calendar_timezone": "America/Los_Angeles"}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, prefsPath, prefs, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	for _, test := range []struct {
+		cookie *http.Cookie
+		want   map[string]string
+	}{
+		{f.aliceCookie, prefs},
+		{f.bobCookie, map[string]string{"calendar_week_start": "sunday", "calendar_time_format": "12h", "calendar_timezone": ""}},
+	} {
+		resp, body = doJSONReq(t, f.ti, http.MethodGet, prefsPath, nil, test.cookie, nil)
+		assertAccountStatus(t, resp, body, 200, "")
+		got := decodeIsolation[map[string]any](t, body)
+		for field, value := range test.want {
+			if got[field] != value {
+				t.Fatalf("unexpected %s: %s", field, body)
+			}
+		}
+	}
+}
+
 func TestCalendarStartProjectionHTTP(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
@@ -206,6 +272,46 @@ func TestCalendarStartProjectionHTTP(t *testing.T) {
 		if list.Items[i].ID != expected {
 			t.Fatalf("unexpected time-zone event order: %s", body)
 		}
+	}
+}
+
+func TestCalendarEndProjectionHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	cal := createCalendarHTTP(t, f)
+	fixtures := []struct{ uid, times, end string }{
+		{"implicit-day", "DTSTART;VALUE=DATE:20270314", "2027-03-15"},
+		{"explicit-days", "DTSTART;VALUE=DATE:20270314\r\nDTEND;VALUE=DATE:20270317", "2027-03-17"},
+		{"nominal-day", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1DT1H", "2027-03-14T14:00:00Z"},
+		{"zoned-end", "DTSTART;TZID=America/New_York:20270314T090000\r\nDTEND;TZID=America/Los_Angeles:20270314T080000", "2027-03-14T15:00:00Z"},
+		{"floating-hours", "DTSTART:20270314T230000\r\nDURATION:PT2H", "2027-03-15T01:00:00"},
+		{"implicit-instant", "DTSTART:20270314T140000Z", "2027-03-14T14:00:00Z"},
+		{"invalid-end", "DTSTART:20270314T140000Z\r\nDTEND:invalid", "2027-03-14T14:00:00Z"},
+	}
+	want := map[string]string{}
+	for _, fixture := range fixtures {
+		raw := strings.NewReplacer("DTSTART;VALUE=DATE:20270314", fixture.times, "fixture@example.test", fixture.uid+"@example.test").Replace(gardenEvent)
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarEventsPath, map[string]string{
+			"calendar_id": cal.ID, "icalendar": raw,
+		}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, 201, "")
+		event := decodeIsolation[struct{ ID, End, ICalendar string }](t, body)
+		if event.End != fixture.end || event.ICalendar != raw {
+			t.Fatalf("%s: expected %q and unchanged payload, got %s", fixture.uid, fixture.end, body)
+		}
+		want[event.ID] = fixture.end
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	list := decodeIsolation[struct{ Items []struct{ ID, End string } }](t, body)
+	for _, item := range list.Items {
+		if item.End != want[item.ID] {
+			t.Fatalf("unexpected Calendar end projection in list: %s", body)
+		}
+		delete(want, item.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing Calendar events: %v", want)
 	}
 }
 
@@ -351,6 +457,79 @@ func TestCalendarForwardUpgradeHTTP(t *testing.T) {
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected one version 22 pre-migration backup, got %v (%v)", backups, err)
 	}
+}
+
+func TestCalendarViewProjectionForwardUpgradeHTTP(t *testing.T) {
+	t.Parallel()
+	previous := fstest.MapFS{}
+	err := fs.WalkDir(db.MigrationsFS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || path >= "00026" {
+			return err
+		}
+		data, err := fs.ReadFile(db.MigrationsFS(), path)
+		if err == nil {
+			previous[path] = &fstest.MapFile{Data: data}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	user, cookie := setupAdminHTTP(t, old, "calendar-views@example.test", "views", "long upgrade password")
+	raw := strings.Replace(gardenEvent, "DTSTART;VALUE=DATE:20270314", "DTSTART;VALUE=DATE:20270314\r\nDTEND;VALUE=DATE:20270318", 1)
+	calID, eventID := seedLegacyCalendarEvent(t, old, user.WorkspaceID, raw)
+	var version int
+	if err := old.DB.Reader().QueryRowContext(t.Context(), "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	resp, body := doJSONReq(t, live, http.MethodGet, calendarsPath+"/"+calID, nil, cookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	if cal := decodeIsolation[httpapi.CalendarResource](t, body); cal.Hidden || cal.Color != "#3b82f6" || cal.Name != "Personal" {
+		t.Fatalf("unexpected migrated Calendar: %s", body)
+	}
+	resp, body = doJSONReq(t, live, http.MethodGet, calendarEventsPath, nil, cookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	list := decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource
+	}](t, body)
+	if len(list.Items) != 1 || list.Items[0].ID != eventID || list.Items[0].End != "2027-03-18" {
+		t.Fatalf("unexpected migrated event projection: %s", body)
+	}
+	resp, body = doJSONReq(t, live, http.MethodGet, calendarEventsPath+"/"+eventID, nil, cookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	if event := decodeIsolation[httpapi.CalendarEventDocument](t, body); event.ICalendar != raw || event.CalendarEventResource != list.Items[0] {
+		t.Fatalf("legacy Calendar event changed: %s", body)
+	}
+	backups, err := filepath.Glob(filepath.Join(live.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected one pre-migration backup, got %v (%v)", backups, err)
+	}
+}
+
+// Seed the historical schema while testing migrated records through HTTP.
+func seedLegacyCalendarEvent(t *testing.T, ti *testutil.TestInstance, workspaceID, raw string) (string, string) {
+	t.Helper()
+	const calendarID = "cal_00000000-0000-7000-8000-000000000001"
+	const eventID = "evt_00000000-0000-7000-8000-000000000001"
+	_, err := ti.DB.Writer().ExecContext(t.Context(),
+		"INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')", calendarID, workspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO calendar_events
+		(id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
+		VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 0, 0)`, eventID, workspaceID, calendarID, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return calendarID, eventID
 }
 
 func TestCalendarAgendaKeysetHTTP(t *testing.T) {
