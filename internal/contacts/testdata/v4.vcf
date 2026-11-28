@@ -1,0 +1,12 @@
+BEGIN:VCARD
+VERSION:4.0
+UID:fixture-four
+FN:Mary Example
+N:Example;Mary;Anne;Dr.;Jr.
+ORG:Example Inc;Engineering
+item1.EMAIL;TYPE=INTERNET:mary@example.test
+item1.X-ABLABEL:Personal projects
+X-UNKNOWN;X-ARG="a:b":verbatim value
+ continued
+PHOTO:data:image/png;base64,iVBORw0KGgo=
+END:VCARD
