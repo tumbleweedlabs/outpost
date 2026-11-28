@@ -693,6 +693,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contacts/{id}/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a Contact's embedded photo */
+        get: operations["getContactPhoto"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contacts/{id}/vcard": {
         parameters: {
             query?: never;
@@ -2321,12 +2338,16 @@ export interface components {
             details: components["schemas"]["Detail"][] | null;
             display_name?: string;
             first_name: string;
+            /** @description Whether the canonical vCard has a PHOTO property, including photos unavailable for display. */
+            has_photo?: boolean;
             id: string;
             last_name: string;
             middle_name?: string;
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+            /** @description Same-origin URL for a supported embedded Contact photo. */
+            photo_url?: string;
         };
         ContactSummary: {
             department?: string;
@@ -2338,6 +2359,8 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+            /** @description Same-origin URL for a supported embedded Contact photo. */
+            photo_url?: string;
         };
         ContactVCardOutputBody: {
             vcard: string;
@@ -2537,6 +2560,8 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization?: string;
+            /** @description A cropped JPEG or PNG data URI. Omit to preserve the photo or send an empty string to remove it. */
+            photo?: string;
         };
         EditCalendarEventRequest: {
             /** @description Attendee email addresses. An empty list removes email attendees. */
@@ -8432,6 +8457,100 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContactMembershipsOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getContactPhoto: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Embedded raster photo */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Content-Disposition"?: string;
+                    "Content-Security-Policy"?: string;
+                    "Content-Type"?: string;
+                    "Cross-Origin-Resource-Policy"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
                 };
             };
             /** @description Bad Request */
