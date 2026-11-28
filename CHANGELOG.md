@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Unnamed Share Links follow the current item name. Expired and revoked links
+  appear in a read-only Archive with dates.
+- Share Link expiry is final. The v0.1.0-alpha API allowed an expired link to
+  be revived by changing its expiry. Now `PATCH /api/v1/shares/{id}` returns
+  `409 share_expired` for expired links. Create a new Share Link to share
+  the item again.
 - Calendar now opens an Agenda with local Calendars and single-event editing. The
   authenticated API exposes Calendar collections at `/api/v1/calendars` and
   events at `/api/v1/calendar/events`. Timed events created in Agenda use local

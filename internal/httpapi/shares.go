@@ -40,7 +40,8 @@ type shareLinkOutput struct {
 
 type listShareLinksInput struct {
 	ItemID         string `query:"item_id" required:"false" doc:"Optional Drive item ID to filter links for one item."`
-	IncludeRevoked bool   `query:"include_revoked" required:"false" doc:"Include permanently revoked links in the response."`
+	IncludeRevoked bool   `query:"include_revoked" required:"false" doc:"Include permanently revoked links when lifecycle is omitted."`
+	Lifecycle      string `query:"lifecycle" required:"false" enum:"current,archived" doc:"Current includes all unexpired, unrevoked links. Archived includes expired and revoked links. Overrides include_revoked."`
 	Cursor         string `query:"cursor" required:"false" maxLength:"4096" doc:"Opaque cursor returned by this listing."`
 	Limit          int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
 }
@@ -122,6 +123,7 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 		page, err := svc.List(ctx, principal.WorkspaceID, principal.UserID, shares.ListOptions{
 			ItemID:         input.ItemID,
 			IncludeRevoked: input.IncludeRevoked,
+			Lifecycle:      input.Lifecycle,
 			Cursor:         input.Cursor,
 			Limit:          input.Limit,
 		})
@@ -162,6 +164,7 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 	})
 
 	updateOp := accountOperation("updateShareLink", http.MethodPatch, sharesPath+"/{id}", "Update a Share Link in place without changing its URL", sharesTag)
+	updateOp.Description = "Only unexpired, unrevoked Share Links can be updated. Expired links return 409 share_expired. Create a new Share Link to share the item again."
 	updateOp.Errors = append(updateOp.Errors, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	huma.Register(authedAPI, updateOp, func(ctx context.Context, input *updateShareLinkInput) (*shareLinkOutput, error) {
 		svc, principal, err := sharesRequest(ctx, deps)
@@ -251,6 +254,8 @@ func mapSharesError(ctx context.Context, deps Dependencies, err error) *Problem 
 		p = NewProblem(http.StatusNotFound, "share_unavailable", "This link is no longer available")
 	case errors.Is(err, shares.ErrPasswordCopyUnavailable):
 		p = NewProblem(http.StatusConflict, "share_password_unavailable", "This Share Link has no saved password to reveal. Set a new password to enable reveal.")
+	case errors.Is(err, shares.ErrShareExpired):
+		p = NewProblem(http.StatusConflict, "share_expired", "Expired Share Links cannot be edited. Create a new Share Link to share this item again.")
 	case errors.Is(err, shares.ErrShareRevoked):
 		p = NewProblem(http.StatusConflict, "share_revoked", "Revoked Share Links cannot be edited")
 	case errors.Is(err, shares.ErrUnsupportedTarget):

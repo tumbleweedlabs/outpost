@@ -350,19 +350,25 @@ JOIN users u ON u.id = s.user_id
 LEFT JOIN drive_items d ON d.workspace_id = s.workspace_id AND d.id = s.item_id
 WHERE s.workspace_id = ?1
   AND (?2 = '' OR s.item_id = ?2)
-  AND (?3 = 1 OR s.revoked_at IS NULL)
-  AND (s.created_at < ?4 OR (s.created_at = ?4 AND s.id < ?5))
+  AND CASE CAST(?3 AS TEXT)
+      WHEN 'current' THEN s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?4)
+      WHEN 'archived' THEN s.revoked_at IS NOT NULL OR s.expires_at <= ?4
+      ELSE ?5 = 1 OR s.revoked_at IS NULL
+  END
+  AND (s.created_at < ?6 OR (s.created_at = ?6 AND s.id < ?7))
 ORDER BY s.created_at DESC, s.id DESC
-LIMIT ?6
+LIMIT ?8
 `
 
 type ListShareLinksForWorkspaceParams struct {
-	WorkspaceID    string      `json:"workspace_id"`
-	ItemID         interface{} `json:"item_id"`
-	IncludeRevoked interface{} `json:"include_revoked"`
-	BeforeTime     string      `json:"before_time"`
-	BeforeID       string      `json:"before_id"`
-	PageSize       int64       `json:"page_size"`
+	WorkspaceID    string         `json:"workspace_id"`
+	ItemID         interface{}    `json:"item_id"`
+	Lifecycle      string         `json:"lifecycle"`
+	Now            sql.NullString `json:"now"`
+	IncludeRevoked interface{}    `json:"include_revoked"`
+	BeforeTime     string         `json:"before_time"`
+	BeforeID       string         `json:"before_id"`
+	PageSize       int64          `json:"page_size"`
 }
 
 type ListShareLinksForWorkspaceRow struct {
@@ -397,6 +403,8 @@ func (q *Queries) ListShareLinksForWorkspace(ctx context.Context, arg ListShareL
 	rows, err := q.db.QueryContext(ctx, listShareLinksForWorkspace,
 		arg.WorkspaceID,
 		arg.ItemID,
+		arg.Lifecycle,
+		arg.Now,
 		arg.IncludeRevoked,
 		arg.BeforeTime,
 		arg.BeforeID,
