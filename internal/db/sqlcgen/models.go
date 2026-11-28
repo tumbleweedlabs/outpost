@@ -40,6 +40,28 @@ type AuditLog struct {
 	CreatedAt    string         `json:"created_at"`
 }
 
+type Calendar struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Version     int64  `json:"version"`
+}
+
+type CalendarEvent struct {
+	ID                  string `json:"id"`
+	WorkspaceID         string `json:"workspace_id"`
+	CalendarID          string `json:"calendar_id"`
+	Uid                 string `json:"uid"`
+	Ical                string `json:"ical"`
+	Summary             string `json:"summary"`
+	StartsAt            string `json:"starts_at"`
+	UnresolvedStartZone string `json:"unresolved_start_zone"`
+	EditableStart       bool   `json:"editable_start"`
+	Recurring           bool   `json:"recurring"`
+	Version             int64  `json:"version"`
+}
+
 type DriveFolderLayout struct {
 	WorkspaceID string `json:"workspace_id"`
 	ItemID      string `json:"item_id"`
