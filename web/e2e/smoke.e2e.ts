@@ -2577,7 +2577,10 @@ test.describe('Read-only Share Links', () => {
 
       // Revoke only the first link; second link continues working.
       await details.getByRole('button', { name: 'Revoke Partner review' }).click();
-      await expect(details.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
+      const currentLinks = details.getByRole('list', { name: 'Current Share Links' });
+      await expect(currentLinks.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toHaveCount(0);
+      const detailsArchive = details.getByRole('region', { name: 'Archive', exact: true });
+      await expect(detailsArchive.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
       await page.getByRole('link', { name: 'Shared', exact: true }).click();
       const revokedRow = page.getByRole('region', { name: 'Archive', exact: true }).getByTestId('share-link-row').filter({ hasText: 'Partner review' });
       await expect(revokedRow).toContainText('Revoked');
