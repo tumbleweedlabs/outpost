@@ -26,7 +26,8 @@ type masterKeyBackupOutput struct {
 	ETag string `header:"ETag"`
 	Body struct {
 		crypto.MasterKeyBackupNotice
-		ETag string `json:"etag"`
+		DownloadAvailable bool   `json:"download_available"`
+		ETag              string `json:"etag"`
 	}
 }
 
@@ -38,11 +39,13 @@ func adminSettingsResponse(settings []auth.GeneralSetting) *adminSettingsOutput 
 	return out
 }
 
-func masterKeyBackupResponse(notice crypto.MasterKeyBackupNotice) *masterKeyBackupOutput {
-	tag := resourceETag(notice)
-	out := &masterKeyBackupOutput{ETag: tag}
+func masterKeyBackupResponse(notice crypto.MasterKeyBackupNotice, downloadAvailable bool) *masterKeyBackupOutput {
+	out := &masterKeyBackupOutput{}
 	out.Body.MasterKeyBackupNotice = notice
-	out.Body.ETag = tag
+	out.Body.DownloadAvailable = downloadAvailable
+	// The representation includes download availability for this request scheme.
+	out.ETag = resourceETag(out.Body)
+	out.Body.ETag = out.ETag
 	return out
 }
 
@@ -76,7 +79,39 @@ func registerAdminSettings(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return masterKeyBackupResponse(notice), nil
+		downloadAvailable := notice.ShowWarning && ClientInfoFromContext(ctx).Scheme == "https" && svc.GeneratedMasterKeyDownloadAvailable()
+		return masterKeyBackupResponse(notice, downloadAvailable), nil
+	})
+
+	downloadPath := noticePath + "/download"
+	check := accountOperation("checkMasterKeyDownload", http.MethodPost, downloadPath, "Check Master Key download authorization", adminTag)
+	check.Security = []map[string][]string{{"sessionCookie": {}}}
+	check.DefaultStatus = http.StatusNoContent
+	check.Errors = []int{http.StatusForbidden, http.StatusNotFound}
+	huma.Register(adminAPI, check, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+		_, err := masterKeyDownload(ctx, deps, false)
+		return nil, err
+	})
+	download := accountOperation("downloadMasterKey", http.MethodGet, downloadPath, "Download generated Master Key", adminTag)
+	download.Errors = check.Errors
+	download.Security = check.Security
+	download.Responses = map[string]*huma.Response{
+		"200": {
+			Description: "Generated Master Key attachment",
+			Content: map[string]*huma.MediaType{
+				"application/octet-stream": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}},
+			},
+		},
+	}
+	huma.Register(adminAPI, download, func(ctx context.Context, _ *struct{}) (*masterKeyDownloadOutput, error) {
+		data, err := masterKeyDownload(ctx, deps, true)
+		if err != nil {
+			return nil, err
+		}
+		return &masterKeyDownloadOutput{
+			Body: data, CacheControl: "no-store", ContentType: "application/octet-stream",
+			ContentDisposition: `attachment; filename="master.key"`, ContentTypeOptions: "nosniff",
+		}, nil
 	})
 
 	huma.Register(stepUpAPI, accountOperation("confirmMasterKeyBackup", http.MethodPost, noticePath+"/confirm", "Confirm Master Key backup and dismiss notice", adminTag), func(ctx context.Context, _ *struct{}) (*masterKeyBackupOutput, error) {
@@ -88,6 +123,36 @@ func registerAdminSettings(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
-		return masterKeyBackupResponse(notice), nil
+		return masterKeyBackupResponse(notice, false), nil
 	})
+}
+
+type masterKeyDownloadOutput struct {
+	Body               []byte
+	CacheControl       string `header:"Cache-Control"`
+	ContentType        string `header:"Content-Type"`
+	ContentDisposition string `header:"Content-Disposition"`
+	ContentTypeOptions string `header:"X-Content-Type-Options"`
+}
+
+func requireMasterKeyHTTPS(ctx context.Context) error {
+	if ClientInfoFromContext(ctx).Scheme != "https" {
+		return NewProblem(http.StatusForbidden, "https_required", "Master Key download requires HTTPS")
+	}
+	return nil
+}
+
+func masterKeyDownload(ctx context.Context, deps Dependencies, export bool) ([]byte, error) {
+	if err := requireMasterKeyHTTPS(ctx); err != nil {
+		return nil, err
+	}
+	svc, p, err := accountService(ctx, deps)
+	if err != nil {
+		return nil, err
+	}
+	data, err := svc.MasterKeyDownload(ctx, p, ClientInfoFromContext(ctx).IP, export)
+	if err != nil {
+		return nil, mapAuthError(ctx, deps.Logger, err)
+	}
+	return data, nil
 }

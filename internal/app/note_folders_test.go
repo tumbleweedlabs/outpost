@@ -65,7 +65,7 @@ func TestNotesTreeUpgradePreservesOutsideFiles(t *testing.T) {
 	t.Parallel()
 	migrations := fstest.MapFS{}
 	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00021_" {
+		if entry.Name() >= "00022_" {
 			continue
 		}
 		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())

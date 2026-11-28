@@ -1,5 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
+import { createServer } from 'node:https';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,10 +16,11 @@ const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 type DriveSeed = { email: string; password: string };
 
 export const test = base.extend<{
-  origin: string; dataDir: string; driveSeed: DriveSeed | null;
+  origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null;
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
 }>({
+  httpsProxy: [false, { option: true }],
   driveSeed: [null, { option: true }],
   driveArchiveMaxEntries: [null, { option: true }],
   managedStorageSlug: [null, { option: true }],
@@ -30,7 +34,7 @@ export const test = base.extend<{
       await rm(dataDir, { force: true, recursive: true });
     }
   },
-  origin: async ({ dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes }, use, testInfo) => {
+  origin: async ({ httpsProxy, dataDir, driveSeed, driveArchiveMaxEntries, managedStorageSlug, driveMaxSimpleUploadBytes, driveTUSChunkBytes }, use, testInfo) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OUTPOST_')));
     const instanceEnv = {
       ...env,
@@ -38,6 +42,7 @@ export const test = base.extend<{
       OUTPOST_LISTEN_ADDR: '127.0.0.1:0',
       OUTPOST_PUBLIC_URL: 'http://127.0.0.1',
       OUTPOST_LOG_FORMAT: 'json',
+      ...(httpsProxy ? { OUTPOST_TRUSTED_PROXIES: '127.0.0.1/32' } : {}),
     };
     if (driveSeed) {
       await promisify(execFile)(binary, ['bootstrap', '--username', 'drive-smoke'], {
@@ -102,7 +107,11 @@ export const test = base.extend<{
         return child.exitCode === null && child.signalCode === null ? 'starting' : 'exited';
       }, { message: 'Compiled Outpost becomes ready (build it with make build)', timeout: 10_000 })
         .toBe('ready');
-      await use(origin!);
+      if (httpsProxy) {
+        await withHTTPSProxy(origin!, dataDir, use);
+      } else {
+        await use(origin!);
+      }
     } finally {
       try {
         child.kill('SIGTERM');
@@ -137,6 +146,35 @@ export const test = base.extend<{
     expect(externalRequests, 'Browser requests must stay on the Outpost origin').toEqual([]);
   },
 });
+
+async function withHTTPSProxy(upstream: string, dataDir: string, use: (origin: string) => Promise<void>) {
+  const keyPath = join(dataDir, 'proxy.key');
+  const certPath = join(dataDir, 'proxy.crt');
+  await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-subj', '/CN=127.0.0.1', '-days', '1', '-keyout', keyPath, '-out', certPath]);
+  const proxy = createServer({ key: await readFile(keyPath), cert: await readFile(certPath) }, (incoming, outgoing) => {
+    const upstreamRequest = request(upstream + incoming.url, {
+      method: incoming.method,
+      headers: { ...incoming.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': incoming.headers.host },
+    }, (response) => {
+      outgoing.writeHead(response.statusCode!, response.headers);
+      response.pipe(outgoing);
+    });
+    upstreamRequest.on('error', () => { outgoing.writeHead(502).end(); });
+    incoming.pipe(upstreamRequest);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  try {
+    const address = proxy.address();
+    if (!address || typeof address === 'string') throw new Error('HTTPS proxy did not bind a TCP port');
+    await use('https://127.0.0.1:' + address.port);
+  } finally {
+    proxy.close();
+    proxy.closeAllConnections();
+    await once(proxy, 'close');
+  }
+}
 
 export { expect };
 
