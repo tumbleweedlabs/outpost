@@ -158,7 +158,8 @@ function WorkspaceChrome({ user }: { user: User }) {
               {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
             </div>
           </main>
-          {overlay === 'palette' && <CommandPalette entries={entries} close={() => setOverlay(null)} />}
+          {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
+            canSearch={!!capabilities?.features.drive} close={() => setOverlay(null)} />}
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
         </div>
       </DriveUploads>

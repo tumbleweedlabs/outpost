@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useRouter } from '@tanstack/react-router';
 import { ChevronDown, ChevronRight, Clock, File, Folder, FolderOpen, FolderPlus, Link2, Star, Trash2, Upload } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from 'react';
@@ -112,18 +112,29 @@ function Breadcrumbs({ crumbs, dropTarget }: { crumbs: Breadcrumb[]; dropTarget:
   );
 }
 
-export function DriveBrowser({ userID, folder, view, file, search: requestedSearch = {} }: {
-  userID: string; folder?: string; view?: DriveRouteView; file?: string; search?: DriveSearchParams;
+export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPreview, search: requestedSearch = {} }: {
+  userID: string; folder?: string; view?: DriveRouteView; file?: string; preview?: string; showHiddenPreview?: boolean; search?: DriveSearchParams;
 }) {
   const inTrash = view === 'trash';
   const inShared = view === 'shared';
   const { enqueue, limit, loading: uploadsLoading, readOnly, canWrite, backend } = useDriveUploads();
   const editingMarkdown = !inTrash && canWrite && file;
+  const prefs = useDrivePreferences(userID, folder);
+  const previewFileID = preview ?? (readOnly ? file : undefined);
+  const showHidden = Boolean(showHiddenPreview || prefs.showHidden);
+  const previewQuery = useQuery({
+    queryKey: ['drive', userID, 'item', previewFileID, showHidden],
+    queryFn: previewFileID ? async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/items/{id}', {
+      signal, params: { path: { id: previewFileID }, query: { show_hidden: showHidden || undefined } },
+    })) : skipToken,
+    retry: false,
+    refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
+  });
+  const openedFile = previewQuery.data?.kind === 'file' ? previewQuery.data : undefined;
   const search = readOnly && requestedSearch.scope === 'trash' ? { ...requestedSearch, scope: undefined } : requestedSearch;
   const searchActive = !inShared && isDriveSearchActive(search);
   const location = view ?? folder;
   const router = useRouter();
-  const prefs = useDrivePreferences(userID, folder);
   const noteFoldersQuery = useNoteFolders(userID);
   const noteFolders = noteFoldersQuery.data ?? [];
   const [sorting, setSorting] = useState<{ location?: string; sort: DriveSort; order: DriveOrder }>();
@@ -159,7 +170,8 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [previewID, setPreviewID] = useState<string>();
   const previewFiles = items.filter((item) => item.kind === 'file');
-  const activePreviewID = previewID ?? (readOnly ? file : undefined);
+  if (openedFile && !previewFiles.some((item) => item.id === openedFile.id)) previewFiles.push(openedFile);
+  const activePreviewID = previewID ?? previewFileID;
   const previewItem = activePreviewID ? previewFiles.find((item) => item.id === activePreviewID) : undefined;
   const detailsID = useId();
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -377,7 +389,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
     setShareDialog(undefined);
     setTrashWarning(undefined);
     setPreviewID(undefined);
-  }, [location]);
+  }, [location, previewFileID]);
   useEffect(() => {
     if (location !== previousLocation.current && (inTrash || inShared || !query.isPending)) {
       previousLocation.current = location;
@@ -419,6 +431,9 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
         {...(storageDestination && !searchActive ? dropTarget(folder, [...trail]) : undefined)}>
         {!view && <Breadcrumbs crumbs={crumbs} dropTarget={dropTarget} />}
         <h2 id="drive-folder-title" ref={title} tabIndex={-1}><bdi>{searchActive ? (inTrash ? 'Search Trash' : 'Search Drive') : label}</bdi></h2>
+        {previewFileID && !previewItem && (previewQuery.isPending || isIndexing(previewQuery.error)
+          ? <p>Opening file…</p>
+          : <p role="status">Could not open this file.</p>)}
         {!inShared && <DriveSearchBar params={search} folder={folder} inTrash={inTrash} allowTrash={!readOnly}
           folderLabel={folder ? crumbs.at(-1)?.name : undefined} onChange={updateSearch} onClear={clearSearch} />}
         {searchActive ? (
@@ -536,10 +551,10 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
           {detailsOpen && <DetailsInspector id={detailsID} userID={userID} item={singleItem} close={closeDetails}
             onShare={(item) => setShareDialog({ location, item })} />}
         </div>
-        {previewItem && <DriveLightbox userID={userID} items={previewFiles} active={previewItem}
+        {previewItem && !uploadsLoading && <DriveLightbox userID={userID} items={previewFiles} active={previewItem}
           onSelect={setPreviewID} close={() => {
             setPreviewID(undefined);
-            if (readOnly && file) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
+            if (previewFileID) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });
           }} />}
         {dialogAction && <DriveOrganizeDialog userID={userID} action={dialogAction}
           close={() => setDialog(undefined)} submit={submit}

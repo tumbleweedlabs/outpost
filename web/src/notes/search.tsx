@@ -12,6 +12,10 @@ type SearchQuery = NonNullable<operations['searchNotes']['parameters']['query']>
 type NoteSearchSort = NonNullable<SearchQuery['sort']>;
 type NoteSearchResults = components['schemas']['NoteSearchResults'];
 
+export async function searchNotesRequest(query: SearchQuery, signal: AbortSignal): Promise<NoteSearchResults> {
+  return requireData(await apiClient.GET('/api/v1/notes/search', { signal, params: { query } }));
+}
+
 export interface NoteSearchParams {
   q?: string;
   tag?: string;
@@ -128,10 +132,7 @@ export function NoteSearchResultList({ userID, params, onSort }: {
     retry: (count, error) => !isIndexing(error) && count < 1,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/notes/search', {
-      signal,
-      params: { query: { q, tag, folder_id: folder, sort, cursor: pageParam } },
-    })),
+    queryFn: ({ signal, pageParam }) => searchNotesRequest({ q, tag, folder_id: folder, sort, cursor: pageParam }, signal),
   });
   const items = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const count = query.data?.pages[0]?.total_count ?? 0;
