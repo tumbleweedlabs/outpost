@@ -115,12 +115,11 @@ func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
 	}
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	_, cookie := setupAdminHTTP(t, older, "contacts-upgrade@example.test", "contacts-upgrade", isolationPassword)
+	user, cookie := setupAdminHTTP(t, older, "contacts-upgrade@example.test", "contacts-upgrade", isolationPassword)
 	fixture := isolationFixture{ti: older, aliceCookie: cookie}
 	doc := createNoteHTTP(t, fixture, map[string]any{"name": "Before contacts.md", "content": "Existing Workspace content"}, nil)
 	credential, _ := fixture.createAppPassword(t, cookie, "Existing DAV client", "")
-	calendar := createCalendarHTTP(t, fixture)
-	event := createCalendarEventHTTP(t, fixture, map[string]string{"calendar_id": calendar.ID, "icalendar": gardenEvent}, "")
+	calendarID, eventID := seedLegacyCalendarEvent(t, older, user.WorkspaceID, gardenEvent)
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +131,10 @@ func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
 	if err != nil || verified.AppPasswordID != credential.ID {
 		t.Fatalf("existing DAV credential did not survive upgrade: %v", err)
 	}
-	resp, body := doJSONReq(t, upgraded, http.MethodGet, calendarEventsPath+"/"+event.ID, nil, cookie, nil)
+	resp, body := doJSONReq(t, upgraded, http.MethodGet, calendarEventsPath+"/"+eventID, nil, cookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	if got := decodeIsolation[httpapi.CalendarEventDocument](t, body); got != event {
+	got := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if got.ID != eventID || got.CalendarID != calendarID || got.ICalendar != gardenEvent || got.Start != "2027-03-14" {
 		t.Fatal("existing Calendar event changed across Contacts migration")
 	}
 	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v24-*.db"))

@@ -27,10 +27,12 @@ const calendarsPath = "/api/v1/calendars"
 const eventsPath = "/api/v1/calendar/events"
 
 type CalendarResource struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Slug string `json:"slug"`
-	ETag string `json:"etag"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Slug   string `json:"slug"`
+	Color  string `json:"color" doc:"Local display color as #RRGGBB."`
+	Hidden bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
+	ETag   string `json:"etag"`
 }
 
 type CalendarEventResource struct {
@@ -39,6 +41,8 @@ type CalendarEventResource struct {
 	Summary       string `json:"summary"`
 	Start         string `json:"start" doc:"All-day date, floating wall time, or RFC3339 UTC instant."`
 	StartZone     string `json:"start_zone,omitempty" doc:"Source time zone if the start could not be converted to an instant."`
+	End           string `json:"end" doc:"Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start."`
+	EndZone       string `json:"end_zone,omitempty" doc:"Source time zone if the end could not be converted to an instant."`
 	EditableStart bool   `json:"editable_start"`
 	Recurring     bool   `json:"recurring"`
 	ETag          string `json:"etag"`
@@ -63,6 +67,12 @@ type calendarEventOutput struct {
 
 type calendarName struct {
 	Name string `json:"name" minLength:"1" maxLength:"128"`
+}
+
+type calendarPatch struct {
+	Name   *string `json:"name,omitempty" minLength:"1" maxLength:"128"`
+	Color  *string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$"`
+	Hidden *bool   `json:"hidden,omitempty"`
 }
 
 type CalendarPath struct {
@@ -101,14 +111,29 @@ var calendarSlugSeparator = regexp.MustCompile("[^a-z0-9]+")
 
 func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 	tag := calendarETag(row.ID, row.Version)
-	return &calendarOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarResource{ID: row.ID, Name: row.Name, Slug: row.Slug, ETag: tag}}
+	return &calendarOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarResource{
+		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, ETag: tag,
+	}}
 }
 
 func eventJSON(row sqlcgen.CalendarEvent) *calendarEventOutput {
 	tag := calendarETag(row.ID, row.Version)
+	end, zone := calendarEnd(row.StartsAt, row.UnresolvedStartZone, row.EndsAt, row.UnresolvedEndZone, row.Ical)
 	return &calendarEventOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarEventDocument{
-		CalendarEventResource: CalendarEventResource{ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt, StartZone: row.UnresolvedStartZone, EditableStart: row.EditableStart, Recurring: row.Recurring, ETag: tag},
+		CalendarEventResource: CalendarEventResource{ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt, StartZone: row.UnresolvedStartZone, End: end, EndZone: zone, EditableStart: row.EditableStart, Recurring: row.Recurring, ETag: tag},
 		ICalendar:             row.Ical}}
+}
+
+func calendarEnd(start, startZone, end, zone, raw string) (string, string) {
+	if end != "" {
+		return end, zone
+	}
+	// Project pre-existing events on read until an edit stores their end.
+	payload, err := agenda.Inspect(raw)
+	if err != nil || payload.End == "" {
+		return start, startZone
+	}
+	return payload.End, payload.EndZone
 }
 
 func calendarETag(id string, version int64) string {
@@ -280,14 +305,10 @@ func registerCalendars(api huma.API, deps Dependencies) {
 		}
 		return calendarJSON(row), nil
 	})
-	huma.Register(api, calendarOperation("renameCalendar", http.MethodPatch, calendarsPath+"/{id}", "Rename a Calendar"), func(ctx context.Context, in *struct {
+	huma.Register(api, calendarOperation("renameCalendar", http.MethodPatch, calendarsPath+"/{id}", "Update a local Calendar's name or display settings"), func(ctx context.Context, in *struct {
 		CalendarConditional
-		Body calendarName
+		Body calendarPatch
 	}) (*calendarOutput, error) {
-		name := strings.TrimSpace(in.Body.Name)
-		if name == "" {
-			return nil, NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
-		}
 		return calendarWrite(ctx, deps, func(q *sqlcgen.Queries, workspace string) (*calendarOutput, wsync.Change, error) {
 			row, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
@@ -296,7 +317,24 @@ func registerCalendars(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, wsync.Change{}, err
 			}
-			row, err = q.RenameCalendar(ctx, sqlcgen.RenameCalendarParams{WorkspaceID: workspace, ID: in.ID, Name: name})
+			if in.Body.Name != nil {
+				row.Name = strings.TrimSpace(*in.Body.Name)
+				if row.Name == "" {
+					return nil, wsync.Change{}, NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
+				}
+			}
+			if in.Body.Color != nil {
+				row.Color = strings.ToLower(*in.Body.Color)
+			}
+			if in.Body.Hidden != nil {
+				row.Hidden = *in.Body.Hidden
+			}
+			if in.Body.Name == nil && in.Body.Color == nil && in.Body.Hidden == nil {
+				return nil, wsync.Change{}, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, or visibility.")
+			}
+			row, err = q.UpdateCalendar(ctx, sqlcgen.UpdateCalendarParams{
+				WorkspaceID: workspace, ID: row.ID, Name: row.Name, Color: row.Color, Hidden: row.Hidden,
+			})
 			if err != nil {
 				return nil, wsync.Change{}, err
 			}
@@ -347,9 +385,10 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		}
 		items := make([]CalendarEventResource, 0, len(rows))
 		for _, row := range rows {
+			end, zone := calendarEnd(row.StartsAt, row.UnresolvedStartZone, row.EndsAt, row.UnresolvedEndZone, row.LegacyIcal)
 			items = append(items, CalendarEventResource{
 				ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt,
-				StartZone: row.UnresolvedStartZone, EditableStart: row.EditableStart,
+				StartZone: row.UnresolvedStartZone, End: end, EndZone: zone, EditableStart: row.EditableStart,
 				Recurring: row.Recurring, ETag: calendarETag(row.ID, row.Version),
 			})
 		}
@@ -381,7 +420,11 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarFieldsError(err)
 		}
-		row, err := q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{ID: entityID, WorkspaceID: p.WorkspaceID, CalendarID: in.Body.CalendarID, Uid: payload.UID, Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone, EditableStart: payload.EditableStart, Recurring: payload.Recurring})
+		row, err := q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{
+			ID: entityID, WorkspaceID: p.WorkspaceID, CalendarID: in.Body.CalendarID, Uid: payload.UID,
+			Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone,
+			EndsAt: payload.End, UnresolvedEndZone: payload.EndZone, EditableStart: payload.EditableStart, Recurring: payload.Recurring,
+		})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -420,7 +463,10 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, wsync.Change{}, calendarFieldsError(err)
 			}
-			row, err = q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{WorkspaceID: workspace, ID: in.ID, Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone, EditableStart: payload.EditableStart})
+			row, err = q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{
+				WorkspaceID: workspace, ID: in.ID, Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start,
+				UnresolvedStartZone: payload.StartZone, EndsAt: payload.End, UnresolvedEndZone: payload.EndZone, EditableStart: payload.EditableStart,
+			})
 			if err != nil {
 				return nil, wsync.Change{}, err
 			}
