@@ -49,6 +49,8 @@ func (a *Address) components() []*string {
 }
 
 type Edit struct {
+	// Photo is a base64 JPEG or PNG data URI. An empty string removes it.
+	Photo        *string  `json:"photo,omitempty" doc:"A cropped JPEG or PNG data URI. Omit to preserve the photo or send an empty string to remove it."`
 	Department   *string  `json:"department,omitempty" maxLength:"512"`
 	NameSuffix   *string  `json:"name_suffix,omitempty" maxLength:"512"`
 	NamePrefix   *string  `json:"name_prefix,omitempty" maxLength:"512"`
@@ -435,6 +437,26 @@ func Patch(card string, edit Edit) (string, error) {
 	var additions []string
 	used := map[int]bool{}
 	touchedGroups := map[string]bool{}
+	if edit.Photo != nil {
+		if *edit.Photo != "" {
+			line, err := photoProperty(*edit.Photo, version)
+			if err != nil {
+				return "", err
+			}
+			additions = append(additions, foldLine(line))
+		}
+		for i, line := range lines {
+			_, group, kind, _ := property(line)
+			if kind != "PHOTO" {
+				continue
+			}
+			lines[i] = ""
+			if group != "" {
+				groups[group]--
+				touchedGroups[group] = true
+			}
+		}
+	}
 	for _, detail := range edit.Details {
 		if !editable(detail.Kind) || (detail.OtherDate && detail.Kind != "ANNIVERSARY") {
 			return "", errors.New("unsupported contact detail")

@@ -50,7 +50,8 @@ type listContactsInput struct {
 }
 type bookPageOutput struct{ Body pagination.Page[addressBook] }
 type ContactSummary struct {
-	ID string `json:"id"`
+	ID       string `json:"id"`
+	PhotoURL string `json:"photo_url,omitempty" doc:"Same-origin URL for a supported embedded Contact photo."`
 	contacts.Fields
 }
 type contactPageOutput struct {
@@ -62,6 +63,7 @@ type contactOutput struct {
 		ContactSummary
 		AddressBookID string            `json:"address_book_id"`
 		Details       []contacts.Detail `json:"details"`
+		HasPhoto      bool              `json:"has_photo,omitempty" doc:"Whether the canonical vCard has a PHOTO property, including photos unavailable for display."`
 	}
 }
 type contactVCardOutput struct {
@@ -143,7 +145,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 	})
 	create := contactsOperation("createContact", "POST", path, "Create a Contact")
 	create.DefaultStatus = 201
-	create.Errors = append(create.Errors, 409)
+	create.Errors = append(create.Errors, 409, 422)
 	create.MaxBodyBytes = 5 << 20
 	create.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
 	huma.Register(api, create, func(ctx context.Context, in *createContactInput) (*contactOutput, error) {
@@ -200,8 +202,9 @@ func registerContacts(api huma.API, deps Dependencies) {
 		out.Body.VCard = row.Card
 		return out, nil
 	})
+	registerContactPhoto(api, deps)
 	edit := contactsOperation("editContact", "PATCH", cardsPath, "Edit a Contact")
-	edit.Errors = append(edit.Errors, 412, 428)
+	edit.Errors = append(edit.Errors, 412, 422, 428)
 	edit.MaxBodyBytes = 5 << 20
 	huma.Register(api, edit, func(ctx context.Context, in *editContactInput) (*contactOutput, error) {
 		row, err := mutateContact(ctx, deps, in.ChangeContactInput, &in.Body)
@@ -278,6 +281,10 @@ func contactResponse(row sqlcgen.Contact) *contactOutput {
 	out.Body.ID = row.ID
 	out.Body.AddressBookID = row.AddressBookID
 	out.Body.Fields, out.Body.Details = contacts.Project(row.Card)
+	out.Body.HasPhoto = contacts.HasPhoto(row.Card)
+	if photo, _ := contacts.EmbeddedPhoto(row.Card); photo != nil {
+		out.Body.PhotoURL = contactPhotoURL(row.ID, row.Version)
+	}
 	return out
 }
 
@@ -287,6 +294,9 @@ func contactETag(row sqlcgen.Contact) string {
 
 func editCard(card string, edit contacts.Edit) (string, error) {
 	result, err := contacts.Patch(card, edit)
+	if errors.Is(err, contacts.ErrInvalidPhoto) {
+		return "", NewProblem(422, "invalid_contact_photo", err.Error())
+	}
 	if err != nil {
 		return "", NewProblem(422, "invalid_contact", err.Error())
 	}
@@ -442,7 +452,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
+				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
 			}
 		} else {
 			rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
@@ -452,7 +462,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
+				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
 			}
 		}
 		return nil
@@ -477,8 +487,8 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 	return &contactPageOutput{Body: page}, err
 }
 
-func contactListSummary(id, firstName, lastName, organization, cardHeader string) ContactSummary {
-	return ContactSummary{ID: id, Fields: contacts.Fields{
+func contactListSummary(id, firstName, lastName, organization, cardHeader string, photoVersion int64) ContactSummary {
+	return ContactSummary{ID: id, PhotoURL: contactPhotoURL(id, photoVersion), Fields: contacts.Fields{
 		FirstName: firstName, LastName: lastName, Organization: organization,
 		DisplayName: contacts.FormattedName(cardHeader),
 	}}

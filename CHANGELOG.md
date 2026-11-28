@@ -35,6 +35,10 @@
   system mail app. Contacts support nickname-only cards and labeled important
   dates. The authenticated API serves the canonical card at
   `GET /api/v1/contacts/{id}/vcard`.
+- Upload and crop a JPEG or PNG Contact photo, then see it in the list and
+  details. Contact edits can replace or remove the photo while preserving
+  other vCard fields. The authenticated API serves embedded photos at
+  `GET /api/v1/contacts/{id}/photo`.
 
 - Calendar's read-only Birthdays toggle shows annual all-day birthdays from
   Contacts across the Workspace. It starts visible for new and existing users.

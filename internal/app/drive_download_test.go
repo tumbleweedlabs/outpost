@@ -250,8 +250,15 @@ func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 	if err := os.Remove(local); err != nil {
 		t.Fatal(err)
 	}
-	res, raw = get(itemDownloadPath(folder.ID))
+	res, raw = get(itemDownloadPath(budget.ID))
 	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+
+	// Once the index reflects the deletion, the remaining folder is downloadable.
+	scanDriveDownloads(t, f.ti)
+	res, raw = get(itemDownloadPath(folder.ID))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	assertAttachment(t, res, "Reports.zip", "application/zip")
+	assertArchiveEntries(t, raw, map[string]string{"Empty/": ""})
 
 	const unsafe = "Files/Reports/bad\\name.txt"
 	driveFixtureFile(t, filepath.Join(root, unsafe), []byte("unsafe archive name"))

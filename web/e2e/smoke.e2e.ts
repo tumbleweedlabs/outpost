@@ -2965,6 +2965,7 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await page.getByRole('button', { name: 'Reload Calendar' }).click();
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Renamed elsewhere', exact: true })).toBeFocused();
   await page.keyboard.press('g');
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/\/drive$/);
@@ -3215,6 +3216,108 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.getByRole('button', { name: 'Delete Contact' }).click();
   await page.getByRole('button', { name: 'Confirm deletion' }).click();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+});
+
+test('crops, replaces, and removes a Contact photo', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/address-books', { name: 'Friends' });
+  await page.goto('/contacts');
+  const list = page.getByRole('region', { name: 'Contact list' });
+  const detail = page.getByRole('region', { name: 'Contact details' });
+  const crop = page.getByRole('dialog', { name: 'Crop photo' });
+  const portrait = detail.getByRole('img', { name: 'Contact photo' });
+
+  const imageFile = async (left: string, right: string, type = 'image/png') => {
+    const encoded = await page.evaluate(([first, second, mime]) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 240;
+      canvas.height = 120;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = first;
+      ctx.fillRect(0, 0, 120, 120);
+      ctx.fillStyle = second;
+      ctx.fillRect(120, 0, 120, 120);
+      return canvas.toDataURL(mime).split(',')[1]!;
+    }, [left, right, type] as const);
+    return { name: type === 'image/jpeg' ? 'portrait.jpg' : 'portrait.png', mimeType: type, buffer: Buffer.from(encoded, 'base64') };
+  };
+  const checkPixel = async (image: typeof portrait, rgb: number[]) => {
+    await expect(image).toBeVisible();
+    await expect.poll(async () => {
+      const pixel = await image.evaluate((node: HTMLImageElement) => {
+        if (!node.complete || !node.naturalWidth) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(node, node.naturalWidth / 4, node.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+      });
+      return pixel?.every((channel, index) => Math.abs(channel - rgb[index]!) <= 5);
+    }).toBe(true);
+  };
+
+  await page.getByRole('button', { name: 'New Contact' }).click();
+  await detail.getByLabel('First name').fill('Ada');
+  await detail.getByLabel('Last name').fill('Lovelace');
+  await detail.getByLabel('Upload photo').setInputFiles(await imageFile('#ff0000', '#0000ff'));
+  await expect(crop).toBeVisible();
+  await crop.getByLabel('Horizontal position').press('End');
+  await crop.getByLabel('Zoom').press('ArrowRight');
+  await crop.getByRole('button', { name: 'Use crop' }).click();
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(detail.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  const row = list.getByRole('button', { name: 'Ada Lovelace' });
+  await checkPixel(portrait, [0, 0, 255]);
+  await checkPixel(row.locator('img'), [0, 0, 255]);
+  const photoURL = await portrait.getAttribute('src');
+  if (!photoURL) throw new Error('Contact photo has no URL');
+  expect((await context.request.get(origin + photoURL)).headers()['content-type']).toBe('image/jpeg');
+
+  await page.reload();
+  await row.click();
+  await checkPixel(portrait, [0, 0, 255]);
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByLabel('Replace photo').setInputFiles({
+    name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('invalid image data'),
+  });
+  await expect(detail.getByRole('alert')).toContainText('Choose a valid JPEG or PNG');
+  await checkPixel(portrait, [0, 0, 255]);
+  const oversized = await imageFile('#ff0000', '#0000ff');
+  oversized.buffer.writeUInt32BE(10_000, 16);
+  oversized.buffer.writeUInt32BE(10_000, 20);
+  await detail.getByLabel('Replace photo').setInputFiles(oversized);
+  await expect(detail.getByRole('alert')).toContainText('40 megapixels');
+  await checkPixel(portrait, [0, 0, 255]);
+  await detail.getByLabel('Organization').fill('Analytical Engine');
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(detail.getByText('Analytical Engine')).toBeVisible();
+  await checkPixel(portrait, [0, 0, 255]);
+
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  const newPhoto = await imageFile('#00ff00', '#ffff00', 'image/jpeg');
+  await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
+  await expect(crop).toBeVisible();
+  await crop.getByLabel('Horizontal position').press('Home');
+  await page.keyboard.press('Escape');
+  await expect(crop).toBeHidden();
+  await checkPixel(portrait, [0, 0, 255]);
+
+  await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
+  await crop.getByLabel('Horizontal position').press('Home');
+  await crop.getByRole('button', { name: 'Use crop' }).click();
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await checkPixel(portrait, [0, 255, 0]);
+  await checkPixel(row.locator('img'), [0, 255, 0]);
+
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Remove photo' }).click();
+  await detail.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await checkPixel(portrait, [0, 255, 0]);
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Remove photo' }).click();
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(portrait).toHaveCount(0);
+  await expect(row.locator('img')).toHaveCount(0);
 });
 
 test('reloads a stale Contact before saving or deleting it', async ({ page, context, origin }) => {
