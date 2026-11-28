@@ -1,16 +1,16 @@
 -- name: InsertShareLink :one
 INSERT INTO share_links (
     id, workspace_id, user_id, item_id, token_hash, token_ciphertext,
-    label, permission, password_hash, expires_at, created_at, updated_at
+    label, permission, password_hash, password_ciphertext, expires_at, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
-    ?, 'read', ?, ?, ?, ?
+    ?, 'read', ?, ?, ?, ?, ?
 )
 RETURNING *;
 
 -- name: GetShareLinkForWorkspace :one
 SELECT s.id, s.workspace_id, s.user_id, s.item_id, s.token_hash, s.token_ciphertext,
-    s.label, s.permission, s.password_hash, s.password_version, s.expires_at,
+    s.label, s.permission, s.password_hash, s.password_ciphertext, s.password_version, s.expires_at,
     s.revoked_at, s.revoked_reason, s.view_count, s.download_count, s.last_accessed_at,
     s.created_at, s.updated_at,
     u.status AS owner_status,
@@ -27,7 +27,7 @@ WHERE s.workspace_id = ? AND s.id = ?;
 
 -- name: ListShareLinksForWorkspace :many
 SELECT s.id, s.workspace_id, s.user_id, s.item_id, s.token_hash, s.token_ciphertext,
-    s.label, s.permission, s.password_hash, s.password_version, s.expires_at,
+    s.label, s.permission, s.password_hash, CAST(s.password_ciphertext IS NOT NULL AS INTEGER) AS has_password_copy, s.expires_at,
     s.revoked_at, s.revoked_reason, s.view_count, s.download_count, s.last_accessed_at,
     s.created_at, s.updated_at,
     u.status AS owner_status,
@@ -53,12 +53,12 @@ LIMIT sqlc.arg(page_size);
 
 -- name: UpdateShareLinkForWorkspace :execrows
 UPDATE share_links
-SET label = ?, expires_at = ?, password_hash = ?, password_version = ?, updated_at = ?
+SET label = ?, expires_at = ?, password_hash = ?, password_ciphertext = ?, password_version = ?, updated_at = ?
 WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL;
 
 -- name: RevokeShareLinkForWorkspace :execrows
 UPDATE share_links
-SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, updated_at = ?
+SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, password_ciphertext = NULL, updated_at = ?
 WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL;
 
 -- name: ListActiveShareLinkIDsForItem :many
@@ -67,14 +67,14 @@ WHERE workspace_id = ? AND item_id = ? AND revoked_at IS NULL;
 
 -- name: RevokeUserShareLinks :many
 UPDATE share_links
-SET revoked_at = ?, revoked_reason = 'admin_revoked', token_ciphertext = NULL,
+SET revoked_at = ?, revoked_reason = 'admin_revoked', token_ciphertext = NULL, password_ciphertext = NULL,
     password_version = password_version + 1, updated_at = ?
 WHERE user_id = ? AND workspace_id = ? AND revoked_at IS NULL
 RETURNING id, item_id;
 
 -- name: RevokeActiveShareLinksForItem :execrows
 UPDATE share_links
-SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, updated_at = ?
+SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, password_ciphertext = NULL, updated_at = ?
 WHERE workspace_id = ? AND item_id = ? AND revoked_at IS NULL;
 
 -- name: ResolvePublicShareLinkByTokenHash :one
@@ -111,8 +111,8 @@ SELECT EXISTS(SELECT 1 FROM share_links WHERE workspace_id = ? AND item_id = ?);
 
 -- name: ClearUserShareLinkTokenCiphertext :execrows
 UPDATE share_links
-SET token_ciphertext = NULL
-WHERE user_id = ? AND token_ciphertext IS NOT NULL;
+SET token_ciphertext = NULL, password_ciphertext = NULL
+WHERE user_id = ? AND (token_ciphertext IS NOT NULL OR password_ciphertext IS NOT NULL);
 
 -- name: InvalidateUserShareUnlocks :exec
 UPDATE share_links SET password_version = password_version + 1

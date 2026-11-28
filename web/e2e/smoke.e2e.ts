@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Frame, Page } from '@playwright/test';
 import { blockExternalRequests, expect, post, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
@@ -2522,9 +2523,10 @@ test.describe('Read-only Share Links', () => {
     }
   });
 
-  test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin }) => {
+  test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     await page.goto('/drive');
     const filesTable = page.getByRole('table', { name: 'Drive list' });
     await filesTable.getByRole('link', { name: 'Files', exact: true }).dblclick();
@@ -2546,16 +2548,56 @@ test.describe('Read-only Share Links', () => {
     const shareDialog = page.getByTestId('drive-share-dialog');
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByLabel('Link name (optional)').fill('Partner link');
-    await shareDialog.getByLabel('Password (optional)', { exact: true }).fill('partner access password');
+    const passwordInput = shareDialog.getByLabel('Password (optional)', { exact: true });
+    await shareDialog.getByRole('button', { name: 'Generate password', exact: true }).click();
+    await expect(passwordInput).toHaveValue(/^[0-9a-f]{32}$/);
+    const generated = await passwordInput.inputValue();
     await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
     const firstRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner link' });
     await expect(firstRow).toBeVisible();
     const firstURL = (await firstRow.locator('code').textContent())?.trim() ?? '';
     expect(firstURL).toMatch(/\/s\/[A-Za-z0-9_-]{22}$/);
 
+    const created = shareDialog.getByRole('group', { name: 'New Share Link' });
+    await created.getByRole('button', { name: 'Copy link for Partner link' }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await created.getByRole('button', { name: 'Copy password for Partner link' }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
+    await created.getByRole('button', { name: 'Done' }).click();
+    await firstRow.getByRole('button', { name: 'Copy link for Partner link' }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await firstRow.getByRole('button', { name: 'Reveal password', exact: true }).click();
+    await expect(firstRow.locator('code').filter({ hasText: generated })).toBeVisible();
+    await firstRow.getByRole('button', { name: 'Copy password for Partner link' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
+
+    // Age the session while the password is still revealed.
+    const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+    try {
+      database.exec('PRAGMA busy_timeout = 5000');
+      database.prepare('UPDATE sessions SET step_up_at = ?').run(new Date(Date.now() - 16 * 60_000).toISOString());
+    } finally {
+      database.close();
+    }
+    await firstRow.getByRole('button', { name: 'Copy link for Partner link' }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await firstRow.getByRole('button', { name: 'Copy password for Partner link' }).click();
+    const verification = page.getByTestId('step-up-dialog');
+    await expect(verification).toBeVisible();
+    await expect(firstRow.getByText(generated, { exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await verification.getByLabel('Current password').fill(admin.password);
+    await verification.getByRole('button', { name: 'Verify and continue' }).click();
+    await expect(firstRow.getByText(generated, { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
+    await firstRow.getByRole('button', { name: 'Hide password', exact: true }).click();
+    await expect(firstRow.getByText(generated, { exact: true })).toHaveCount(0);
+
     // Edit the first link in place without rotating its URL.
     await firstRow.getByRole('button', { name: 'Edit Partner link' }).click();
     await shareDialog.getByLabel('Link name', { exact: true }).fill('Partner review');
+    await shareDialog.getByLabel('Password protection').selectOption('change');
+    await shareDialog.getByLabel('New password', { exact: true }).fill('partner access password');
     await shareDialog.getByRole('button', { name: 'Save changes', exact: true }).click();
     const editedRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner review' });
     await expect(editedRow).toBeVisible();

@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Check, Copy, Link2, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { PasswordField, value } from '../account/controls';
+import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -92,6 +93,16 @@ function maximumLifetimeLabel(hours: number) {
 function shareLifetime(hours: number) { return `${hours} ${hours === 1 ? 'hour' : 'hours'}`; }
 
 export function ShareLinkCopyButton({ url, label }: { url: string; label: string }) {
+  return <CopyButton text={url} kind="link" label={label} />;
+}
+
+type CopyButtonProps = {
+  kind: 'link' | 'password';
+  label: string;
+  disabled?: boolean;
+} & ({ text: string; getText?: never } | { getText: () => Promise<string | undefined>; text?: never });
+
+function CopyButton({ text, getText, kind, label, disabled }: CopyButtonProps) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [message, setMessage] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -99,14 +110,16 @@ export function ShareLinkCopyButton({ url, label }: { url: string; label: string
   useEffect(() => () => { clearTimeout(timer.current); }, []);
 
   async function handleCopy() {
-    clearTimeout(timer.current);
     let ok = false;
     try {
-      await navigator.clipboard.writeText(url);
+      const clipboardText = getText ? await getText() : text;
+      if (clipboardText === undefined) return;
+      await navigator.clipboard.writeText(clipboardText);
       ok = true;
     } catch {
       ok = false;
     }
+    clearTimeout(timer.current);
     let next = ok ? 'Copied' : 'Copy failed';
     if (next === lastCopyAnnouncement) next += '\u00A0';
     lastCopyAnnouncement = next;
@@ -123,13 +136,90 @@ export function ShareLinkCopyButton({ url, label }: { url: string; label: string
       <button type="button" className="secondary-button share-copy-button"
         data-copied={state === 'copied' || undefined}
         data-failed={state === 'failed' || undefined}
-        aria-label={`Copy link for ${label}`}
+        aria-label={`Copy ${kind} for ${label}`} disabled={disabled}
         onClick={() => void handleCopy()}>
         {state === 'copied' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-        Copy link
+        Copy {kind}
       </button>
       <span className="share-copy-status" role="status">{message}</span>
     </span>
+  );
+}
+
+function SharePasswordInput({ name, label, password, setPassword, required, disabled }: {
+  name: string;
+  label: string;
+  password: string;
+  setPassword: (password: string) => void;
+  required: boolean;
+  disabled: boolean;
+}) {
+  return (
+    <>
+      <PasswordField name={name} label={label} fresh required={required} value={password} disabled={disabled}
+        onChange={(event) => setPassword(event.currentTarget.value)} />
+      <button type="button" className="secondary-button" disabled={disabled} onClick={() => {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        setPassword(Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''));
+      }}>Generate password</button>
+    </>
+  );
+}
+
+function RevealSharePassword({ link, label }: { link: ShareLink; label: string }) {
+  const stepUp = useStepUp();
+  const [password, setPassword] = useState('');
+  const [pending, setPending] = useState<'reveal' | 'copy'>();
+  const [error, setError] = useState('');
+  const detailsID = useId();
+  const lifetime = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
+
+  async function requestPassword(action: 'reveal' | 'copy') {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || pending) return;
+    setPending(action);
+    setPassword('');
+    setError('');
+    let revealed: string | undefined;
+    try {
+      await stepUp(async () => {
+        if (signal.aborted) return;
+        const result = requireData(await apiClient.POST('/api/v1/shares/{id}/password/reveal', {
+          params: { path: { id: link.id } },
+          signal,
+        }));
+        if (!signal.aborted) {
+          revealed = result.password;
+          setPassword(revealed);
+        }
+      });
+      if (!signal.aborted) return revealed;
+    } catch (reason) {
+      if (!signal.aborted) setError(reason instanceof APIError ? reason.message : 'Could not reveal Share Link password.');
+    } finally {
+      if (!signal.aborted) setPending(undefined);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="secondary-button" aria-expanded={Boolean(password)} aria-controls={detailsID}
+        disabled={Boolean(pending)} onClick={() => { if (password) setPassword(''); else void requestPassword('reveal'); }}>
+        {password ? 'Hide password' : 'Reveal password'}
+      </button>
+      <div id={detailsID} hidden={!password && pending !== 'copy'}>
+        {password && <p className="share-row-url"><code>{password}</code></p>}
+        {(password || pending === 'copy') &&
+          <CopyButton getText={() => requestPassword('copy')} disabled={Boolean(pending)} kind="password" label={label} />}
+      </div>
+      {error && <p className="drive-error" role="alert">{error}</p>}
+    </>
   );
 }
 
@@ -149,6 +239,8 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
   const [creating, setCreating] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [createdPassword, setCreatedPassword] = useState<{ link: ShareLink; password: string }>();
 
   const formHeadingID = useId();
   const labelID = useId();
@@ -166,6 +258,7 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
     setFormError('');
     setCustomError('');
     setNotice('');
+    setCreatedPassword(undefined);
 
     const resolved = resolveExpiryISO(preset, customExpiry);
     if (resolved.error) {
@@ -188,6 +281,8 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
       }));
       form.reset();
       setLabel('');
+      setPasswordInput('');
+      if (password && created.url) setCreatedPassword({ link: created, password });
       setPreset('never');
       setCustomExpiry('');
       setNotice(`Created Share Link “${shareLinkName(created)}”.`);
@@ -252,7 +347,8 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
             {customError && <p id={customErrorID} className="drive-error" role="alert">{customError}</p>}
           </div>
         )}
-        {sharingEnabled && <PasswordField name={passwordName} label="Password (optional)" fresh required={false} />}
+        {sharingEnabled && <SharePasswordInput name={passwordName} label="Password (optional)" required={false}
+          password={passwordInput} setPassword={setPasswordInput} disabled={creating} />}
         <div className="account-actions">
           <button type="submit" className="primary-button" disabled={creating || !sharingEnabled}>
             <Link2 size={15} aria-hidden="true" />{creating ? 'Creating…' : 'Create Share Link'}
@@ -263,12 +359,19 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
       {formError && <p className="drive-error" role="alert">{formError}</p>}
       <p className="share-notice" role="status">{notice}</p>
 
-      <ShareLinkList userID={userID} item={item} />
+      {createdPassword?.link.url && (
+        <div className="account-actions" role="group" aria-label="New Share Link">
+          <ShareLinkCopyButton url={createdPassword.link.url} label={shareLinkName(createdPassword.link)} />
+          <CopyButton text={createdPassword.password} kind="password" label={shareLinkName(createdPassword.link)} />
+          <button type="button" className="secondary-button" onClick={() => setCreatedPassword(undefined)}>Done</button>
+        </div>
+      )}
+      <ShareLinkList userID={userID} item={item} onManage={() => setCreatedPassword(undefined)} />
     </div>
   );
 }
 
-export function ShareLinkList({ userID, item }: { userID: string; item?: Item }) {
+export function ShareLinkList({ userID, item, onManage }: { userID: string; item?: Item; onManage?: () => void }) {
   const current = useShareLinks(userID, 'current', item?.id);
   const archive = useShareLinks(userID, 'archived', item?.id);
   const archiveHeadingID = useId();
@@ -282,6 +385,7 @@ export function ShareLinkList({ userID, item }: { userID: string; item?: Item })
 
   async function handleRevoke(link: ShareLink) {
     if (revokingID) return;
+    onManage?.();
     setRevokingID(link.id);
     setError('');
     setNotice('');
@@ -321,8 +425,11 @@ export function ShareLinkList({ userID, item }: { userID: string; item?: Item })
               ) : (
                 <div className="share-row-actions">
                   {link.can_copy && link.url && <ShareLinkCopyButton url={link.url} label={displayName} />}
+                  {link.password_protected && (link.can_reveal_password
+                    ? <RevealSharePassword key={`${link.updated_at}:${link.status}`} link={link} label={displayName} />
+                    : <p className="muted">Set a new password to enable reveal for this link.</p>)}
                   <button type="button" className="secondary-button"
-                    aria-label={`Edit ${displayName}`} onClick={() => setEditingID(link.id)}>
+                    aria-label={`Edit ${displayName}`} onClick={() => { onManage?.(); setEditingID(link.id); }}>
                     <Pencil size={14} aria-hidden="true" />Edit
                   </button>
                   <button type="button" className="secondary-button"
@@ -416,6 +523,7 @@ function ShareLinkEditForm({ link, maxHours, onCancel, onSaved }: {
   const [label, setLabel] = useState(link.label);
   const [expiryChoice, setExpiryChoice] = useState<EditExpiryChoice>('keep');
   const [passwordChoice, setPasswordChoice] = useState('keep');
+  const [passwordInput, setPasswordInput] = useState('');
   const [customExpiry, setCustomExpiry] = useState(formatLocalDateTimeValue(link.expires_at));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -497,14 +605,15 @@ function ShareLinkEditForm({ link, maxHours, onCancel, onSaved }: {
       {link.password_protected && <div className="account-field">
         <label htmlFor={passwordChoiceID}>Password protection</label>
         <select id={passwordChoiceID} value={passwordChoice} disabled={saving}
-          onChange={(event) => setPasswordChoice(event.currentTarget.value)}>
+          onChange={(event) => { setPasswordChoice(event.currentTarget.value); setPasswordInput(''); }}>
           <option value="keep">Keep current password</option>
           <option value="change">Change password</option>
           <option value="remove">Remove password</option>
         </select>
       </div>}
-      {(!link.password_protected || passwordChoice === 'change') && <PasswordField name={passwordName} fresh
-        label={link.password_protected ? 'New password' : 'Password (optional)'} required={link.password_protected} />}
+      {(!link.password_protected || passwordChoice === 'change') && <SharePasswordInput name={passwordName}
+        label={link.password_protected ? 'New password' : 'Password (optional)'} required={link.password_protected}
+        password={passwordInput} setPassword={setPasswordInput} disabled={saving} />}
       {error && <p className="drive-error" role="alert">{error}</p>}
       <div className="account-actions">
         <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
