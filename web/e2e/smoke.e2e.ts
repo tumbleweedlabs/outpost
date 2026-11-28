@@ -1170,12 +1170,21 @@ test.describe('Resumable Drive uploads', () => {
     expect((await readdir(destination)).sort()).toEqual(['A', 'B', 'C']);
     expect(staged).toBe(true);
     await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+    const trayToggle = tray.getByRole('button', { name: 'Activity & Uploads', exact: true });
+    await expect(trayToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(trayToggle).toBeFocused();
+    await trayToggle.click();
+    await expect(tray.getByText('No upload activity.', { exact: true })).toBeVisible();
 
     await pickFolder();
     const conflict = tray.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Skip', exact: true }) });
     const skipped = await conflict.getByText(/^Project\//).textContent();
     await conflict.getByRole('button', { name: 'Skip', exact: true }).click();
     await expect(tray.getByText('Skipped', { exact: true })).toHaveCount(1);
+    await expect(conflict.getByRole('button', { name: 'Keep both', exact: true })).toBeVisible();
+    await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+    await expect(trayToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(tray.getByText('Skipped', { exact: true })).toHaveCount(0);
     const otherChooser = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: 'Upload files', exact: true }).click();
     await (await otherChooser).setFiles({ name: 'Reports', mimeType: 'text/plain', buffer: Buffer.from('separate batch') });
@@ -1251,6 +1260,19 @@ test.describe('Resumable Drive uploads', () => {
 
     const tray = page.getByRole('complementary', { name: 'Activity and uploads' });
     const row = tray.getByRole('listitem').filter({ hasText: 'Resumed.bin' });
+    const finishedRow = tray.getByRole('listitem').filter({ hasText: 'Finished.txt' });
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Finished.txt', mimeType: 'text/plain', buffer: Buffer.from('finished'),
+    });
+    await expect(finishedRow.getByText('Uploaded', { exact: true })).toBeVisible();
+
+    await page.route((url) => url.pathname === '/api/v1/drive/items/upload'
+      && url.searchParams.get('name') === 'Interrupted.txt', (route) => route.abort('failed'), { times: 1 });
+    const smallFailure = tray.getByRole('listitem').filter({ hasText: 'Interrupted.txt' });
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Interrupted.txt', mimeType: 'text/plain', buffer: Buffer.from('interrupted'),
+    });
+    await expect(smallFailure.getByRole('button', { name: 'Retry Interrupted.txt', exact: true })).toBeVisible();
 
     const chooser = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: 'Upload files' }).click();
@@ -1258,6 +1280,12 @@ test.describe('Resumable Drive uploads', () => {
 
     try {
       await expect(row.getByText('Failed', { exact: true })).toBeVisible();
+      await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+      await expect(finishedRow).toHaveCount(0);
+      await expect(smallFailure.getByRole('button', { name: 'Retry Interrupted.txt', exact: true })).toBeVisible();
+      await smallFailure.getByRole('button', { name: 'Cancel Interrupted.txt', exact: true }).click();
+      await expect(smallFailure.getByText('Canceled', { exact: true })).toBeVisible();
+      await expect(tray.getByRole('button', { name: 'Activity & Uploads', exact: true })).toHaveAttribute('aria-expanded', 'true');
       await row.getByRole('button', { name: 'Retry Resumed.bin', exact: true }).click();
 
       await chunk2Arrived;
@@ -2430,6 +2458,10 @@ test.describe('S3-compatible storage', () => {
       await picker.getByRole('button', { name: 'Move here', exact: true }).click();
       const jobs = tray.getByRole('list', { name: 'Storage jobs' });
       await expect(jobs.getByText('Move items', { exact: true })).toBeVisible();
+      await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
+      await tray.getByRole('button', { name: 'Clear finished', exact: true }).click();
+      await expect(tray.getByRole('list', { name: 'Uploads' })).toHaveCount(0);
+      await expect(tray.getByRole('button', { name: 'Activity & Uploads', exact: true })).toHaveAttribute('aria-expanded', 'true');
       await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
       await expect(rootTable.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
       await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).click();
