@@ -273,6 +273,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerOAuthRoutes(root, deps)
 	registerAuthRoutes(api, authedAPI, stepUpAPI, deps)
 	registerPreferences(authedAPI, deps)
+	registerMyStorageUsage(authedAPI, deps)
 	registerDrive(authedAPI, deps)
 	registerNotes(authedAPI, deps)
 	registerDriveUpload(root, api, deps)
@@ -293,6 +294,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAdminInvites(adminAPI, deps)
 	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageSettings(adminAPI, adminStepUpAPI, deps)
+	registerAdminStorageUsage(adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
 
 	huma.Register(authedAPI, huma.Operation{

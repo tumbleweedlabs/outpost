@@ -127,6 +127,41 @@ export interface paths {
         patch: operations["patchStorageSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/storage/threshold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the Instance default soft storage threshold and config lock */
+        get: operations["getDefaultStorageThreshold"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Set the Instance default soft storage threshold */
+        patch: operations["patchDefaultStorageThreshold"];
+        trace?: never;
+    };
+    "/api/v1/admin/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Instance storage totals and threshold warning counts */
+        get: operations["getInstanceStorageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users": {
         parameters: {
             query?: never;
@@ -216,6 +251,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{id}/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a User's aggregate storage usage and soft threshold */
+        get: operations["getUserStorageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Set or clear a User's soft storage threshold */
+        patch: operations["patchUserStorageThreshold"];
         trace?: never;
     };
     "/api/v1/auth/login": {
@@ -1123,6 +1176,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the Workspace's indexed storage usage */
+        get: operations["getMyStorageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/meta": {
         parameters: {
             query?: never;
@@ -1594,6 +1664,26 @@ export interface components {
             etag: string;
             settings: components["schemas"]["GeneralSetting"][] | null;
         };
+        AdminStorageUsage: {
+            categories: components["schemas"]["StorageCategory"][] | null;
+            /**
+             * Format: int64
+             * @description Null inherits the Instance default. Zero explicitly means unlimited.
+             */
+            override_bytes: number | null;
+            override_locked: boolean;
+            /** @enum {string} */
+            override_source: "env" | "toml" | "db" | "default";
+            /** @enum {string} */
+            status: "unlimited" | "normal" | "warning" | "exceeded";
+            /**
+             * Format: int64
+             * @description Effective threshold. Zero means unlimited.
+             */
+            threshold_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
+        };
         AdminUserPatch: {
             is_admin?: boolean;
             /** @enum {string} */
@@ -1732,6 +1822,20 @@ export interface components {
             label?: string;
             /** @description Optional Share Link password, at least 8 characters and at most 1024 bytes. */
             password?: string;
+        };
+        DefaultStorageThreshold: {
+            locked: boolean;
+            /** @enum {string} */
+            source: "env" | "toml" | "db" | "default";
+            /** Format: int64 */
+            threshold_bytes: number;
+        };
+        DefaultThresholdInputBody: {
+            /**
+             * Format: int64
+             * @description Zero means unlimited.
+             */
+            threshold_bytes: number;
         };
         DriveAcceptedJob: {
             /** @description Workspace job ID. Poll the Location URL for progress. */
@@ -1872,6 +1976,15 @@ export interface components {
         InsertNoteTemplateOutputBody: {
             /** @description Expanded Markdown ready to insert into the editor. */
             content: string;
+        };
+        InstanceStorageUsage: {
+            categories: components["schemas"]["StorageCategory"][] | null;
+            /** Format: int64 */
+            exceeded_workspaces: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            warning_workspaces: number;
         };
         InviteCreatedOutputBody: {
             /** Format: date-time */
@@ -2908,6 +3021,14 @@ export interface components {
              */
             step_up_expires_at: string;
         };
+        StorageCategory: {
+            /** Format: int64 */
+            bytes: number;
+            /** @enum {string} */
+            category: "files" | "photos" | "music" | "videos" | "notes" | "trash" | "root" | "custom";
+            /** @description Custom top-level folder name, returned only to the Workspace owner. */
+            folder_name?: string;
+        };
         StorageSettingsPatch: {
             access_key_id?: string;
             /** @enum {string} */
@@ -2933,6 +3054,18 @@ export interface components {
             region: string;
             restart_required: boolean;
             secret_access_key_set: boolean;
+        };
+        StorageUsage: {
+            categories: components["schemas"]["StorageCategory"][] | null;
+            /** @enum {string} */
+            status: "unlimited" | "normal" | "warning" | "exceeded";
+            /**
+             * Format: int64
+             * @description Effective threshold. Zero means unlimited.
+             */
+            threshold_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
         };
         SyncChangeItem: {
             /**
@@ -3133,6 +3266,13 @@ export interface components {
             username: string;
             /** @description Auth-derived Workspace identifier. */
             workspace_id: string;
+        };
+        UserThresholdInputBody: {
+            /**
+             * Format: int64
+             * @description Use -1 to inherit the Instance default or zero for unlimited.
+             */
+            threshold_bytes: number;
         };
         WatchStatus: {
             /** Format: date-time */
@@ -3634,6 +3774,118 @@ export interface operations {
             };
         };
     };
+    getDefaultStorageThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultStorageThreshold"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchDefaultStorageThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultThresholdInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultStorageThreshold"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getInstanceStorageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceStorageUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listAdminUsers: {
         parameters: {
             query?: {
@@ -4052,6 +4304,119 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getUserStorageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStorageUsage"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchUserStorageThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserThresholdInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStorageUsage"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7692,6 +8057,36 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMyStorageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageUsage"];
+                };
             };
             /** @description Error */
             default: {
