@@ -316,7 +316,8 @@ func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root,
 		if err != nil {
 			return err
 		}
-		row, _, err := s.indexItemTx(ctx, q, workspaceID, 0, foundItem{relPath: name, info: info, class: visible}, created)
+		found := foundItem{relPath: name, info: info, class: visible, localID: localIdentityIn(root, name, info)}
+		row, _, err := s.indexItemTx(ctx, q, workspaceID, 0, found, created)
 		if err != nil {
 			return err
 		}

@@ -64,7 +64,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 		visit: func(found foundItem) error {
 			if !found.info.IsDir() {
 				old := prior[found.relPath]
-				if found.version() == old.LocalVersion && old.ContentHash != "" {
+				if found.version() == old.LocalVersion && old.ContentHash != "" && !reusedLocalInode(old.LocalIdentity, found.localID) {
 					found.contentHash = old.ContentHash
 				} else {
 					hash, err := hashObservation(ctx, root, found)
@@ -292,8 +292,10 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 		if old.ID == "" || old.Kind != found.kind() {
 			continue
 		}
-		sameIdentity := old.LocalIdentity != "" && found.identity() == old.LocalIdentity
+		sameIdentity := strings.Contains(old.LocalIdentity, "@") && found.localID == old.LocalIdentity
 		sameETag := s3RowETag(old) != "" && found.etag != "" && found.etag == s3RowETag(old) && old.SizeBytes == found.size()
+		// An active path retains its identity through external saves, including
+		// atomic replacements. A missing path requires evidence of a return.
 		if old.MissingSince == 0 || (sameIdentity || sameETag) && now.Before(missingExpiresWith(old, grace)) {
 			matches[found.relPath] = old
 			used[old.ID] = true
@@ -307,7 +309,7 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 		new func(foundItem) string
 	}{
 		{func(row sqlcgen.DriveItem) string { return identityKey(row.Kind, row.LocalIdentity) },
-			func(found foundItem) string { return identityKey(found.kind(), found.identity()) }},
+			func(found foundItem) string { return identityKey(found.kind(), found.localID) }},
 		{func(row sqlcgen.DriveItem) string { return contentKey(row.SizeBytes, row.ContentHash) },
 			func(found foundItem) string { return contentKey(found.size(), found.contentHash) }},
 	} {
@@ -321,25 +323,26 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 				}
 			}
 		}
-		incoming := make(map[string]string)
-		for _, found := range seen {
-			if k := key.new(found); k != "" && matches[found.relPath].ID == "" {
+		incoming := make(map[string]*foundItem)
+		for i := range seen {
+			found := &seen[i]
+			if k := key.new(*found); k != "" && matches[found.relPath].ID == "" {
 				if _, duplicate := incoming[k]; duplicate {
-					incoming[k] = ""
+					incoming[k] = nil
 				} else {
-					incoming[k] = found.relPath
+					incoming[k] = found
 				}
 			}
 		}
-		for k, rel := range incoming {
-			if old := candidates[k]; rel != "" && old.ID != "" {
-				matches[rel] = old
+		for k, found := range incoming {
+			if old := candidates[k]; found != nil && old.ID != "" && !reusedLocalInode(old.LocalIdentity, found.localID) {
+				matches[found.relPath] = old
 				used[old.ID] = true
 			}
 		}
 	}
 
-	// Match folders moved on backends without directory inodes (such as S3)
+	// Match folders moved without a usable directory incarnation (such as S3)
 	// when matched direct child files map unambiguously 1:1 from one missing
 	// folder to one newly appeared folder.
 	missingFolders := make(map[string]sqlcgen.DriveItem)
@@ -349,10 +352,10 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 		}
 	}
 	if len(missingFolders) > 0 {
-		newFolders := make(map[string]struct{})
+		newFolders := make(map[string]string)
 		for _, found := range seen {
 			if found.kind() == "folder" && matches[found.relPath].ID == "" {
-				newFolders[found.relPath] = struct{}{}
+				newFolders[found.relPath] = found.localID
 			}
 		}
 		oldToNew := make(map[string]string)
@@ -383,8 +386,8 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 			}
 		}
 		for oldParent, newParent := range oldToNew {
-			if newParent != "" && newToOld[newParent] == oldParent {
-				old := missingFolders[oldParent]
+			old := missingFolders[oldParent]
+			if newParent != "" && newToOld[newParent] == oldParent && !reusedLocalInode(old.LocalIdentity, newFolders[newParent]) {
 				matches[newParent] = old
 				used[old.ID] = true
 			}
@@ -394,7 +397,7 @@ func matchDriveItems(seen []foundItem, prior, missing map[string]sqlcgen.DriveIt
 }
 
 func identityKey(kind, identity string) string {
-	if identity == "" {
+	if !strings.Contains(identity, "@") {
 		return ""
 	}
 	return kind + ":" + identity
@@ -441,7 +444,7 @@ func planReconciledItem(found foundItem, old, atPath sqlcgen.DriveItem, parentID
 	item.contentChanged = contentChanged
 	item.changed = item.created || old.MissingSince != 0 || old.RelPath != found.relPath || old.ParentID != parentID ||
 		old.SizeBytes != item.size || old.ModifiedNs != item.modified || old.Classification != found.class || contentChanged
-	item.observationChanged = old.LocalIdentity != found.identity() || old.LocalVersion != version || old.ContentHash != found.contentHash
+	item.observationChanged = old.LocalIdentity != found.localID || old.LocalVersion != version || old.ContentHash != found.contentHash
 	var err error
 	if item.created {
 		item.id, err = id.New(id.PrefixItem)
@@ -507,7 +510,7 @@ func (s *Service) expireDriveItem(ctx context.Context, q *sqlcgen.Queries, row s
 
 func setDriveObservation(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID string, found foundItem) error {
 	return q.SetDriveObservation(ctx, sqlcgen.SetDriveObservationParams{
-		WorkspaceID: workspaceID, ID: itemID, LocalIdentity: found.identity(),
+		WorkspaceID: workspaceID, ID: itemID, LocalIdentity: found.localID,
 		LocalVersion: found.version(), ContentHash: found.contentHash,
 	})
 }
@@ -537,17 +540,6 @@ func (found foundItem) modified() int64 {
 		return found.info.ModTime().UnixNano()
 	}
 	return found.modifiedNs
-}
-
-func (found foundItem) identity() string {
-	if found.info == nil {
-		return ""
-	}
-	identity := localIdentity(found.info)
-	if at := strings.LastIndexByte(identity, ':'); at >= 0 {
-		return identity[:at]
-	}
-	return ""
 }
 
 func (found foundItem) version() string {
