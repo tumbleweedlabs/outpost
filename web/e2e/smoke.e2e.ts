@@ -844,14 +844,30 @@ test.describe('Drive', () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
     await writeFile(join(root, 'large.png'), Buffer.concat([png, Buffer.alloc(10_000_001)]));
     await writeFile(join(root, 'missing.dng'), Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    const itemsURL = origin + '/api/v1/drive/items';
+    const rootListing = await context.request.get(itemsURL);
+    await expect(rootListing).toBeOK();
+    const rootItems = (await rootListing.json()).items as components['schemas']['Item'][];
+    const folder = rootItems.find(({ name }) => name === 'Files')!;
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const listing = await context.request.get(itemsURL, { params: { parent_id: folder.id } });
+      await expect(listing).toBeOK();
+      const items = (await listing.json()).items as components['schemas']['Item'][];
+      return items.map(({ name }) => name);
+    }, { message: 'Drive has indexed the preview fixtures' }).toEqual(expect.arrayContaining(['large.png', 'missing.dng']));
+
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const files = page.getByRole('table', { name: 'Files list' });
     const lightbox = page.getByTestId('drive-lightbox');
 
-    const response = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/preview') && res.status() === 200);
-    await files.getByRole('button', { name: 'large.png', exact: true }).click();
-    const preview = await response;
+    const large = files.getByRole('button', { name: 'large.png', exact: true });
+    await expect(large).toBeVisible();
+    const [preview] = await Promise.all([
+      page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/preview') && res.status() === 200),
+      large.click(),
+    ]);
     expect(preview.headers()['content-type']).toBe('image/webp');
     expect(new URL(preview.url()).searchParams.get('version')).toBeTruthy();
     const photo = lightbox.getByRole('img', { name: 'large.png', exact: true });
@@ -2655,20 +2671,141 @@ test.describe('S3-compatible storage', () => {
   });
 });
 
+test('navigates Calendar views, lays out timed overlaps and falls back to Agenda', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  for (const [summary, times] of [
+    ['First meeting', ['DTSTART:20270314T150000Z', 'DTEND:20270314T170000Z']],
+    ['Overlap meeting', ['DTSTART:20270314T160000Z', 'DTEND:20270314T180000Z']],
+    ['Trip', ['DTSTART;VALUE=DATE:20270313', 'DTEND;VALUE=DATE:20270316']],
+    ['Overnight', ['DTSTART:20270314T040000Z', 'DTEND:20270314T090000Z']],
+    ['Checkpoint', ['DTSTART:20270314T163000Z']],
+  ] as const) {
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:' + summary.replaceAll(' ', '-') + '@example.test', 'DTSTAMP:20260101T000000Z', ...times,
+      'SUMMARY:' + summary, 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+  }
+
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.clock.setFixedTime(new Date('2027-03-14T16:00:00Z'));
+  await page.goto('/calendar?date=2027-03-14');
+  await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const strip = page.getByRole('region', { name: 'All-day and multi-day events' });
+  await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
+  await expect(strip.getByRole('button', { name: 'Trip' })).toHaveCSS('grid-column', '2 / 4');
+  await page.getByText('Calendar preferences', { exact: true }).click();
+  await page.getByRole('combobox', { name: 'Time zone', exact: true }).selectOption('America/New_York');
+  await page.getByRole('combobox', { name: 'Time format', exact: true }).selectOption('24h');
+  await page.getByRole('combobox', { name: 'Week starts on', exact: true }).selectOption('monday');
+  await page.getByRole('button', { name: 'Save preferences' }).click();
+  await expect(page.getByRole('button', { name: 'Save preferences' })).toBeEnabled();
+  await page.keyboard.press('d');
+  await expect(page).toHaveURL(/view=day/);
+  const timed = page.getByRole('region', { name: 'Timed events' });
+  const first = timed.getByRole('button', { name: 'First meeting' });
+  const overlap = timed.getByRole('button', { name: 'Overlap meeting' });
+  await expect(first).toContainText('11:00');
+  await expect(overlap).toContainText('12:00');
+  await expect(timed.getByRole('button', { name: 'Checkpoint' })).toHaveAccessibleDescription(/12:30/);
+  const [left, right] = await Promise.all([first.boundingBox(), overlap.boundingBox()]);
+  expect(left).not.toBeNull();
+  expect(right).not.toBeNull();
+  expect(right!.x).toBeGreaterThanOrEqual(left!.x + left!.width);
+  expect(right!.y).toBeLessThan(left!.y + left!.height);
+  await expect(strip.getByRole('button', { name: 'Trip' })).toBeVisible();
+  await expect(strip.getByRole('button', { name: 'Overnight' })).toBeVisible();
+  await expect(timed.getByText('Current time', { exact: true })).toBeAttached();
+  await first.click();
+  await expect(page.getByLabel('Event title')).toHaveValue('First meeting');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(page).toHaveURL(/date=2027-03-15/);
+  await page.keyboard.press('ArrowLeft');
+  await expect(page).toHaveURL(/date=2027-03-14/);
+  await page.keyboard.press('m');
+  await expect(page).toHaveURL(/view=month/);
+  await expect(page.getByRole('group', { name: 'Monday, March 15, 2027' }).getByRole('button', { name: 'Trip' })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Tuesday, March 16, 2027' }).getByRole('button', { name: 'Trip' })).toHaveCount(0);
+  const picker = page.getByRole('grid', { name: 'March 2027' });
+  await picker.getByRole('button', { name: 'Monday, March 1, 2027' }).focus();
+  await page.keyboard.press('ArrowUp');
+  const february = page.getByRole('grid', { name: 'February 2027' });
+  await expect(february.getByRole('button', { name: 'Monday, February 22, 2027' })).toBeFocused();
+  await page.keyboard.press('PageDown');
+  await expect(picker.getByRole('button', { name: 'Monday, March 22, 2027' })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(picker.getByRole('button', { name: 'Sunday, March 28, 2027' })).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(picker.getByRole('button', { name: 'Monday, March 22, 2027' })).toBeFocused();
+  await picker.getByRole('button', { name: 'Sunday, March 14, 2027' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(picker.getByRole('button', { name: 'Monday, March 15, 2027' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/date=2027-03-15/);
+  await page.keyboard.press('t');
+  await expect(page).toHaveURL(/date=2027-03-14/);
+
+  const visible = page.getByRole('checkbox', { name: 'Show Personal' });
+  await visible.click();
+  await expect(page.getByRole('button', { name: 'First meeting' })).toHaveCount(0);
+  await page.reload();
+  await expect(visible).not.toBeChecked();
+  await page.getByText('Calendar preferences', { exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Week starts on' })).toHaveValue('monday');
+  await expect(page.getByRole('combobox', { name: 'Time zone' })).toHaveValue('America/New_York');
+  await visible.click();
+  await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(page.getByRole('heading', { name: 'Agenda', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'First meeting' })).toBeVisible();
+  await expect(page).toHaveURL(/view=month/);
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await expect(page.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Edit Personal', exact: true }).click();
+  await page.getByLabel('Calendar name').fill('Home Calendar');
+  await visible.click();
+  await expect(visible).not.toBeChecked();
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Show Home Calendar' })).not.toBeChecked();
+
+  await page.getByRole('button', { name: 'Edit Home Calendar', exact: true }).click();
+  await page.getByLabel('Calendar name').fill('Draft Calendar name');
+  const endpoint = origin + '/api/v1/calendars/' + calendar.id;
+  const latestCalendar = await context.request.get(endpoint);
+  await expect(latestCalendar).toBeOK();
+  const updatedElsewhere = await context.request.patch(endpoint, {
+    headers: { Origin: origin, 'If-Match': latestCalendar.headers().etag! },
+    data: { name: 'Renamed elsewhere' },
+  });
+  await expect(updatedElsewhere).toBeOK();
+  await expect(page.getByRole('button', { name: 'Save calendar' })).toBeDisabled();
+  await expect(page.getByLabel('Calendar name')).toHaveValue('Draft Calendar name');
+  await page.getByRole('button', { name: 'Reload Calendar' }).click();
+  await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('g');
+  await page.keyboard.press('d');
+  await expect(page).toHaveURL(/\/drive$/);
+});
+
 test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
-  await page.goto('/calendar');
+  await page.goto('/calendar?view=agenda&date=2027-03-14');
   await expect(page.getByRole('heading', { name: 'Agenda' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Create calendar', exact: true }).click();
   await page.getByLabel('Calendar name').fill('Personal');
   await page.getByRole('button', { name: 'Save calendar' }).click();
-  await page.getByRole('button', { name: 'Rename Personal' }).click();
+  await page.getByRole('button', { name: 'Edit Personal' }).click();
   await page.getByLabel('Calendar name').fill('Home');
+  await page.getByLabel('Calendar color').fill('#a21caf');
   await page.getByRole('button', { name: 'Save calendar' }).click();
 
   await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
-  await page.keyboard.press('a');
+  await page.keyboard.press('c');
   await page.getByLabel('Event title').fill('Garden day');
   await page.getByLabel('All day').check();
   await page.getByLabel('Start', { exact: true }).fill('2027-03-14');
@@ -2676,6 +2813,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await expect(page.getByText('All day · Home')).toBeVisible();
 
   await page.reload();
+  await expect(page.getByRole('button', { name: 'Garden day' })).toHaveCSS('border-inline-start-color', 'rgb(162, 28, 175)');
   await page.getByRole('button', { name: 'Garden day' }).click();
   await page.getByLabel('Event title').fill('Plant seedlings');
   await page.getByRole('button', { name: 'Save event' }).click();
@@ -2687,7 +2825,7 @@ test('creates, renames and uses a local Calendar in Agenda', async ({ page, cont
   await expect(confirmation).toBeHidden();
   await page.getByRole('button', { name: 'Delete event' }).click();
   await confirmation.getByRole('button', { name: 'Delete event' }).click();
-  await expect(page.getByText('No events yet.')).toBeVisible();
+  await expect(page.getByText('No events in this period.')).toBeVisible();
 });
 
 test('Agenda shows and sorts zoned events in the browser timezone', async ({ browser, origin }) => {
@@ -2703,10 +2841,10 @@ test('Agenda shows and sorts zoned events in the browser timezone', async ({ bro
       'SUMMARY:Zoned', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
     await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
     const page = await context.newPage();
-    await page.goto(origin + '/calendar');
+    await page.goto(origin + '/calendar?view=agenda&date=2027-03-14');
     const events = page.locator('.agenda-events li');
     await expect(events.first().getByRole('button', { name: 'Zoned' })).toBeVisible();
-    await expect(events.first().locator('time')).toHaveText('2027-03-14 07:00');
+    await expect(events.first().locator('time')).toHaveText('7:00 AM');
     await expect(events.nth(1).getByRole('button', { name: 'Floating' })).toBeVisible();
     await events.first().getByRole('button', { name: 'Zoned' }).click();
     await expect(page.getByLabel('Start', { exact: true })).toBeDisabled();

@@ -35,6 +35,9 @@ type Preferences struct {
 	NotesTemplatesFolderID     string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
 	NotesDailyFolderID         string                     `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
 	NotesDailyTemplateID       string                     `json:"notes_daily_template_id,omitempty" doc:"Markdown template used to start a new Daily Note."`
+	CalendarWeekStart          string                     `json:"calendar_week_start" enum:"sunday,monday"`
+	CalendarTimeFormat         string                     `json:"calendar_time_format" enum:"12h,24h"`
+	CalendarTimezone           string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
 	ShowHiddenFiles            bool                       `json:"show_hidden_files"`
 	Shortcuts                  map[string]string          `json:"shortcuts"`
 	ETag                       string                     `json:"etag"`
@@ -55,6 +58,9 @@ type PreferencePatch struct {
 	NotesTemplatesFolderID     *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
 	NotesDailyFolderID         *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
 	NotesDailyTemplateID       *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Starter template ID. An empty string clears the starter."`
+	CalendarWeekStart          *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
+	CalendarTimeFormat         *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
+	CalendarTimezone           *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
 	ShowHiddenFiles            *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -74,6 +80,8 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
 		NotesAttachmentSyntax:      "wiki",
 		NotesAutoUpdateLinks:       true,
+		CalendarWeekStart:          "sunday",
+		CalendarTimeFormat:         "12h",
 		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -187,6 +195,20 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.NotesDailyTemplateID != nil {
 			prefs.NotesDailyTemplateID = *patch.NotesDailyTemplateID
+		}
+		if patch.CalendarWeekStart != nil {
+			prefs.CalendarWeekStart = *patch.CalendarWeekStart
+		}
+		if patch.CalendarTimeFormat != nil {
+			prefs.CalendarTimeFormat = *patch.CalendarTimeFormat
+		}
+		if zone := patch.CalendarTimezone; zone != nil {
+			if *zone != "" {
+				if _, err := time.LoadLocation(*zone); err != nil || *zone == "Local" {
+					return fmt.Errorf("%w: invalid Calendar time zone", ErrValidation)
+				}
+			}
+			prefs.CalendarTimezone = *zone
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

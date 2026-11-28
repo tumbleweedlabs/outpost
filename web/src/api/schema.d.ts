@@ -599,7 +599,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename a Calendar */
+        /** Update a local Calendar's name or display settings */
         patch: operations["renameCalendar"];
         trace?: never;
     };
@@ -2118,6 +2118,10 @@ export interface components {
         CalendarEventDocument: {
             calendar_id: string;
             editable_start: boolean;
+            /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
+            end: string;
+            /** @description Source time zone if the end could not be converted to an instant. */
+            end_zone?: string;
             etag: string;
             icalendar: string;
             id: string;
@@ -2131,6 +2135,10 @@ export interface components {
         CalendarEventResource: {
             calendar_id: string;
             editable_start: boolean;
+            /** @description Exclusive end as an all-day date, floating wall time, or RFC3339 UTC instant. For a timed event without a duration, equals start. */
+            end: string;
+            /** @description Source time zone if the end could not be converted to an instant. */
+            end_zone?: string;
             etag: string;
             id: string;
             recurring: boolean;
@@ -2143,8 +2151,17 @@ export interface components {
         CalendarName: {
             name: string;
         };
+        CalendarPatch: {
+            color?: string;
+            hidden?: boolean;
+            name?: string;
+        };
         CalendarResource: {
+            /** @description Local display color as #RRGGBB. */
+            color: string;
             etag: string;
+            /** @description Whether this Calendar is hidden in the User's views. */
+            hidden: boolean;
             id: string;
             name: string;
             slug: string;
@@ -3017,6 +3034,12 @@ export interface components {
         };
         PreferencePatch: {
             /** @enum {string} */
+            calendar_time_format?: "12h" | "24h";
+            /** @description IANA time zone name. An empty string restores the browser time zone. */
+            calendar_timezone?: string;
+            /** @enum {string} */
+            calendar_week_start?: "sunday" | "monday";
+            /** @enum {string} */
             drive_layout?: "list" | "grid";
             /** @enum {string} */
             drive_root_layout?: "default" | "list" | "grid";
@@ -3043,6 +3066,12 @@ export interface components {
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic";
         };
         Preferences: {
+            /** @enum {string} */
+            calendar_time_format: "12h" | "24h";
+            /** @description IANA time zone name. An empty string uses the browser time zone. */
+            calendar_timezone: string;
+            /** @enum {string} */
+            calendar_week_start: "sunday" | "monday";
             /**
              * @description Default Drive layout for folders without a media default or saved override.
              * @enum {string}
@@ -7129,7 +7158,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CalendarName"];
+                "application/json": components["schemas"]["CalendarPatch"];
             };
         };
         responses: {

@@ -1,0 +1,197 @@
+import type { components } from '../api/schema';
+
+export const calendarViews = ['day', 'week', 'month', 'agenda'] as const;
+export type CalendarView = typeof calendarViews[number];
+export type CalendarSearch = { date?: string; view?: CalendarView };
+export type CalendarResource = components['schemas']['CalendarResource'];
+export type CalendarEvent = components['schemas']['CalendarEventResource'];
+export type WeekStart = 'sunday' | 'monday';
+export type TimeFormat = '12h' | '24h';
+
+const minutesPerDay = 24 * 60;
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+// UTC is an arithmetic and formatting reference for civil dates. It does
+// not assign the user's date or floating event to a real-world time zone.
+function civilDate(date: string) {
+  const [year, month, day] = date.split('-').map(Number) as [number, number, number];
+  const result = new Date(0);
+  result.setUTCFullYear(year, month - 1, day);
+  return result;
+}
+
+function civilKey(date: Date) {
+  const year = date.getUTCFullYear();
+  if (year < 1) return '0001-01-01';
+  if (year > 9999) return '9999-12-31';
+  return date.toISOString().slice(0, 10);
+}
+
+export function validateCalendarSearch({ date, view }: Record<string, unknown>): CalendarSearch {
+  return {
+    ...(typeof date === 'string' && datePattern.test(date) &&
+      civilKey(civilDate(date)) === date && { date }),
+    ...(typeof view === 'string' && calendarViews.includes(view as CalendarView) && { view: view as CalendarView }),
+  };
+}
+
+export function addDays(date: string, days: number) {
+  const result = civilDate(date);
+  result.setUTCDate(result.getUTCDate() + days);
+  return civilKey(result);
+}
+
+export function addMonths(date: string, months: number) {
+  const result = civilDate(date);
+  const day = result.getUTCDate();
+  result.setUTCDate(1);
+  result.setUTCMonth(result.getUTCMonth() + months);
+  const last = new Date(result);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  result.setUTCDate(Math.min(day, last.getUTCDate()));
+  return civilKey(result);
+}
+
+function firstOfWeek(date: string, weekStart: WeekStart) {
+  const weekDay = civilDate(date).getUTCDay();
+  return addDays(date, -((weekDay + (weekStart === 'monday' ? 6 : 0)) % 7));
+}
+
+export function formatDate(date: string, options: Intl.DateTimeFormatOptions) {
+  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(civilDate(date));
+}
+
+export function monthDays(date: string, weekStart: WeekStart) {
+  const first = date.slice(0, 8) + '01';
+  const last = civilDate(first);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const end = addDays(firstOfWeek(civilKey(last), weekStart), 6);
+  const days: string[] = [];
+  for (let day = firstOfWeek(first, weekStart); day <= end;) {
+    days.push(day);
+    if (day === end) break;
+    day = addDays(day, 1);
+  }
+  return days;
+}
+
+export function visibleDays(date: string, view: CalendarView, weekStart: WeekStart) {
+  if (view === 'day') return [date];
+  if (view === 'month') return monthDays(date, weekStart);
+  const first = view === 'week' ? firstOfWeek(date, weekStart) : date;
+  return [...new Set(Array.from({ length: 7 }, (_, index) => addDays(first, index)))];
+}
+
+export function stepDate(date: string, view: CalendarView, direction: -1 | 1) {
+  if (view === 'month') return addMonths(date, direction);
+  return addDays(date, view === 'day' ? direction : direction * 7);
+}
+
+export function createCalendarClock(zone: string) {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone, calendar: 'iso8601', numberingSystem: 'latn', hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  function wallClock(instant: Date) {
+    const parts = Object.fromEntries(formatter.formatToParts(instant).map(({ type, value }) => [type, value]));
+    return `${parts.year!.padStart(4, '0')}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}`;
+  }
+  return {
+    wallClock,
+    project: (value: string) => value.endsWith('Z') ? wallClock(new Date(value)) : value,
+  };
+}
+
+export function formatMinutes(minutes: number, format: TimeFormat) {
+  const clock = new Date(0);
+  clock.setUTCMinutes(minutes);
+  return new Intl.DateTimeFormat(undefined, {
+    hour: format === '24h' ? '2-digit' : 'numeric', minute: '2-digit',
+    hourCycle: format === '24h' ? 'h23' : 'h12', timeZone: 'UTC',
+  }).format(clock);
+}
+
+export function wallMinutes(value: string) {
+  return Number(value.slice(11, 13)) * 60 + Number(value.slice(14, 16)) + Number(value.slice(17, 19)) / 60;
+}
+
+export type ScheduledEvent = {
+  event: CalendarEvent;
+  calendar: CalendarResource;
+  start: string;
+  end: string;
+  firstDay: string;
+  lastDay: string;
+  allDay: boolean;
+};
+
+export function scheduleEvents(events: CalendarEvent[], calendars: CalendarResource[], project: (value: string) => string) {
+  const visible = new Map(calendars.filter((calendar) => !calendar.hidden).map((calendar) => [calendar.id, calendar]));
+  return events.flatMap((event): ScheduledEvent[] => {
+    const calendar = visible.get(event.calendar_id);
+    if (!calendar) return [];
+    const start = project(event.start);
+    const end = project(event.end || event.start);
+    const firstDay = start.slice(0, 10);
+    const allDay = event.start.length === 10;
+    const endDay = end.slice(0, 10);
+    // Midnight and all-day bounds are exclusive. A point event still
+    // occupies its start day, including when it starts at midnight.
+    const endsAtDayBoundary = allDay || end.slice(11) === '00:00:00';
+    const lastDay = endDay > firstDay && endsAtDayBoundary ? addDays(endDay, -1) : endDay;
+    return [{ event, calendar, start, end, firstDay, lastDay: lastDay < firstDay ? firstDay : lastDay, allDay }];
+  }).sort((a, b) => a.start.localeCompare(b.start) || a.event.start.localeCompare(b.event.start));
+}
+
+export function eventTimeLabel(item: ScheduledEvent, format: TimeFormat) {
+  if (item.allDay) return 'All day';
+  const start = formatMinutes(wallMinutes(item.start), format);
+  if (item.start === item.end) return start;
+  const end = formatMinutes(wallMinutes(item.end), format);
+  if (item.firstDay === item.end.slice(0, 10)) return start + ' – ' + end;
+  const options = { month: 'short', day: 'numeric' } as const;
+  return `${formatDate(item.firstDay, options)}, ${start} – ${formatDate(item.end.slice(0, 10), options)}, ${end}`;
+}
+
+export function eventDayLabel(item: ScheduledEvent) {
+  const options = { month: 'short', day: 'numeric' } as const;
+  const first = formatDate(item.firstDay, options);
+  return item.firstDay === item.lastDay ? first : first + ' – ' + formatDate(item.lastDay, options);
+}
+
+export function layoutTimedEvents(events: ScheduledEvent[]) {
+  const blocks = events.map((item) => {
+    const start = wallMinutes(item.start);
+    const end = item.firstDay === item.end.slice(0, 10) ? wallMinutes(item.end) : minutesPerDay;
+    // A minimum card height keeps short and zero-duration events legible.
+    return { item, start, end: Math.min(minutesPerDay, Math.max(start + 30, end)), column: 0, columns: 1 };
+  });
+  let groupStart = 0;
+  let columnEnds: number[] = [];
+  for (const [index, block] of blocks.entries()) {
+    if (columnEnds.every((end) => end <= block.start)) {
+      for (const prior of blocks.slice(groupStart, index)) prior.columns = columnEnds.length;
+      groupStart = index;
+      columnEnds = [];
+    }
+    const available = columnEnds.findIndex((end) => end <= block.start);
+    block.column = available === -1 ? columnEnds.length : available;
+    columnEnds[block.column] = block.end;
+  }
+  for (const block of blocks.slice(groupStart)) block.columns = columnEnds.length;
+  return blocks;
+}
+
+export function layoutDayStrips(events: ScheduledEvent[], days: string[]) {
+  const rowEnds: number[] = [];
+  return events.filter((item) => item.allDay || item.firstDay !== item.lastDay).flatMap((item) => {
+    const start = days.findIndex((day) => day >= item.firstDay);
+    const after = days.findIndex((day) => day > item.lastDay);
+    const end = (after === -1 ? days.length : after) - 1;
+    if (start === -1 || end < start) return [];
+    const available = rowEnds.findIndex((last) => last < start);
+    const row = available === -1 ? rowEnds.length : available;
+    rowEnds[row] = end;
+    return [{ item, start, end, row }];
+  });
+}

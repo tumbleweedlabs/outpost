@@ -11,7 +11,7 @@ import (
 
 const createCalendar = `-- name: CreateCalendar :one
 INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, ?, ?)
-ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, slug, name, version
+ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, slug, name, version, color, hidden
 `
 
 type CreateCalendarParams struct {
@@ -35,13 +35,15 @@ func (q *Queries) CreateCalendar(ctx context.Context, arg CreateCalendarParams) 
 		&i.Slug,
 		&i.Name,
 		&i.Version,
+		&i.Color,
+		&i.Hidden,
 	)
 	return i, err
 }
 
 const createCalendarEvent = `-- name: CreateCalendarEvent :one
-INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version
+INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone
 `
 
 type CreateCalendarEventParams struct {
@@ -53,6 +55,8 @@ type CreateCalendarEventParams struct {
 	Summary             string `json:"summary"`
 	StartsAt            string `json:"starts_at"`
 	UnresolvedStartZone string `json:"unresolved_start_zone"`
+	EndsAt              string `json:"ends_at"`
+	UnresolvedEndZone   string `json:"unresolved_end_zone"`
 	EditableStart       bool   `json:"editable_start"`
 	Recurring           bool   `json:"recurring"`
 }
@@ -67,6 +71,8 @@ func (q *Queries) CreateCalendarEvent(ctx context.Context, arg CreateCalendarEve
 		arg.Summary,
 		arg.StartsAt,
 		arg.UnresolvedStartZone,
+		arg.EndsAt,
+		arg.UnresolvedEndZone,
 		arg.EditableStart,
 		arg.Recurring,
 	)
@@ -83,6 +89,8 @@ func (q *Queries) CreateCalendarEvent(ctx context.Context, arg CreateCalendarEve
 		&i.EditableStart,
 		&i.Recurring,
 		&i.Version,
+		&i.EndsAt,
+		&i.UnresolvedEndZone,
 	)
 	return i, err
 }
@@ -102,8 +110,8 @@ func (q *Queries) DeleteCalendarEvent(ctx context.Context, arg DeleteCalendarEve
 }
 
 const editCalendarEvent = `-- name: EditCalendarEvent :one
-UPDATE calendar_events SET ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, editable_start = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version
+UPDATE calendar_events SET ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, version = version + 1
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone
 `
 
 type EditCalendarEventParams struct {
@@ -111,6 +119,8 @@ type EditCalendarEventParams struct {
 	Summary             string `json:"summary"`
 	StartsAt            string `json:"starts_at"`
 	UnresolvedStartZone string `json:"unresolved_start_zone"`
+	EndsAt              string `json:"ends_at"`
+	UnresolvedEndZone   string `json:"unresolved_end_zone"`
 	EditableStart       bool   `json:"editable_start"`
 	WorkspaceID         string `json:"workspace_id"`
 	ID                  string `json:"id"`
@@ -122,6 +132,8 @@ func (q *Queries) EditCalendarEvent(ctx context.Context, arg EditCalendarEventPa
 		arg.Summary,
 		arg.StartsAt,
 		arg.UnresolvedStartZone,
+		arg.EndsAt,
+		arg.UnresolvedEndZone,
 		arg.EditableStart,
 		arg.WorkspaceID,
 		arg.ID,
@@ -139,12 +151,14 @@ func (q *Queries) EditCalendarEvent(ctx context.Context, arg EditCalendarEventPa
 		&i.EditableStart,
 		&i.Recurring,
 		&i.Version,
+		&i.EndsAt,
+		&i.UnresolvedEndZone,
 	)
 	return i, err
 }
 
 const getCalendar = `-- name: GetCalendar :one
-SELECT id, workspace_id, slug, name, version FROM calendars WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ? AND id = ?
 `
 
 type GetCalendarParams struct {
@@ -161,12 +175,14 @@ func (q *Queries) GetCalendar(ctx context.Context, arg GetCalendarParams) (Calen
 		&i.Slug,
 		&i.Name,
 		&i.Version,
+		&i.Color,
+		&i.Hidden,
 	)
 	return i, err
 }
 
 const getCalendarEvent = `-- name: GetCalendarEvent :one
-SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version FROM calendar_events WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone FROM calendar_events WHERE workspace_id = ? AND id = ?
 `
 
 type GetCalendarEventParams struct {
@@ -189,12 +205,16 @@ func (q *Queries) GetCalendarEvent(ctx context.Context, arg GetCalendarEventPara
 		&i.EditableStart,
 		&i.Recurring,
 		&i.Version,
+		&i.EndsAt,
+		&i.UnresolvedEndZone,
 	)
 	return i, err
 }
 
 const listCalendarEvents = `-- name: ListCalendarEvents :many
-SELECT id, calendar_id, summary, starts_at, unresolved_start_zone, editable_start, recurring, version FROM calendar_events
+SELECT id, calendar_id, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, version,
+    CAST(CASE WHEN ends_at = '' THEN ical ELSE '' END AS TEXT) AS legacy_ical
+FROM calendar_events
 WHERE workspace_id = ?1 AND (starts_at, id) > (?2, ?3)
 ORDER BY starts_at, id LIMIT ?4
 `
@@ -212,9 +232,12 @@ type ListCalendarEventsRow struct {
 	Summary             string `json:"summary"`
 	StartsAt            string `json:"starts_at"`
 	UnresolvedStartZone string `json:"unresolved_start_zone"`
+	EndsAt              string `json:"ends_at"`
+	UnresolvedEndZone   string `json:"unresolved_end_zone"`
 	EditableStart       bool   `json:"editable_start"`
 	Recurring           bool   `json:"recurring"`
 	Version             int64  `json:"version"`
+	LegacyIcal          string `json:"legacy_ical"`
 }
 
 func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEventsParams) ([]ListCalendarEventsRow, error) {
@@ -237,9 +260,12 @@ func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEvents
 			&i.Summary,
 			&i.StartsAt,
 			&i.UnresolvedStartZone,
+			&i.EndsAt,
+			&i.UnresolvedEndZone,
 			&i.EditableStart,
 			&i.Recurring,
 			&i.Version,
+			&i.LegacyIcal,
 		); err != nil {
 			return nil, err
 		}
@@ -255,7 +281,7 @@ func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEvents
 }
 
 const listCalendars = `-- name: ListCalendars :many
-SELECT id, workspace_id, slug, name, version FROM calendars WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ListCalendarsParams struct {
@@ -279,6 +305,8 @@ func (q *Queries) ListCalendars(ctx context.Context, arg ListCalendarsParams) ([
 			&i.Slug,
 			&i.Name,
 			&i.Version,
+			&i.Color,
+			&i.Hidden,
 		); err != nil {
 			return nil, err
 		}
@@ -293,18 +321,27 @@ func (q *Queries) ListCalendars(ctx context.Context, arg ListCalendarsParams) ([
 	return items, nil
 }
 
-const renameCalendar = `-- name: RenameCalendar :one
-UPDATE calendars SET name = ?, version = version + 1 WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, slug, name, version
+const updateCalendar = `-- name: UpdateCalendar :one
+UPDATE calendars SET name = ?, color = ?, hidden = ?, version = version + 1
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, slug, name, version, color, hidden
 `
 
-type RenameCalendarParams struct {
+type UpdateCalendarParams struct {
 	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Hidden      bool   `json:"hidden"`
 	WorkspaceID string `json:"workspace_id"`
 	ID          string `json:"id"`
 }
 
-func (q *Queries) RenameCalendar(ctx context.Context, arg RenameCalendarParams) (Calendar, error) {
-	row := q.db.QueryRowContext(ctx, renameCalendar, arg.Name, arg.WorkspaceID, arg.ID)
+func (q *Queries) UpdateCalendar(ctx context.Context, arg UpdateCalendarParams) (Calendar, error) {
+	row := q.db.QueryRowContext(ctx, updateCalendar,
+		arg.Name,
+		arg.Color,
+		arg.Hidden,
+		arg.WorkspaceID,
+		arg.ID,
+	)
 	var i Calendar
 	err := row.Scan(
 		&i.ID,
@@ -312,6 +349,8 @@ func (q *Queries) RenameCalendar(ctx context.Context, arg RenameCalendarParams) 
 		&i.Slug,
 		&i.Name,
 		&i.Version,
+		&i.Color,
+		&i.Hidden,
 	)
 	return i, err
 }
