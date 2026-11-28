@@ -55,6 +55,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	discovered := authenticatedIDOperations(t)
 	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
+		{http.MethodGet, calendarsPath + "/{id}"}:         {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarsPath + "/{id}"}:       {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath}:             {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodGet, calendarEventsPath + "/{id}"}:    {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarEventsPath + "/{id}"}:  {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodDelete, calendarEventsPath + "/{id}"}: {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
+
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
@@ -667,6 +674,9 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
 			if _, hasItemIDs := bodyProps["item_ids"]; hasItemIDs {
+				hasResourceID = true
+			}
+			if _, hasCalendarID := bodyProps["calendar_id"]; hasCalendarID {
 				hasResourceID = true
 			}
 			if _, hasItemID := bodyProps["item_id"]; hasItemID {
