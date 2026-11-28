@@ -74,6 +74,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
   const queryClient = useQueryClient();
   const [reset, setReset] = useState<ResetLink>();
   const [storageOpen, setStorageOpen] = useState(false);
+  const [notice, setNotice] = useState('');
   const path = { id: user.id };
   const endpoint = '/api/v1/admin/users/{id}' as const;
   const active = user.status === 'active';
@@ -98,6 +99,16 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
       </div>
       <div className="account-actions">
         <button type="button" className="secondary-button" onClick={() => setStorageOpen(true)}>Workspace storage</button>
+        <ConfirmButton title="Revoke all Share Links?"
+          description={`All current Share Links owned by ${label} will stop working permanently.`}
+          disabled={action.pending} confirm={() => {
+            setNotice('');
+            void action.run(() => stepUp(async () => {
+              checkResponse(await apiClient.POST('/api/v1/admin/users/{id}/share-links/revoke', { params: { path } }));
+              if (isSelf) await queryClient.invalidateQueries({ queryKey: ['shares', currentUserID] });
+              setNotice('Share Links revoked.');
+            }));
+          }}>Revoke all Share Links</ConfirmButton>
         <ConfirmButton title={user.is_admin ? 'Revoke Admin access?' : 'Grant Admin access?'}
           description={user.is_admin ? label + ' will lose access to Instance administration.' : label + ' will gain access to Instance administration.'}
           disabled={action.pending} confirm={() => update({ is_admin: !user.is_admin })}>
@@ -131,6 +142,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
         <button type="button" className="secondary-button" onClick={() => setReset(undefined)}>Done</button>
       </Dialog>}
       <ActionError error={action.error} />
+      <p role="status" className={notice ? undefined : 'sr-only'}>{notice}</p>
     </li>
   );
 }

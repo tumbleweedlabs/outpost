@@ -28,7 +28,7 @@ type createShareLinkInput struct {
 		ItemID    string     `json:"item_id" minLength:"1" doc:"Type-prefixed Drive file identifier (itm_...)."`
 		Label     string     `json:"label,omitempty" maxLength:"128" doc:"Optional human-readable label for this Share Link."`
 		Password  *string    `json:"password,omitempty" writeOnly:"true" doc:"Optional Share Link password, at least 8 characters and at most 1024 bytes."`
-		ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"Optional UTC expiration timestamp. Omit for no expiration."`
+		ExpiresAt *time.Time `json:"expires_at,omitempty" doc:"Optional UTC expiration timestamp. The Instance maximum lifetime, when set, bounds omitted or later expirations."`
 	}
 }
 
@@ -58,7 +58,7 @@ type updateShareLinkInput struct {
 	Body struct {
 		Label           *string    `json:"label,omitempty" maxLength:"128" doc:"Optional updated label."`
 		ExpiresAt       *time.Time `json:"expires_at,omitempty" doc:"Optional updated UTC expiration timestamp."`
-		ClearExpiration bool       `json:"clear_expiration,omitempty" doc:"Set true to remove expiration so the link never expires."`
+		ClearExpiration bool       `json:"clear_expiration,omitempty" doc:"Set true to use the Instance maximum lifetime, or remove expiration if uncapped. All edits apply the current maximum."`
 		Password        *string    `json:"password,omitempty" writeOnly:"true" doc:"Set or replace the Share Link password."`
 		ClearPassword   bool       `json:"clear_password,omitempty" doc:"Set true to allow access without a password."`
 	}

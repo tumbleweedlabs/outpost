@@ -61,6 +61,13 @@ WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL;
 SELECT id FROM share_links
 WHERE workspace_id = ? AND item_id = ? AND revoked_at IS NULL;
 
+-- name: RevokeUserShareLinks :many
+UPDATE share_links
+SET revoked_at = ?, revoked_reason = 'admin_revoked', token_ciphertext = NULL,
+    password_version = password_version + 1, updated_at = ?
+WHERE user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+RETURNING id, item_id;
+
 -- name: RevokeActiveShareLinksForItem :execrows
 UPDATE share_links
 SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, updated_at = ?

@@ -39,12 +39,13 @@ export function General({ userID }: { userID: string }) {
   const settings = new Map(data.settings?.map((setting) => [setting.key, setting]));
   const name = settings.get('instance.name');
   const sharesEnabled = settings.get('shares.enabled');
+  const shareLifetime = settings.get('shares.max_lifetime_hours');
   const registration = settings.get('auth.registration_mode');
   const storage = settings.get('storage.local_root');
   const action = useAction();
   const stepUp = useStepUp();
   const [saved, setSaved] = useState(false);
-  const editable = [name, sharesEnabled, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
+  const editable = [name, sharesEnabled, shareLifetime, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
     .some((setting) => setting && !setting.locked && !setting.managed_by_config);
 
   return (
@@ -61,6 +62,10 @@ export function General({ userID }: { userID: string }) {
         if (form.has('instance_name') && instanceName !== name?.value) patch.instance_name = instanceName;
         if ((sharesChoice === 'enabled' || sharesChoice === 'paused') && (sharesChoice === 'enabled') !== Boolean(sharesEnabled?.value)) {
           patch.shares_enabled = sharesChoice === 'enabled';
+        }
+        const maxShareHours = Number(value(form, 'shares_max_lifetime_hours'));
+        if (form.has('shares_max_lifetime_hours') && maxShareHours !== shareLifetime?.value) {
+          patch.shares_max_lifetime_hours = maxShareHours;
         }
         if ((mode === 'open' || mode === 'invite_only') && mode !== registration?.value) patch.registration_mode = mode;
         for (const [key] of lifetimes) {
@@ -87,6 +92,10 @@ export function General({ userID }: { userID: string }) {
           <option value="enabled">Enabled</option>
           <option value="paused">Paused (Instance-wide)</option>
         </SelectField>}
+        {shareLifetime && <Field label="Maximum Share Link lifetime (hours)" name="shares_max_lifetime_hours"
+          type="number" min={0} step={1} required defaultValue={String(shareLifetime.value)}
+          disabled={Boolean(lockHint(shareLifetime))}
+          hint={lockHint(shareLifetime) ?? 'Use 0 for no limit. The maximum applies from the time a link is created or edited.'} />}
         {registration && <SelectField label="Registration" name="registration_mode" defaultValue={String(registration.value)}
           disabled={Boolean(lockHint(registration))} hint={lockHint(registration)}>
           <option value="invite_only">Invite only</option>

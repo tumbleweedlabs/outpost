@@ -15,14 +15,15 @@ import (
 )
 
 type GeneralSettingsPatch struct {
-	StorageLocalRoot *string `json:"storage_local_root,omitempty" maxLength:"4096"`
-	InstanceName     *string `json:"instance_name,omitempty" minLength:"1" maxLength:"128"`
-	SharesEnabled    *bool   `json:"shares_enabled,omitempty"`
-	RegistrationMode *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
-	SessionIdleDays  *int    `json:"session_idle_days,omitempty" minimum:"1"`
-	SessionMaxDays   *int    `json:"session_max_days,omitempty" minimum:"1"`
-	RefreshIdleDays  *int    `json:"refresh_idle_days,omitempty" minimum:"1"`
-	RefreshMaxDays   *int    `json:"refresh_max_days,omitempty" minimum:"1"`
+	StorageLocalRoot       *string `json:"storage_local_root,omitempty" maxLength:"4096"`
+	InstanceName           *string `json:"instance_name,omitempty" minLength:"1" maxLength:"128"`
+	SharesEnabled          *bool   `json:"shares_enabled,omitempty"`
+	SharesMaxLifetimeHours *int    `json:"shares_max_lifetime_hours,omitempty" minimum:"0" doc:"Maximum Share Link lifetime in hours from creation or edit. Zero disables the cap."`
+	RegistrationMode       *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
+	SessionIdleDays        *int    `json:"session_idle_days,omitempty" minimum:"1"`
+	SessionMaxDays         *int    `json:"session_max_days,omitempty" minimum:"1"`
+	RefreshIdleDays        *int    `json:"refresh_idle_days,omitempty" minimum:"1"`
+	RefreshMaxDays         *int    `json:"refresh_max_days,omitempty" minimum:"1"`
 }
 
 type GeneralSetting struct {
@@ -36,7 +37,7 @@ type GeneralSetting struct {
 
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
-		"instance.name", "shares.enabled", "server.public_url", "auth.login_mode", "auth.registration_mode",
+		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
 		"auth.session_idle_days", "auth.session_max_days", "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
@@ -56,7 +57,7 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	if s.applyConfig == nil {
 		return nil, errors.New("auth: runtime configuration updates are unavailable")
 	}
-	changes := make(map[string]string, 8)
+	changes := make(map[string]string, 9)
 	if patch.StorageLocalRoot != nil {
 		changes["storage.local_root"] = *patch.StorageLocalRoot
 	}
@@ -69,6 +70,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	if patch.SharesEnabled != nil {
 		changes["shares.enabled"] = strconv.FormatBool(*patch.SharesEnabled)
+	}
+	if patch.SharesMaxLifetimeHours != nil {
+		changes[config.SharesMaxLifetimeHoursKey] = strconv.Itoa(*patch.SharesMaxLifetimeHours)
 	}
 	if patch.RegistrationMode != nil {
 		changes["auth.registration_mode"] = *patch.RegistrationMode
@@ -126,6 +130,15 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
 				Action: action, TargetType: "instance", ClientIP: clientIP,
 				Metadata: map[string]any{"shares_enabled": resolved.SharesEnabled},
+			}); err != nil {
+				return err
+			}
+		}
+		if patch.SharesMaxLifetimeHours != nil && resolved.SharesMaxLifetimeHours != previous.SharesMaxLifetimeHours {
+			if err := insertAuditLog(ctx, q, now, auditEntry{
+				WorkspaceID: p.WorkspaceID, ActorType: "user", ActorID: p.UserID,
+				Action: "admin.share_expiry_policy_updated", TargetType: "instance", ClientIP: clientIP,
+				Metadata: map[string]any{"max_lifetime_hours": resolved.SharesMaxLifetimeHours},
 			}); err != nil {
 				return err
 			}

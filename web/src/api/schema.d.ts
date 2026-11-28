@@ -180,6 +180,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{id}/share-links/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Permanently revoke a User's Share Links
+         * @description Requires recent Step-up Re-authentication. Revokes the User's existing links and unlocks without exposing Share Link or Workspace contents.
+         */
+        post: operations["revokeAdminUserShareLinks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users/{id}/storage": {
         parameters: {
             query?: never;
@@ -1494,7 +1514,7 @@ export interface components {
         CreateShareLinkInputBody: {
             /**
              * Format: date-time
-             * @description Optional UTC expiration timestamp. Omit for no expiration.
+             * @description Optional UTC expiration timestamp. The Instance maximum lifetime, when set, bounds omitted or later expirations.
              */
             expires_at?: string;
             /** @description Type-prefixed Drive file identifier (itm_...). */
@@ -1595,6 +1615,11 @@ export interface components {
             /** Format: int64 */
             session_max_days?: number;
             shares_enabled?: boolean;
+            /**
+             * Format: int64
+             * @description Maximum Share Link lifetime in hours from creation or edit. Zero disables the cap.
+             */
+            shares_max_lifetime_hours?: number;
             storage_local_root?: string;
         };
         HighlightSpan: {
@@ -1707,6 +1732,11 @@ export interface components {
         LimitsStruct: {
             /** Format: int64 */
             max_simple_upload_bytes: number;
+            /**
+             * Format: int64
+             * @description Maximum Share Link lifetime from creation or edit, or zero if uncapped.
+             */
+            share_max_lifetime_hours: number;
             /** Format: int64 */
             tus_chunk_bytes: number;
         };
@@ -2658,7 +2688,7 @@ export interface components {
             password: string;
         };
         UpdateShareLinkInputBody: {
-            /** @description Set true to remove expiration so the link never expires. */
+            /** @description Set true to use the Instance maximum lifetime, or remove expiration if uncapped. All edits apply the current maximum. */
             clear_expiration?: boolean;
             /** @description Set true to allow access without a password. */
             clear_password?: boolean;
@@ -3421,6 +3451,71 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revokeAdminUserShareLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -451,6 +451,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			adminOnly: true,
 			allowed:   http.StatusCreated,
 		},
+		{http.MethodPost, adminUserPath + "/{id}/share-links/revoke"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.alice.ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusNoContent,
+		},
 	}
 
 	for operation := range discovered {
