@@ -229,6 +229,24 @@
   .drive-tree-link[aria-current="page"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
   .drive-tree-status { @apply px-2 py-1 text-xs; color: var(--text-muted); }
   .drive-sidebar .secondary-button { @apply justify-self-start; }
+  .drive-storage-usage {
+    @apply grid gap-1.5 px-2 pt-3 text-sm;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .drive-storage-usage > a { justify-self: start; }
+  .drive-storage-usage summary { @apply cursor-pointer py-1; }
+  .storage-meter { @apply grid gap-1; color: var(--text-secondary); }
+  .storage-meter meter { inline-size: min(100%, 24rem); }
+  .storage-meter[data-status="warning"] meter,
+  .storage-meter[data-status="exceeded"] meter { accent-color: var(--status-warn); }
+  .storage-categories { @apply w-full max-w-md text-sm; }
+  .storage-categories > div {
+    @apply flex items-baseline justify-between gap-x-3 py-1;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .storage-categories dt { color: var(--text-secondary); overflow-wrap: anywhere; }
+  .storage-categories dd { @apply shrink-0 tabular-nums; }
+
   .drive-browser { @apply flex flex-col items-start gap-4 p-4; }
   .drive-browser h2 { @apply max-w-full text-xl font-semibold tracking-tight; }
   .drive-browser > p { @apply text-sm; color: var(--text-secondary); }
