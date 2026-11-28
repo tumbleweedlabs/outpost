@@ -385,6 +385,19 @@
           "location": {
             "type": "string"
           },
+          "occurrence_details": {
+            "$ref": "#/components/schemas/Details"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/RecurrenceRule"
+          },
+          "recurrence_id": {
+            "description": "Original instance start in the occurrence feed, even for moved exceptions.",
+            "type": "string"
+          },
+          "recurrence_summary": {
+            "type": "string"
+          },
           "recurring": {
             "type": "boolean"
           },
@@ -452,6 +465,13 @@
           "id": {
             "type": "string"
           },
+          "occurrence_details": {
+            "$ref": "#/components/schemas/Details"
+          },
+          "recurrence_id": {
+            "description": "Original instance start in the occurrence feed, even for moved exceptions.",
+            "type": "string"
+          },
           "recurring": {
             "type": "boolean"
           },
@@ -490,6 +510,43 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "CalendarOccurrencePage": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "incomplete": {
+            "description": "An imported series could not be expanded fully on this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/CalendarEventResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "incomplete",
+          "items",
+          "next_cursor",
+          "has_more"
         ],
         "type": "object"
       },
@@ -883,6 +940,10 @@
           "location": {
             "type": "string"
           },
+          "recurrence": {
+            "$ref": "#/components/schemas/RecurrenceRule",
+            "description": "Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern."
+          },
           "start": {
             "description": "Start date or local wall time.",
             "type": "string"
@@ -1143,6 +1204,55 @@
           "kind",
           "label",
           "value"
+        ],
+        "type": "object"
+      },
+      "Details": {
+        "additionalProperties": false,
+        "properties": {
+          "attendees": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "availability": {
+            "enum": [
+              "busy",
+              "free"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "end_timezone": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "wall_end": {
+            "description": "Exclusive source wall time, empty when no timed end is projected.",
+            "type": "string"
+          },
+          "wall_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "wall_start",
+          "availability",
+          "attendees"
         ],
         "type": "object"
       },
@@ -1429,6 +1539,10 @@
           },
           "location": {
             "type": "string"
+          },
+          "recurrence": {
+            "$ref": "#/components/schemas/RecurrenceRule",
+            "description": "Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern."
           },
           "start": {
             "description": "Start date or local wall time.",
@@ -4269,6 +4383,60 @@
         },
         "required": [
           "recovery_codes"
+        ],
+        "type": "object"
+      },
+      "RecurrenceRule": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "frequency": {
+            "enum": [
+              "none",
+              "daily",
+              "weekly",
+              "monthly",
+              "yearly"
+            ],
+            "type": "string"
+          },
+          "interval": {
+            "description": "Defaults to one.",
+            "format": "int64",
+            "maximum": 999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "monthly_by": {
+            "enum": [
+              "date",
+              "weekday"
+            ],
+            "type": "string"
+          },
+          "until": {
+            "description": "Inclusive date in the event's time zone, as YYYY-MM-DD. Mutually exclusive with count.",
+            "type": "string"
+          },
+          "weekdays": {
+            "description": "Two-letter weekdays such as MO and FR, for daily or weekly rules.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 7,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "frequency"
         ],
         "type": "object"
       },
@@ -10087,6 +10255,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Required for mutating the entire recurring series.",
+            "explode": false,
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "description": "Required for mutating the entire recurring series.",
+              "enum": [
+                "series"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -10212,7 +10393,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Delete a single event",
+        "summary": "Delete an event or explicitly delete a series",
         "tags": [
           "Calendar"
         ]
@@ -10393,6 +10574,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Required for mutating the entire recurring series.",
+            "explode": false,
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "description": "Required for mutating the entire recurring series.",
+              "enum": [
+                "series"
+              ],
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -10547,7 +10741,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Edit a single event",
+        "summary": "Edit an event or explicitly edit a series",
         "tags": [
           "Calendar"
         ]
@@ -10735,6 +10929,211 @@
           }
         ],
         "summary": "Duplicate an event or whole series into a local Calendar",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/occurrences": {
+      "get": {
+        "operationId": "listCalendarOccurrences",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "First date of the Calendar range, as YYYY-MM-DD.",
+            "explode": false,
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "First date of the Calendar range, as YYYY-MM-DD.",
+              "maxLength": 10,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive end date of the Calendar range, at most 93 days after start.",
+            "explode": false,
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "Exclusive end date of the Calendar range, at most 93 days after start.",
+              "maxLength": 10,
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone in which the range dates are interpreted.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone in which the range dates are interpreted.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarOccurrencePage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List Calendar occurrences in a date range",
         "tags": [
           "Calendar"
         ]

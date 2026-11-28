@@ -2965,6 +2965,7 @@ test('navigates Calendar views, lays out timed overlaps and falls back to Agenda
   await page.getByRole('button', { name: 'Reload Calendar' }).click();
   await expect(page.getByLabel('Calendar name')).toHaveValue('Renamed elsewhere');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Renamed elsewhere', exact: true })).toBeFocused();
   await page.keyboard.press('g');
   await page.keyboard.press('d');
   await expect(page).toHaveURL(/\/drive$/);
@@ -3122,19 +3123,38 @@ test('opens recurring Calendar details without exposing single-event changes or 
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
   const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
     'UID:weekly@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART;VALUE=DATE:20270314',
-    'RRULE:FREQ=WEEKLY', 'SUMMARY:Weekly', 'URL:javascript:alert(1)', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
-  await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
-  await page.goto('/calendar?view=agenda&date=2027-03-14');
+    'RRULE:FREQ=WEEKLY;WKST=SU;COUNT=2', 'SUMMARY:Weekly', 'URL:javascript:alert(1)', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  const series = await post<{ id: string }>(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+  await page.goto('/calendar?view=agenda&date=2027-03-21');
   const opener = page.getByRole('button', { name: 'Weekly', exact: true });
   await opener.press('Enter');
   const details = page.getByRole('dialog', { name: 'Weekly' });
-  await expect(details.getByText('Recurring series')).toBeVisible();
+  await expect(details.getByText('Advanced recurrence · weekly · 2 occurrences', { exact: true })).toBeVisible();
   await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
   await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Duplicate series' })).toBeEnabled();
+  await expect(details.getByRole('button', { name: 'Edit series', exact: true })).toBeEnabled();
+  await expect(details.getByRole('button', { name: 'Delete series', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(opener).toBeFocused();
+
+  await opener.click();
+  await details.getByRole('button', { name: 'Edit series', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit series' });
+  const repeat = editor.getByRole('combobox', { name: 'Repeat', exact: true });
+  const seriesStart = editor.getByLabel('Start', { exact: true });
+  await expect(repeat).toHaveValue('preserve');
+  await repeat.selectOption('daily');
+  await seriesStart.fill('2027-03-22');
+  await repeat.selectOption('preserve');
+  await expect(seriesStart).toHaveValue('2027-03-14');
+  await editor.getByLabel('Event title').fill('Renamed weekly series');
+  await editor.getByRole('button', { name: 'Save series', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Renamed weekly series', exact: true })).toBeVisible();
+  const saved = await context.request.get(origin + '/api/v1/calendar/events/' + series.id);
+  await expect(saved).toBeOK();
+  expect(await saved.json()).toMatchObject({ icalendar: icalendar.replace('SUMMARY:Weekly', 'SUMMARY:Renamed weekly series') });
 });
 
 test('Agenda shows and sorts zoned events in the browser timezone', async ({ browser, origin }) => {
@@ -3375,4 +3395,43 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(page.getByRole('button', { name: 'Ada', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Grace', exact: true })).toBeVisible();
+});
+
+test('authors and changes a recurring Calendar series from a later occurrence', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  const quick = page.getByRole('dialog', { name: 'New event' });
+  await quick.getByLabel('Event title').fill('Studio hours');
+  await quick.getByLabel('All day').check();
+  await quick.getByRole('button', { name: 'More options' }).click();
+  const options = page.getByRole('dialog', { name: 'Event options' });
+  await options.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('custom');
+  await options.getByLabel('Repeat every').fill('1');
+  await options.getByRole('combobox', { name: 'Repeat unit', exact: true }).selectOption('weekly');
+  await options.getByRole('checkbox', { name: 'Monday', exact: true }).check();
+  await options.getByRole('checkbox', { name: 'Wednesday', exact: true }).check();
+  await options.getByRole('combobox', { name: 'Repeat ends', exact: true }).selectOption('count');
+  await options.getByLabel('Occurrence count').fill('3');
+  await options.getByRole('button', { name: 'Save event' }).click();
+  const occurrence = page.getByRole('button', { name: 'Studio hours', exact: true });
+  await expect(occurrence).toHaveCount(2);
+  await occurrence.nth(1).click();
+  const details = page.getByRole('dialog', { name: 'Studio hours' });
+  await expect(details.locator('time').first()).toHaveAttribute('datetime', '2027-03-17');
+  await details.getByRole('button', { name: 'Edit series', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit series' });
+  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-15');
+  await editor.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('daily');
+  await editor.getByLabel('Occurrence count').fill('4');
+  await editor.getByRole('button', { name: 'Save series', exact: true }).click();
+  await expect(occurrence).toHaveCount(4);
+
+  await occurrence.nth(3).click();
+  await details.getByRole('button', { name: 'Delete series', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete series?' });
+  await expect(confirm.getByText('This deletes every occurrence in the series.')).toBeVisible();
+  await confirm.getByRole('button', { name: 'Delete series', exact: true }).click();
+  await expect(occurrence).toHaveCount(0);
 });
