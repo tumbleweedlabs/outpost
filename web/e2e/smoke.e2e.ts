@@ -643,6 +643,34 @@ test.describe('Drive', () => {
     await expect(page.getByRole('list', { name: 'Photos grid' })).toBeVisible();
   });
 
+  test('shows standard thumbnails in Drive Grid and image details', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const photos = join(dataDir, 'storage', 'users', 'drive-smoke', 'Photos');
+    await writeFile(join(photos, 'External Photo.bin'), Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64',
+    ));
+    await writeFile(join(photos, 'Invalid.png'), 'This is text.');
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/drive');
+    await page.getByRole('navigation', { name: 'Drive folders' }).getByRole('link', { name: 'Photos', exact: true }).click();
+    const grid = page.getByRole('list', { name: 'Photos grid' });
+    const photo = grid.getByRole('button', { name: 'External Photo.bin', exact: true });
+    await expect.poll(() => photo.locator('img').evaluateAll(
+      (images) => (images[0] as HTMLImageElement | undefined)?.naturalWidth,
+    )).toBe(3);
+    await expect(grid.getByRole('button', { name: 'Invalid.png', exact: true }).locator('img')).toHaveCount(0);
+
+    await grid.getByRole('checkbox', { name: 'Select External Photo.bin', exact: true }).check();
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    const details = page.getByRole('complementary', { name: 'Details' });
+    await expect(details.getByText('3 × 2 px', { exact: true })).toBeVisible();
+    await expect(details.getByText('image/png', { exact: true })).toBeVisible();
+    await expect.poll(() => details.locator('img').evaluateAll(
+      (images) => (images[0] as HTMLImageElement | undefined)?.naturalWidth,
+    )).toBe(3);
+  });
+
   test('previews images, source, tables, SVG safely, and fallback cards in the lightbox', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
