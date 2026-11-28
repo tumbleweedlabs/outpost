@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Download, File, Folder } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { caseFold } from 'unicode-case-folding';
 import type { components } from '../api/schema';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -70,49 +71,54 @@ function ShareLoadError({ error, retry }: { error: Error; retry: () => void }) {
   );
 }
 
+function filenameKey(value: string) {
+  return caseFold(value.normalize('NFC')).normalize('NFC');
+}
+
 function PublicFolderListing({ token, share, refresh, relative }: FolderShareProps & { relative: string }) {
   const [filter, setFilter] = useState('');
-  const [appliedFilter, setAppliedFilter] = useState('');
   const [notice, setNotice] = useState('');
-  useEffect(() => {
-    const timer = window.setTimeout(() => setAppliedFilter(filter.trim()), 180);
-    return () => window.clearTimeout(timer);
-  }, [filter]);
   const listing = useInfiniteQuery({
     ...publicQuery,
-    queryKey: ['public-share-directory', token, relative, appliedFilter],
+    queryKey: ['public-share-directory', token, relative],
     initialPageParam: '',
     getNextPageParam: (page: SharedFolderPage) => page.next_cursor ?? undefined,
     queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/public/shares/{token}/entries', {
       signal,
       params: {
         path: { token },
-        query: { path: relative || undefined, cursor: pageParam || undefined, filter: appliedFilter || undefined },
+        query: { path: relative || undefined, cursor: pageParam || undefined },
       },
     })),
   });
-  const items = listing.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const filenameFilter = filenameKey(filter.trim());
+  const loadedItems = listing.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  const items = filenameFilter
+    ? loadedItems.filter((item) => filenameKey(item.name).includes(filenameFilter))
+    : loadedItems;
   const name = relative.split('/').at(-1) || share.name;
   return (
     <Standalone title={name} wide>
       <div className="public-share-card">
         <ShareBreadcrumbs token={token} root={share.name} relative={relative} />
         <div className="public-share-folder-tools">
-          <label className="account-field">
-            Filter by filename
-            <input type="search" value={filter} maxLength={255} onChange={(event) => setFilter(event.target.value)} />
-          </label>
+          <search>
+            <label className="account-field">
+              Filter by filename
+              <input type="search" value={filter} maxLength={255} onChange={(event) => setFilter(event.target.value)} />
+            </label>
+          </search>
           <DriveDownloadButton href={shareAPIURL(token, 'archive', relative)} label="Download ZIP" setNotice={setNotice} />
         </div>
         {notice && <p role="alert">{notice}</p>}
-        {(listing.isPending || filter.trim() !== appliedFilter) && <p role="status">Loading files…</p>}
+        {listing.isPending && <p role="status">Loading files…</p>}
         {listing.isError && (
           <ShareLoadError error={listing.error} retry={() => {
             if (listing.error instanceof APIError && listing.error.status === 401) void refresh();
             else void listing.refetch();
           }} />
         )}
-        {filter.trim() === appliedFilter && items.length > 0 && (
+        {items.length > 0 && (
           <ul className="public-share-entries" role="list" aria-label="Shared folder contents">
             {items.map((item) => (
               <li key={item.path}>
@@ -133,8 +139,14 @@ function PublicFolderListing({ token, share, refresh, relative }: FolderSharePro
             ))}
           </ul>
         )}
-        {listing.isSuccess && !listing.hasNextPage && items.length === 0 && filter.trim() === appliedFilter && (
-          <p role="status">{appliedFilter ? 'No filenames match.' : 'This folder is empty.'}</p>
+        {listing.isSuccess && items.length === 0 && (
+          <p role="status">
+            {listing.hasNextPage
+              ? filenameFilter
+                ? 'No filenames match in loaded entries. Load more to keep searching.'
+                : 'No entries loaded yet. Load more to continue.'
+              : loadedItems.length > 0 ? 'No filenames match.' : 'This folder is empty.'}
+          </p>
         )}
         {listing.hasNextPage && (
           <button className="secondary-button" type="button" disabled={listing.isFetchingNextPage}
