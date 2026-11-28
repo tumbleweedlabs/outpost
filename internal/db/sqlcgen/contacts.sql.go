@@ -176,7 +176,8 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 }
 
 const listContactsFirstName = `-- name: ListContactsFirstName :many
-SELECT id, first_name, last_name, organization FROM contacts
+SELECT id, first_name, last_name, organization,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (?3, ?4, ?5)
 ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT ?6
@@ -196,8 +197,10 @@ type ListContactsFirstNameRow struct {
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
+	CardHeader   string `json:"card_header"`
 }
 
+// List only the leading bytes containing the FN of locally written cards.
 func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFirstNameParams) ([]ListContactsFirstNameRow, error) {
 	rows, err := q.db.QueryContext(ctx, listContactsFirstName,
 		arg.WorkspaceID,
@@ -219,6 +222,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
+			&i.CardHeader,
 		); err != nil {
 			return nil, err
 		}
@@ -234,7 +238,8 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 }
 
 const listContactsLastName = `-- name: ListContactsLastName :many
-SELECT id, first_name, last_name, organization FROM contacts
+SELECT id, first_name, last_name, organization,
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (?3, ?4, ?5)
 ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT ?6
@@ -254,6 +259,7 @@ type ListContactsLastNameRow struct {
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
+	CardHeader   string `json:"card_header"`
 }
 
 func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLastNameParams) ([]ListContactsLastNameRow, error) {
@@ -277,6 +283,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
+			&i.CardHeader,
 		); err != nil {
 			return nil, err
 		}
