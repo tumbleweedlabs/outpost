@@ -460,6 +460,81 @@ func (q *Queries) ListUnindexedNoteMetadata(ctx context.Context, arg ListUnindex
 	return items, nil
 }
 
+const listUnindexedNoteSearch = `-- name: ListUnindexedNoteSearch :many
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, CAST(e.content_version AS TEXT) AS content_version
+FROM drive_items
+JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item_id = drive_items.id
+LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
+LEFT JOIN notes_fts_entries AS f ON f.workspace_id = e.workspace_id AND f.item_id = e.item_id
+WHERE drive_items.workspace_id = ?1 AND drive_items.id > CAST(?2 AS TEXT)
+  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = ?1)
+  AND (CAST(?3 AS TEXT) = '' OR EXISTS (
+      SELECT 1 FROM drive_workspaces WHERE workspace_id = ?1
+        AND local_root_path = ?3 AND local_root_inode = 's3'
+  ))
+  AND (m.item_id IS NULL OR m.content_version <> e.content_version OR f.fts_rowid IS NULL)
+ORDER BY drive_items.id
+LIMIT ?4
+`
+
+type ListUnindexedNoteSearchParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AfterID       string `json:"after_id"`
+	S3BindingPath string `json:"s3_binding_path"`
+	PageSize      int64  `json:"page_size"`
+}
+
+type ListUnindexedNoteSearchRow struct {
+	DriveItem      DriveItem `json:"drive_item"`
+	ContentVersion string    `json:"content_version"`
+}
+
+func (q *Queries) ListUnindexedNoteSearch(ctx context.Context, arg ListUnindexedNoteSearchParams) ([]ListUnindexedNoteSearchRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnindexedNoteSearch,
+		arg.WorkspaceID,
+		arg.AfterID,
+		arg.S3BindingPath,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnindexedNoteSearchRow{}
+	for rows.Next() {
+		var i ListUnindexedNoteSearchRow
+		if err := rows.Scan(
+			&i.DriveItem.ID,
+			&i.DriveItem.WorkspaceID,
+			&i.DriveItem.RelPath,
+			&i.DriveItem.ParentID,
+			&i.DriveItem.Name,
+			&i.DriveItem.Kind,
+			&i.DriveItem.SizeBytes,
+			&i.DriveItem.ModifiedNs,
+			&i.DriveItem.Classification,
+			&i.DriveItem.ScanGeneration,
+			&i.DriveItem.SelfWrite,
+			&i.DriveItem.SortKey,
+			&i.DriveItem.LocalIdentity,
+			&i.DriveItem.LocalVersion,
+			&i.DriveItem.ContentHash,
+			&i.DriveItem.MissingSince,
+			&i.ContentVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const noteFolderRegistrationExists = `-- name: NoteFolderRegistrationExists :one
 SELECT EXISTS(SELECT 1 FROM note_folders WHERE workspace_id = ? AND item_id = ?)
 `

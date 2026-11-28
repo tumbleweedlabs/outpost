@@ -169,7 +169,7 @@ func splitFilterOperator(token string) (key, val string, ok bool) {
 		val = strings.TrimSuffix(val, "\"")
 	}
 	switch key {
-	case "type", "ext", "folder", "in", "is", "include":
+	case "type", "ext", "folder", "tag", "in", "is", "include":
 		if strings.TrimSpace(val) == "" {
 			return "", "", false
 		}
@@ -344,12 +344,16 @@ func appendUnique(items []string, value string) []string {
 // unconditionally intersects with the auth-derived ws_token and scopes all user
 // terms strictly to metadata/content columns (never ws_token).
 func buildDriveFTSMatch(wsToken string, parsed parsedSearchQuery) string {
+	return buildFTSMatch(wsToken, driveFTSUserColumns, parsed)
+}
+
+func buildFTSMatch(wsToken, userColumns string, parsed parsedSearchQuery) string {
 	base := "ws_token : " + wsToken
 	if len(parsed.positiveTerms) > 0 {
 		parts := make([]string, 0, len(parsed.positiveTerms)+1)
 		parts = append(parts, base)
 		for _, term := range parsed.positiveTerms {
-			parts = append(parts, formatFTSTerm(term, !term.phrase))
+			parts = append(parts, formatFTSTerm(userColumns, term, !term.phrase))
 		}
 		base = strings.Join(parts, " AND ")
 	}
@@ -358,17 +362,17 @@ func buildDriveFTSMatch(wsToken string, parsed parsedSearchQuery) string {
 	}
 	excl := make([]string, 0, len(parsed.excludedTerms))
 	for _, term := range parsed.excludedTerms {
-		excl = append(excl, formatFTSTerm(term, false))
+		excl = append(excl, formatFTSTerm(userColumns, term, false))
 	}
 	return "(" + base + ") NOT (" + strings.Join(excl, " OR ") + ")"
 }
 
-func formatFTSTerm(term searchTerm, prefix bool) string {
+func formatFTSTerm(userColumns string, term searchTerm, prefix bool) string {
 	if len(term.tokens) == 1 {
 		if !prefix {
-			return driveFTSUserColumns + ` : "` + term.tokens[0] + `"`
+			return userColumns + ` : "` + term.tokens[0] + `"`
 		}
-		return driveFTSUserColumns + ` : "` + term.tokens[0] + `"*`
+		return userColumns + ` : "` + term.tokens[0] + `"*`
 	}
 	parts := make([]string, len(term.tokens))
 	for i, tok := range term.tokens {
@@ -378,12 +382,11 @@ func formatFTSTerm(term searchTerm, prefix bool) string {
 			parts[i] = `"` + tok + `"`
 		}
 	}
-	return driveFTSUserColumns + " : (" + strings.Join(parts, " + ") + ")"
+	return userColumns + " : (" + strings.Join(parts, " + ") + ")"
 }
 
 func searchCursorFingerprint(workspaceID string, opts SearchOptions, sort string) string {
-	h := sha256.New()
-	for _, part := range []string{
+	return searchFingerprint(
 		workspaceID,
 		opts.Query,
 		opts.Type,
@@ -393,7 +396,12 @@ func searchCursorFingerprint(workspaceID string, opts SearchOptions, sort string
 		boolString(opts.InTrash),
 		boolString(opts.IncludeHidden),
 		sort,
-	} {
+	)
+}
+
+func searchFingerprint(parts ...string) string {
+	h := sha256.New()
+	for _, part := range parts {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}

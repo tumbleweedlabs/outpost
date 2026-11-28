@@ -253,6 +253,23 @@ func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, st
 		return "", err
 	}
 
+	// The verified S3 publication uses these same staged bytes. Prepare its
+	// projection before remote I/O, then publish it with the Drive row.
+	var projection *noteProjection
+	if rel := itemPath(parent, name); m.indexNoteSearch && IsMarkdownName(name) && s3Class(rel, false) == visible {
+		folders, err := m.queries.ListRegisteredNoteFolders(ctx, m.workspaceID)
+		if err != nil {
+			return "", err
+		}
+		if _, ok := owningNoteFolder(rel, folders); ok {
+			parsed, err := readNoteMetadata(io.NewSectionReader(file, 0, info.Size()), info.Size(), true)
+			if err != nil {
+				return "", err
+			}
+			projection = &parsed
+		}
+	}
+
 	target := name
 	token := uuid.NewString()
 	for n := 2; ; n++ {
@@ -291,6 +308,7 @@ func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, st
 			return "", err
 		}
 		found := s3FileObservation(rel, s3Class(rel, false), meta)
+		found.noteMetadata = projection
 		if replacing {
 			row, err := m.queries.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: m.workspaceID, RelPath: rel})
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
