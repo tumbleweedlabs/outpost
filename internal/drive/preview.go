@@ -94,6 +94,21 @@ func (s *Service) InspectPreview(ctx context.Context, workspaceID, itemID string
 		return PreviewMetadata{}, err
 	}
 	_ = content.Reader.Close()
+	s.inspectPreviewRepresentations(ctx, thumbnailItem{workspaceID: workspaceID, itemID: itemID, showHidden: showHidden}, &meta)
+	return meta, nil
+}
+
+func (s *Service) InspectSharedPreview(ctx context.Context, loc SharedLocation) (PreviewMetadata, error) {
+	content, meta, err := s.openSharedPreview(ctx, loc, true)
+	if err != nil {
+		return PreviewMetadata{}, err
+	}
+	_ = content.Reader.Close()
+	s.inspectPreviewRepresentations(ctx, thumbnailItem{workspaceID: loc.WorkspaceID, itemID: content.ID, shared: loc}, &meta)
+	return meta, nil
+}
+
+func (s *Service) inspectPreviewRepresentations(ctx context.Context, item thumbnailItem, meta *PreviewMetadata) {
 	caps := s.PreviewToolCapabilities()
 	switch meta.MediaType {
 	case "image/heic", "image/tiff":
@@ -105,7 +120,8 @@ func (s *Service) InspectPreview(ctx context.Context, workspaceID, itemID string
 	if meta.Handler == "video" {
 		meta.ThumbnailSupported = caps.VideoPoster
 		if caps.VideoMetadata || caps.VideoPoster {
-			result, err := s.OpenDerivedPreview(ctx, workspaceID, itemID, showHidden, ThumbnailVariant, meta.ETag)
+			item.variant = ThumbnailVariant
+			result, err := s.openDerivedPreview(ctx, item, meta.ETag)
 			pending := result == nil && (err == nil || errors.Is(err, ErrThumbnailBusy))
 			meta.VideoMetadataPending = caps.VideoMetadata && pending
 			meta.ThumbnailSupported = caps.VideoPoster && pending
@@ -115,7 +131,6 @@ func (s *Service) InspectPreview(ctx context.Context, workspaceID, itemID string
 			}
 		}
 	}
-	return meta, nil
 }
 
 // OpenPreviewContent opens a live file once, inspects its leading bytes on the
@@ -129,6 +144,23 @@ func (s *Service) openPreview(ctx context.Context, workspaceID, itemID string, s
 	if err != nil {
 		return nil, PreviewMetadata{}, err
 	}
+	return previewOpenedContent(content, withDetails)
+}
+
+// OpenSharedPreview applies the Drive preview pipeline to a scoped file.
+func (s *Service) OpenSharedPreview(ctx context.Context, loc SharedLocation) (*Content, PreviewMetadata, error) {
+	return s.openSharedPreview(ctx, loc, false)
+}
+
+func (s *Service) openSharedPreview(ctx context.Context, loc SharedLocation, withDetails bool) (*Content, PreviewMetadata, error) {
+	content, err := s.OpenSharedContent(ctx, loc)
+	if err != nil {
+		return nil, PreviewMetadata{}, err
+	}
+	return previewOpenedContent(content, withDetails)
+}
+
+func previewOpenedContent(content *Content, withDetails bool) (*Content, PreviewMetadata, error) {
 	ra, ok := content.Reader.(io.ReaderAt)
 	if !ok {
 		_ = content.Reader.Close()

@@ -115,6 +115,40 @@ func TestPublicShareDisplayPreviewRespectsUnlockAndRevocation(t *testing.T) {
 	assertPublicSharePrivacyHeaders(t, res)
 }
 
+func TestPublicFolderShareDisplayPreviewRespectsLiveScopeAndVersion(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	folder := driveCreateFolder(t, f, "", "Shared photos", nil)
+	outside := driveCreateFolder(t, f, "", "Private photos", nil)
+	photo := successfulUpload(t, f, folder.ID, "Large & bright.png",
+		append(makeTestPNG(t, 1921, 40), make([]byte, 10_000_001)...), nil)
+	link := createShareLinkForTest(t, f, folder.ID, "Shared photos")
+	public := "/api/v1/public/shares/" + extractShareToken(t, link.URL)
+	pathQuery := "?path=" + url.QueryEscape(photo.Name)
+
+	res, raw := doJSONReq(t, f.ti, http.MethodGet, public+"/metadata"+pathQuery, nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	meta := decodeIsolation[map[string]any](t, raw)
+	if meta["display_preview_supported"] != true || meta["etag"] == nil {
+		t.Fatalf("expected a selectable scoped preview: %s", raw)
+	}
+
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/preview"+pathQuery+"&version=stale", nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+
+	preview := public + "/preview" + pathQuery + "&version=" + url.QueryEscape(meta["etag"].(string))
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, preview, nil, nil, map[string]string{"Range": "bytes=0-11"})
+	assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+	assertPublicSharePrivacyHeaders(t, res)
+	if res.Header.Get("Content-Type") != "image/webp" || len(raw) != 12 || string(raw[8:]) != "WEBP" {
+		t.Fatalf("expected a ranged WebP display preview: %q, %v", raw, res.Header)
+	}
+
+	driveTransfer(t, f, outside.ID, "move", []string{photo.ID})
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, preview, nil, nil, map[string]string{"If-None-Match": res.Header.Get("ETag")})
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
+}
+
 func TestPublicShareMarkdownPreviewUsesPlainText(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)

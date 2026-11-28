@@ -22,6 +22,21 @@ Creation of an App Password or invite accepts an optional `Idempotency-Key`. Sup
 
 Links use the configured public URL and carry tokens in URL fragments. Browser forms are tracked in #35. An API client reads the fragment and sends the token in the JSON request body. Invites and resets require no SMTP configuration.
 
+## Drive storage usage and thresholds
+
+Drive shows a storage meter and a link to the breakdown in User Settings. Outpost totals indexed file bytes by top-level folder, with separate categories for files at the Workspace root and files in Trash. Files continue to count while in Trash. Missing files stop counting once reconciliation observes the deletion. Upload staging and preview caches are outside the Workspace index.
+
+Admins can set the Instance default under **Admin → Storage** and edit per-User thresholds under **Admin → Users → Storage usage**. Admin reports combine custom folders into **Other folders** and show standard categories and byte totals. Workspace owners see their own custom folder names. Drive and User Settings group hidden folder usage into **Other folders** until the owner enables **Show hidden files**. In-app notices appear at 85% and at 100%. Uploads continue when either notice is present.
+
+| Route | Behavior |
+| --- | --- |
+| `GET /api/v1/me/storage/usage` | Read the authenticated Workspace's categories, effective threshold and current warning status. |
+| `GET /api/v1/admin/storage/usage` | Read Instance-wide categories and counts of Workspaces in each warning state. |
+| `GET/PATCH /api/v1/admin/users/{id}/storage/usage` | Read a User's aggregate usage or set `threshold_bytes`. Use `-1` to inherit the Instance default and `0` for unlimited. |
+| `GET/PATCH /api/v1/admin/settings/storage/threshold` | Read or set the Instance default `threshold_bytes`. Zero means unlimited. |
+
+Threshold changes require Admin step-up re-authentication and take effect live. For the Instance default, `OUTPOST_STORAGE_DEFAULT_THRESHOLD_BYTES` overrides `storage.default_threshold_bytes` in TOML, which overrides the saved default. For individual Workspaces, `OUTPOST_STORAGE_WORKSPACE_THRESHOLD_BYTES` takes a JSON object keyed by the immutable storage slug, and `[storage.workspace_threshold_bytes]` takes a TOML table with integer values. The environment overrides TOML per slug. Managed thresholds lock the corresponding Admin field. A per-User threshold overrides the Instance default.
+
 ## Drive PDF and media previews
 
 The Drive lightbox opens PDFs with a locally bundled PDF.js worker. Audio and video use Chromium's native controls and codec support. Files that cannot play keep their metadata and original download action.
@@ -32,7 +47,7 @@ Use the metadata ETag as `If-Match` when reading PDF ranges through `GET /api/v1
 
 ## Share Link protection and activity
 
-Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
+Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file or folder. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
 
 | Route | Behavior |
 | --- | --- |
@@ -42,7 +57,11 @@ Drive's **Shared** view lists Workspace Share Links, including revoked links. Th
 
 Live protected links return `401 share_locked` for metadata and downloads until unlocked. Unavailable links return `404 share_unavailable`. Changing the password, suspending the owner, pausing sharing across the Instance, or restarting Outpost invalidates previous unlock cookies. Protected HTML unfurls always use generic metadata.
 
-Activity counts successful public metadata requests as views and successful full or partial GET downloads as downloads. Page unfurls, HEAD requests, and rejected requests do not count. Outpost batches counts and the most recent counted request timestamp every five seconds, and flushes pending activity on graceful shutdown. The counters contain no visitor identities or IP addresses.
+Activity counts successful public metadata requests as views and successful full or partial GET file downloads and completed ZIP downloads as downloads. Page unfurls, HEAD requests, and rejected requests do not count. Outpost batches counts and the most recent counted request timestamp every five seconds, and flushes pending activity on graceful shutdown. The counters contain no visitor identities or IP addresses.
+
+In v0.1.0-alpha, `GET /api/v1/public/shares/{token}` can return `kind: "folder"` as well as `kind: "file"`. A folder has an archive download URL and a zero `size_bytes` field.
+
+Folder Share Links expose `GET /api/v1/public/shares/{token}/entries` with an optional share-relative `path`, Unicode case-insensitive filename `filter`, and pagination. The existing `metadata`, `content`, `thumbnail`, and `download` routes accept a share-relative file `path` for folder links. `GET .../archive` streams the shared root or the subfolder selected by `path` using the Drive ZIP entry and byte limits. Add `check=true` to validate the archive without streaming it. Hidden files and tool directories are excluded. Shared Markdown can resolve relative links and image embeds inside the shared folder. `GET .../reference` resolves bare wikilinks, preferring the Note’s directory and then a unique matching filename in the shared subtree. Individual Markdown Share Links expose only the shared file.
 
 ## External OpenID Connect
 
@@ -148,3 +167,20 @@ signals arrive. `POST /api/v1/drive/jobs/{id}/retry` resumes a failed job
 from its durable checkpoint on the same storage binding. A second storage
 mutation returns `409 storage_job_conflict` while the Workspace has an
 active storage job.
+
+## Note attachments
+
+`GET /api/v1/notes/{id}/attachment` resolves a link in the context of a Markdown
+file. Send `target` with `syntax=relative` (the default) or `syntax=wiki`. Relative
+paths start at the Markdown file's parent. Wiki paths prefer a unique match in
+its registered Note Folder, then a unique match across the Workspace.
+
+Send `item_id` instead of `target` to look up a file for insertion. The response
+includes the Drive item and, when available, its shortest unambiguous
+`wiki_target`. Both IDs are scoped to the authenticated Workspace. Use the
+existing Drive endpoints for file bytes, downloads, and uploads.
+
+`PATCH /api/v1/me/preferences` accepts `notes_attachment_syntax` (`wiki` or
+`markdown`) and `notes_attachment_destination`. The destination's `location`
+is `note_folder` by default, `same_folder`, or `custom`. Custom destinations
+accept a visible `folder_id` in the Workspace. Omit it to use the root.
