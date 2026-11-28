@@ -2444,3 +2444,66 @@ test.describe('S3-compatible storage', () => {
     }
   });
 });
+
+test('creates, renames and uses a local Calendar in Agenda', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/calendar');
+  await expect(page.getByRole('heading', { name: 'Agenda' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Create calendar', exact: true }).click();
+  await page.getByLabel('Calendar name').fill('Personal');
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+  await page.getByRole('button', { name: 'Rename Personal' }).click();
+  await page.getByLabel('Calendar name').fill('Home');
+  await page.getByRole('button', { name: 'Save calendar' }).click();
+
+  await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeEnabled();
+  await page.keyboard.press('a');
+  await page.getByLabel('Event title').fill('Garden day');
+  await page.getByLabel('All day').check();
+  await page.getByLabel('Start', { exact: true }).fill('2027-03-14');
+  await page.getByRole('button', { name: 'Save event' }).click();
+  await expect(page.getByText('All day · Home')).toBeVisible();
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Garden day' }).click();
+  await page.getByLabel('Event title').fill('Plant seedlings');
+  await page.getByRole('button', { name: 'Save event' }).click();
+  await page.getByRole('button', { name: 'Plant seedlings' }).click();
+  await page.getByRole('button', { name: 'Delete event' }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Delete event?' });
+  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(confirmation).toBeHidden();
+  await page.getByRole('button', { name: 'Delete event' }).click();
+  await confirmation.getByRole('button', { name: 'Delete event' }).click();
+  await expect(page.getByText('No events yet.')).toBeVisible();
+});
+
+test('Agenda shows and sorts zoned events in the browser timezone', async ({ browser, origin }) => {
+  const context = await browser.newContext({ timezoneId: 'America/Los_Angeles' });
+  try {
+    await post(context, origin, '/auth/setup', admin);
+    const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+    await post(context, origin, '/calendar/events', {
+      calendar_id: calendar.id, summary: 'Floating', start: '2027-03-14T09:00',
+    });
+    const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
+      'UID:zoned@example.test', 'DTSTAMP:20260101T000000Z', 'DTSTART:20270314T140000Z',
+      'SUMMARY:Zoned', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    await post(context, origin, '/calendar/events', { calendar_id: calendar.id, icalendar });
+    const page = await context.newPage();
+    await page.goto(origin + '/calendar');
+    const events = page.locator('.agenda-events li');
+    await expect(events.first().getByRole('button', { name: 'Zoned' })).toBeVisible();
+    await expect(events.first().locator('time')).toHaveText('2027-03-14 07:00');
+    await expect(events.nth(1).getByRole('button', { name: 'Floating' })).toBeVisible();
+    await events.first().getByRole('button', { name: 'Zoned' }).click();
+    await expect(page.getByLabel('Start', { exact: true })).toBeDisabled();
+    await page.getByLabel('Event title').fill('Zoned meeting');
+    await page.getByRole('button', { name: 'Save event' }).click();
+    await expect(events.first().getByRole('button', { name: 'Zoned meeting' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});

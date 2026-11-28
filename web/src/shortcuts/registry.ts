@@ -8,6 +8,7 @@ export type ShortcutActionId =
   | 'nav.drive'
   | 'nav.notes'
   | 'nav.calendar'
+  | 'calendar.newEvent'
   | 'nav.contacts'
   | 'nav.settings'
   | 'drive.hiddenFiles'
@@ -16,7 +17,7 @@ export type ShortcutActionId =
 export interface ShortcutDefinition {
   id: ShortcutActionId;
   label: string;
-  scope: 'Global' | 'Shell' | 'Navigation' | 'Drive';
+  scope: 'Global' | 'Shell' | 'Navigation' | 'Drive' | 'Calendar';
   description: string;
   binding: string;
 }
@@ -31,6 +32,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'g d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'g n' },
   { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'g c' },
+  { id: 'calendar.newEvent', label: 'New event', scope: 'Calendar', description: 'Open the Agenda event form', binding: 'a' },
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
