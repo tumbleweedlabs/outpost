@@ -4,6 +4,8 @@ package contacts
 import (
 	"errors"
 	"fmt"
+	"iter"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -63,23 +65,30 @@ var unfold = strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "
 var unescape = strings.NewReplacer(`\n`, "\n", `\N`, "\n", `\,`, ",", `\;`, ";", `\\`, `\`)
 var escape = strings.NewReplacer(`\`, `\\`, "\r\n", `\n`, "\r", `\n`, "\n", `\n`, ",", `\,`, ";", `\;`)
 
+// cardLines keeps each folded property in one slice of the original card.
+func cardLines(card string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		start, end := 0, 0
+		for line := range strings.SplitAfterSeq(card, "\n") {
+			if line == "" {
+				break
+			}
+			if end > start && line[0] != ' ' && line[0] != '\t' {
+				if !yield(card[start:end]) {
+					return
+				}
+				start = end
+			}
+			end += len(line)
+		}
+		if end > start {
+			yield(card[start:end])
+		}
+	}
+}
+
 func physicalLines(card string) []string {
-	var lines []string
-	start, offset := 0, 0
-	for line := range strings.SplitAfterSeq(card, "\n") {
-		if line == "" {
-			continue
-		}
-		if offset != 0 && line[0] != ' ' && line[0] != '\t' {
-			lines = append(lines, card[start:offset])
-			start = offset
-		}
-		offset += len(line)
-	}
-	if offset > start {
-		lines = append(lines, card[start:offset])
-	}
-	return lines
+	return slices.Collect(cardLines(card))
 }
 
 func property(line string) (head, group, kind, value string) {
@@ -132,7 +141,7 @@ func editable(kind string) bool {
 
 // FormattedName reads the first complete FN property from a card or its header.
 func FormattedName(card string) string {
-	for _, line := range physicalLines(card) {
+	for line := range cardLines(card) {
 		if !strings.HasSuffix(line, "\n") {
 			break
 		}

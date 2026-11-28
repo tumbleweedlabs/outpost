@@ -9,7 +9,38 @@ export function useWorkspaceEvents(userID: string) {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
 
   useEffect(() => {
-    const refresh = () => void queryClient.invalidateQueries({ refetchType: 'active' });
+    const birthdays = { queryKey: ['calendar-birthdays', userID] };
+    let birthdayTimer: ReturnType<typeof setTimeout> | undefined;
+    let birthdayRefreshNeeded = false;
+    let birthdayRefreshing = false;
+    async function refreshBirthdays() {
+      if (birthdayRefreshing || !birthdayRefreshNeeded) return;
+      birthdayRefreshNeeded = false;
+      birthdayRefreshing = true;
+      try {
+        // Invalidation alone can reuse an initial request whose snapshot predates the change.
+        await queryClient.cancelQueries({ ...birthdays, type: 'active' });
+        await queryClient.invalidateQueries(birthdays, { cancelRefetch: false });
+      } finally {
+        birthdayRefreshing = false;
+        if (birthdayTimer === undefined && birthdayRefreshNeeded) void refreshBirthdays();
+      }
+    }
+    function queueBirthdayRefresh() {
+      birthdayRefreshNeeded = true;
+      clearTimeout(birthdayTimer);
+      birthdayTimer = setTimeout(() => {
+        birthdayTimer = undefined;
+        void refreshBirthdays();
+      }, 120);
+    }
+    function refresh() {
+      queueBirthdayRefresh();
+      void queryClient.invalidateQueries({
+        refetchType: 'active',
+        predicate: ({ queryKey }) => queryKey[0] !== birthdays.queryKey[0],
+      });
+    }
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     let usageRefresh: ReturnType<typeof setTimeout> | undefined;
     function invalidateStorageUsage() {
@@ -24,6 +55,11 @@ export function useWorkspaceEvents(userID: string) {
       status: setStatus,
       opened(reconnected) {
         if (reconnected) refresh();
+        else if (queryClient.getQueryCache().findAll({ ...birthdays, type: 'active' }).some(({ state }) =>
+          state.fetchStatus === 'fetching' || state.dataUpdatedAt > 0)) {
+          // A query that already started may have missed a change before the stream opened.
+          queueBirthdayRefresh();
+        }
         notifyNoteRefresh({ userID, reconnect: reconnected });
       },
       ended() {
@@ -81,6 +117,7 @@ export function useWorkspaceEvents(userID: string) {
           const pillar = payload?.pillar;
           if (typeof pillar === 'string') {
             void queryClient.invalidateQueries({ queryKey: [pillar] });
+            if (pillar === 'contacts') queueBirthdayRefresh();
             if (pillar === 'drive') void queryClient.invalidateQueries({ queryKey: ['notes'] });
             if (pillar === 'notes') void queryClient.invalidateQueries({ queryKey: ['drive'] });
           }
@@ -106,6 +143,8 @@ export function useWorkspaceEvents(userID: string) {
     return () => {
       clearTimeout(searchRefresh);
       clearTimeout(usageRefresh);
+      clearTimeout(birthdayTimer);
+      birthdayRefreshNeeded = false;
       stop();
     };
   }, [queryClient, userID]);

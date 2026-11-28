@@ -1,12 +1,13 @@
+import { Link } from '@tanstack/react-router';
 import { useLayoutEffect, useRef, type CSSProperties } from 'react';
 import {
   eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
-  type CalendarEvent, type ScheduledEvent, type TimeFormat,
+  type CalendarEvent, type ScheduleItem, type TimeFormat,
 } from './dates';
 
 type ScheduleProps = {
   days: string[];
-  events: ScheduledEvent[];
+  events: ScheduleItem[];
   today: string;
   format: TimeFormat;
   busy: boolean;
@@ -18,7 +19,7 @@ export function calendarColor(value: string): CSSProperties {
 }
 
 function EventButton({ item, format, busy, onEvent, style, showTime = false }: {
-  item: ScheduledEvent;
+  item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
   onEvent: ScheduleProps['onEvent'];
@@ -28,14 +29,19 @@ function EventButton({ item, format, busy, onEvent, style, showTime = false }: {
   const name = item.event.summary || 'Untitled event';
   const time = eventTimeLabel(item, format);
   const sourceZone = item.event.start_zone || item.event.end_zone;
-  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone, item.event.recurring && 'Repeats'].filter(Boolean).join(', ');
+  const recurring = !('contactID' in item) && item.event.recurring;
+  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone, recurring && 'Repeats'].filter(Boolean).join(', ');
   const content = <><span>{name}</span>{showTime && <span className="calendar-event-time">{time}</span>}
-    {item.event.recurring && <span className="calendar-event-time">Repeats</span>}</>;
+    {recurring && <span className="calendar-event-time">Repeats</span>}</>;
   const props = {
     className: 'calendar-event',
     style: { ...calendarColor(item.calendar.color), ...style },
     title: [name, description].join(' · '),
   };
+  if ('contactID' in item) return (
+    <Link {...props} to="/contacts" search={{ contact: item.contactID }} disabled={busy}
+      aria-label={name} aria-description={description}>{content}</Link>
+  );
   return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
     onClick={() => onEvent(item.event)}>{content}</button>;
 }
@@ -117,10 +123,10 @@ export function MonthGrid({ days, events, today, format, busy, onEvent, date, on
   );
 }
 
-export function AgendaList({ days, events, format, busy, onEvent }: ScheduleProps) {
+export function AgendaList({ days, events, format, busy, onEvent, loading }: ScheduleProps & { loading?: boolean }) {
   const from = days[0]!;
   const to = days.at(-1)!;
-  const entries = new Map<string, ScheduledEvent[]>();
+  const entries = new Map<string, ScheduleItem[]>();
   for (const item of events) {
     if (item.firstDay > to || item.lastDay < from) continue;
     const day = item.firstDay < from ? from : item.firstDay;
@@ -128,7 +134,7 @@ export function AgendaList({ days, events, format, busy, onEvent }: ScheduleProp
     if (group) group.push(item);
     else entries.set(day, [item]);
   }
-  if (!entries.size) return <p className="calendar-empty">No events in this period.</p>;
+  if (!entries.size) return loading ? null : <p className="calendar-empty">No events in this period.</p>;
   return (
     <div className="calendar-agenda">
       {[...entries].map(([day, items]) => (

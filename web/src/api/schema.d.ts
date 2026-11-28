@@ -548,6 +548,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/birthdays": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List read-only Birthdays Calendar occurrences
+         * @description Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor even if a page has no matching birthdays.
+         */
+        get: operations["listBirthdayOccurrences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/events": {
         parameters: {
             query?: never;
@@ -2229,6 +2249,16 @@ export interface components {
             cover_art?: components["schemas"]["AudioCoverArt"];
             title?: string;
         };
+        BirthdayOccurrence: {
+            /** @description Contact that owns this birthday. */
+            contact_id: string;
+            /**
+             * Format: date
+             * @description All-day civil date.
+             */
+            date: string;
+            summary: string;
+        };
         BookInputBody: {
             name: string;
         };
@@ -3185,6 +3215,14 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        PageBirthdayOccurrence: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["BirthdayOccurrence"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
         PageCalendarEventResource: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -3258,6 +3296,7 @@ export interface components {
             next_cursor: string | null;
         };
         PreferencePatch: {
+            calendar_birthdays_hidden?: boolean;
             /** @enum {string} */
             calendar_time_format?: "12h" | "24h";
             /** @description IANA time zone name. An empty string restores the browser time zone. */
@@ -3291,6 +3330,8 @@ export interface components {
             theme?: "graphite" | "cobalt" | "crimson" | "stone" | "evergreen" | "tokyo-night" | "catppuccin" | "nordic";
         };
         Preferences: {
+            /** @description Hide the local read-only Birthdays Calendar. */
+            calendar_birthdays_hidden: boolean;
             /** @enum {string} */
             calendar_time_format: "12h" | "24h";
             /** @description IANA time zone name. An empty string uses the browser time zone. */
@@ -6562,6 +6603,133 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listBirthdayOccurrences: {
+        parameters: {
+            query: {
+                after?: string;
+                limit?: number;
+                /** @description First civil date (inclusive). */
+                from: string;
+                /** @description Last civil date (inclusive), at most 61 days after from. */
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageBirthdayOccurrence"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
