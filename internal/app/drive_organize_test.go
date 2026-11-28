@@ -164,9 +164,13 @@ func TestDriveOrganizeRejectsUnsafeAndForeignDestinationsBeforeWriting(t *testin
 	first := driveCreateFolder(t, f, files.ID, "First", nil)
 	project := driveCreateFolder(t, f, files.ID, "Café", nil)
 	child := driveCreateFolder(t, f, project.ID, "Child", nil)
-	// This external entry isn't in the index. It still reserves its portable name.
+	// Index the external collision before recording the rejected requests' baseline.
 	collision := filepath.Join(root, "Photos", "CAFE\u0301")
 	driveFixtureFile(t, collision, []byte("outside Outpost"))
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+photos.ID).Items, filepath.Base(collision))
 	before := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	selection := []string{first.ID, project.ID}
 
