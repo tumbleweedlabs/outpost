@@ -98,6 +98,11 @@ Create subfolders from the sidebar and move a note with the editor's
 remembers your layout and sort choices across sessions. **Created** sorts by
 when Outpost first indexed each file.
 
+In **Styled** mode, click a table or hidden comment to edit its Markdown, or
+check a task to update its source. Select text to open formatting controls
+and press `Alt+F10` to reach them from the keyboard. Type `/` on an empty line
+to insert a block. `Ctrl+E` (`Cmd+E` on macOS) switches between Styled and Raw.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`

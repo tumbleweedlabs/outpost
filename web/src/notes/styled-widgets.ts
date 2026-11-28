@@ -1,0 +1,160 @@
+import { isolateHistory } from '@codemirror/commands';
+import { EditorView, WidgetType } from '@codemirror/view';
+import { revealSource } from './idle-source';
+
+export class CommentWidget extends WidgetType {
+  constructor(readonly from: number) {
+    super();
+  }
+
+  eq(other: CommentWidget) {
+    return this.from === other.from;
+  }
+
+  toDOM(view: EditorView) {
+    const button = view.dom.ownerDocument.createElement('button');
+    button.type = 'button';
+    button.className = 'cm-styled-comment-widget';
+    button.setAttribute('aria-label', 'Edit hidden comment');
+    button.textContent = '···';
+    button.addEventListener('mousedown', keepSelection);
+    button.addEventListener('click', () => revealSource(view, this.from));
+    return button;
+  }
+}
+
+export class TaskWidget extends WidgetType {
+  constructor(readonly position: number, readonly checked: boolean, readonly label: string) {
+    super();
+  }
+
+  eq(other: TaskWidget) {
+    return this.position === other.position && this.checked === other.checked && this.label === other.label;
+  }
+
+  toDOM(view: EditorView) {
+    const input = view.dom.ownerDocument.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'cm-styled-task';
+    this.updateDOM(input, view);
+    input.addEventListener('mousedown', keepSelection);
+    input.addEventListener('change', () => {
+      const from = Number(input.dataset.taskPosition);
+      const current = view.state.sliceDoc(from, from + 1);
+      if (view.state.readOnly || !/[ xX]/.test(current)) {
+        input.checked = /[xX]/.test(current);
+        return;
+      }
+      view.dispatch({
+        changes: { from, to: from + 1, insert: input.checked ? 'x' : ' ' },
+        userEvent: 'input',
+        annotations: isolateHistory.of('full'),
+      });
+    });
+    return input;
+  }
+
+  updateDOM(input: HTMLInputElement, view: EditorView) {
+    input.dataset.taskPosition = String(this.position);
+    input.checked = this.checked;
+    input.disabled = view.state.readOnly;
+    input.setAttribute('aria-label', this.label);
+    return true;
+  }
+}
+
+export interface TableRow {
+  from: number;
+  cells: string[];
+}
+
+export class TableWidget extends WidgetType {
+  constructor(
+    readonly header: TableRow,
+    readonly rows: TableRow[],
+    readonly alignments: string[],
+  ) {
+    super();
+  }
+
+  eq(other: TableWidget) {
+    return this.header.from === other.header.from
+      && this.alignments.join() === other.alignments.join()
+      && sameRow(this.header, other.header)
+      && this.rows.length === other.rows.length
+      && this.rows.every((row, index) => sameRow(row, other.rows[index]!));
+  }
+
+  toDOM(view: EditorView) {
+    const doc = view.dom.ownerDocument;
+    const wrapper = doc.createElement('div');
+    wrapper.className = 'cm-styled-table-widget';
+    const table = doc.createElement('table');
+    const headerRow = table.createTHead().insertRow();
+    this.appendCells(headerRow, this.header.cells, true);
+    const body = table.createTBody();
+    for (const row of this.rows) this.appendCells(body.insertRow(), row.cells, false);
+    table.addEventListener('mousedown', keepSelection);
+    table.addEventListener('click', (event) => {
+      const rowIndex = (event.target as HTMLElement).closest('tr')?.rowIndex ?? 0;
+      revealSource(view, this.rows[rowIndex - 1]?.from ?? this.header.from);
+    });
+
+    const edit = doc.createElement('button');
+    edit.type = 'button';
+    edit.className = 'cm-styled-table-edit';
+    edit.textContent = 'Edit table';
+    edit.addEventListener('mousedown', keepSelection);
+    edit.addEventListener('click', () => revealSource(view, this.header.from));
+    wrapper.append(table, edit);
+    return wrapper;
+  }
+
+  private appendCells(row: HTMLTableRowElement, cells: string[], header: boolean) {
+    const doc = row.ownerDocument;
+    this.header.cells.forEach((_, index) => {
+      const cell = doc.createElement(header ? 'th' : 'td');
+      if (header) cell.setAttribute('scope', 'col');
+      cell.style.textAlign = this.alignments[index] ?? 'start';
+      const source = cells[index] ?? '';
+      for (const match of source.matchAll(/`([^`]+)`|[^`]+|`/g)) {
+        if (match[1]) {
+          const code = doc.createElement('code');
+          code.textContent = match[1];
+          cell.append(code);
+        } else {
+          cell.append(match[0]);
+        }
+      }
+      row.append(cell);
+    });
+  }
+}
+
+function sameRow(a: TableRow, b: TableRow) {
+  return a.from === b.from && a.cells.length === b.cells.length && a.cells.every((cell, index) => cell === b.cells[index]);
+}
+
+function keepSelection(event: MouseEvent) {
+  if (event.button === 0) event.preventDefault();
+}
+
+export class CalloutLabel extends WidgetType {
+  constructor(readonly kind: string) {
+    super();
+  }
+
+  eq(other: CalloutLabel) {
+    return this.kind === other.kind;
+  }
+
+  toDOM(view: EditorView) {
+    const label = view.dom.ownerDocument.createElement('span');
+    label.textContent = this.kind.replace(/^[a-z]/, (letter) => letter.toUpperCase());
+    return label;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
