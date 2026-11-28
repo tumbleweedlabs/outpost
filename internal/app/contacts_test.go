@@ -104,7 +104,7 @@ func contactIsolationTarget(card bool) func(*testing.T, isolationFixture) isolat
 func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
 	migrations := fstest.MapFS{}
 	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00024_" {
+		if entry.Name() >= "00025_" {
 			continue
 		}
 		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
@@ -137,9 +137,9 @@ func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
 	if got := decodeIsolation[httpapi.CalendarEventDocument](t, body); got != event {
 		t.Fatal("existing Calendar event changed across Contacts migration")
 	}
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v23-*.db"))
+	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v24-*.db"))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version 23 pre-migration backup, got %v (%v)", backups, err)
+		t.Fatalf("expected one version 24 pre-migration backup, got %v (%v)", backups, err)
 	}
 	resp, body = doJSONReq(t, upgraded, "POST", addressBooksPath, map[string]string{"name": "New after upgrade"}, cookie, sameOriginHeaders(upgraded))
 	assertAccountStatus(t, resp, body, 201, "")
