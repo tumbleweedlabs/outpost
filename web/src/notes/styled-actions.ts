@@ -1,9 +1,8 @@
 import { autocompletion, pickedCompletion, type Completion, type CompletionSource } from '@codemirror/autocomplete';
 import { isolateHistory } from '@codemirror/commands';
-import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, StateEffect, StateField, Text, type EditorState, type StateCommand } from '@codemirror/state';
 import { EditorView, getTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view';
-import { frontmatterEnd } from './obsidian-syntax';
+import { attachmentActions, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
 
 const formats = {
   bold: { label: 'Bold', glyph: 'B', open: '**', close: '**' },
@@ -173,7 +172,6 @@ const slashCommands = [
   slashCommand('Note callout', '> [!note] Note\n> '),
   slashCommand('Danger callout', '> [!danger] Danger\n> '),
   slashCommand('Code block', '```\n\n```', { from: 4 }),
-  slashCommand('Image embed', '![[image.png]]', { from: 3, to: 12 }),
   slashCommand('Table', '| Column A | Column B |\n| --- | --- |\n|  |  |', { from: 40 }),
   slashCommand('Divider', '---'),
 ];
@@ -203,18 +201,16 @@ function templateCommand(open: OpenTemplatePicker): Completion {
 }
 
 const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => ({ state, pos }) => {
-  if (state.readOnly || !state.selection.main.empty) return null;
+  if (!canCompleteInMarkdown(state, pos)) return null;
   const line = state.doc.lineAt(pos);
   const text = line.text.replace(/\r$/, '');
   const match = /^( {0,3})\/[a-z0-9 -]*$/i.exec(text);
-  if (!match || pos !== line.from + text.length || line.from < frontmatterEnd(state)) return null;
-  const node = syntaxTree(state).resolveInner(pos, -1).cursor();
-  do {
-    if (['FencedCode', 'CodeBlock', 'InlineCode', 'ObsidianComment'].includes(node.name)) return null;
-  } while (node.parent());
+  if (!match || pos !== line.from + text.length) return null;
   const indent = match[1]!.length;
   const query = text.slice(indent + 1).toLowerCase();
-  const commands = openTemplate ? [...slashCommands, templateCommand(openTemplate)] : slashCommands;
+  const commands = [...slashCommands];
+  if (openTemplate) commands.push(templateCommand(openTemplate));
+  if (state.facet(attachmentActions)) commands.push(openAttachmentPicker);
   const options = commands.filter(({ label }) => label.toLowerCase().includes(query));
   if (!options.length) return null;
   return {
@@ -230,7 +226,7 @@ const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => (
 
 export const styledActions = (openTemplate?: OpenTemplatePicker) => [
   formatting,
-  autocompletion({ override: [completeSlash(openTemplate)], interactionDelay: 0 }),
+  autocompletion({ override: [completeSlash(openTemplate), completeAttachment], interactionDelay: 0 }),
   EditorView.contentAttributes.of({ 'aria-keyshortcuts': 'Alt+F10' }),
   keymap.of([
     {

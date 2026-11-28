@@ -1486,6 +1486,62 @@
         ],
         "type": "object"
       },
+      "NoteAttachment": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden": {
+            "description": "Item is shown only when hidden files are included.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Stable type-prefixed Drive item ID.",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "folder",
+              "file"
+            ],
+            "type": "string"
+          },
+          "modified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Parent folder ID. Omitted for items at the root.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Workspace-relative item path.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "starred": {
+            "type": "boolean"
+          },
+          "wiki_target": {
+            "description": "Shortest unambiguous wikilink target for an item ID, if it can be represented in wiki syntax.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "size_bytes",
+          "path",
+          "starred",
+          "hidden"
+        ],
+        "type": "object"
+      },
       "NoteDocument": {
         "additionalProperties": false,
         "properties": {
@@ -1730,6 +1786,27 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "NotesAttachmentDestination": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_id": {
+            "description": "Visible Drive folder ID for a custom destination. Omit for the Workspace root.",
+            "type": "string"
+          },
+          "location": {
+            "enum": [
+              "note_folder",
+              "same_folder",
+              "custom"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "location"
         ],
         "type": "object"
       },
@@ -2209,6 +2286,16 @@
             ],
             "type": "string"
           },
+          "notes_attachment_destination": {
+            "$ref": "#/components/schemas/NotesAttachmentDestination"
+          },
+          "notes_attachment_syntax": {
+            "enum": [
+              "wiki",
+              "markdown"
+            ],
+            "type": "string"
+          },
           "notes_daily_folder_id": {
             "description": "Daily Note destination ID. An empty string restores the default.",
             "maxLength": 64,
@@ -2292,6 +2379,16 @@
           "mode": {
             "type": "string"
           },
+          "notes_attachment_destination": {
+            "$ref": "#/components/schemas/NotesAttachmentDestination"
+          },
+          "notes_attachment_syntax": {
+            "enum": [
+              "wiki",
+              "markdown"
+            ],
+            "type": "string"
+          },
           "notes_daily_folder_id": {
             "description": "Destination inside a registered Note Folder. Defaults to the first registered Note Folder.",
             "type": "string"
@@ -2347,6 +2444,8 @@
           "drive_root_layout",
           "notes_layout",
           "notes_sort",
+          "notes_attachment_destination",
+          "notes_attachment_syntax",
           "show_hidden_files",
           "shortcuts",
           "etag"
@@ -10989,6 +11088,16 @@
               }
             }
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
           "412": {
             "content": {
               "application/problem+json": {
@@ -11028,7 +11137,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Patch User appearance preferences",
+        "summary": "Patch User preferences",
         "tags": [
           "Preferences"
         ]
@@ -12716,6 +12825,128 @@
           }
         ],
         "summary": "Conditionally save Markdown note content against the live Storage Backend version",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/{id}/attachment": {
+      "get": {
+        "operationId": "resolveNoteAttachment",
+        "parameters": [
+          {
+            "description": "Shared Drive/Notes item ID of the referring Markdown file.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Shared Drive/Notes item ID of the referring Markdown file.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Drive file to link. Supply either item_id or target.",
+            "explode": false,
+            "in": "query",
+            "name": "item_id",
+            "schema": {
+              "description": "Drive file to link. Supply either item_id or target.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Decoded relative Markdown or wiki path, without label, fragment or image width.",
+            "explode": false,
+            "in": "query",
+            "name": "target",
+            "schema": {
+              "description": "Decoded relative Markdown or wiki path, without label, fragment or image width.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "syntax",
+            "schema": {
+              "default": "relative",
+              "enum": [
+                "relative",
+                "wiki"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteAttachment"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Resolve a Workspace file linked from a Markdown document",
         "tags": [
           "Notes"
         ]
