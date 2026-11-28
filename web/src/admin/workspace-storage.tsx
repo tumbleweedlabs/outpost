@@ -83,7 +83,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
         <div><dt>Storage slug</dt><dd><code>{storage.storage_slug}</code></dd></div>
         <div>
           <dt>Effective backend</dt>
-          <dd>{storage.backend === 's3' ? 'S3-compatible storage (read-only)' : 'Local directory'}</dd>
+          <dd>{storage.backend === 's3' ? 'S3-compatible storage' : 'Local directory'}</dd>
         </div>
         {storage.default_backend === 's3' && storage.default_s3 ? (
           <div><dt>Instance default S3</dt><dd><code className="break-all">{formatS3Summary(storage.default_s3)}</code></dd></div>
@@ -153,7 +153,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
               checked={mode === 's3'}
               onChange={() => { setMode('s3'); action.clearError(); clearSaved(); }}
             />
-            <span>S3-compatible storage (read-only)</span>
+            <span>S3-compatible storage</span>
           </label>
         </fieldset>
 
@@ -279,7 +279,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
         {!storage.locked && <>
           <p>
             {mode === 's3'
-              ? 'Saving binds Drive to this S3 bucket in read-only mode. Existing files stay where they are.'
+              ? 'Saving binds Drive to this S3 bucket. Existing files stay where they are.'
               : 'Saving switches which storage appears in Drive. Existing files stay where they are.'}
           </p>
           <SubmitButton pending={action.pending}>Save Workspace storage</SubmitButton>

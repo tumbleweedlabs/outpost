@@ -38,6 +38,7 @@ type s3Object struct {
 
 type s3ListPage struct {
 	Objects               []s3Object
+	CommonPrefixes        []string
 	IsTruncated           bool
 	NextContinuationToken string
 }
@@ -47,6 +48,7 @@ type s3ObjectMeta struct {
 	LastModified time.Time
 	ETag         string
 	ContentType  string
+	Mutation     string
 }
 
 type s3GetOptions struct {
@@ -122,7 +124,15 @@ func (c *s3Client) CheckAccess(ctx context.Context, prefix string) error {
 }
 
 func (c *s3Client) ListObjectsV2(ctx context.Context, prefix, continuationToken string, maxKeys int) (s3ListPage, error) {
+	return c.listObjects(ctx, prefix, continuationToken, "", maxKeys)
+}
+
+func (c *s3Client) listObjects(ctx context.Context, prefix, continuationToken, delimiter string, maxKeys int) (s3ListPage, error) {
 	query := url.Values{}
+	if delimiter != "" {
+		query.Set("delimiter", delimiter)
+	}
+	query.Set("encoding-type", "url")
 	query.Set("list-type", "2")
 	if prefix != "" {
 		query.Set("prefix", prefix)
@@ -156,6 +166,7 @@ func (c *s3Client) ListObjectsV2(ctx context.Context, prefix, continuationToken 
 		NextContinuationToken string        `xml:"NextContinuationToken"`
 		EncodingType          string        `xml:"EncodingType"`
 		Contents              []xmlContents `xml:"Contents"`
+		CommonPrefixes        []string      `xml:"CommonPrefixes>Prefix"`
 	}
 	var parsed xmlListResult
 	if err := xml.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&parsed); err != nil {
@@ -167,13 +178,19 @@ func (c *s3Client) ListObjectsV2(ctx context.Context, prefix, continuationToken 
 		IsTruncated:           parsed.IsTruncated,
 		NextContinuationToken: parsed.NextContinuationToken,
 	}
-	for _, entry := range parsed.Contents {
-		key := entry.Key
+	decode := func(key string) string {
 		if urlEncoded {
 			if decoded, err := url.QueryUnescape(key); err == nil {
 				key = decoded
 			}
 		}
+		return key
+	}
+	for _, prefix := range parsed.CommonPrefixes {
+		out.CommonPrefixes = append(out.CommonPrefixes, decode(prefix))
+	}
+	for _, entry := range parsed.Contents {
+		key := decode(entry.Key)
 		modTime := parseS3Time(entry.LastModified)
 		out.Objects = append(out.Objects, s3Object{
 			Key:          key,
@@ -217,11 +234,15 @@ func (c *s3Client) HeadObject(ctx context.Context, key string) (s3ObjectMeta, er
 		LastModified: parseHTTPTime(resp.Header.Get("Last-Modified")),
 		ETag:         normalizeS3ETag(resp.Header.Get("ETag")),
 		ContentType:  resp.Header.Get("Content-Type"),
+		Mutation:     resp.Header.Get("X-Amz-Meta-Outpost-Mutation"),
 	}, nil
 }
 
 func (c *s3Client) GetObject(ctx context.Context, key string, opts s3GetOptions) (*s3GetResponse, error) {
 	headers := make(http.Header)
+	// Read the stored representation even if an external writer set
+	// Content-Encoding. Go must not transparently decompress these bytes.
+	headers.Set("Accept-Encoding", "identity")
 	if opts.Range != "" {
 		headers.Set("Range", opts.Range)
 	}
@@ -279,6 +300,10 @@ func (c *s3Client) GetObject(ctx context.Context, key string, opts s3GetOptions)
 }
 
 func (c *s3Client) newSignedRequest(ctx context.Context, method, key string, query url.Values, extra http.Header) (*http.Request, error) {
+	return c.signRequest(ctx, method, key, query, extra, nil, 0, emptyPayloadSHA256)
+}
+
+func (c *s3Client) signRequest(ctx context.Context, method, key string, query url.Values, extra http.Header, body io.Reader, size int64, payloadHash string) (*http.Request, error) {
 	base, err := url.Parse(c.cfg.Endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("s3: invalid endpoint: %w", err)
@@ -306,11 +331,12 @@ func (c *s3Client) newSignedRequest(ctx context.Context, method, key string, que
 	if canonicalQ != "" {
 		rawURL += "?" + canonicalQ
 	}
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Host = target.Host
+	req.ContentLength = size
 	for k, vals := range extra {
 		for _, v := range vals {
 			req.Header.Add(k, v)
@@ -320,22 +346,34 @@ func (c *s3Client) newSignedRequest(ctx context.Context, method, key string, que
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
 	req.Header.Set("x-amz-date", amzDate)
-	req.Header.Set("x-amz-content-sha256", emptyPayloadSHA256)
+	req.Header.Set("x-amz-content-sha256", payloadHash)
 
 	region := c.cfg.Region
 	if region == "" {
 		region = "us-east-1"
 	}
-	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
-	canonicalHeaders := fmt.Sprintf("host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n",
-		strings.ToLower(req.Host), emptyPayloadSHA256, amzDate)
+	headers := []string{"host"}
+	canonical := map[string]string{"host": strings.ToLower(req.Host)}
+	for k, values := range req.Header {
+		lower := strings.ToLower(k)
+		if strings.HasPrefix(lower, "x-amz-") || lower == "if-match" || lower == "if-none-match" {
+			headers = append(headers, lower)
+			canonical[lower] = strings.Join(strings.Fields(strings.Join(values, ",")), " ")
+		}
+	}
+	slices.Sort(headers)
+	var canonicalHeaders strings.Builder
+	for _, name := range headers {
+		fmt.Fprintf(&canonicalHeaders, "%s:%s\n", name, canonical[name])
+	}
+	signedHeaders := strings.Join(headers, ";")
 	canonicalRequest := strings.Join([]string{
 		method,
 		rawPath,
 		canonicalQ,
-		canonicalHeaders,
+		canonicalHeaders.String(),
 		signedHeaders,
-		emptyPayloadSHA256,
+		payloadHash,
 	}, "\n")
 	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, region)
 	hash := sha256.Sum256([]byte(canonicalRequest))

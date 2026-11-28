@@ -1,0 +1,578 @@
+package drive
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+func (s *Service) runS3Mutation(ctx context.Context, rc jobs.RunContext) error {
+	var payload s3MutationPayload
+	if err := json.Unmarshal(rc.Job.Payload, &payload); err != nil {
+		return jobs.Permanent(errors.New("Could not load the folder job"))
+	}
+	ws := rc.Job.WorkspaceID
+	unlock := s.lockWorkspace(ws)
+	target, remote, err := s.resolveS3WorkspaceForRead(ctx, ws)
+	unlock()
+	if err != nil || !remote || target.bindingKey() != payload.Binding {
+		return jobs.Permanent(errors.New("The Workspace storage changed"))
+	}
+	if !s.s3Writable(ctx, target) {
+		return errors.New("S3 storage could not verify conditional writes")
+	}
+	m := &s3Mutation{target: target, client: s.newS3Client(target.cfg)}
+	err = s.applyS3Job(ctx, rc, m, &payload)
+	if err == nil {
+		return nil
+	}
+	s.logger.WarnContext(ctx, "S3 Drive job interrupted", "workspace_id", ws, "job_id", rc.Job.ID, "error", err)
+	switch {
+	case errors.Is(err, ErrUnavailable):
+		return errors.New("Storage interrupted the operation")
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrSourceChanged):
+		return jobs.Permanent(errors.New("A source item changed during the operation"))
+	case errors.Is(err, ErrNameTaken), errors.Is(err, ErrDestinationChanged):
+		return jobs.Permanent(errors.New("The destination changed during the operation"))
+	case errors.Is(err, ErrInvalidName):
+		return jobs.Permanent(errors.New("A source name cannot be copied"))
+	default:
+		return errors.New("Storage interrupted the operation")
+	}
+}
+
+func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutation, payload *s3MutationPayload) error {
+	if !payload.Prepared {
+		for i := range payload.Plans {
+			plan := &payload.Plans[i]
+			if err := m.snapshotS3Plan(ctx, plan, payload.Action); err != nil {
+				return err
+			}
+			payload.Progress.Total += len(plan.Objects)
+			payload.Progress.Skipped += plan.Skipped
+		}
+		payload.Prepared = true
+		if err := checkpointS3Mutation(ctx, s.store.WriteQueries(), rc.Job, *payload); err != nil {
+			return err
+		}
+	}
+	progress := payload.Progress
+	report := func() error {
+		raw, err := json.Marshal(progress)
+		if err != nil {
+			return err
+		}
+		return rc.UpdateProgress(ctx, raw)
+	}
+	if err := report(); err != nil {
+		return err
+	}
+	for payload.Next < len(payload.Plans) {
+		plan := &payload.Plans[payload.Next]
+		advance := func() error {
+			progress.Completed++
+			if progress.Completed%16 == 0 {
+				return report()
+			}
+			return nil
+		}
+		checkpoint := func() error {
+			return checkpointS3Mutation(ctx, s.store.WriteQueries(), rc.Job, *payload)
+		}
+		purge := payload.Action == S3Purge || payload.Action == S3Empty
+		switch {
+		case purge:
+			if err := setTrashState(ctx, s.store.WriteQueries(), sqlcgen.DriveTrashItem{
+				WorkspaceID: rc.Job.WorkspaceID, ItemID: plan.ItemID,
+			}, trashPurging, ""); err != nil {
+				return err
+			}
+			if err := m.deleteS3Plan(ctx, plan, rc.Job.ID, true, advance); err != nil {
+				return err
+			}
+		case plan.Source != plan.Target:
+			if !plan.Published {
+				payload.CleanupPending = true
+				if err := checkpoint(); err != nil {
+					return err
+				}
+				entries, err := s.copyS3Plan(ctx, m, plan, payload.Action, rc.Job.ID, advance)
+				if err != nil {
+					return err
+				}
+				if payload.Action != S3Copy {
+					if err := m.checkS3JobSource(ctx, plan, false); err != nil {
+						return err
+					}
+				}
+				// Publish the complete copy and preserve its item identity before
+				// deleting any originals. Trash remains recoverable even when
+				// a later conditional delete fails permanently.
+				plan.Published = true
+				payload.CleanupPending = false
+				if err := s.indexS3Plan(ctx, rc.Job, *plan, entries, *payload); err != nil {
+					return err
+				}
+			}
+			if payload.Action != S3Copy {
+				if err := m.deleteS3Plan(ctx, plan, rc.Job.ID, false, advance); err != nil {
+					return err
+				}
+			}
+		}
+		// An attempt may resume after a published copy or a no-op rename.
+		progress.Completed = payload.Progress.Completed + len(plan.Objects)
+		finished := *plan
+		payload.Next++
+		plan.Objects = nil
+		payload.Progress = progress
+		if purge {
+			if err := s.indexS3Plan(ctx, rc.Job, finished, nil, *payload); err != nil {
+				return err
+			}
+		} else if err := checkpoint(); err != nil {
+			return err
+		}
+		if err := report(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *s3Mutation) snapshotS3Plan(ctx context.Context, plan *s3MutationPlan, action S3Action) error {
+	purge := action == S3Purge || action == S3Empty
+	if action == S3Restore {
+		if err := m.pickS3RestoreTarget(ctx, plan); err != nil {
+			return err
+		}
+	}
+	if !purge && plan.Source != plan.Target && action != S3Trash && action != S3Restore {
+		parent, name := path.Dir(plan.Target), path.Base(plan.Target)
+		var except string
+		if path.Dir(plan.Source) == parent && action == S3Rename {
+			except = path.Base(plan.Source)
+		}
+		if len(plan.Parents) == 0 {
+			if err := m.requireFolder(ctx, parent); err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return ErrDestinationChanged
+				}
+				return err
+			}
+		}
+		child, err := m.equivalentChild(ctx, parent, name, except)
+		if err != nil {
+			return err
+		}
+		if child.name != "" {
+			return ErrNameTaken
+		}
+	}
+
+	if !plan.Folder {
+		meta, err := m.client.HeadObject(ctx, m.target.objectKey(plan.Source))
+		if purge && errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if meta.ETag == "" {
+			return ErrUnavailable
+		}
+		if plan.TrashToken != "" && meta.Mutation != plan.TrashToken {
+			return ErrSourceChanged
+		}
+		plan.Objects = []s3MutationObject{{
+			Source: plan.Source, Target: plan.Target, ETag: meta.ETag, Size: meta.Size,
+		}}
+		return nil
+	}
+
+	prefix := m.target.objectKey(plan.Source + "/")
+	// A recursive listing may contain keys that a proxy or S3 implementation
+	// could normalize. Reject ambiguous paths before sending object requests.
+	seen := make(map[string]string)
+	skipped := make(map[string]struct{})
+	var planErr error
+	found, rootMarker := false, false
+	err := m.client.walkObjects(ctx, prefix, "", func(page s3ListPage) bool {
+		for _, obj := range page.Objects {
+			suffix, ok := strings.CutPrefix(obj.Key, prefix)
+			if !ok {
+				planErr = ErrUnavailable
+				return true
+			}
+			found = true
+			source := plan.Source + "/" + suffix
+			target := ""
+			if !purge {
+				target = plan.Target + "/" + suffix
+			}
+			if suffix != "" {
+				targetSuffix, include, err := planS3Child(suffix, action, seen, skipped)
+				if err != nil {
+					planErr = &TransferNameError{Path: source, Cause: err}
+					return true
+				}
+				if !include {
+					continue
+				}
+				if !purge {
+					target = plan.Target + "/" + targetSuffix
+				}
+			} else {
+				rootMarker = true
+			}
+			if obj.ETag == "" {
+				planErr = ErrUnavailable
+				return true
+			}
+			if plan.TrashToken != "" {
+				meta, err := m.client.HeadObject(ctx, obj.Key)
+				if err != nil || meta.Mutation != plan.TrashToken || meta.ETag != obj.ETag {
+					planErr = errors.Join(ErrSourceChanged, err)
+					return true
+				}
+			}
+			plan.Objects = append(plan.Objects, s3MutationObject{
+				Source: source, Target: target, ETag: obj.ETag, Size: obj.Size,
+			})
+		}
+		return false
+	})
+	if err := errors.Join(err, planErr); err != nil {
+		return err
+	}
+	if !found && !purge {
+		return ErrNotFound
+	}
+	if !rootMarker && !purge && plan.Source != plan.Target {
+		plan.Objects = append(plan.Objects, s3MutationObject{Target: plan.Target + "/"})
+	}
+	plan.Skipped = len(skipped)
+	return nil
+}
+
+func planS3Child(suffix string, action S3Action, seen map[string]string, skipped map[string]struct{}) (string, bool, error) {
+	dir := strings.HasSuffix(suffix, "/")
+	rawParts := strings.Split(strings.TrimSuffix(suffix, "/"), "/")
+	parts := slices.Clone(rawParts)
+	class := visible
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsRune(part, 0) {
+			return "", false, ErrInvalidName
+		}
+		if action != S3Copy {
+			continue
+		}
+		class = classify(part, i < len(parts)-1 || dir, class)
+		if class == protected || class == transient || class == externalTool {
+			skipped[strings.Join(parts[:i+1], "/")] = struct{}{}
+			return "", false, nil
+		}
+		name, err := normalizeName(part)
+		if err != nil {
+			return "", false, err
+		}
+		parts[i] = name
+		raw := strings.Join(rawParts[:i+1], "/")
+		if i < len(parts)-1 || dir {
+			raw += "/"
+		}
+		fold := equivalentName(strings.Join(parts[:i+1], "/"))
+		if previous, ok := seen[fold]; ok && previous != raw {
+			return "", false, ErrNameTaken
+		}
+		seen[fold] = raw
+	}
+	if action != S3Copy {
+		return suffix, true, nil
+	}
+	normalized := strings.Join(parts, "/")
+	if dir {
+		normalized += "/"
+	}
+	return normalized, true, nil
+}
+
+func (m *s3Mutation) pickS3RestoreTarget(ctx context.Context, plan *s3MutationPlan) error {
+	parent, parents, err := m.restoreParents(ctx, path.Dir(plan.OriginalPath))
+	if err != nil {
+		return err
+	}
+	plan.Parents = parents
+	for n := 0; ; n++ {
+		name := restoreName(path.Base(plan.OriginalPath), n, !plan.Folder)
+		child, err := m.equivalentChild(ctx, parent, name, "")
+		if err != nil {
+			return err
+		}
+		if child.name == "" {
+			plan.Target = itemPath(parent, name)
+			return nil
+		}
+	}
+}
+
+func (s *Service) copyS3Plan(ctx context.Context, m *s3Mutation, plan *s3MutationPlan, action S3Action, token string, update func() error) ([]foundItem, error) {
+	for _, dir := range plan.Parents {
+		child, err := m.equivalentChild(ctx, path.Dir(dir), path.Base(dir), "")
+		if err != nil {
+			return nil, err
+		}
+		if child.name != "" && (!child.folder || child.name != path.Base(dir)) {
+			return nil, ErrDestinationChanged
+		}
+		if child.name == "" {
+			err := m.client.putObject(ctx, m.target.objectKey(dir+"/"), nil, 0, "", token, "")
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	seen := make([]s3Object, 0, len(plan.Objects))
+	for i := range plan.Objects {
+		obj := &plan.Objects[i]
+		meta, err := s.copyS3Object(ctx, m, *obj, token)
+		if err != nil {
+			return nil, err
+		}
+		obj.PublishedETag = meta.ETag
+		rel := obj.Target
+		if action == S3Trash {
+			rel = plan.Source + strings.TrimPrefix(rel, plan.Target)
+		}
+		seen = append(seen, s3Object{Key: rel, Size: meta.Size, LastModified: meta.LastModified, ETag: meta.ETag})
+		if action == S3Copy {
+			if err := update(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	entries := s.buildS3Discovery(ctx, "", "", seen)
+	root := plan.Target
+	if action == S3Trash {
+		root = plan.Source
+	}
+	entries = slices.DeleteFunc(entries, func(found foundItem) bool {
+		return found.relPath != root && !strings.HasPrefix(found.relPath, root+"/")
+	})
+	if action == S3Trash {
+		for i := range entries {
+			entries[i].relPath = plan.Target + strings.TrimPrefix(entries[i].relPath, plan.Source)
+			entries[i].class = hidden
+		}
+	}
+	if len(entries) == 0 || entries[0].relPath != plan.Target {
+		return nil, ErrDestinationChanged
+	}
+	return entries, nil
+}
+
+func (m *s3Mutation) deleteS3Plan(ctx context.Context, plan *s3MutationPlan, token string, purge bool, update func() error) error {
+	if err := m.checkS3JobSource(ctx, plan, false); err != nil {
+		return err
+	}
+	for _, obj := range plan.Objects {
+		if !purge {
+			meta, err := m.client.HeadObject(ctx, m.target.objectKey(obj.Target))
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return ErrDestinationChanged
+				}
+				return err
+			}
+			if meta.Mutation != token || meta.ETag != obj.PublishedETag || meta.Size != obj.Size {
+				return ErrDestinationChanged
+			}
+		}
+		if obj.Source != "" {
+			err := m.client.deleteObject(ctx, m.target.objectKey(obj.Source), obj.ETag)
+			if errors.Is(err, errS3Condition) {
+				// A previous attempt may have deleted this exact version.
+				_, headErr := m.client.HeadObject(ctx, m.target.objectKey(obj.Source))
+				if headErr == nil {
+					return ErrSourceChanged
+				}
+				if !errors.Is(headErr, ErrNotFound) {
+					return headErr
+				}
+			} else if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+		if err := update(); err != nil {
+			return err
+		}
+	}
+	return m.checkS3JobSource(ctx, plan, true)
+}
+
+// Do not silently leave concurrent additions behind when moving or deleting a
+// folder. Object-specific DELETE conditions still close the per-key race.
+func (m *s3Mutation) checkS3JobSource(ctx context.Context, plan *s3MutationPlan, afterDelete bool) error {
+	if !plan.Folder {
+		return nil
+	}
+	expected := make(map[string]string, len(plan.Objects))
+	if !afterDelete {
+		for _, obj := range plan.Objects {
+			expected[m.target.objectKey(obj.Source)] = obj.ETag
+		}
+	}
+	var changed bool
+	err := m.client.walkObjects(ctx, m.target.objectKey(plan.Source+"/"), "", func(page s3ListPage) bool {
+		for _, obj := range page.Objects {
+			if etag, ok := expected[obj.Key]; !ok || etag != obj.ETag {
+				changed = true
+				return true
+			}
+		}
+		return false
+	})
+	if changed {
+		return ErrSourceChanged
+	}
+	return err
+}
+
+func (s *Service) copyS3Object(ctx context.Context, m *s3Mutation, obj s3MutationObject, token string) (s3ObjectMeta, error) {
+	key := m.target.objectKey(obj.Target)
+	if existing, err := m.client.HeadObject(ctx, key); err == nil {
+		if existing.Mutation == token && existing.Size == obj.Size &&
+			(obj.PublishedETag == "" || obj.PublishedETag == existing.ETag) {
+			return existing, nil
+		}
+		return s3ObjectMeta{}, ErrNameTaken
+	} else if !errors.Is(err, ErrNotFound) {
+		return s3ObjectMeta{}, err
+	} else if obj.PublishedETag != "" {
+		return s3ObjectMeta{}, ErrDestinationChanged
+	}
+	var file io.ReaderAt
+	var contentType string
+	if obj.Source != "" {
+		remote, err := m.client.GetObject(ctx, m.target.objectKey(obj.Source), s3GetOptions{IfMatch: obj.ETag})
+		if err != nil {
+			return s3ObjectMeta{}, err
+		}
+		if remote.Body == nil {
+			return s3ObjectMeta{}, ErrSourceChanged
+		}
+		defer remote.Body.Close()
+		if remote.ETag != obj.ETag || remote.Size != obj.Size {
+			return s3ObjectMeta{}, ErrSourceChanged
+		}
+		contentType = remote.ContentType
+		if obj.Size != 0 {
+			stage, err := s.openUploadStaging()
+			if err != nil {
+				return s3ObjectMeta{}, err
+			}
+			defer stage.Close()
+			temp := s.uploadStagePrefix() + uuid.NewString() + ".tmp"
+			if err := stageBytes(stage, temp, cancelableCopy{ctx: ctx, input: io.LimitReader(remote.Body, obj.Size+1)}); err != nil {
+				return s3ObjectMeta{}, err
+			}
+			defer stage.Remove(temp)
+			local, err := stage.Open(temp)
+			if err != nil {
+				return s3ObjectMeta{}, err
+			}
+			defer local.Close()
+			info, err := local.Stat()
+			if err != nil || info.Size() != obj.Size {
+				return s3ObjectMeta{}, errors.Join(ErrSourceChanged, err)
+			}
+			file = local
+		}
+	}
+	err := m.putFile(ctx, key, file, obj.Size, "", token, contentType)
+	if errors.Is(err, errS3Condition) {
+		return s3ObjectMeta{}, ErrNameTaken
+	}
+	if err != nil {
+		return s3ObjectMeta{}, err
+	}
+	meta, err := m.client.HeadObject(ctx, key)
+	if err == nil && (meta.Mutation != token || meta.ETag == "" || meta.Size != obj.Size) {
+		return s3ObjectMeta{}, ErrDestinationChanged
+	}
+	return meta, err
+}
+
+func (s *Service) indexS3Plan(ctx context.Context, job jobs.Job, plan s3MutationPlan, entries []foundItem, payload s3MutationPayload) error {
+	workspaceID := job.WorkspaceID
+	unlock := s.lockWorkspace(workspaceID)
+	defer unlock()
+	var changes []wsync.Change
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		action := payload.Action
+		switch {
+		case action == S3Purge || action == S3Empty:
+			row := sqlcgen.DriveTrashItem{WorkspaceID: workspaceID, ItemID: plan.ItemID}
+			change, err := s.removeTrashedIndexTx(ctx, q, row)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, change)
+		case plan.Source != plan.Target:
+			mutation := &storageMutation{workspaceID: workspaceID, queries: q}
+			if action == S3Copy {
+				mutation.applied = append(mutation.applied, appliedMutation{entries: entries})
+			} else {
+				row, err := q.GetDriveItemByPath(ctx, sqlcgen.GetDriveItemByPathParams{WorkspaceID: workspaceID, RelPath: plan.Source})
+				if err != nil || row.ID != plan.ItemID {
+					return errors.Join(ErrSourceChanged, err)
+				}
+				op := appliedMutation{move: &row, entries: entries}
+				if action == S3Trash {
+					op.trashTransition = trashMoving
+					var size int64
+					for _, obj := range plan.Objects {
+						size += obj.Size
+					}
+					if err := q.InsertDriveTrashItem(ctx, sqlcgen.InsertDriveTrashItemParams{
+						WorkspaceID: workspaceID, ItemID: row.ID, OriginalPath: row.RelPath, Kind: row.Kind,
+						SizeBytes: size, ExpiresAt: s3TrashExpiry(s), StorageIdentity: job.ID,
+					}); err != nil {
+						return err
+					}
+				}
+				if action == S3Restore {
+					op.trashTransition = trashRestoring
+					for _, parent := range plan.Parents {
+						found := s3FolderObservation(parent)
+						_, extra, err := s.indexItemTx(ctx, q, workspaceID, 0, found, false)
+						if err != nil {
+							return err
+						}
+						changes = append(changes, extra...)
+					}
+				}
+				mutation.applied = append(mutation.applied, op)
+			}
+			_, extra, err := s.indexMutation(ctx, q, mutation)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, extra...)
+		}
+		return checkpointS3Mutation(ctx, q, job, payload)
+	})
+	if err == nil {
+		s.notifyChanges(changes)
+	}
+	return err
+}

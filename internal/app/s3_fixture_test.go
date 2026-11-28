@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,26 +20,30 @@ import (
 )
 
 type fakeS3Object struct {
-	Data    []byte
-	ModTime time.Time
-	ETag    string
+	Data     []byte
+	ModTime  time.Time
+	ETag     string
+	Mutation string
 }
 
 type fakeS3Server struct {
-	mu           sync.Mutex
-	server       *httptest.Server
-	accessKey    string
-	secretKey    string
-	region       string
-	maxPageKeys  int
-	listFail     int
-	listStarted  chan struct{}
-	listRelease  chan struct{}
-	buckets      map[string]map[string]fakeS3Object
-	listCount    int
-	headCount    int
-	getCount     int
-	rangeHeaders []string
+	mu                    sync.Mutex
+	server                *httptest.Server
+	accessKey             string
+	secretKey             string
+	region                string
+	maxPageKeys           int
+	listFail              int
+	beforeWrite           map[string]func()
+	writeFailure          map[string]int
+	ignoreWriteConditions bool
+	listStarted           chan struct{}
+	listRelease           chan struct{}
+	buckets               map[string]map[string]fakeS3Object
+	listCount             int
+	headCount             int
+	getCount              int
+	rangeHeaders          []string
 }
 
 func newFakeS3Server(t *testing.T, accessKey, secretKey, region string, buckets ...string) *fakeS3Server {
@@ -98,6 +103,37 @@ func (f *fakeS3Server) Put(bucket, key string, data []byte, modTime time.Time) s
 	return etag
 }
 
+func (f *fakeS3Server) Object(bucket, key string) ([]byte, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	obj, ok := f.buckets[bucket][key]
+	return append([]byte(nil), obj.Data...), ok
+}
+
+func (f *fakeS3Server) IgnoreWriteConditions() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ignoreWriteConditions = true
+}
+
+func (f *fakeS3Server) FailWrite(method, key string, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.writeFailure == nil {
+		f.writeFailure = make(map[string]int)
+	}
+	f.writeFailure[method+" "+key] = status
+}
+
+func (f *fakeS3Server) BeforeWrite(method, key string, run func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.beforeWrite == nil {
+		f.beforeWrite = make(map[string]func())
+	}
+	f.beforeWrite[method+" "+key] = run
+}
+
 func (f *fakeS3Server) Delete(bucket, key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -153,6 +189,11 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.TrimPrefix(r.URL.Path, "/")
 	bucket, key, _ := strings.Cut(trimmed, "/")
 
+	if r.Method == http.MethodPut || r.Method == http.MethodDelete {
+		f.serveWrite(w, r, bucket, key)
+		return
+	}
+
 	f.mu.Lock()
 	objs, ok := f.buckets[bucket]
 	if !ok {
@@ -172,10 +213,22 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.listCount++
 		prefix := r.URL.Query().Get("prefix")
 		var keys []string
+		common := make(map[string]bool)
+		delimiter := r.URL.Query().Get("delimiter")
 		for k := range objs {
-			if strings.HasPrefix(k, prefix) {
-				keys = append(keys, k)
+			rel, ok := strings.CutPrefix(k, prefix)
+			if !ok {
+				continue
 			}
+			if head, _, split := strings.Cut(rel, delimiter); delimiter != "" && split {
+				dir := prefix + head + delimiter
+				if !common[dir] {
+					keys = append(keys, dir)
+					common[dir] = true
+				}
+				continue
+			}
+			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		start := 0
@@ -188,10 +241,11 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		end := min(start+maxKeys, len(keys))
 		var resp struct {
-			XMLName               xml.Name `xml:"ListBucketResult"`
-			IsTruncated           bool     `xml:"IsTruncated"`
-			EncodingType          string   `xml:"EncodingType,omitempty"`
-			NextContinuationToken string   `xml:"NextContinuationToken,omitempty"`
+			XMLName               xml.Name                  `xml:"ListBucketResult"`
+			IsTruncated           bool                      `xml:"IsTruncated"`
+			EncodingType          string                    `xml:"EncodingType,omitempty"`
+			NextContinuationToken string                    `xml:"NextContinuationToken,omitempty"`
+			CommonPrefixes        []struct{ Prefix string } `xml:"CommonPrefixes"`
 			Contents              []struct {
 				Key          string `xml:"Key"`
 				LastModified string `xml:"LastModified"`
@@ -205,11 +259,15 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			resp.NextContinuationToken = strconv.Itoa(end)
 		}
 		for _, k := range keys[start:end] {
-			obj := objs[k]
 			wireKey := k
 			if resp.EncodingType == "url" {
 				wireKey = url.QueryEscape(k)
 			}
+			if common[k] {
+				resp.CommonPrefixes = append(resp.CommonPrefixes, struct{ Prefix string }{wireKey})
+				continue
+			}
+			obj := objs[k]
 			resp.Contents = append(resp.Contents, struct {
 				Key          string `xml:"Key"`
 				LastModified string `xml:"LastModified"`
@@ -268,6 +326,7 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Last-Modified", obj.ModTime.Format(http.TimeFormat))
+	w.Header().Set("X-Amz-Meta-Outpost-Mutation", obj.Mutation)
 	w.Header().Set("Accept-Ranges", "bytes")
 
 	if r.Method == http.MethodHead {
@@ -333,6 +392,56 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(obj.Data)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(obj.Data)
+}
+
+func (f *fakeS3Server) serveWrite(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	f.mu.Lock()
+	requestKey := r.Method + " " + key
+	before := f.beforeWrite[requestKey]
+	failure := f.writeFailure[requestKey]
+	delete(f.beforeWrite, requestKey)
+	f.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	if failure != 0 {
+		w.WriteHeader(failure)
+		return
+	}
+	data, err := io.ReadAll(r.Body)
+	hash := sha256.Sum256(data)
+	if err != nil || r.Header.Get("X-Amz-Content-Sha256") != hex.EncodeToString(hash[:]) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	objs := f.buckets[bucket]
+	if objs == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	obj, exists := objs[key]
+	match := r.Header.Get("If-Match")
+	mismatch := match != "" && (!exists || match != `"`+obj.ETag+`"`)
+	occupied := r.Header.Get("If-None-Match") == "*" && exists
+	if !f.ignoreWriteConditions && (mismatch || occupied) {
+		w.WriteHeader(http.StatusPreconditionFailed)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		delete(objs, key)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	sum := md5.Sum(data)
+	obj = fakeS3Object{
+		Data: data, ETag: hex.EncodeToString(sum[:]), ModTime: time.Now().UTC().Truncate(time.Second),
+		Mutation: r.Header.Get("X-Amz-Meta-Outpost-Mutation"),
+	}
+	objs[key] = obj
+	w.Header().Set("ETag", `"`+obj.ETag+`"`)
+	w.WriteHeader(http.StatusOK)
 }
 
 func verifyFakeSigV4(r *http.Request, accessKey, secretKey, region string) error {

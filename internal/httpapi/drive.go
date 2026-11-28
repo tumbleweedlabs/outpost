@@ -73,11 +73,6 @@ type transferDriveItemsInput struct {
 	}
 }
 
-type transferDriveItemsOutput struct {
-	CacheControl string `header:"Cache-Control"`
-	Body         drive.TransferResult
-}
-
 func registerDrive(api huma.API, deps Dependencies) {
 	list := accountOperation("listDriveItems", http.MethodGet, driveItemsPath, "List a folder in the authenticated Workspace", "Drive")
 	list.Errors = append(list.Errors, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
@@ -152,28 +147,26 @@ func registerDriveMutations(api huma.API, deps Dependencies) {
 	})
 
 	rename := driveWriteOperation("renameDriveItem", http.MethodPatch, driveItemsPath+"/{id}", "Rename a Drive folder or file")
-	huma.Register(api, rename, func(ctx context.Context, input *renameDriveItemInput) (*driveItemOutput, error) {
-		svc, principal, err := driveRequest(ctx, deps)
-		if err != nil {
-			return nil, err
-		}
-		item, err := svc.Rename(ctx, principal.WorkspaceID, input.ID, input.Body.Name)
-		return driveWriteOutput(ctx, deps, item, err)
+	rename.Responses = driveMutationResponses[drive.Item](api, http.StatusOK, "Item")
+	huma.Register(api, rename, func(ctx context.Context, input *renameDriveItemInput) (*driveMutationOutput, error) {
+		req := drive.S3MutationRequest{Action: drive.S3Rename, ItemIDs: []string{input.ID}, Name: input.Body.Name}
+		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string) (any, error) {
+			return svc.Rename(ctx, workspaceID, input.ID, input.Body.Name)
+		})
 	})
 
 	transfer := driveWriteOperation("transferDriveItems", http.MethodPost, driveItemsPath+"/transfer", "Move or copy Drive items in the authenticated Workspace")
-	transfer.Description = "Validates the selection and destination before committing. If a storage error interrupts publication, already committed items are indexed and the response is 500 with code drive_partial_mutation. Reload the source and destination before retrying."
-	huma.Register(api, transfer, func(ctx context.Context, input *transferDriveItemsInput) (*transferDriveItemsOutput, error) {
-		svc, principal, err := driveRequest(ctx, deps)
-		if err != nil {
-			return nil, err
-		}
-		result, err := svc.Transfer(ctx, principal.WorkspaceID, input.Body.DestinationID, input.Body.ItemIDs, input.Body.Operation == "copy")
-		if err != nil {
-			return nil, mapDriveError(ctx, deps, err)
-		}
-		return &transferDriveItemsOutput{CacheControl: "private, no-store", Body: result}, nil
+	transfer.Description = "Validates the selection and destination. S3 transfers return a durable job. If local storage interrupts publication, committed items are indexed before returning drive_partial_mutation."
+	transfer.Responses = driveMutationResponses[drive.TransferResult](api, http.StatusOK, "TransferResult")
+	huma.Register(api, transfer, func(ctx context.Context, input *transferDriveItemsInput) (*driveMutationOutput, error) {
+		action := drive.S3Action(input.Body.Operation)
+		req := drive.S3MutationRequest{Action: action, ItemIDs: input.Body.ItemIDs, DestinationID: input.Body.DestinationID}
+		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string) (any, error) {
+			return svc.Transfer(ctx, workspaceID, input.Body.DestinationID, input.Body.ItemIDs, action == drive.S3Copy)
+		})
 	})
+
+	registerDriveJobs(api, deps)
 }
 
 func driveWriteOperation(id, method, path, summary string) huma.Operation {
@@ -233,6 +226,8 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 		problem = NewProblem(http.StatusUnprocessableEntity, "invalid_selection", "Select distinct items without including their descendants")
 	case errors.Is(err, drive.ErrInvalidDestination):
 		problem = NewProblem(http.StatusConflict, "invalid_destination", "Choose a different destination folder")
+	case errors.Is(err, drive.ErrStorageBusy):
+		problem = NewProblem(http.StatusConflict, "storage_job_conflict", "Check Activity & Uploads for the current storage operation.")
 	case errors.Is(err, drive.ErrNameTaken):
 		problem = NewProblem(http.StatusConflict, "already_exists", "An item with this name already exists in the destination")
 	case errors.Is(err, drive.ErrDestinationChanged):
