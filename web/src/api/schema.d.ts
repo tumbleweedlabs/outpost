@@ -1356,7 +1356,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename a Markdown note inline without rewriting its body */
+        /** Rename a Markdown note and update incoming links */
         patch: operations["renameNote"];
         trace?: never;
     };
@@ -2271,6 +2271,18 @@ export interface components {
             /** Format: int64 */
             tus_chunk_bytes: number;
         };
+        LinkUpdateSummary: {
+            /**
+             * Format: int64
+             * @description Link occurrences left unchanged because they could not be safely updated.
+             */
+            skipped: number;
+            /**
+             * Format: int64
+             * @description Link occurrences updated, including uses of a shared Markdown definition.
+             */
+            updated: number;
+        };
         ListedNote: {
             /** @description Shared Drive/Notes item ID. */
             id: string;
@@ -2455,6 +2467,33 @@ export interface components {
             items: components["schemas"]["ListedNote"][] | null;
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
+        };
+        NoteRenameResult: {
+            /** @description Updated Markdown bytes when the renamed Note linked to itself. */
+            content?: string;
+            /** @description Updated strong ETag from live storage. */
+            etag: string;
+            /** @description Shared Drive/Notes item ID. */
+            id: string;
+            /** @description True when the Markdown file belongs to a registered Note Folder. */
+            in_note_folder: boolean;
+            link_updates?: components["schemas"]["LinkUpdateSummary"];
+            /** Format: date-time */
+            modified_at: string;
+            /** @description Filename including the .md extension. */
+            name: string;
+            /** @description Owning registered Note Folder ID, if inside one. */
+            note_folder_id?: string;
+            /** @description Immediate parent folder ID. */
+            parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** @description Path relative to the owning Note Folder. */
+            rel_path?: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description Display title without the .md extension. */
+            title: string;
         };
         NoteSaveResult: {
             /** @description Updated strong ETag from live storage. */
@@ -2660,6 +2699,7 @@ export interface components {
             notes_attachment_destination?: components["schemas"]["NotesAttachmentDestination"];
             /** @enum {string} */
             notes_attachment_syntax?: "wiki" | "markdown";
+            notes_auto_update_links?: boolean;
             /** @description Daily Note destination ID. An empty string restores the default. */
             notes_daily_folder_id?: string;
             /** @description Starter template ID. An empty string clears the starter. */
@@ -2692,6 +2732,8 @@ export interface components {
             notes_attachment_destination: components["schemas"]["NotesAttachmentDestination"];
             /** @enum {string} */
             notes_attachment_syntax: "wiki" | "markdown";
+            /** @description Update incoming links when renaming or moving items in Outpost. */
+            notes_auto_update_links: boolean;
             /** @description Destination inside a registered Note Folder. Defaults to the first registered Note Folder. */
             notes_daily_folder_id?: string;
             /** @description Markdown template used to start a new Daily Note. */
@@ -2962,6 +3004,25 @@ export interface components {
             /** @description Target .md filename within the same folder. */
             name: string;
         };
+        RenameResult: {
+            /** @description Item is shown only when hidden files are included. */
+            hidden: boolean;
+            /** @description Stable type-prefixed Drive item ID. */
+            id: string;
+            /** @enum {string} */
+            kind: "folder" | "file";
+            link_updates?: components["schemas"]["LinkUpdateSummary"];
+            /** Format: date-time */
+            modified_at?: string;
+            name: string;
+            /** @description Parent folder ID. Omitted for items at the root. */
+            parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+            starred: boolean;
+        };
         ReorderNoteFolderInputBody: {
             /**
              * Format: int64
@@ -3002,6 +3063,7 @@ export interface components {
         S3JobProgress: {
             /** Format: int64 */
             completed: number;
+            link_updates?: components["schemas"]["LinkUpdateSummary"];
             /** Format: int64 */
             skipped?: number;
             /** Format: int64 */
@@ -3455,6 +3517,7 @@ export interface components {
         TransferResult: {
             /** @description Transferred items in request order. */
             items: components["schemas"]["Item"][] | null;
+            link_updates?: components["schemas"]["LinkUpdateSummary"];
             /**
              * Format: int64
              * @description Entries omitted while copying, including ignored subdirectories counted once each.
@@ -5914,7 +5977,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Item"];
+                    "application/json": components["schemas"]["RenameResult"];
                 };
             };
             /** @description Accepted as a durable S3 storage job */
@@ -9434,7 +9497,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NoteSaveResult"];
+                    "application/json": components["schemas"]["NoteRenameResult"];
                 };
             };
             /** @description Not Found */

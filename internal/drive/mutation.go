@@ -43,14 +43,17 @@ func (s *Service) lockWorkspace(workspaceID string) func() {
 }
 
 type storageMutation struct {
-	root            *os.Root
-	s3              *s3Mutation
-	workspaceID     string
-	noteProjections noteProjectionOptions
-	queries         *sqlcgen.Queries
-	applied         []appliedMutation
-	needsScan       bool
-	finalize        func(context.Context, *sqlcgen.Queries, []Item) error
+	root             *os.Root
+	s3               *s3Mutation
+	workspaceID      string
+	noteProjections  noteProjectionOptions
+	queries          *sqlcgen.Queries
+	applied          []appliedMutation
+	needsScan        bool
+	linkUpdates      []incomingLinkUpdate
+	linkResultItemID string
+	linkReport       *moveLinkReport
+	finalize         func(context.Context, *sqlcgen.Queries, []Item) error
 }
 
 type appliedMutation struct {
@@ -94,6 +97,13 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 			return nil, errors.Join(ErrPartialMutation, applyErr, err, rollbackErr, s.recoverMutation(indexCtx, m))
 		}
 		return nil, errors.Join(applyErr, err)
+	}
+	if m.linkReport != nil && len(m.linkUpdates) > 0 {
+		summary, rewritten, err := s.rewriteIncomingLinks(indexCtx, m)
+		m.linkReport.summary, m.linkReport.rewritten = summary, rewritten
+		if err != nil {
+			s.logger.WarnContext(indexCtx, "could not resolve incoming links after a Drive move", "workspace_id", workspaceID, "error", err)
+		}
 	}
 	if applyErr != nil {
 		if m.needsScan {

@@ -86,12 +86,18 @@ func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName st
 	return nil, syncDirectory(parent)
 }
 
-func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName string) (Item, error) {
+type RenameResult struct {
+	Item
+	LinkUpdates *LinkUpdateSummary `json:"link_updates,omitempty"`
+}
+
+func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName string, updateLinks bool) (RenameResult, error) {
 	name, err := normalizeName(rawName)
 	if err != nil {
-		return Item{}, err
+		return RenameResult{}, err
 	}
 	var unchanged Item
+	var links moveLinkReport
 	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
 		row, err := findVisibleItem(ctx, m.queries, workspaceID, itemID)
 		if err != nil {
@@ -110,30 +116,38 @@ func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName strin
 			unchanged = itemView(row)
 			return nil
 		}
+		if updateLinks {
+			m.linkReport = &links
+			if err := s.collectLinkUpdates(ctx, m, row, itemPath(parentPath, name)); err != nil {
+				return err
+			}
+		}
 		return m.moveItem(ctx, parent, parent, parentPath, row, name, true)
 	})
 	if unchanged.ID != "" {
-		return unchanged, err
+		return RenameResult{Item: unchanged}, err
 	}
-	return firstItem(items), err
+	return RenameResult{Item: firstItem(items), LinkUpdates: links.result()}, err
 }
 
 const MaxTransferItems = 100
 
 type TransferResult struct {
-	Items          []Item `json:"items" doc:"Transferred items in request order."`
-	SkippedEntries int    `json:"skipped_entries,omitempty" doc:"Entries omitted while copying, including ignored subdirectories counted once each."`
+	Items          []Item             `json:"items" doc:"Transferred items in request order."`
+	SkippedEntries int                `json:"skipped_entries,omitempty" doc:"Entries omitted while copying, including ignored subdirectories counted once each."`
+	LinkUpdates    *LinkUpdateSummary `json:"link_updates,omitempty"`
 }
 
 // Transfer moves or copies a selection into one destination. Validate the
 // entire selection before changing paths, including collisions between items.
-func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, ids []string, copyItems bool) (TransferResult, error) {
+func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, ids []string, copyItems, updateLinks bool) (TransferResult, error) {
 	if len(ids) == 0 || len(ids) > MaxTransferItems {
 		return TransferResult{}, ErrInvalidSelection
 	}
 	if copyItems {
 		return s.copySelection(ctx, workspaceID, folderID, ids)
 	}
+	var links moveLinkReport
 	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
 		destPath, err := m.folderPath(ctx, folderID)
 		if err != nil {
@@ -149,6 +163,14 @@ func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, id
 			return err
 		}
 		defer closeTransferSources(plans)
+		if updateLinks {
+			m.linkReport = &links
+			for _, plan := range plans {
+				if err := s.collectLinkUpdates(ctx, m, plan.row, itemPath(destPath, plan.name)); err != nil {
+					return err
+				}
+			}
+		}
 		for _, plan := range plans {
 			if err := m.moveItem(ctx, plan.source, dest, destPath, plan.row, plan.name, false); err != nil {
 				return err
@@ -156,7 +178,7 @@ func (s *Service) Transfer(ctx context.Context, workspaceID, folderID string, id
 		}
 		return nil
 	})
-	return TransferResult{Items: items}, err
+	return TransferResult{Items: items, LinkUpdates: links.result()}, err
 }
 
 type transferItem struct {

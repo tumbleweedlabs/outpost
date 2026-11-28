@@ -7,6 +7,7 @@ import {
   createNoteRequest, getNoteRequest, newIdempotencyKey, NoteConflictError, renameNoteRequest, saveNoteRequest,
   type NoteDocument,
 } from './api';
+import { formatLinkUpdates } from './link-updates';
 import {
   noteDraftAccess, readNoteDraft, writeNoteDraft, type NoteDraft, type RecoveryAction, type RecoveryAttempt,
 } from './note-recovery';
@@ -442,9 +443,21 @@ export function useNoteSession(userID: string, itemID: string) {
       try {
         const saved = await renameNoteRequest(itemID, name, session.base.etag);
         if (!session.active) return false;
-        session.base = { ...saved, content: session.base.content };
-        update({ doc: session.base, error: '' });
+        const base = session.base;
+        const { content, link_updates, ...metadata } = saved;
+        if (content === undefined || content === base.content) {
+          session.base = { ...metadata, content: base.content };
+          update({ doc: session.base, error: '' });
+        } else if (dirty() && session.draft !== content) {
+          setProblem({ kind: 'conflict', latest: { ...metadata, content } });
+          session.base = { ...metadata, content: base.content, etag: base.etag };
+          update({ doc: session.base, error: '' });
+        } else {
+          adopt({ ...metadata, content });
+        }
         if (dirty()) persistDraft();
+        const message = formatLinkUpdates(link_updates);
+        if (message) announce(message);
         invalidateLists();
         return true;
       } catch (error) {

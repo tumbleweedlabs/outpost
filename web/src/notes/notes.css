@@ -227,6 +227,15 @@
     text-align: end;
   }
 
+  .notes-move-status {
+    @apply text-xs;
+    color: var(--text-muted);
+  }
+
+  .notes-move-status:empty {
+    position: absolute;
+  }
+
   .notes-toolbar {
     @apply flex items-center gap-1;
   }

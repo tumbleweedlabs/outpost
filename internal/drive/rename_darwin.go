@@ -13,6 +13,10 @@ func renameNoReplace(from int, oldName string, to int, newName string) error {
 	return unix.RenameatxNp(from, oldName, to, newName, unix.RENAME_EXCL)
 }
 
+func renameExchange(dir int, a, b string) error {
+	return unix.RenameatxNp(dir, a, dir, b, unix.RENAME_SWAP)
+}
+
 // localIdentity includes ctime so rewriting bytes and restoring the mtime
 // does not look like the original Outpost commit.
 func localIdentity(info fs.FileInfo) string {
