@@ -26,6 +26,15 @@
   edit contact details in the Workspace. The REST API supports retry-safe
   creation and conditional edits and deletion.
 
+- Settings → Security → App Passwords provides a copyable CalDAV server URL
+  and username. `GET /api/v1/me/dav` returns those details to authenticated
+  clients. CalDAV discovery starts at `/.well-known/caldav`. Native clients use
+  App Passwords or OAuth tokens with the `dav` scope. Event resources share
+  Agenda data and preserve the original iCalendar bytes. Supply `If-Match`
+  when replacing or deleting an event and `If-None-Match: *` for create-only
+  retries. This initial endpoint supports discovery and event CRUD. Collection
+  reports and incremental sync are tracked in #189.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

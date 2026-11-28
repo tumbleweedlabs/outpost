@@ -24,6 +24,7 @@ const (
 	OAuthRevokePath    = "/api/v1/oauth/revoke"
 	ScopeRead          = "workspace:read"
 	ScopeWrite         = "workspace:write"
+	ScopeDAV           = "dav"
 	ScopeAdmin         = "admin"
 
 	accessLifetime = 15 * time.Minute
@@ -100,7 +101,7 @@ func NormalizeOAuthScopes(raw string) (string, error) {
 	var scopes []string
 	for _, scope := range strings.Split(raw, " ") {
 		switch scope {
-		case ScopeRead, ScopeWrite, "dav", ScopeAdmin, "offline_access":
+		case ScopeRead, ScopeWrite, ScopeDAV, ScopeAdmin, "offline_access":
 		default:
 			return "", ErrOAuthScope
 		}
