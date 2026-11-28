@@ -8,6 +8,14 @@
   be revived by changing its expiry. Now `PATCH /api/v1/shares/{id}` returns
   `409 share_expired` for expired links. Create a new Share Link to share
   the item again.
+- Calendar now opens an Agenda with local Calendars and single-event editing. The
+  authenticated API exposes Calendar collections at `/api/v1/calendars` and
+  events at `/api/v1/calendar/events`. Timed events created in Agenda use local
+  wall-clock time. Agenda displays resolved zoned starts in the browser's time
+  zone and labels starts stored in custom time zones. Recurring events are
+  visible and require a series editor for editing or deletion. Changing an event
+  start that has an explicit end, duration, or time zone requires the full event
+  editor.
 
 ## v0.1.0-alpha
 
