@@ -468,6 +468,32 @@
     padding-inline-start: 0.4rem;
   }
 
+  .notes-outline h2 {
+    @apply mt-3 mb-1 font-medium;
+    color: var(--text-primary);
+  }
+
+  .notes-reference-list {
+    @apply grid gap-2;
+    overflow-wrap: anywhere;
+  }
+
+  .notes-reference-list p,
+  .notes-reference-list small {
+    display: block;
+    color: var(--text-secondary);
+  }
+
+  .notes-reference-list a {
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .notes-reference-unresolved {
+    color: var(--text-secondary);
+  }
+
   .notes-outline-list {
     @apply grid gap-0.5;
   }
@@ -632,10 +658,33 @@
     padding: 0.05rem 0.3rem;
   }
 
+  .notes-editor-host .cm-note-wikilink a,
   .notes-editor-host .cm-styled-wikilink {
     color: var(--accent-text);
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+
+  .notes-editor-host .cm-note-wikilink-missing {
+    color: var(--text-secondary);
+    text-decoration: underline dashed;
+    text-underline-offset: 2px;
+  }
+
+  .notes-editor-host button.cm-note-wikilink-missing {
+    cursor: pointer;
+  }
+
+  .notes-editor-host .cm-note-wikilink-edit {
+    padding-inline: 0.2em;
+    margin-inline-start: 0.2em;
+    font-size: 0.75em;
+    color: var(--text-secondary);
+    opacity: 0;
+  }
+
+  .notes-editor-host .cm-note-wikilink:is(:hover, :focus-within) .cm-note-wikilink-edit {
+    opacity: 1;
   }
 
   .notes-editor-host .cm-styled-comment-widget,
