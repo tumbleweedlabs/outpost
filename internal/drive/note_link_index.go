@@ -90,13 +90,24 @@ type IndexedNoteReference struct {
 	notemeta.Reference
 }
 
-const selectNoteReferences = `
+const noteReferenceColumns = `
 	SELECT s.item_id, s.name, s.rel_path, s.note_folder_id, f.rel_path, s.content_version,
 		l.syntax, l.embed, l.target, l.fragment, l.label, l.line, l.excerpt, l.target_start, l.target_end
 	FROM note_links AS l
-	JOIN indexed_note_link_sources AS s ON s.workspace_id = l.workspace_id AND s.item_id = l.item_id
+	JOIN `
+
+const noteReferenceSourceJoin = ` AS s ON s.workspace_id = l.workspace_id AND s.item_id = l.item_id
 	JOIN active_note_folders AS f ON f.workspace_id = s.workspace_id AND f.item_id = s.note_folder_id
 	WHERE l.workspace_id = ?`
+
+const selectNoteReferences = noteReferenceColumns + "indexed_note_link_sources" + noteReferenceSourceJoin
+
+const selectNoteReferencesWithStale = noteReferenceColumns + `(
+	SELECT e.workspace_id, e.item_id, e.note_folder_id, v.content_version, i.name, i.rel_path
+	FROM eligible_notes AS e
+	JOIN note_link_sources AS v ON v.workspace_id = e.workspace_id AND v.item_id = e.item_id
+	JOIN drive_items AS i ON i.workspace_id = e.workspace_id AND i.id = e.item_id
+)` + noteReferenceSourceJoin
 
 func scanNoteReference(rows *sql.Rows, source *noteLinkContext) (IndexedNoteReference, error) {
 	ref := IndexedNoteReference{}
@@ -112,6 +123,10 @@ func scanNoteReference(rows *sql.Rows, source *noteLinkContext) (IndexedNoteRefe
 // The visitor can collect occurrences and stop by returning false. Keep writes
 // and storage I/O outside the visitor while the snapshot cursor is open.
 func IncomingNoteReferencesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, targetID string, visit func(IndexedNoteReference) bool) error {
+	return incomingNoteReferencesTx(ctx, q, workspaceID, targetID, false, visit)
+}
+
+func incomingNoteReferencesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, targetID string, includeStale bool, visit func(IndexedNoteReference) bool) error {
 	target, err := findVisibleItem(ctx, q, workspaceID, targetID)
 	if err != nil {
 		return err
@@ -140,7 +155,13 @@ func IncomingNoteReferencesTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	if err != nil {
 		return err
 	}
-	rows, err := q.DB().QueryContext(ctx, selectNoteReferences+`
+	query := selectNoteReferences
+	if includeStale {
+		// Keep recognizable occurrences for skip reporting. Their stored
+		// version still guards the byte spans at publication.
+		query = selectNoteReferencesWithStale
+	}
+	rows, err := q.DB().QueryContext(ctx, query+`
 		AND l.lookup_key IN (SELECT value FROM json_each(?))
 		ORDER BY l.item_id, l.ordinal`, workspaceID, string(rawKeys))
 	if err != nil {

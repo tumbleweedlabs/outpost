@@ -79,6 +79,11 @@ displaced file. Filesystems that cannot exchange entries safely skip the
 rewrite. When an external edit wins, the move stays in place and the
 conflicting links are counted as skipped.
 
+Before a durable S3 move or rename takes its link snapshot, it refreshes
+eligible Notes whose observed version is newer than their index. If a
+recognizable source cannot be refreshed safely, its prior references can
+contribute skipped counts while the source bytes stay untouched.
+
 Local Drive mutations and inline Note renames return `link_updates` when
 there are updated or skipped occurrences. Durable S3 Drive moves and renames
 report the same summary in job progress and Activity & Uploads. An inline
