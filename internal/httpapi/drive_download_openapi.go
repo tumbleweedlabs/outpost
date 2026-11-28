@@ -52,7 +52,7 @@ func documentDriveDownloads(api huma.API) {
 	itemParam := &huma.Param{Name: "id", In: "path", Required: true, Schema: stringType}
 	checkParam := &huma.Param{
 		Name: "check", In: "query", Schema: &huma.Schema{Type: huma.TypeBoolean},
-		Description: "Check live availability and archive limits. Returns 204 without starting the download.",
+		Description: "Check live availability, selection rules, and archive limits. Returns 204 without starting the download.",
 	}
 	showHiddenParam := &huma.Param{
 		Name: "show_hidden", In: "query", Schema: &huma.Schema{Type: huma.TypeBoolean},
@@ -68,7 +68,7 @@ func documentDriveDownloads(api huma.API) {
 			ifNoneMatch, ifMatch,
 		},
 		&huma.Response{
-			Description: "File bytes or a bounded ZIP containing the selected folder.",
+			Description: "File bytes or a bounded ZIP of the named folder’s contents, with paths relative to that folder.",
 			Headers:     fileHeaders, Content: map[string]*huma.MediaType{"application/octet-stream": binary, "application/zip": binary},
 		}, append(downloadErrors, 412, 416)...)
 	file.Responses["204"] = checkOK
@@ -99,7 +99,7 @@ func documentDriveDownloads(api huma.API) {
 	selection := operation("downloadDriveSelection", http.MethodGet, driveArchivePath, "Download selected files and folders as a ZIP",
 		[]*huma.Param{{
 			Name: "item_id", In: "query", Required: true, Style: "form",
-			Description: "Repeat for distinct Workspace item IDs. Omit descendants of selected folders.",
+			Description: "Repeat for distinct Workspace item IDs. Omit descendants of selected folders. A multi-item selection cannot include every visible top-level item.",
 			Schema:      &huma.Schema{Type: huma.TypeArray, Items: stringType, MinItems: &minSelection, MaxItems: &maxSelection},
 		}, checkParam},
 		&huma.Response{

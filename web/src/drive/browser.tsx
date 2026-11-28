@@ -481,7 +481,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
               <span role="status">{selectedItems.length} selected</span>
               {canOrganize && selectedItems.length <= 100 && (
                 <DriveDownloadButton href={singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id))}
-                  label={singleItem ? 'Download' : 'Download ZIP'} setNotice={setNotice} />
+                  label={singleItem ? (singleItem.kind === 'folder' ? 'Download folder' : 'Download') : 'Download ZIP'} setNotice={setNotice} />
               )}
               {singleItem && !singleItem.hidden && canOrganize && (
                 <button type="button" className="secondary-button" disabled={busy}
