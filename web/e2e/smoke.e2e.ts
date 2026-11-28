@@ -843,14 +843,30 @@ test.describe('Drive', () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
     await writeFile(join(root, 'large.png'), Buffer.concat([png, Buffer.alloc(10_000_001)]));
     await writeFile(join(root, 'missing.dng'), Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    const itemsURL = origin + '/api/v1/drive/items';
+    const rootListing = await context.request.get(itemsURL);
+    await expect(rootListing).toBeOK();
+    const rootItems = (await rootListing.json()).items as components['schemas']['Item'][];
+    const folder = rootItems.find(({ name }) => name === 'Files')!;
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const listing = await context.request.get(itemsURL, { params: { parent_id: folder.id } });
+      await expect(listing).toBeOK();
+      const items = (await listing.json()).items as components['schemas']['Item'][];
+      return items.map(({ name }) => name);
+    }, { message: 'Drive has indexed the preview fixtures' }).toEqual(expect.arrayContaining(['large.png', 'missing.dng']));
+
     await page.goto('/drive');
     await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
     const files = page.getByRole('table', { name: 'Files list' });
     const lightbox = page.getByTestId('drive-lightbox');
 
-    const response = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/preview') && res.status() === 200);
-    await files.getByRole('button', { name: 'large.png', exact: true }).click();
-    const preview = await response;
+    const large = files.getByRole('button', { name: 'large.png', exact: true });
+    await expect(large).toBeVisible();
+    const [preview] = await Promise.all([
+      page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/preview') && res.status() === 200),
+      large.click(),
+    ]);
     expect(preview.headers()['content-type']).toBe('image/webp');
     expect(new URL(preview.url()).searchParams.get('version')).toBeTruthy();
     const photo = lightbox.getByRole('img', { name: 'large.png', exact: true });
