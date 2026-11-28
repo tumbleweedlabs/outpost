@@ -73,13 +73,16 @@ the text as text, including any literal HTML characters.
 
 ## Share Link protection and activity
 
-Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file or folder. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
+Drive's **Shared** view, Share dialog, and Details inspector show current links and a read-only **Archive** of expired and revoked links. Blank labels follow the current item's name when available. Owners can set, replace, or remove password protection on current links without changing the URL.
 
 | Route | Behavior |
 | --- | --- |
+| `GET /api/v1/shares` | Use `lifecycle=current` for unexpired, unrevoked links and `lifecycle=archived` for expired or revoked links. Omit `lifecycle` to retain the original `include_revoked` behavior. |
 | `POST /api/v1/shares` | Accepts an optional `password` of at least eight characters and at most 1,024 bytes. Accepts an optional `Idempotency-Key`. |
-| `PATCH /api/v1/shares/{id}` | Set `password` to replace protection, or set `clear_password` to remove it. Omit both to keep the current password. |
+| `PATCH /api/v1/shares/{id}` | Set `password` to replace protection, or set `clear_password` to remove it. Omit both to keep the current password. Expiry can be changed or cleared before the deadline, subject to the Instance maximum lifetime. |
 | `POST /api/v1/public/shares/{token}/unlock` | Send the password and a same-origin `Origin` or `Sec-Fetch-Site` header. On success the server returns `204` and sets a path-scoped, HttpOnly cookie valid for 30 minutes. |
+
+The v0.1.0-alpha API could revive an expired link by extending or clearing its deadline. An expired link now returns `409 share_expired` on edit. Create a new Share Link to share the item again.
 
 Live protected links return `401 share_locked` for metadata and downloads until unlocked. Unavailable links return `404 share_unavailable`. Changing the password, suspending the owner, pausing sharing across the Instance, or restarting Outpost invalidates previous unlock cookies. Protected HTML unfurls always use generic metadata.
 
