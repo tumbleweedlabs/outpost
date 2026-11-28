@@ -234,7 +234,7 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 			meta, err := read(row.DriveItem)
 			if err != nil {
 				if !errors.Is(err, ErrSourceChanged) && !errors.Is(err, ErrNotFound) {
-					s.logger.WarnContext(ctx, "could not read Note metadata", "item_id", row.DriveItem.ID, "error", err)
+					s.logger.WarnContext(ctx, "could not read Note metadata", "workspace_id", workspaceID, "item_id", row.DriveItem.ID, scanErrorAttr(err))
 				}
 				continue // Retry this version on the next scan.
 			}

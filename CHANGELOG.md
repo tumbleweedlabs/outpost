@@ -17,6 +17,8 @@ foundation and adds Drive, Notes, previews, read-only Share Links, and search.
   Photos, Music, Videos, and Notes. Outpost watches local changes, polls S3,
   checks live versions when opening files, and preserves IDs across recognized
   moves. Rescan and storage status are available in Drive.
+- Storage scan warnings identify the Workspace and report fixed error
+  categories or S3 HTTP status codes.
 - Run the embedded UI and API from a standalone Linux x86-64 binary or load
   the Linux x86-64 Docker image. Docker bundles FFmpeg, libvips with HEIC
   decoding, and Poppler. A standalone installation can add those tools
