@@ -36,18 +36,38 @@ func (s *Service) runS3Mutation(ctx context.Context, rc jobs.RunContext) error {
 		return nil
 	}
 	s.logger.WarnContext(ctx, "S3 Drive job interrupted", "workspace_id", ws, "job_id", rc.Job.ID, "error", err)
+	failure := errors.New("Storage interrupted the operation")
+	permanent := true
 	switch {
 	case errors.Is(err, ErrUnavailable):
-		return errors.New("Storage interrupted the operation")
+		permanent = false
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrSourceChanged):
-		return jobs.Permanent(errors.New("A source item changed during the operation"))
+		failure = errors.New("A source item changed during the operation")
 	case errors.Is(err, ErrNameTaken), errors.Is(err, ErrDestinationChanged):
-		return jobs.Permanent(errors.New("The destination changed during the operation"))
+		failure = errors.New("The destination changed during the operation")
 	case errors.Is(err, ErrInvalidName):
-		return jobs.Permanent(errors.New("A source name cannot be copied"))
+		failure = errors.New("A source name cannot be copied")
 	default:
-		return errors.New("Storage interrupted the operation")
+		permanent = false
 	}
+	if !permanent && rc.Job.Attempts < rc.Job.MaxAttempts {
+		return failure
+	}
+	// A terminal failure can leave earlier items published. Rewrite links
+	// to those items and retain the other occurrences for a manual retry.
+	if len(payload.LinkUpdates) > 0 {
+		if err := s.rewriteS3JobLinks(ctx, rc.Job, m, &payload, true); err != nil {
+			s.logger.WarnContext(ctx, "could not update links after partial S3 move", "job_id", rc.Job.ID, "error", err)
+			return errors.New("Storage interrupted the operation")
+		}
+		if err := reportS3JobProgress(ctx, rc, payload.Progress); err != nil {
+			return err
+		}
+	}
+	if permanent {
+		return jobs.Permanent(failure)
+	}
+	return failure
 }
 
 func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutation, payload *s3MutationPayload) error {
@@ -60,19 +80,18 @@ func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutat
 			payload.Progress.Total += len(plan.Objects)
 			payload.Progress.Skipped += plan.Skipped
 		}
+		if payload.UpdateLinks {
+			if err := s.collectS3LinkUpdates(ctx, rc.Job.WorkspaceID, payload); err != nil {
+				return err
+			}
+		}
 		payload.Prepared = true
 		if err := checkpointS3Mutation(ctx, s.store.WriteQueries(), rc.Job, *payload); err != nil {
 			return err
 		}
 	}
 	progress := payload.Progress
-	report := func() error {
-		raw, err := json.Marshal(progress)
-		if err != nil {
-			return err
-		}
-		return rc.UpdateProgress(ctx, raw)
-	}
+	report := func() error { return reportS3JobProgress(ctx, rc, progress) }
 	if err := report(); err != nil {
 		return err
 	}
@@ -120,6 +139,8 @@ func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutat
 				plan.Published = true
 				payload.CleanupPending = false
 				if err := s.indexS3Plan(ctx, rc.Job, *plan, entries, *payload); err != nil {
+					plan.Published = false
+					payload.CleanupPending = true
 					return err
 				}
 			}
@@ -146,7 +167,22 @@ func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutat
 			return err
 		}
 	}
+	if len(payload.LinkUpdates) > 0 {
+		if err := s.rewriteS3JobLinks(ctx, rc.Job, m, payload, false); err != nil {
+			return err
+		}
+		progress = payload.Progress
+		return report()
+	}
 	return nil
+}
+
+func reportS3JobProgress(ctx context.Context, rc jobs.RunContext, progress S3JobProgress) error {
+	raw, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	return rc.UpdateProgress(ctx, raw)
 }
 
 func (m *s3Mutation) snapshotS3Plan(ctx context.Context, plan *s3MutationPlan, action S3Action) error {

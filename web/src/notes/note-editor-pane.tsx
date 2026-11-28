@@ -59,6 +59,7 @@ export function NoteEditorPane({
   const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
+  const [moveNotice, setMoveNotice] = useState('');
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const [insertTemplate, setInsertTemplate] = useState<(source: string) => void>();
   const openTemplate = useCallback((insert: (source: string) => void) => {
@@ -256,7 +257,7 @@ export function NoteEditorPane({
     if (!doc) return;
     await session.flushSave();
     if (session.pending() || session.dirty() || problem) throw new Error('Finish saving the note before moving it.');
-    await runDriveAction({ kind: 'move', items: [doc] }, destination);
+    setMoveNotice(await runDriveAction({ kind: 'move', items: [doc] }, destination));
     session.refresh();
     void refreshLocations();
   }
@@ -302,17 +303,18 @@ export function NoteEditorPane({
             </Link>
           )}
           <span className="notes-editor-path" data-testid="note-path"><bdi>{doc.path}</bdi></span>
+          <span className="notes-move-status" role="status">{moveNotice}</span>
         </div>
 
         <div className="notes-editor-controls">
           <span className="notes-save-status" role="status" data-testid="note-save-status">
             {problem ? 'Autosave paused' : session.offline
               ? session.dirty() && session.local === 'stored' ? 'Offline · saved locally' : 'Offline'
-              : session.status === 'saving' ? 'Saving…' : session.status === 'saved' ? 'Saved' : session.notice}
+              : session.status === 'saving' ? 'Saving…' : session.notice || (session.status === 'saved' ? 'Saved' : '')}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
             {surface === 'notes' && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
-              disabled={working || Boolean(problem) || session.offline} onClick={() => setMoveOpen(true)}>
+              disabled={working || Boolean(problem) || session.offline} onClick={() => { setMoveNotice(''); setMoveOpen(true); }}>
               <FolderInput size={17} aria-hidden="true" />
             </button>}
             <div role="group" aria-label="Editor mode" className="notes-mode-group">

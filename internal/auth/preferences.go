@@ -30,6 +30,7 @@ type Preferences struct {
 	NotesLayout                string                     `json:"notes_layout" enum:"compact,comfortable"`
 	NotesSort                  string                     `json:"notes_sort" enum:"modified,name,created"`
 	NotesAttachmentDestination NotesAttachmentDestination `json:"notes_attachment_destination"`
+	NotesAutoUpdateLinks       bool                       `json:"notes_auto_update_links" doc:"Update incoming links when renaming or moving items in Outpost."`
 	NotesAttachmentSyntax      string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
 	NotesTemplatesFolderID     string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
 	NotesDailyFolderID         string                     `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
@@ -49,6 +50,7 @@ type PreferencePatch struct {
 	NotesLayout                *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
 	NotesSort                  *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
 	NotesAttachmentDestination *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
+	NotesAutoUpdateLinks       *bool                       `json:"notes_auto_update_links,omitempty"`
 	NotesAttachmentSyntax      *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
 	NotesTemplatesFolderID     *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
 	NotesDailyFolderID         *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
@@ -71,6 +73,7 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		NotesLayout: "compact", NotesSort: "modified",
 		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
 		NotesAttachmentSyntax:      "wiki",
+		NotesAutoUpdateLinks:       true,
 		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -168,6 +171,9 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				return fmt.Errorf("%w: invalid Notes attachment destination", ErrValidation)
 			}
 			prefs.NotesAttachmentDestination = *destination
+		}
+		if patch.NotesAutoUpdateLinks != nil {
+			prefs.NotesAutoUpdateLinks = *patch.NotesAutoUpdateLinks
 		}
 		if patch.NotesAttachmentSyntax != nil {
 			prefs.NotesAttachmentSyntax = *patch.NotesAttachmentSyntax

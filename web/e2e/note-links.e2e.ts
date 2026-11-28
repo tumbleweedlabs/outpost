@@ -60,3 +60,50 @@ test('completes, follows and creates wikilinks, then opens indexed backlinks', a
   const outgoing = page.getByRole('region', { name: 'Outgoing links' });
   await expect(outgoing.getByRole('link', { name: 'Future Note' })).toBeVisible();
 });
+
+test('updates incoming links on rename and move and honors the Notes preference', async ({ page, context, origin, dataDir }) => {
+  const notes = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+  const sourcePath = join(notes, 'Plan.md');
+  const body = '[[Target#Heading|Keep this label]] and [Read](Target.md#Heading).\r\n';
+  await mkdir(join(notes, 'Archive'));
+  await writeFile(sourcePath, body);
+  await writeFile(join(notes, 'Target.md'), '# Heading\n');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'Target', exact: true }).click();
+  const title = page.getByTestId('note-title-input');
+  await title.fill('Renamed');
+  await title.press('Enter');
+  await expect(page.getByTestId('note-save-status')).toContainText('Updated 2 links.');
+  const renamed = body.replace('Target#', 'Renamed#').replace('Target.md', 'Renamed.md');
+  await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(renamed);
+
+  await page.getByRole('button', { name: 'Move note' }).click();
+  const move = page.getByRole('dialog', { name: 'Move to folder' });
+  await move.getByRole('button', { name: 'Notes', exact: true }).click();
+  await move.getByRole('button', { name: 'Archive', exact: true }).click();
+  await move.getByRole('button', { name: 'Move here' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Updated 1 link.' })).toBeVisible();
+  await expect(page.getByTestId('note-path')).toContainText('Archive/Renamed.md');
+  const updated = renamed.replace('Renamed.md', 'Archive/Renamed.md');
+  await expect.poll(() => readFile(sourcePath, 'utf8')).toBe(updated);
+  const noteURL = page.url();
+
+  await page.goto('/settings/notes');
+  const toggle = page.getByRole('checkbox', { name: 'Auto-update internal links on rename/move' });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await page.reload();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+
+  await page.goto(noteURL);
+  await expect(title).toHaveValue('Renamed');
+  await title.fill('Opted Out');
+  await title.press('Enter');
+  await expect(page.getByTestId('note-path')).toContainText('Opted Out.md');
+  expect(await readFile(sourcePath, 'utf8')).toBe(updated);
+});

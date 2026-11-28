@@ -169,7 +169,7 @@ func (source noteLinkContext) resolveWikiTarget(ctx context.Context, target stri
 	image := embed && isWikiImageName(target)
 	if !image {
 		result, err := source.wikiNote(ctx, target)
-		if err != nil || result.Status != "missing" || (!embed && path.Ext(target) == "") {
+		if err != nil || result.Status != "missing" || (!embed && path.Ext(target) == "" && !strings.HasPrefix(target, "/")) {
 			return result, err
 		}
 	}

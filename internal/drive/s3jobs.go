@@ -38,6 +38,7 @@ type S3MutationRequest struct {
 	ItemIDs       []string
 	DestinationID string
 	Name          string
+	UpdateLinks   bool
 }
 
 type s3MutationPayload struct {
@@ -50,6 +51,8 @@ type s3MutationPayload struct {
 	Automatic      bool
 	Next           int
 	Progress       S3JobProgress
+	UpdateLinks    bool                 `json:",omitempty"`
+	LinkUpdates    []incomingLinkUpdate `json:",omitempty"`
 }
 
 type s3MutationPlan struct {
@@ -75,9 +78,10 @@ type s3MutationObject struct {
 }
 
 type S3JobProgress struct {
-	Completed int `json:"completed"`
-	Total     int `json:"total"`
-	Skipped   int `json:"skipped,omitempty"`
+	Completed   int                `json:"completed"`
+	Total       int                `json:"total"`
+	Skipped     int                `json:"skipped,omitempty"`
+	LinkUpdates *LinkUpdateSummary `json:"link_updates,omitempty"`
 }
 
 type S3JobActivity struct {
@@ -165,14 +169,14 @@ func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S
 	if err != nil {
 		return "", err
 	}
-	return s.enqueueS3Mutation(ctx, workspaceID, target, req.Action, plans, false)
+	return s.enqueueS3Mutation(ctx, workspaceID, target, req.Action, plans, false, req.UpdateLinks)
 }
 
-func (s *Service) enqueueS3Mutation(ctx context.Context, workspaceID string, target s3WorkspaceTarget, action S3Action, plans []s3MutationPlan, automatic bool) (string, error) {
+func (s *Service) enqueueS3Mutation(ctx context.Context, workspaceID string, target s3WorkspaceTarget, action S3Action, plans []s3MutationPlan, automatic, updateLinks bool) (string, error) {
 	if s.jobs == nil {
 		return "", ErrUnavailable
 	}
-	payload := s3MutationPayload{Binding: target.bindingKey(), Action: action, Plans: plans, Automatic: automatic}
+	payload := s3MutationPayload{Binding: target.bindingKey(), Action: action, Plans: plans, Automatic: automatic, UpdateLinks: updateLinks}
 	if len(plans) != 0 {
 		payload.Name = plans[0].Name
 		if len(plans) > 1 {
@@ -390,7 +394,7 @@ func (s *Service) queueS3Retention(ctx context.Context, workspaceID string, targ
 		if slices.Contains(failed, row.ItemID) {
 			continue
 		}
-		_, err := s.enqueueS3Mutation(ctx, workspaceID, target, S3Purge, s3PurgePlans([]sqlcgen.DriveTrashItem{row}), true)
+		_, err := s.enqueueS3Mutation(ctx, workspaceID, target, S3Purge, s3PurgePlans([]sqlcgen.DriveTrashItem{row}), true, false)
 		if errors.Is(err, ErrStorageBusy) {
 			return nil // A user action took the slot before retention.
 		}
