@@ -29,9 +29,10 @@ const (
 )
 
 type scanOutcome struct {
-	retryAt  time.Time
-	partial  bool
-	unstable bool
+	retryAt      time.Time
+	partial      bool
+	unstable     bool
+	s3NoteTarget *s3WorkspaceTarget
 }
 
 func (o *scanOutcome) retry(at time.Time) {
@@ -105,7 +106,11 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 
 	now := time.Now()
-	return s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, missingGrace)
+	outcome, err = s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, missingGrace)
+	if err != nil {
+		return outcome, err
+	}
+	return outcome, s.refreshLocalNoteMetadata(ctx, root, workspaceID)
 }
 
 func (s *Service) reconcileItems(

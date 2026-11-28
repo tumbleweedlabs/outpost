@@ -65,6 +65,8 @@ type Service struct {
 	searchEnabled  bool
 	logger         *slog.Logger
 
+	noteMetadataEnabled bool
+
 	storageData    localDirectory
 	storageUsers   localDirectory
 	managedStorage map[string]config.WorkspaceLocalRoot
@@ -169,6 +171,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		newWatcher:     func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
 	}
 	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
+	s.noteMetadataEnabled = detectNoteMetadata(ctx, opts.Store)
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		if users != nil {
 			users.Close()
@@ -357,7 +360,11 @@ func (s *Service) ScanExisting(ctx context.Context) error {
 		var err error
 		if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
 			unlock()
-			_, err = s.scanS3Workspace(ctx, workspace)
+			var outcome scanOutcome
+			outcome, err = s.scanS3Workspace(ctx, workspace)
+			if outcome.s3NoteTarget != nil {
+				err = s.refreshS3NoteMetadata(ctx, workspace.WorkspaceID, *outcome.s3NoteTarget)
+			}
 		} else {
 			_, err = s.scanAndReport(ctx, workspace, false, nil)
 			unlock()

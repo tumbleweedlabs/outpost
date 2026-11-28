@@ -1288,6 +1288,57 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByRole('link', { name: 'Back to folder' })).toBeVisible();
   });
 
+  test('edits Properties without changing unrelated bytes and navigates by tag and heading', async ({ page, context, origin, dataDir }) => {
+    const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const notePath = join(workspaceRoot, 'Notes', 'Field Notes.md');
+    const source = '\uFEFF---\r\ntitle: "Original" # keep title comment\r\n' +
+      "tags: ['garden/trees', 'garden/herbs'] # keep tag comment\r\n" +
+      'aliases:\r\n  - \u0027Old name\u0027 # keep alias comment\r\n' +
+      'untouched: {nested: true}\r\nfeature: true\r\nvisits: 2\r\n---\r\n' +
+      '# Start\r\n\r\nText with #garden/trees.\n\r\n' +
+      'Second Section\r\n--------------\r\n\r\n```md\r\n# Not a heading\r\n```\r\n';
+    await writeFile(notePath, source);
+    await writeFile(join(workspaceRoot, 'Notes', 'Other.md'), '# Other\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByText('Tags', { exact: true }).click();
+    await page.getByRole('button', { name: '#garden 1', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('link', { name: 'Other' })).toHaveCount(0);
+    await list.getByRole('link', { name: 'Field Notes' }).click();
+
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.focus();
+    await editor.press('Backspace');
+
+    await page.getByText('Properties (6)', { exact: true }).click();
+    await page.getByLabel('title', { exact: true }).fill('Revised: field notes');
+    await page.getByLabel('tags item 2', { exact: true }).fill('garden/flowers');
+    await page.getByLabel('aliases item 1', { exact: true }).fill("Today's name");
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+
+    const expected = source.replace('"Original"', '"Revised: field notes"')
+      .replace("'garden/herbs'", "'garden/flowers'").replace("'Old name'", "'Today''s name'");
+    await expect.poll(() => readFile(notePath, 'utf8')).toBe(expected);
+    await expect(page.getByRole('button', { name: '#garden/flowers 1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '#garden/herbs 1' })).toHaveCount(0);
+    await page.getByText('Outline', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Not a heading' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Second Section', exact: true }).click();
+    await expect(editor).toBeFocused();
+    const selectedLine = await editor.evaluate((element) => {
+      const selection = element.ownerDocument.getSelection();
+      return selection?.anchorNode?.parentElement?.closest('.cm-line')?.textContent;
+    });
+    expect(selectedLine?.trim()).toBe('Second Section');
+
+    await page.getByRole('button', { name: 'Edit raw YAML' }).click();
+    await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(editor).toBeFocused();
+  });
+
   test('captures Untitled notes, edits Styled/Raw with shortcuts safe, handles 412 conflict, and routes Drive Markdown', async ({ page, context, origin, dataDir }) => {
     const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(workspaceRoot, 'Notes', '.obsidian', 'plugins'), { recursive: true });

@@ -107,11 +107,24 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 	// Capture hashes from the committed version before entering SQLite's
 	// writer. If an external editor won the race, the original fingerprint
 	// still lets the next scan report that edit.
+	var folders []sqlcgen.DriveItem
+	if s.noteMetadataEnabled {
+		var err error
+		folders, err = m.queries.ListRegisteredNoteFolders(ctx, m.workspaceID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	refreshNotes := false
 	for _, op := range m.applied {
+		refreshNotes = refreshNotes || op.move != nil
 		for i := range op.entries {
 			found := &op.entries[i]
 			if found.info != nil && !found.info.IsDir() {
 				found.contentHash, _ = hashObservation(ctx, m.root, *found)
+				if op.move == nil {
+					s.prepareNoteMetadata(m.root, found, folders)
+				}
 			}
 		}
 	}
@@ -130,6 +143,11 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 		for i, op := range m.applied {
 			if op.uploaded {
 				s.queueUploadedThumbnail(m.workspaceID, items[i])
+			}
+		}
+		if refreshNotes {
+			if refreshErr := s.refreshLocalNoteMetadata(ctx, m.root, m.workspaceID); refreshErr != nil {
+				s.logger.WarnContext(ctx, "could not refresh Notes after Drive move", "error", refreshErr)
 			}
 		}
 	}
@@ -254,6 +272,11 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 			row, indexed, err := s.indexItemTx(ctx, q, m.workspaceID, 0, found, true)
 			if err != nil {
 				return nil, nil, err
+			}
+			if found.noteMetadata != nil {
+				if _, err := writeNoteMetadataTx(ctx, q, m.workspaceID, row.ID, noteMetadataContentVersion(found), *found.noteMetadata); err != nil {
+					return nil, nil, err
+				}
 			}
 			changes = append(changes, indexed...)
 			if i == 0 {
