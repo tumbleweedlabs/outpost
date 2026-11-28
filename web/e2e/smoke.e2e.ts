@@ -3319,3 +3319,60 @@ test('creates nickname-only and company-only Contacts with labeled dates', async
   await expect(page.getByText('Other important date · Founding date')).toBeVisible();
   await expect(page.getByText('2000-01-01')).toBeVisible();
 });
+
+test('manages Contact Groups from the sidebar and Contact card', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+  for (const first_name of ['Ada', 'Lin', 'Grace']) {
+    await post(context, origin, '/address-books/' + book.id + '/contacts', { first_name });
+  }
+  await post(context, origin, '/address-books/' + work.id + '/contacts', { first_name: 'Pat' });
+  await page.goto('/contacts');
+  await expect(page.getByRole('button', { name: 'Personal', exact: true })).toHaveAttribute('aria-current', 'true');
+
+  await page.getByRole('button', { name: 'New Group' }).click();
+  await page.getByLabel('Group name').fill('Neighbors');
+  await page.getByRole('button', { name: 'Create Group' }).click();
+  await page.getByRole('button', { name: 'Neighbors', exact: true }).click();
+  await expect(page.getByText('No Contacts in this Group')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Add members', exact: true }).click();
+  await expect(page.getByText('Select Contacts to add to the Group.')).toBeVisible();
+  await expect(page.getByLabel('Group for selected Contacts').locator('option:checked')).toHaveText('Neighbors');
+  await page.getByRole('checkbox', { name: 'Select Ada' }).check();
+  await page.getByRole('checkbox', { name: 'Select Lin' }).check();
+  await page.getByRole('button', { name: 'Add selected Contacts' }).click();
+  await page.getByRole('button', { name: 'Neighbors', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Ada', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Grace', exact: true })).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Rename Group' }).click();
+  await page.getByLabel('Group name').fill('Friends');
+  await page.getByRole('button', { name: 'Save name' }).click();
+  await expect(page.getByRole('button', { name: 'Friends', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Ada', exact: true }).click();
+  const detail = page.getByRole('region', { name: 'Contact details' });
+  await expect(detail.getByText('Friends', { exact: true })).toBeVisible();
+  await detail.getByRole('button', { name: 'Remove from Friends' }).click();
+  await expect(detail.getByRole('button', { name: 'Remove from Friends' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Ada', exact: true })).toHaveCount(0);
+
+  await detail.getByLabel('Group for this Contact').selectOption({ label: 'Friends' });
+  await detail.getByRole('button', { name: 'Add to Group' }).click();
+  await expect(detail.getByRole('button', { name: 'Remove from Friends' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Work', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pat', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Friends', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Personal', exact: true }).click();
+  await page.getByRole('button', { name: 'Friends', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete Group' }).click();
+  await page.getByRole('button', { name: 'Confirm Group deletion' }).click();
+  await expect(page.getByRole('button', { name: 'Friends', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Ada', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Grace', exact: true })).toBeVisible();
+});

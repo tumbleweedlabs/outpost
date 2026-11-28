@@ -45,6 +45,13 @@
   retries. This initial endpoint supports discovery and event CRUD. Collection
   reports and incremental sync are tracked in #189.
 
+- Create, rename, and delete Contact Groups within an Address Book. Filter by
+  Group, assign selected Contacts in bulk, or change membership from a Contact
+  card. Group membership lives in a separate vCard and imported categories
+  appear as labels. The authenticated API exposes Groups at
+  `/api/v1/address-books/{id}/groups` and `/api/v1/contact-groups/{id}`.
+  Use `group_id` to filter an Address Book’s Contacts.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

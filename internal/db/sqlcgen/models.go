@@ -83,6 +83,22 @@ type Contact struct {
 	Organization  string `json:"organization"`
 	Card          string `json:"card"`
 	Version       int64  `json:"version"`
+	Uid           string `json:"uid"`
+}
+
+type ContactGroup struct {
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	Uid           string `json:"uid"`
+	Name          string `json:"name"`
+	Card          string `json:"card"`
+	Version       int64  `json:"version"`
+}
+
+type ContactGroupMember struct {
+	GroupID   string `json:"group_id"`
+	MemberUid string `json:"member_uid"`
 }
 
 type DavPrincipal struct {

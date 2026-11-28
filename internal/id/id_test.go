@@ -14,8 +14,8 @@ func TestAllCanonicalPrefixesGenerateAndParse(t *testing.T) {
 	t.Parallel()
 
 	prefixes := id.KnownPrefixes()
-	if len(prefixes) != 18 {
-		t.Fatalf("expected 18 canonical prefixes (7 Phase 0 + 11 reserved ADR-0013), got %d", len(prefixes))
+	if len(prefixes) != 19 {
+		t.Fatalf("expected 19 canonical prefixes, got %d", len(prefixes))
 	}
 
 	for _, p := range prefixes {

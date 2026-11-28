@@ -45,7 +45,8 @@ type ContactPageInput struct {
 type listContactsInput struct {
 	ContactIDInput
 	ContactPageInput
-	Sort string `query:"sort" default:"first" enum:"first,last"`
+	Sort    string `query:"sort" default:"first" enum:"first,last"`
+	GroupID string `query:"group_id"`
 }
 type bookPageOutput struct{ Body pagination.Page[addressBook] }
 type ContactSummary struct {
@@ -142,6 +143,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 	})
 	create := contactsOperation("createContact", "POST", path, "Create a Contact")
 	create.DefaultStatus = 201
+	create.Errors = append(create.Errors, 409)
 	create.MaxBodyBytes = 5 << 20
 	create.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
 	huma.Register(api, create, func(ctx context.Context, in *createContactInput) (*contactOutput, error) {
@@ -154,13 +156,17 @@ func registerContacts(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		contactID := id.MustNew(id.PrefixContact)
-		card, err := editCard(contacts.NewCard(contactID), in.Body)
+		uid := contacts.NormalizeUID(contactID)
+		if err := ensureAvailableAddressObjectUID(ctx, q, p.WorkspaceID, in.ID, uid); err != nil {
+			return nil, err
+		}
+		card, err := editCard(contacts.NewCard("urn:uuid:"+uid), in.Body)
 		if err != nil {
 			return nil, err
 		}
 		fields, _ := contacts.Project(card)
 		row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
-			ID: contactID, WorkspaceID: p.WorkspaceID, AddressBookID: in.ID,
+			ID: contactID, WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, Uid: uid,
 			FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
 		})
 		if err != nil {
@@ -318,6 +324,9 @@ func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput
 			return NewProblem(412, "precondition_failed", "The Contact has changed").WithExtension("current_etag", contactETag(current))
 		}
 		if edit == nil {
+			if err := removeContactFromGroups(ctx, deps, q, current); err != nil {
+				return err
+			}
 			if err := q.DeleteContact(ctx, sqlcgen.DeleteContactParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
@@ -395,11 +404,10 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 	if err != nil {
 		return nil, err
 	}
-	q := store.Queries()
-	if err := checkAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
-		return nil, err
-	}
 	scope := in.ID + ":" + in.Sort + ":"
+	if in.GroupID != "" {
+		scope = in.GroupID + ":" + scope
+	}
 	cursor, err := contactsCursor(in.Cursor, scope, id.PrefixContact)
 	if err != nil {
 		return nil, err
@@ -411,26 +419,46 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 		}
 	}
 	items := make([]ContactSummary, 0, in.Limit+1)
-	if in.Sort == "last" {
-		rows, err := q.ListContactsLastName(ctx, sqlcgen.ListContactsLastNameParams{
-			WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, FirstCursor: names[0], LastCursor: names[1], IDCursor: cursor.ID, PageLimit: int64(in.Limit + 1),
-		})
-		if err != nil {
-			return nil, err
+	err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := checkAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
+			return err
 		}
-		for _, r := range rows {
-			items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
+		if in.GroupID != "" {
+			_, err := q.CheckContactGroupInBook(ctx, sqlcgen.CheckContactGroupInBookParams{
+				WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, ID: in.GroupID,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return NewProblem(404, "not_found", "Contact Group not found")
+			}
+			if err != nil {
+				return err
+			}
 		}
-	} else {
-		rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
-			WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, FirstCursor: names[0], LastCursor: names[1], IDCursor: cursor.ID, PageLimit: int64(in.Limit + 1),
-		})
-		if err != nil {
-			return nil, err
+		if in.Sort == "last" {
+			rows, err := q.ListContactsLastName(ctx, sqlcgen.ListContactsLastNameParams{
+				WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, GroupID: in.GroupID, FirstCursor: names[0], LastCursor: names[1], IDCursor: cursor.ID, PageLimit: int64(in.Limit + 1),
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
+			}
+		} else {
+			rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
+				WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, GroupID: in.GroupID, FirstCursor: names[0], LastCursor: names[1], IDCursor: cursor.ID, PageLimit: int64(in.Limit + 1),
+			})
+			if err != nil {
+				return err
+			}
+			for _, r := range rows {
+				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
+			}
 		}
-		for _, r := range rows {
-			items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	page, err := contactPage(items, in.Limit, func(r ContactSummary) (pagination.Cursor, error) {
 		first, last := r.FirstName, r.LastName
