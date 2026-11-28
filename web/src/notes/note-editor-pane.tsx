@@ -721,9 +721,11 @@ export function NoteEditorPane({
 
         <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
           <MarkdownEditor
+            key={`${doc.id}:${reloadEpoch}`}
             docKey={`${doc.id}:${reloadEpoch}`}
             initialContent={doc.content}
             mode={mode}
+            propertiesDisabled={Boolean(conflict)}
             onChange={handleEditorChange}
             onToggleMode={toggleMode}
             editorViewRef={editorViewRef}

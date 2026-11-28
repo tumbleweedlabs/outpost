@@ -34,6 +34,8 @@ type fakeS3Server struct {
 	listFail     int
 	listStarted  chan struct{}
 	listRelease  chan struct{}
+	getStarted   chan struct{}
+	getRelease   chan struct{}
 	buckets      map[string]map[string]fakeS3Object
 	listCount    int
 	headCount    int
@@ -78,6 +80,15 @@ func (f *fakeS3Server) HoldListing() (<-chan struct{}, func()) {
 	defer f.mu.Unlock()
 	started, release := make(chan struct{}), make(chan struct{})
 	f.listStarted, f.listRelease = started, release
+	var once sync.Once
+	return started, func() { once.Do(func() { close(release) }) }
+}
+
+func (f *fakeS3Server) HoldNextObjectGet() (<-chan struct{}, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	started, release := make(chan struct{}), make(chan struct{})
+	f.getStarted, f.getRelease = started, release
 	var once sync.Once
 	return started, func() { once.Do(func() { close(release) }) }
 }
@@ -239,16 +250,27 @@ func (f *fakeS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	obj, exists := objs[key]
+	var started, release chan struct{}
 	if r.Method == http.MethodHead {
 		f.headCount++
 	} else {
 		f.getCount++
+		started, release = f.getStarted, f.getRelease
+		f.getStarted, f.getRelease = nil, nil
 		if rng := r.Header.Get("Range"); rng != "" {
 			f.rangeHeaders = append(f.rangeHeaders, rng)
 		}
 	}
 	f.mu.Unlock()
 
+	if started != nil {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if !exists {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`))

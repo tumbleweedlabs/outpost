@@ -392,6 +392,14 @@ func (s *Service) followS3Step(ctx context.Context, workspace sqlcgen.ListDriveW
 	m.setStatusLocked(status)
 	m.mu.Unlock()
 
+	// Drive readiness and the next poll reflect the canonical listing.
+	// Project Note metadata afterward and publish its own change signals.
+	if outcome.s3NoteTarget != nil {
+		if err := s.refreshS3NoteMetadata(ctx, workspace.WorkspaceID, *outcome.s3NoteTarget); err != nil && ctx.Err() == nil {
+			s.logger.WarnContext(ctx, "could not refresh S3 Note metadata", "workspace_id", workspace.WorkspaceID, "error", err)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():

@@ -18,6 +18,7 @@ import { AddNoteFolderDialog, NoteFolderManager } from './folders';
 import { NoteFolderTree, NoteRows, type NoteNavigation } from './navigation';
 import { NoteEditorPane } from './note-editor-pane';
 import { NotesViewControls, useNotesPreferences } from './preferences';
+import { TagBrowser } from './tag-browser';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
@@ -27,6 +28,7 @@ export function NotesPage({ userID }: { userID: string }) {
   const queryClient = useQueryClient();
   const { canWrite, readOnly } = useDriveUploads();
   const [filter, setFilter] = useState('');
+  const [tag, setTag] = useState<string>();
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<NoteFolder>();
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -55,6 +57,7 @@ export function NotesPage({ userID }: { userID: string }) {
     mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
     onSuccess: (created) => {
       setFilter('');
+      setTag(undefined);
       setJustCreatedID(created.id);
       void refresh();
       void navigate({ to: '/notes/$noteId', params: { noteId: created.id } });
@@ -148,9 +151,13 @@ export function NotesPage({ userID }: { userID: string }) {
             aria-label="Filter Notes" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} />
         </label>
         <NotesViewControls prefs={prefs} />
-        {normalizedFilter ? (
+        <TagBrowser userID={userID} selected={tag} onSelect={setTag} />
+        {tag && <button type="button" className="secondary-button notes-clear-tag" onClick={() => setTag(undefined)}>
+          Clear <bdi>#{tag}</bdi>
+        </button>}
+        {normalizedFilter || tag ? (
           <nav className="notes-list-nav" aria-label="Notes list">
-            <NoteRows {...folderNav} filter={normalizedFilter} />
+            <NoteRows {...folderNav} filter={normalizedFilter} tag={tag} />
           </nav>
         ) : (
           <div className="notes-browser" data-layout={prefs.layout}>

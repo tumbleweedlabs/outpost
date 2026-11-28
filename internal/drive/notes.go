@@ -182,6 +182,7 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 
 type NoteListOptions struct {
 	ParentID string
+	Tag      string
 	Direct   bool
 	Preview  bool
 	Sort     string
@@ -200,7 +201,12 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 	if opts.Sort == "" {
 		opts.Sort = "modified"
 	}
+	tag, err := noteTagFilter(opts.Tag)
+	if err != nil {
+		return NoteList{}, err
+	}
 	params := sqlcgen.ListNotesInRegisteredFoldersParams{
+		TagPath:     tag,
 		WorkspaceID: workspaceID,
 		ParentID:    opts.ParentID,
 		SortBy:      opts.Sort,
@@ -210,6 +216,9 @@ func (s *Service) ListNotes(ctx context.Context, workspaceID string, opts NoteLi
 		params.Direct = 1
 	}
 	scope := workspaceID + ":" + opts.ParentID + ":" + opts.Sort + ":" + strconv.FormatBool(opts.Direct) + ":"
+	if tag != "" {
+		scope += "tag=" + tag + ":"
+	}
 	if opts.Cursor != "" {
 		cursor, err := pagination.DecodeCursor(opts.Cursor)
 		if err != nil {

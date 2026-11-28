@@ -1163,6 +1163,23 @@ export interface paths {
         patch: operations["reorderNoteFolder"];
         trace?: never;
     };
+    "/api/v1/notes/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List nested Note tags and counts */
+        get: operations["listNoteTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/{id}": {
         parameters: {
             query?: never;
@@ -1180,6 +1197,23 @@ export interface paths {
         head?: never;
         /** Rename a Markdown note inline without rewriting its body */
         patch: operations["renameNote"];
+        trace?: never;
+    };
+    "/api/v1/notes/{id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read indexed Note metadata */
+        get: operations["getNoteMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/notes/{id}/pin": {
@@ -1642,6 +1676,13 @@ export interface components {
             shares_max_lifetime_hours?: number;
             storage_local_root?: string;
         };
+        Heading: {
+            /** Format: int64 */
+            level: number;
+            /** Format: int64 */
+            line: number;
+            text: string;
+        };
         HighlightSpan: {
             /**
              * Format: int64
@@ -1860,6 +1901,14 @@ export interface components {
             /** @description Running Outpost server version. */
             server_version: string;
         };
+        Metadata: {
+            aliases: string[] | null;
+            headings: components["schemas"]["Heading"][] | null;
+            /** @description Normalized explicit tags without a leading hash. Parent paths are derived separately. */
+            tags: string[] | null;
+            /** @description YAML title when provided, otherwise the current filename without its extension. */
+            title: string;
+        };
         NewAccount: {
             display_name?: string;
             /** Format: email */
@@ -1934,6 +1983,22 @@ export interface components {
             size_bytes: number;
             /** @description Display title without the .md extension. */
             title: string;
+        };
+        NoteTag: {
+            /**
+             * Format: int64
+             * @description Distinct Notes with this tag or one of its descendants.
+             */
+            count: number;
+            path: string;
+        };
+        NoteTagList: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["NoteTag"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
         };
         OAuthMeta: {
             /** @description OAuth 2.0 PKCE authorization endpoint. */
@@ -7162,6 +7227,8 @@ export interface operations {
     listNotes: {
         parameters: {
             query?: {
+                /** @description Match an inline or YAML tag and its descendants. Case-insensitive. */
+                tag?: string;
                 /** @description Optional registered Note Folder or subfolder ID. */
                 parent_id?: string;
                 /** @description Include a bounded Markdown prefix for each available note. */
@@ -7561,6 +7628,58 @@ export interface operations {
             };
         };
     };
+    listNoteTags: {
+        parameters: {
+            query?: {
+                /** @description Opaque pagination cursor. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteTagList"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getNote: {
         parameters: {
             query?: never;
@@ -7776,6 +7895,66 @@ export interface operations {
             };
             /** @description Precondition Failed */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getNoteMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Metadata"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

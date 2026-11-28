@@ -113,6 +113,20 @@ describe('shared Obsidian fixture corpus round-tripping in CodeMirror 6', () => 
     });
   }
 
+  it('protects the hidden frontmatter delimiter at the start of the body', () => {
+    const raw = '---\r\ntitle: Example\r\n---\r\nHello';
+    const mode = new Compartment();
+    const styled = createMarkdownEditorState({ doc: raw, mode: 'styled', modeCompartment: mode });
+    const start = styled.selection.main.head;
+    expect(start).toBe(styled.doc.line(4).from);
+    const backspace = { from: start - 1, to: start };
+    expect(serializeEditorDoc(styled.update({ changes: backspace, userEvent: 'delete.backward' }).state)).toBe(raw);
+    expect(serializeEditorDoc(styled.update({ changes: { from: start, insert: 'Say ' } }).state)).toBe(raw.replace('Hello', 'Say Hello'));
+
+    const rawMode = styled.update({ effects: mode.reconfigure(createRawExtension()) }).state;
+    expect(serializeEditorDoc(rawMode.update({ changes: backspace }).state)).toBe(raw.replace('---\r\nHello', '---Hello'));
+  });
+
   it('preserves mixed CRLF and LF line endings untouched', () => {
     const mixed = '---\r\ntitle: Mixed\r\n---\n\nLF paragraph\nCRLF line\r\n';
     const modeCompartment = new Compartment();

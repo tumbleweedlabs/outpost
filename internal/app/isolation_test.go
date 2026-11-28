@@ -340,6 +340,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusNoContent,
 		},
+		{http.MethodGet, notesBasePath + "/{id}/metadata"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Metadata.md", "content": "# Private heading"}, nil)
+				return isolationTarget{id: note.ID}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodGet, notesBasePath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Read.md", "content": "# Secret\n"}, nil)
