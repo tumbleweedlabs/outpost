@@ -75,6 +75,46 @@ func TestPublicSharePreviewUsesLiveScopedContent(t *testing.T) {
 	}
 }
 
+func TestPublicShareDisplayPreviewRespectsUnlockAndRevocation(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	photo := seedPreviewBytes(t, f, "large.png", append(makeTestPNG(t, 1921, 40), make([]byte, 10_000_001)...))
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+		"item_id": photo.ID, "password": "large photo password",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	link := decodeIsolation[shares.ShareLink](t, raw)
+	public := "/api/v1/public/shares/" + extractShareToken(t, link.URL)
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/preview", nil, nil, nil)
+	assertAccountStatus(t, res, raw, http.StatusUnauthorized, "share_locked")
+	assertPublicSharePrivacyHeaders(t, res)
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, public+"/unlock", map[string]string{"password": "large photo password"}, nil, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+	unlock := res.Cookies()[0]
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/metadata", nil, unlock, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	meta := decodeIsolation[map[string]any](t, raw)
+	if meta["display_preview_supported"] != true || meta["etag"] == nil {
+		t.Fatalf("expected a selectable shared preview: %s", raw)
+	}
+	version := "?version=" + url.QueryEscape(meta["etag"].(string))
+	headers := map[string]string{"Range": "bytes=0-11"}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/preview"+version, nil, unlock, headers)
+	assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+	assertPublicSharePrivacyHeaders(t, res)
+	if string(raw[:4]) != "RIFF" || string(raw[8:]) != "WEBP" || res.Header.Get("Content-Type") != "image/webp" {
+		t.Fatalf("expected a ranged WebP display preview: %q, %v", raw, res.Header)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/preview?version=stale", nil, unlock, nil)
+	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+	res, raw = doJSONReq(t, f.ti, http.MethodDelete, sharesAPIPath+"/"+link.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, public+"/preview"+version, nil, unlock, headers)
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "share_unavailable")
+	assertPublicSharePrivacyHeaders(t, res)
+}
+
 func TestPublicShareMarkdownPreviewUsesPlainText(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)

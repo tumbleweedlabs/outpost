@@ -534,7 +534,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
           {detailsOpen && <DetailsInspector id={detailsID} userID={userID} item={singleItem} close={closeDetails}
             onShare={(item) => setShareDialog({ location, item })} />}
         </div>
-        {previewItem && <DriveLightbox items={previewFiles} active={previewItem}
+        {previewItem && <DriveLightbox userID={userID} items={previewFiles} active={previewItem}
           onSelect={setPreviewID} close={() => {
             setPreviewID(undefined);
             if (readOnly && file) void router.navigate({ to: '/drive', search: { folder, view }, replace: true });

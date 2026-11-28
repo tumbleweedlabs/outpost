@@ -780,6 +780,34 @@ test.describe('Drive', () => {
     await expect(photoTrigger).toBeFocused();
   });
 
+  test('uses a selective display preview and falls back for RAW files with no embedded JPEG', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
+    await writeFile(join(root, 'large.png'), Buffer.concat([png, Buffer.alloc(10_000_001)]));
+    await writeFile(join(root, 'missing.dng'), Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    const files = page.getByRole('table', { name: 'Files list' });
+    const lightbox = page.getByTestId('drive-lightbox');
+
+    const response = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith('/preview') && res.status() === 200);
+    await files.getByRole('button', { name: 'large.png', exact: true }).click();
+    const preview = await response;
+    expect(preview.headers()['content-type']).toBe('image/webp');
+    expect(new URL(preview.url()).searchParams.get('version')).toBeTruthy();
+    const photo = lightbox.getByRole('img', { name: 'large.png', exact: true });
+    await expect(photo).toHaveAttribute('src', /^blob:/);
+    await expect.poll(() => photo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(3);
+    await lightbox.getByRole('button', { name: 'Close preview' }).click();
+
+    await files.getByRole('button', { name: 'missing.dng', exact: true }).click();
+    await expect(lightbox.getByRole('heading', { name: 'Preview unavailable for this file' })).toBeVisible();
+    const download = page.waitForEvent('download');
+    await lightbox.getByRole('button', { name: 'Download original' }).first().click();
+    expect((await download).suggestedFilename()).toBe('missing.dng');
+  });
+
   test('loads a PDF on demand, seeks native audio and video, and downloads unplayable media', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files');
@@ -1565,6 +1593,8 @@ test.describe('Read-only file Share Links', () => {
     const pdf = previewPDF();
     await writeFile(join(root, 'Notes', 'Shared.pdf'), pdf);
     await writeFile(join(root, 'Notes', 'Shared.webm'), await readFile(new URL('../../testdata/previews/seek.webm', import.meta.url)));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
+    await writeFile(join(root, 'Notes', 'Shared.png'), Buffer.concat([png, Buffer.alloc(10_000_001)]));
 
     async function driveItems(parent?: string): Promise<components['schemas']['Item'][]> {
       const res = await context.request.get(origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''));
@@ -1572,7 +1602,7 @@ test.describe('Read-only file Share Links', () => {
       return (await res.json()).items;
     }
     const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
-    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm']));
+    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm', 'Shared.png']));
     const items = await driveItems(folder.id);
     const password = 'private note passphrase';
     const shareNote = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
@@ -1584,6 +1614,10 @@ test.describe('Read-only file Share Links', () => {
 
     const shareVideo = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
       item_id: items.find((item) => item.name === 'Shared.webm')!.id,
+    });
+
+    const sharePhoto = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.png')!.id,
     });
 
     const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
@@ -1639,6 +1673,14 @@ test.describe('Read-only file Share Links', () => {
         await sought;
         return el.currentTime;
       })).toBeCloseTo(4);
+
+      const photoPage = new URL(sharePhoto.url!).pathname;
+      const display = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + photoPage.slice(3) + '/preview') && res.status() === 200);
+      await recipient.goto(photoPage);
+      expect((await display).headers()['content-type']).toBe('image/webp');
+      const image = recipient.getByRole('img', { name: 'Shared.png', exact: true });
+      await expect(image).toHaveAttribute('src', /^blob:/);
+      await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(3);
       expect(externalRequests).toEqual([]);
     } finally {
       await anon.close();
