@@ -42,7 +42,11 @@ JOIN users u ON u.id = s.user_id
 LEFT JOIN drive_items d ON d.workspace_id = s.workspace_id AND d.id = s.item_id
 WHERE s.workspace_id = sqlc.arg(workspace_id)
   AND (sqlc.arg(item_id) = '' OR s.item_id = sqlc.arg(item_id))
-  AND (sqlc.arg(include_revoked) = 1 OR s.revoked_at IS NULL)
+  AND CASE CAST(sqlc.arg(lifecycle) AS TEXT)
+      WHEN 'current' THEN s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > sqlc.arg(now))
+      WHEN 'archived' THEN s.revoked_at IS NOT NULL OR s.expires_at <= sqlc.arg(now)
+      ELSE sqlc.arg(include_revoked) = 1 OR s.revoked_at IS NULL
+  END
   AND (s.created_at < sqlc.arg(before_time) OR (s.created_at = sqlc.arg(before_time) AND s.id < sqlc.arg(before_id)))
 ORDER BY s.created_at DESC, s.id DESC
 LIMIT sqlc.arg(page_size);
