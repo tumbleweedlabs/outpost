@@ -244,7 +244,10 @@ export interface paths {
         };
         /** Get Workspace storage setup and config lock */
         get: operations["getAdminWorkspaceStorage"];
-        /** Set or clear a Workspace storage override */
+        /**
+         * Set or clear a Workspace storage override
+         * @description S3 assignments require ListBucket and GetObject at the effective prefix. Write and Delete are optional, and Delete requires Write. Capability failures leave the current assignment active. An empty override prefix selects the bucket root. Reassignment changes the location used by Drive and Notes. Existing bytes stay in the old location.
+         */
         put: operations["updateAdminWorkspaceStorage"];
         post?: never;
         delete?: never;
@@ -2031,6 +2034,7 @@ export interface components {
         DriveStruct: {
             /** @enum {string} */
             backend: "local" | "s3";
+            can_delete: boolean;
             preview_tools?: components["schemas"]["PreviewToolCapabilities"];
             read_only: boolean;
         };
@@ -3680,20 +3684,26 @@ export interface components {
         WorkspaceS3Patch: {
             access_key_id?: string;
             bucket: string;
+            /** @description Allow removals and relocations. Requires write. */
+            delete?: boolean;
             endpoint: string;
             path_style?: boolean;
             prefix?: string;
             region?: string;
             secret_access_key?: string;
+            /** @description Allow uploads and edits. Read access is required. */
+            write?: boolean;
         };
         WorkspaceS3View: {
             access_key_id_set: boolean;
             bucket: string;
+            delete: boolean;
             endpoint: string;
             path_style: boolean;
             prefix: string;
             region: string;
             secret_access_key_set: boolean;
+            write: boolean;
         };
         WorkspaceSearchResults: {
             /** @description Drive matches in relevance order, with duplicates of returned Notes removed. */
@@ -3722,6 +3732,8 @@ export interface components {
             /** @enum {string} */
             source: "default" | "db" | "toml" | "env";
             storage_slug: string;
+            verified_delete: boolean;
+            verified_write: boolean;
         };
         WorkspaceStorageInputBody: {
             /**

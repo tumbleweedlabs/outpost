@@ -149,7 +149,7 @@ func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, w
 	if n == 0 {
 		return searchWritten || linksWritten, nil
 	}
-	if _, err := q.DB().ExecContext(ctx, `DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?`, workspaceID, itemID); err != nil {
+	if err := q.DeleteNoteTagPaths(ctx, sqlcgen.DeleteNoteTagPathsParams{WorkspaceID: workspaceID, ItemID: itemID}); err != nil {
 		return false, err
 	}
 	// Generate each ancestor once per note, even when several tags share it.

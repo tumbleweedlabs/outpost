@@ -624,6 +624,9 @@
             ],
             "type": "string"
           },
+          "can_delete": {
+            "type": "boolean"
+          },
           "preview_tools": {
             "$ref": "#/components/schemas/PreviewToolCapabilities"
           },
@@ -633,6 +636,7 @@
         },
         "required": [
           "backend",
+          "can_delete",
           "read_only"
         ],
         "type": "object"
@@ -5204,6 +5208,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "delete": {
+            "description": "Allow removals and relocations. Requires write.",
+            "type": "boolean"
+          },
           "endpoint": {
             "maxLength": 2048,
             "minLength": 1,
@@ -5224,6 +5232,10 @@
             "maxLength": 4096,
             "type": "string",
             "writeOnly": true
+          },
+          "write": {
+            "description": "Allow uploads and edits. Read access is required.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5241,6 +5253,9 @@
           "bucket": {
             "type": "string"
           },
+          "delete": {
+            "type": "boolean"
+          },
           "endpoint": {
             "type": "string"
           },
@@ -5255,9 +5270,14 @@
           },
           "secret_access_key_set": {
             "type": "boolean"
+          },
+          "write": {
+            "type": "boolean"
           }
         },
         "required": [
+          "write",
+          "delete",
           "endpoint",
           "region",
           "bucket",
@@ -5341,9 +5361,17 @@
           },
           "storage_slug": {
             "type": "string"
+          },
+          "verified_delete": {
+            "type": "boolean"
+          },
+          "verified_write": {
+            "type": "boolean"
           }
         },
         "required": [
+          "verified_write",
+          "verified_delete",
           "storage_slug",
           "backend",
           "default_backend",
@@ -6736,6 +6764,7 @@
         ]
       },
       "put": {
+        "description": "S3 assignments require ListBucket and GetObject at the effective prefix. Write and Delete are optional, and Delete requires Write. Capability failures leave the current assignment active. An empty override prefix selects the bucket root. Reassignment changes the location used by Drive and Notes. Existing bytes stay in the old location.",
         "operationId": "updateAdminWorkspaceStorage",
         "parameters": [
           {
