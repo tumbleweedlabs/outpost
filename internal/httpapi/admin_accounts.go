@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -160,6 +162,9 @@ func registerAdminUsers(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 			return nil, err
 		}
 		if err := svc.DeleteUser(ctx, p, input.ID, ClientInfoFromContext(ctx).IP); err != nil {
+			if errors.Is(err, drive.ErrStorageBusy) {
+				return nil, mapDriveError(ctx, deps, err)
+			}
 			return nil, mapAuthError(ctx, deps.Logger, err)
 		}
 		return nil, nil

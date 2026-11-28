@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Download, File } from 'lucide-react';
+import type { components } from '../api/schema';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { ActionError, PasswordField, SubmitButton, submit, useAction, value } from '../account/controls';
 import { Standalone } from '../account/standalone';
 import { formatSize } from '../drive/views';
+import { SharedFilePreview } from './file-preview';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -71,9 +73,28 @@ export function PublicSharePage({ token }: { token: string }) {
     return <PublicShareUnavailable />;
   }
 
-  const share = query.data;
+  return <PublicShareItem token={token} share={query.data} refresh={query.refetch} />;
+}
+
+function PublicShareItem({ token, share, refresh }: {
+  token: string;
+  share: components['schemas']['PublicShare'];
+  refresh: () => Promise<unknown>;
+}) {
+  const preview = useQuery({
+    queryKey: ['public-share-preview', token],
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/public/shares/{token}/metadata', {
+      signal,
+      params: { path: { token } },
+    })),
+  });
+  const base = '/api/v1/public/shares/' + encodeURIComponent(token);
   return (
-    <Standalone title={share.name}>
+    <Standalone title={share.name} wide>
       <div className="public-share-card" data-testid="public-share-view">
         <p className="public-share-meta">
           <File size={18} aria-hidden="true" />
@@ -81,6 +102,22 @@ export function PublicSharePage({ token }: { token: string }) {
           <span aria-hidden="true">·</span>
           <span>Shared via {share.instance_name}</span>
         </p>
+        <section className="public-share-preview" aria-label="File preview">
+          {preview.isPending && <p role="status">Loading preview…</p>}
+          {preview.isError && (
+            <div role="alert">
+              <p>{preview.error instanceof APIError ? preview.error.message : 'Could not load the preview.'}</p>
+              <button className="secondary-button" type="button" onClick={() => {
+                if (preview.error instanceof APIError && [401, 404].includes(preview.error.status)) void refresh();
+                else void preview.refetch();
+              }}>Try again</button>
+            </div>
+          )}
+          {preview.isSuccess && (
+            <SharedFilePreview key={token + preview.data.etag} contentURL={base + '/content'}
+              thumbnailURL={base + '/thumbnail'} metadata={preview.data} reload={() => void preview.refetch()} />
+          )}
+        </section>
         <dl className="profile-details public-share-details">
           <div><dt>File type</dt><dd>{share.content_type}</dd></div>
           <div><dt>Modified</dt><dd><time dateTime={share.modified_at}>{dateFormat.format(new Date(share.modified_at))}</time></dd></div>

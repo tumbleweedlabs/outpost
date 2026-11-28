@@ -65,6 +65,8 @@ type Service struct {
 	searchEnabled  bool
 	logger         *slog.Logger
 
+	noteMetadataEnabled bool
+
 	storageData    localDirectory
 	storageUsers   localDirectory
 	managedStorage map[string]config.WorkspaceLocalRoot
@@ -72,6 +74,7 @@ type Service struct {
 	managedS3      map[string]config.WorkspaceS3Override
 	workspaceRoots sync.Map // Workspace ID -> SQLite-backed localDirectory
 	workspaceS3    sync.Map // Workspace ID -> SQLite-backed s3WorkspaceTarget
+	s3WriteChecks  sync.Map // s3WorkspaceTarget -> *s3WriteCheck
 
 	storageUpdates  sync.Mutex // Serialize attachment overlap checks and binding publication.
 	mutationLocksMu sync.Mutex
@@ -168,6 +171,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		newWatcher:     func() (*fsnotify.Watcher, error) { return fsnotify.NewBufferedWatcher(256) },
 	}
 	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
+	s.noteMetadataEnabled = detectNoteMetadata(ctx, opts.Store)
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		if users != nil {
 			users.Close()
@@ -276,7 +280,7 @@ func (s *Service) openWorkspaceStorage(ctx context.Context, q *sqlcgen.Queries, 
 	return s.openWorkspace(workspaceID, slug)
 }
 
-// ProvisionNewTx seeds storage within the account transaction. If a later DB
+// ProvisionNewTx prepares Workspace storage and schedules S3 seeding after commit. If a later local DB
 // step rolls back, a retry allocates a fresh slug rather than claiming an
 // unowned directory. Startup adopts directories only for known Workspaces.
 func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, slug string) error {
@@ -287,7 +291,10 @@ func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, worksp
 		if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {
 			return err
 		}
-		return rememberStorageBinding(ctx, q, workspaceID, target.binding())
+		if err := rememberStorageBinding(ctx, q, workspaceID, target.binding()); err != nil {
+			return err
+		}
+		return s.enqueueS3SeedTx(ctx, q, workspaceID, target)
 	}
 	if s.users == nil {
 		return ErrUnavailable
@@ -353,7 +360,11 @@ func (s *Service) ScanExisting(ctx context.Context) error {
 		var err error
 		if s.isS3Workspace(workspace.WorkspaceID, workspace.StorageSlug) {
 			unlock()
-			_, err = s.scanS3Workspace(ctx, workspace)
+			var outcome scanOutcome
+			outcome, err = s.scanS3Workspace(ctx, workspace)
+			if outcome.s3NoteTarget != nil {
+				err = s.refreshS3NoteMetadata(ctx, workspace.WorkspaceID, *outcome.s3NoteTarget)
+			}
 		} else {
 			_, err = s.scanAndReport(ctx, workspace, false, nil)
 			unlock()

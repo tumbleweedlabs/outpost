@@ -1349,6 +1349,57 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByRole('link', { name: 'Back to folder' })).toBeVisible();
   });
 
+  test('edits Properties without changing unrelated bytes and navigates by tag and heading', async ({ page, context, origin, dataDir }) => {
+    const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const notePath = join(workspaceRoot, 'Notes', 'Field Notes.md');
+    const source = '\uFEFF---\r\ntitle: "Original" # keep title comment\r\n' +
+      "tags: ['garden/trees', 'garden/herbs'] # keep tag comment\r\n" +
+      'aliases:\r\n  - \u0027Old name\u0027 # keep alias comment\r\n' +
+      'untouched: {nested: true}\r\nfeature: true\r\nvisits: 2\r\n---\r\n' +
+      '# Start\r\n\r\nText with #garden/trees.\n\r\n' +
+      'Second Section\r\n--------------\r\n\r\n```md\r\n# Not a heading\r\n```\r\n';
+    await writeFile(notePath, source);
+    await writeFile(join(workspaceRoot, 'Notes', 'Other.md'), '# Other\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByText('Tags', { exact: true }).click();
+    await page.getByRole('button', { name: '#garden 1', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('link', { name: 'Other' })).toHaveCount(0);
+    await list.getByRole('link', { name: 'Field Notes' }).click();
+
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.focus();
+    await editor.press('Backspace');
+
+    await page.getByText('Properties (6)', { exact: true }).click();
+    await page.getByLabel('title', { exact: true }).fill('Revised: field notes');
+    await page.getByLabel('tags item 2', { exact: true }).fill('garden/flowers');
+    await page.getByLabel('aliases item 1', { exact: true }).fill("Today's name");
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+
+    const expected = source.replace('"Original"', '"Revised: field notes"')
+      .replace("'garden/herbs'", "'garden/flowers'").replace("'Old name'", "'Today''s name'");
+    await expect.poll(() => readFile(notePath, 'utf8')).toBe(expected);
+    await expect(page.getByRole('button', { name: '#garden/flowers 1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '#garden/herbs 1' })).toHaveCount(0);
+    await page.getByText('Outline', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Not a heading' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Second Section', exact: true }).click();
+    await expect(editor).toBeFocused();
+    const selectedLine = await editor.evaluate((element) => {
+      const selection = element.ownerDocument.getSelection();
+      return selection?.anchorNode?.parentElement?.closest('.cm-line')?.textContent;
+    });
+    expect(selectedLine?.trim()).toBe('Second Section');
+
+    await page.getByRole('button', { name: 'Edit raw YAML' }).click();
+    await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(editor).toBeFocused();
+  });
+
   test('captures Untitled notes, edits Styled/Raw with shortcuts safe, handles 412 conflict, and routes Drive Markdown', async ({ page, context, origin, dataDir }) => {
     const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(workspaceRoot, 'Notes', '.obsidian', 'plugins'), { recursive: true });
@@ -1551,6 +1602,110 @@ test.describe('Read-only file Share Links', () => {
     }
   });
 
+  test('recipients read an isolated Note and preview shared PDF and video over byte ranges', async ({ context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const note = [
+      '# Field notes',
+      '',
+      'Shared **read-only** text.',
+      '',
+      '[Other note](Sibling.md) and [[Sibling|Related note]].',
+      '',
+      '![Private picture](private-card.png)',
+      '',
+      '![[private-card.png]]',
+      '',
+      '![External picture](https://example.test/remote.png)',
+      '',
+      '<script>document.body.dataset.rawMarkdown = "executed"</script>',
+      '',
+      '<img src="private-card.png" alt="Raw HTML image">',
+    ].join('\n');
+    await writeFile(join(root, 'Notes', 'Shared.md'), note);
+    const pdf = previewPDF();
+    await writeFile(join(root, 'Notes', 'Shared.pdf'), pdf);
+    await writeFile(join(root, 'Notes', 'Shared.webm'), await readFile(new URL('../../testdata/previews/seek.webm', import.meta.url)));
+
+    async function driveItems(parent?: string): Promise<components['schemas']['Item'][]> {
+      const res = await context.request.get(origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''));
+      await expect(res).toBeOK();
+      return (await res.json()).items;
+    }
+    const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
+    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm']));
+    const items = await driveItems(folder.id);
+    const password = 'private note passphrase';
+    const shareNote = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.md')!.id, password,
+    });
+    const sharePDF = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.pdf')!.id,
+    });
+
+    const shareVideo = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.webm')!.id,
+    });
+
+    const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const externalRequests = await blockExternalRequests(anon, origin);
+      const recipient = await anon.newPage();
+      const requests: string[] = [];
+      recipient.on('request', (req) => requests.push(new URL(req.url()).pathname));
+      const notePage = new URL(shareNote.url!).pathname;
+      const noteAPI = '/api/v1/public/shares/' + notePage.slice(3);
+      const shell = await recipient.goto(notePage);
+      expect(await shell?.text()).not.toContain('Field notes');
+      await expect(recipient.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
+      expect(requests.filter((path) => path.startsWith(noteAPI + '/'))).toEqual([]);
+      await recipient.getByLabel('Password', { exact: true }).fill(password);
+      await recipient.getByRole('button', { name: 'Unlock' }).click();
+      const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
+      await expect(rendered.getByRole('heading', { name: 'Field notes', exact: true })).toBeVisible();
+      await expect(rendered.locator('strong')).toHaveText('read-only');
+      await expect(rendered.getByText('Other note', { exact: true })).toBeVisible();
+      await expect(rendered.getByText('Related note', { exact: true })).toBeVisible();
+      await expect(rendered.getByText(/Attachment unavailable/)).toHaveCount(3);
+      await expect(rendered.locator('a[href], img, script, iframe, [contenteditable]')).toHaveCount(0);
+      await expect(recipient.locator('body')).not.toHaveAttribute('data-raw-markdown');
+      expect(requests.filter((path) => /private-card|Sibling|\/api\/v1\/drive/.test(path))).toEqual([]);
+      expect(externalRequests).toEqual([]);
+
+      const revoked = await context.request.delete(origin + '/api/v1/shares/' + shareNote.id, { headers: { Origin: origin } });
+      expect(revoked.status()).toBe(204);
+      expect((await anon.request.get(noteAPI + '/content')).status()).toBe(404);
+      await recipient.reload();
+      await expect(recipient.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(rendered).toHaveCount(0);
+
+      const pdfPage = new URL(sharePDF.url!).pathname;
+      const range = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + pdfPage.slice(3) + '/content') && res.status() === 206);
+      await recipient.goto(pdfPage);
+      expect(Number((await range).headers()['content-length'])).toBeLessThan(pdf.length);
+      await expect(recipient.getByRole('img', { name: 'PDF page 1', exact: true })).toBeVisible();
+      await recipient.getByRole('button', { name: 'Next page' }).click();
+      await expect(recipient.getByText('Page 2 of 2', { exact: true })).toBeVisible();
+
+      const videoPage = new URL(shareVideo.url!).pathname;
+      const videoRange = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + videoPage.slice(3) + '/content') && res.status() === 206);
+      await recipient.goto(videoPage);
+      const videoBytes = await videoRange;
+      expect(new URL(videoBytes.url()).searchParams.get('version')).toBe(videoBytes.headers()['etag']);
+      const player = recipient.getByLabel('Video player for Shared.webm');
+      await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
+      expect(await player.evaluate(async (el: HTMLMediaElement) => {
+        const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
+        el.currentTime = 4;
+        await sought;
+        return el.currentTime;
+      })).toBeCloseTo(4);
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await anon.close();
+    }
+  });
+
   test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
@@ -1694,14 +1849,14 @@ test.describe('Read-only file Share Links', () => {
 test.describe('S3-compatible storage', () => {
   test.use({ driveSeed: admin });
 
-  test('attaches read-only S3 storage, browses and streams through Outpost, and hides write UI', async ({ page, context, browser, origin }) => {
+  test('browses, uploads, and completes a durable S3 folder move through Outpost', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/admin/users', regularUser);
 
     const s3 = new FakeS3Fixture();
     await s3.start();
     s3.put('ws/Reports/Quarterly.txt', 'Q1 S3 report bytes');
-    s3.put('ws/Reports/Readme.md', '# Read-only Markdown');
+    s3.put('ws/Reports/Readme.md', '# S3 Markdown');
     s3.put('ws/EmptyDir/', '');
     s3.put('ws/Reports/.hidden.txt', 'Hidden S3 file');
 
@@ -1713,14 +1868,14 @@ test.describe('S3-compatible storage', () => {
       await page.goto('/admin/storage');
       await expect(page.getByTestId('admin-storage')).toBeVisible();
       await expect(page.getByRole('radio', { name: 'Local directory' })).toBeChecked();
-      await expect(page.getByRole('radio', { name: 'S3-compatible storage (read-only)' })).toBeVisible();
+      await expect(page.getByRole('radio', { name: 'S3-compatible storage' })).toBeVisible();
 
       // Attach regularUser to the in-process S3 bucket via Admin UI.
       await page.goto('/admin');
       const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
       await owner.getByRole('button', { name: 'Workspace storage' }).click();
       const dialog = page.getByTestId('workspace-storage-dialog');
-      await dialog.getByRole('radio', { name: 'S3-compatible storage (read-only)' }).check();
+      await dialog.getByRole('radio', { name: 'S3-compatible storage' }).check();
       await dialog.getByLabel('Endpoint URL').fill(s3.endpoint);
       await dialog.getByLabel('Region').fill(s3.region);
       await dialog.getByLabel('Bucket', { exact: true }).fill(s3.bucket);
@@ -1731,17 +1886,13 @@ test.describe('S3-compatible storage', () => {
       await dialog.getByRole('button', { name: 'Save Workspace storage' }).click();
       await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
 
-      // Sign in as regularUser and verify read-only Drive UX and streaming through Outpost.
       await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
 
-      await expect(userPage.getByTestId('drive-readonly')).toHaveText('Read-only S3 storage');
       await expect(userPage.getByText('Polling for changes', { exact: true })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'Upload files' })).toHaveCount(0);
-      await expect(userPage.getByRole('button', { name: 'New folder' })).toHaveCount(0);
-      await expect(userPage.getByRole('navigation', { name: 'Drive folders' }).getByRole('link', { name: 'Trash', exact: true })).toHaveCount(0);
-      await expect(userPage.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
+      await expect(userPage.getByRole('button', { name: 'Upload files' })).toBeVisible();
+      await expect(userPage.getByRole('button', { name: 'New folder' })).toBeVisible();
 
       const rootTable = userPage.getByRole('table', { name: 'All Files list' });
       await expect(rootTable.getByRole('link', { name: 'EmptyDir', exact: true })).toBeVisible();
@@ -1751,7 +1902,6 @@ test.describe('S3-compatible storage', () => {
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
 
       const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
-      await expect(userPage.getByRole('button', { name: 'In Trash', exact: true })).toHaveCount(0);
       await search.fill('Quarterly');
       await expect(userPage.getByRole('table', { name: 'Drive search results' })
         .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
@@ -1759,11 +1909,6 @@ test.describe('S3-compatible storage', () => {
 
       await reports.getByRole('checkbox', { name: 'Select Quarterly.txt', exact: true }).check();
       const selection = userPage.getByRole('group', { name: 'Selection actions' });
-      await expect(selection.getByRole('button', { name: 'Rename' })).toHaveCount(0);
-      await expect(selection.getByRole('button', { name: 'Move to…' })).toHaveCount(0);
-      await expect(selection.getByRole('button', { name: 'Copy to…' })).toHaveCount(0);
-      await expect(selection.getByRole('button', { name: 'Move to Trash' })).toHaveCount(0);
-
       // Stream file download strictly through Outpost origin (never direct S3).
       const downloadPromise = userPage.waitForEvent('download');
       await selection.getByRole('button', { name: 'Download', exact: true }).click();
@@ -1784,16 +1929,28 @@ test.describe('S3-compatible storage', () => {
       await userPage.getByRole('button', { name: 'Rescan', exact: true }).click();
       await expect(reports.getByRole('cell', { name: 'ExternalAdded.txt', exact: true })).toBeVisible();
 
-      await reports.getByRole('button', { name: 'Readme.md', exact: true }).click();
-      await expect(userPage.getByTestId('drive-lightbox').getByText('# Read-only Markdown')).toBeVisible();
-      await userPage.keyboard.press('Escape');
-      await userPage.goto('/notes');
-      await expect(userPage.getByRole('status').filter({ hasText: 'This Workspace is read-only.' })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'New note' })).toHaveCount(0);
+      await expect(reports.getByRole('link', { name: 'Readme.md', exact: true })).toBeVisible();
+      await userPage.getByLabel('Files to upload').setInputFiles({
+        name: 'Attachment.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 9, 255, 128]),
+      });
+      const tray = userPage.getByRole('complementary', { name: 'Activity and uploads' });
+      await expect(tray.getByRole('list', { name: 'Uploads' }).getByText('Uploaded', { exact: true })).toBeVisible();
+      expect(s3.get('ws/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
 
-      // Direct navigation to /drive?view=trash shows read-only message.
-      await userPage.goto('/drive?view=trash');
-      await expect(userPage.getByText('Trash is not available because this Workspace uses read-only storage.')).toBeVisible();
+      await userPage.getByRole('navigation', { name: 'Drive folders' }).getByRole('link', { name: 'All Files', exact: true }).click();
+      await rootTable.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+      await userPage.getByRole('button', { name: 'Move to…' }).click();
+      const picker = userPage.getByRole('dialog', { name: 'Move to folder' });
+      await picker.getByRole('button', { name: 'EmptyDir', exact: true }).click();
+      await picker.getByRole('button', { name: 'Move here', exact: true }).click();
+      const jobs = tray.getByRole('list', { name: 'Storage jobs' });
+      await expect(jobs.getByText('Move items', { exact: true })).toBeVisible();
+      await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
+      await expect(rootTable.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
+      await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).click();
+      await expect(userPage.getByRole('table', { name: 'EmptyDir list' }).getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
+      expect(s3.get('ws/EmptyDir/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
+      expect(s3.get('ws/Reports/Attachment.bin')).toBeUndefined();
 
       expect(externalRequests, 'Browser must stream through Outpost, never directly from S3').toEqual([]);
     } finally {

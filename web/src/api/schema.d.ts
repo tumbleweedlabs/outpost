@@ -535,7 +535,7 @@ export interface paths {
         put?: never;
         /**
          * Move or copy Drive items in the authenticated Workspace
-         * @description Validates the selection and destination before committing. If a storage error interrupts publication, already committed items are indexed and the response is 500 with code drive_partial_mutation. Reload the source and destination before retrying.
+         * @description Validates the selection and destination. S3 transfers return a durable job. If local storage interrupts publication, committed items are indexed before returning drive_partial_mutation.
          */
         post: operations["transferDriveItems"];
         delete?: never;
@@ -672,6 +672,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent S3 operations in the authenticated Workspace */
+        get: operations["listDriveJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/drive/jobs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry a failed S3 operation from its checkpoint */
+        post: operations["retryDriveJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/rescan": {
         parameters: {
             query?: never;
@@ -721,7 +755,7 @@ export interface paths {
         put?: never;
         /**
          * Move a Drive selection to Trash
-         * @description Validates the entire selection before moving items. Selected descendants move with their selected ancestor folders. If storage interrupts a batch, reload the source and Trash before retrying.
+         * @description Selected descendants move with their selected ancestor folders. S3 operations return a durable job.
          */
         post: operations["trashDriveItems"];
         /** Permanently delete all items in the authenticated Workspace's Drive Trash */
@@ -1233,6 +1267,23 @@ export interface paths {
         patch: operations["reorderNoteFolder"];
         trace?: never;
     };
+    "/api/v1/notes/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List nested Note tags and counts */
+        get: operations["listNoteTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/{id}": {
         parameters: {
             query?: never;
@@ -1250,6 +1301,23 @@ export interface paths {
         head?: never;
         /** Rename a Markdown note inline without rewriting its body */
         patch: operations["renameNote"];
+        trace?: never;
+    };
+    "/api/v1/notes/{id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read indexed Note metadata */
+        get: operations["getNoteMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/notes/{id}/pin": {
@@ -1341,6 +1409,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/shares/{token}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream live shared file preview content */
+        get: operations["getPublicSharePreviewContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** Inspect live shared file preview headers */
+        head: operations["headPublicSharePreviewContent"];
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/shares/{token}/download": {
         parameters: {
             query?: never;
@@ -1356,6 +1442,40 @@ export interface paths {
         options?: never;
         /** Inspect public Share Link download headers */
         head: operations["headPublicShareDownload"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/shares/{token}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect preview metadata for a shared file */
+        get: operations["getPublicSharePreviewMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/shares/{token}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get an orientation-correct, metadata-stripped shared thumbnail */
+        get: operations["getPublicShareThumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -1660,6 +1780,13 @@ export interface components {
              */
             threshold_bytes: number;
         };
+        DriveAcceptedJob: {
+            /** @description Workspace job ID. Poll the Location URL for progress. */
+            job_id: string;
+        };
+        DriveS3ActivityOutputBody: {
+            jobs: components["schemas"]["S3JobActivity"][] | null;
+        };
         DriveStruct: {
             /** @enum {string} */
             backend: "local" | "s3";
@@ -1757,6 +1884,13 @@ export interface components {
              */
             shares_max_lifetime_hours?: number;
             storage_local_root?: string;
+        };
+        Heading: {
+            /** Format: int64 */
+            level: number;
+            /** Format: int64 */
+            line: number;
+            text: string;
         };
         HighlightSpan: {
             /**
@@ -1985,6 +2119,14 @@ export interface components {
             /** @description Running Outpost server version. */
             server_version: string;
         };
+        Metadata: {
+            aliases: string[] | null;
+            headings: components["schemas"]["Heading"][] | null;
+            /** @description Normalized explicit tags without a leading hash. Parent paths are derived separately. */
+            tags: string[] | null;
+            /** @description YAML title when provided, otherwise the current filename without its extension. */
+            title: string;
+        };
         NewAccount: {
             display_name?: string;
             /** Format: email */
@@ -2059,6 +2201,22 @@ export interface components {
             size_bytes: number;
             /** @description Display title without the .md extension. */
             title: string;
+        };
+        NoteTag: {
+            /**
+             * Format: int64
+             * @description Distinct Notes with this tag or one of its descendants.
+             */
+            count: number;
+            path: string;
+        };
+        NoteTagList: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["NoteTag"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
         };
         OAuthMeta: {
             /** @description OAuth 2.0 PKCE authorization endpoint. */
@@ -2213,6 +2371,62 @@ export interface components {
             theme: string;
             /** Format: date-time */
             updated_at?: string;
+        };
+        PreviewDetails: {
+            /** @description Basic audio tags and embedded cover art when available. */
+            audio?: components["schemas"]["AudioPreviewMetadata"];
+            /** @enum {string} */
+            category: "image" | "text" | "code" | "table" | "document" | "office" | "archive" | "audio" | "video" | "binary";
+            /**
+             * @description Field delimiter for tabular previews.
+             * @enum {string}
+             */
+            delimiter?: "comma" | "tab";
+            /** @description Strong validator for the live file version. */
+            etag: string;
+            /**
+             * @description Reason a fallback metadata and download card is shown.
+             * @enum {string}
+             */
+            fallback_reason?: "unsupported" | "office" | "archive";
+            /**
+             * @description Lightbox preview handler selected by content inspection.
+             * @enum {string}
+             */
+            handler: "image" | "svg" | "text" | "table" | "pdf" | "audio" | "video" | "fallback";
+            /**
+             * Format: int64
+             * @description Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
+             */
+            height?: number;
+            /** @description Detected source language for text or source previews. */
+            language?: string;
+            /**
+             * Format: int64
+             * @description Byte cap applied to bounded text or tabular previews.
+             */
+            max_preview_bytes?: number;
+            /**
+             * Format: int64
+             * @description Row cap applied to tabular previews.
+             */
+            max_preview_rows?: number;
+            /** @description Content-inspected media type. */
+            media_type: string;
+            /** Format: date-time */
+            modified_at: string;
+            name: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description True for standard raster images within thumbnail input limits. */
+            thumbnail_supported?: boolean;
+            /** @description True when the live file exceeds the bounded preview byte cap. */
+            truncated: boolean;
+            /**
+             * Format: int64
+             * @description Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
+             */
+            width?: number;
         };
         PreviewMetadata: {
             /** @description Basic audio tags and embedded cover art when available. */
@@ -2373,6 +2587,26 @@ export interface components {
             item: components["schemas"]["Item"];
             /** @description Actual Workspace-relative path, including any collision suffix. */
             path: string;
+        };
+        S3JobActivity: {
+            /** Format: int64 */
+            attempts: number;
+            error?: string;
+            id: string;
+            name?: string;
+            /** @enum {string} */
+            operation: "move" | "copy" | "rename" | "trash" | "restore" | "purge" | "empty";
+            progress?: components["schemas"]["S3JobProgress"];
+            /** @enum {string} */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        };
+        S3JobProgress: {
+            /** Format: int64 */
+            completed: number;
+            /** Format: int64 */
+            skipped?: number;
+            /** Format: int64 */
+            total: number;
         };
         SSEAuthExpiredEvent: {
             /** @description Reason the stream closed due to credential expiration. */
@@ -4905,10 +5139,22 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["TransferResult"];
+                };
+            };
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
                 };
             };
             /** @description Forbidden */
@@ -5211,10 +5457,22 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
                 };
             };
             /** @description Forbidden */
@@ -6126,6 +6384,115 @@ export interface operations {
             };
         };
     };
+    listDriveJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveS3ActivityOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    retryDriveJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed job identifier (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     rescanDrive: {
         parameters: {
             query?: never;
@@ -6307,12 +6674,27 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
             /** @description No Content */
             204: {
                 headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Forbidden */
             403: {
@@ -6379,12 +6761,27 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
             /** @description No Content */
             204: {
                 headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Forbidden */
             403: {
@@ -6533,12 +6930,27 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
             /** @description No Content */
             204: {
                 headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Forbidden */
             403: {
@@ -6612,10 +7024,22 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["RestoreResult"];
+                };
+            };
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
                 };
             };
             /** @description Forbidden */
@@ -7583,6 +8007,8 @@ export interface operations {
     listNotes: {
         parameters: {
             query?: {
+                /** @description Match an inline or YAML tag and its descendants. Case-insensitive. */
+                tag?: string;
                 /** @description Optional registered Note Folder or subfolder ID. */
                 parent_id?: string;
                 /** @description Include a bounded Markdown prefix for each available note. */
@@ -7982,6 +8408,58 @@ export interface operations {
             };
         };
     };
+    listNoteTags: {
+        parameters: {
+            query?: {
+                /** @description Opaque pagination cursor. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteTagList"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getNote: {
         parameters: {
             query?: never;
@@ -8197,6 +8675,66 @@ export interface operations {
             };
             /** @description Precondition Failed */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getNoteMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Metadata"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8655,6 +9193,275 @@ export interface operations {
             };
         };
     };
+    getPublicSharePreviewContent: {
+        parameters: {
+            query?: {
+                /** @description Require this strong ETag on requests from native media players. */
+                version?: string;
+            };
+            header?: {
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+                Range?: string;
+                "If-Range"?: string;
+            };
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live preview representation. */
+            200: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/pdf": string;
+                    "audio/*": string;
+                    "image/*": string;
+                    "text/plain": string;
+                    "video/*": string;
+                };
+            };
+            /** @description Partial preview bytes. */
+            206: {
+                headers: {
+                    /** @description Returned byte interval. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/pdf": string;
+                    "audio/*": string;
+                    "image/*": string;
+                    "multipart/byteranges": string;
+                    "text/plain": string;
+                    "video/*": string;
+                };
+            };
+            /** @description The authorized representation still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested byte range is unavailable. */
+            416: {
+                headers: {
+                    /** @description Total size as bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    headPublicSharePreviewContent: {
+        parameters: {
+            query?: {
+                /** @description Require this strong ETag on requests from native media players. */
+                version?: string;
+            };
+            header?: {
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+            };
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live preview representation. */
+            200: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The authorized representation still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     downloadPublicShare: {
         parameters: {
             query?: never;
@@ -8887,6 +9694,267 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    getPublicSharePreviewMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Referrer-Policy"?: string;
+                    "X-Content-Type-Options"?: string;
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewDetails"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getPublicShareThumbnail: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+                Range?: string;
+                "If-Range"?: string;
+            };
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live preview representation. */
+            200: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                    "image/png": string;
+                };
+            };
+            /** @description Thumbnail generation is pending. */
+            202: {
+                headers: {
+                    /** @description Seconds until the next polling attempt. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial preview bytes. */
+            206: {
+                headers: {
+                    /** @description Returned byte interval. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "multipart/byteranges": string;
+                };
+            };
+            /** @description The authorized representation still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline for safe previews or attachment for active and unsupported files. */
+                    "Content-Disposition"?: string;
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin for inline previews. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this representation. */
+                    ETag?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested byte range is unavailable. */
+            416: {
+                headers: {
+                    /** @description Total size as bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description Seconds until the next polling attempt. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
         };
     };

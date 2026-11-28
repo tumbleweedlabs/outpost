@@ -14,9 +14,11 @@ export type DriveAction = OrganizeAction | { kind: 'trash'; items: Item[] };
 export async function runDriveAction(action: DriveAction, value?: string) {
   switch (action.kind) {
     case 'trash': {
-      checkResponse(await apiClient.POST('/api/v1/drive/trash', {
+      const response = await apiClient.POST('/api/v1/drive/trash', {
         body: { item_ids: action.items.map((item) => item.id) },
-      }));
+      });
+      checkResponse(response);
+      if (response.response.status === 202) return 'Trash operation queued in Activity & Uploads.';
       return action.items.length === 1 ? 'Item moved to Trash.' : `${action.items.length} items moved to Trash.`;
     }
     case 'new-folder': {
@@ -29,6 +31,7 @@ export async function runDriveAction(action: DriveAction, value?: string) {
       const item = requireData(await apiClient.PATCH('/api/v1/drive/items/{id}', {
         params: { path: { id: action.item.id } }, body: { name: value! },
       }));
+      if ('job_id' in item) return 'Rename queued in Activity & Uploads.';
       return item.name.startsWith('.') ? 'Item renamed and hidden in Drive.' : 'Item renamed.';
     }
     case 'move':
@@ -36,6 +39,7 @@ export async function runDriveAction(action: DriveAction, value?: string) {
       const result = requireData(await apiClient.POST('/api/v1/drive/items/transfer', {
         body: { item_ids: action.items.map((item) => item.id), operation: action.kind, destination_id: value },
       }));
+      if ('job_id' in result) return 'Transfer queued in Activity & Uploads.';
       if (action.kind === 'move') return 'Items moved.';
       const skipped = result.skipped_entries ?? 0;
       if (skipped === 1) return 'Items copied. One ignored entry was skipped.';

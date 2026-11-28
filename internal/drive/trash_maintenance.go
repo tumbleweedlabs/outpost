@@ -14,6 +14,9 @@ import (
 
 func (s *Service) DeleteTrash(ctx context.Context, workspaceID, itemID string) error {
 	_, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
+		if m.s3 != nil {
+			return ErrReadOnly
+		}
 		row, err := s.findRestorableTrash(ctx, m, itemID)
 		if err != nil {
 			return err
@@ -25,6 +28,9 @@ func (s *Service) DeleteTrash(ctx context.Context, workspaceID, itemID string) e
 
 func (s *Service) EmptyTrash(ctx context.Context, workspaceID string) error {
 	_, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
+		if m.s3 != nil {
+			return ErrReadOnly
+		}
 		rows, err := m.queries.ListDriveTrashForEmpty(ctx, workspaceID)
 		if err != nil {
 			return err
@@ -76,38 +82,43 @@ func (s *Service) purgeTrashItem(ctx context.Context, root *os.Root, row sqlcgen
 }
 
 func (s *Service) removeTrashedIndex(ctx context.Context, row sqlcgen.DriveTrashItem) error {
-	rel := itemPath(trashDirectory, row.ItemID)
 	var change wsync.Change
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		ids, err := q.ListDriveTrashedSubtreeIDs(ctx, sqlcgen.ListDriveTrashedSubtreeIDsParams{
-			Workspace: row.WorkspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
-		})
-		if err != nil {
-			return err
-		}
-		if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, row.ItemID); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if id == row.ItemID {
-				continue
-			}
-			if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, id); err != nil {
-				return err
-			}
-		}
-		if err := q.DeleteDriveTrashedSubtree(ctx, sqlcgen.DeleteDriveTrashedSubtreeParams{
-			Workspace: row.WorkspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
-		}); err != nil {
-			return err
-		}
-		change, err = s.appendTrashChange(ctx, q, row, wsync.OpDelete)
+		var err error
+		change, err = s.removeTrashedIndexTx(ctx, q, row)
 		return err
 	})
 	if err == nil {
 		s.sync.NotifyChange(change)
 	}
 	return err
+}
+
+func (s *Service) removeTrashedIndexTx(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveTrashItem) (wsync.Change, error) {
+	rel := itemPath(trashDirectory, row.ItemID)
+	ids, err := q.ListDriveTrashedSubtreeIDs(ctx, sqlcgen.ListDriveTrashedSubtreeIDsParams{
+		Workspace: row.WorkspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
+	})
+	if err != nil {
+		return wsync.Change{}, err
+	}
+	if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, row.ItemID); err != nil {
+		return wsync.Change{}, err
+	}
+	for _, id := range ids {
+		if id == row.ItemID {
+			continue
+		}
+		if err := s.deleteDriveFTSTx(ctx, q, row.WorkspaceID, id); err != nil {
+			return wsync.Change{}, err
+		}
+	}
+	if err := q.DeleteDriveTrashedSubtree(ctx, sqlcgen.DeleteDriveTrashedSubtreeParams{
+		Workspace: row.WorkspaceID, RootPath: rel, ChildStart: rel + "/", ChildEnd: rel + "0",
+	}); err != nil {
+		return wsync.Change{}, err
+	}
+	return s.appendTrashChange(ctx, q, row, wsync.OpDelete)
 }
 
 func (s *Service) retireMissingTrashItem(ctx context.Context, row sqlcgen.DriveTrashItem) error {

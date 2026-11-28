@@ -29,9 +29,14 @@ const (
 // PreviewMetadata describes a live file after content inspection so clients
 // choose the appropriate lightbox handler and enforce safe serving semantics.
 type PreviewMetadata struct {
-	ItemID             string                `json:"item_id" doc:"Stable Drive item ID."`
+	ItemID string `json:"item_id" doc:"Stable Drive item ID."`
+	Path   string `json:"path" doc:"Workspace-relative item path."`
+	PreviewDetails
+}
+
+// PreviewDetails describes a preview without its Workspace identifiers or path.
+type PreviewDetails struct {
 	Name               string                `json:"name"`
-	Path               string                `json:"path" doc:"Workspace-relative item path."`
 	SizeBytes          int64                 `json:"size_bytes"`
 	ModifiedAt         time.Time             `json:"modified_at"`
 	ETag               string                `json:"etag" doc:"Strong validator for the live file version."`
@@ -54,7 +59,7 @@ type PreviewMetadata struct {
 // HTML and active text formats are always delivered as text/plain to prevent
 // script execution; SVG is delivered as image/svg+xml alongside a sandbox CSP
 // and attachment disposition when navigated to directly.
-func (m PreviewMetadata) InlineContentType() string {
+func (m PreviewDetails) InlineContentType() string {
 	switch m.Handler {
 	case "image", "pdf", "audio", "video":
 		return m.MediaType
@@ -70,7 +75,7 @@ func (m PreviewMetadata) InlineContentType() string {
 // RequiresAttachment reports whether direct navigation to /content must force
 // Content-Disposition: attachment. SVG allows inline display strictly for
 // browser image subresource loads (Sec-Fetch-Dest: image).
-func (m PreviewMetadata) RequiresAttachment(secFetchDest string) bool {
+func (m PreviewDetails) RequiresAttachment(secFetchDest string) bool {
 	if m.Handler == "svg" {
 		return !strings.EqualFold(strings.TrimSpace(secFetchDest), "image")
 	}
@@ -118,12 +123,14 @@ func (s *Service) openPreview(ctx context.Context, workspaceID, itemID string, s
 
 func inspectPreview(content *Content, ra io.ReaderAt, withDetails bool) (PreviewMetadata, error) {
 	meta := PreviewMetadata{
-		ItemID:     content.ID,
-		Name:       content.Name,
-		Path:       content.Path,
-		SizeBytes:  content.Size,
-		ModifiedAt: content.ModifiedAt,
-		ETag:       content.ETag,
+		ItemID: content.ID,
+		Path:   content.Path,
+		PreviewDetails: PreviewDetails{
+			Name:       content.Name,
+			SizeBytes:  content.Size,
+			ModifiedAt: content.ModifiedAt,
+			ETag:       content.ETag,
+		},
 	}
 	headLen := int(min(content.Size, sniffBufferSize))
 	head := make([]byte, headLen)

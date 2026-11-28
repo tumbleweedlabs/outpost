@@ -1,10 +1,12 @@
-import { Compartment, EditorState, type Extension } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, StateField, Text, type Extension } from '@codemirror/state';
 import {
+  Decoration,
   EditorView,
   drawSelection,
   highlightActiveLine,
   keymap,
   lineNumbers,
+  type DecorationSet,
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -12,11 +14,13 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { yamlFrontmatter } from '@codemirror/lang-yaml';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
+import { selectionTouches } from './idle-source';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions } from './styled-actions';
 
 export type EditorMode = 'styled' | 'raw';
+export const propertyEdit = Annotation.define<boolean>();
 
 /**
  * Detect whether a UTF-8 Markdown document uses pure CRLF line endings.
@@ -56,8 +60,58 @@ export const outpostHighlightStyle = HighlightStyle.define([
 
 export const outpostSyntaxTheme = syntaxHighlighting(outpostHighlightStyle);
 
+function findFrontmatterEndLine(doc: Text): number {
+  if (doc.lines < 2) return 0;
+  const first = doc.line(1).text.replace(/^\uFEFF|\r$/g, '');
+  if (first !== '---') return 0;
+  for (let n = 2; n <= doc.lines; n++) {
+    const text = doc.line(n).text.replace(/\r$/, '');
+    if (text === '---' || text === '...') {
+      return n;
+    }
+  }
+  return 0;
+}
+
+function hideFrontmatter(state: EditorState): DecorationSet {
+  const end = findFrontmatterEndLine(state.doc);
+  if (!end || end === state.doc.lines) return Decoration.none;
+  const to = state.doc.line(end).to;
+  if (selectionTouches(state, 0, to)) return Decoration.none;
+  return Decoration.set([Decoration.replace({ block: true }).range(0, to)]);
+}
+
+const styledFrontmatter = StateField.define<DecorationSet>({
+  create: hideFrontmatter,
+  update(value, transaction) {
+    return transaction.docChanged || transaction.selection ? hideFrontmatter(transaction.state) : value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+const protectHiddenFrontmatter = EditorState.changeFilter.of((transaction) => {
+  if (!transaction.docChanged || transaction.annotation(propertyEdit) ||
+    transaction.isUserEvent('undo') || transaction.isUserEvent('redo')) return true;
+  const hidden = transaction.startState.field(styledFrontmatter).iter();
+  if (!hidden.value) return true;
+
+  // Protect the closing delimiter's newline as well as the hidden text.
+  // Inserting at the start of the first body line remains valid.
+  let touchesFrontmatter = false;
+  transaction.changes.iterChangedRanges((from) => {
+    if (from <= hidden.to) touchesFrontmatter = true;
+  });
+  return !touchesFrontmatter;
+});
+
 export function createStyledExtension(): Extension {
-  return [styledMarkdown, styledActions];
+  return [
+    styledMarkdown,
+    styledActions,
+    styledFrontmatter,
+    protectHiddenFrontmatter,
+    EditorView.atomicRanges.of((view) => view.state.field(styledFrontmatter)),
+  ];
 }
 
 export function createRawExtension(): Extension {
@@ -130,5 +184,8 @@ export function createMarkdownEditorState({
     );
   }
 
-  return EditorState.create({ doc, extensions });
+  const text = Text.of(doc.split(lineSeparator));
+  const yamlEnd = mode === 'styled' ? findFrontmatterEndLine(text) : 0;
+  const anchor = yamlEnd > 0 && yamlEnd < text.lines ? text.line(yamlEnd + 1).from : 0;
+  return EditorState.create({ doc: text, selection: { anchor }, extensions });
 }

@@ -1,0 +1,369 @@
+package drive
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/notemeta"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+// Limit indexing work independently of the 10 MiB editor buffer.
+const maxIndexedNoteBytes = 2 << 20
+
+type NoteTag struct {
+	Path string `json:"path"
+	"strconv" doc:"Normalized tag path without a leading hash."`
+	Count int `json:"count" doc:"Distinct Notes with this tag or one of its descendants."`
+}
+
+type NoteTagList struct {
+	pagination.Page[NoteTag]
+}
+
+func detectNoteMetadata(ctx context.Context, store *db.Store) bool {
+	var name string
+	return store.Reader().QueryRowContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type = 'view' AND name = 'indexed_note_metadata'`).Scan(&name) == nil
+}
+
+func (s *Service) ListNoteTags(ctx context.Context, workspaceID, cursor string, limit int) (NoteTagList, error) {
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return NoteTagList{}, err
+	}
+	limit, err := pagination.NormalizeLimit(limit)
+	if err != nil {
+		return NoteTagList{}, err
+	}
+	scope := workspaceID + ":note_tags"
+	var after string
+	if cursor != "" {
+		key, err := pagination.DecodeCursor(cursor)
+		if err != nil || key.Timestamp != scope || key.ID == "" {
+			return NoteTagList{}, pagination.ErrInvalidCursor
+		}
+		after = key.ID
+	}
+	rows, err := s.store.Reader().QueryContext(ctx, `
+		SELECT tag.path, count(*)
+		FROM note_tag_paths AS tag
+		JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
+		WHERE tag.workspace_id = ? AND tag.path > ?
+		GROUP BY tag.path ORDER BY tag.path LIMIT ?`, workspaceID, after, limit+1)
+	if err != nil {
+		return NoteTagList{}, err
+	}
+	defer rows.Close()
+	tags := make([]NoteTag, 0, limit+1)
+	for rows.Next() {
+		var tag NoteTag
+		if err := rows.Scan(&tag.Path, &tag.Count); err != nil {
+			return NoteTagList{}, err
+		}
+		tags = append(tags, tag)
+	}
+	if err := rows.Err(); err != nil {
+		return NoteTagList{}, err
+	}
+	page, err := pagination.BuildPage(tags, limit, func(tag NoteTag) pagination.Cursor {
+		return pagination.Cursor{Timestamp: scope, ID: tag.Path}
+	})
+	return NoteTagList{Page: page}, err
+}
+
+func (s *Service) GetNoteMetadata(ctx context.Context, workspaceID, itemID string) (notemeta.Metadata, error) {
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		return notemeta.Metadata{}, err
+	}
+	var meta notemeta.Metadata
+	var headings, tags, aliases []byte
+	err := s.store.Reader().QueryRowContext(ctx, `
+		SELECT title, headings, tags, aliases FROM indexed_note_metadata
+		WHERE workspace_id = ? AND item_id = ?`, workspaceID, itemID).Scan(&meta.Title, &headings, &tags, &aliases)
+	if errors.Is(err, sql.ErrNoRows) {
+		return notemeta.Metadata{}, ErrNotFound
+	}
+	if err != nil {
+		return notemeta.Metadata{}, err
+	}
+	err = errors.Join(json.Unmarshal(headings, &meta.Headings), json.Unmarshal(tags, &meta.Tags), json.Unmarshal(aliases, &meta.Aliases))
+	return meta, err
+}
+
+// writeNoteMetadataTx is the write seam for projections of parsed Notes.
+// A read can publish only while the observed content version is still current.
+func writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, meta notemeta.Metadata) (bool, error) {
+	headings, err := json.Marshal(meta.Headings)
+	if err != nil {
+		return false, err
+	}
+	tags, err := json.Marshal(meta.Tags)
+	if err != nil {
+		return false, err
+	}
+	aliases, err := json.Marshal(meta.Aliases)
+	if err != nil {
+		return false, err
+	}
+	result, err := q.DB().ExecContext(ctx, `
+		INSERT INTO note_metadata (workspace_id, item_id, content_version, title, headings, tags, aliases)
+		SELECT workspace_id, item_id, content_version, ?, ?, ?, ?
+		FROM eligible_notes WHERE workspace_id = ? AND item_id = ? AND content_version = ?
+		ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+		  content_version = excluded.content_version, title = excluded.title, headings = excluded.headings,
+		  tags = excluded.tags, aliases = excluded.aliases
+		WHERE note_metadata.content_version <> excluded.content_version`,
+		meta.Title, string(headings), string(tags), string(aliases), workspaceID, itemID, version)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := q.DB().ExecContext(ctx, `DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?`, workspaceID, itemID); err != nil {
+		return false, err
+	}
+	// Generate each ancestor once per note, even when several tags share it.
+	_, err = q.DB().ExecContext(ctx, `
+		WITH RECURSIVE prefixes(tag, next, prefix) AS (
+		  SELECT value, value || '/', '' FROM json_each(?)
+		  UNION ALL
+		  SELECT tag, substr(next, instr(next, '/') + 1),
+		         prefix || substr(next, 1, instr(next, '/') - 1) || '/'
+		  FROM prefixes WHERE next <> ''
+		)
+		INSERT INTO note_tag_paths (workspace_id, item_id, path)
+		SELECT DISTINCT ?, ?, rtrim(prefix, '/') FROM prefixes WHERE prefix <> ''`,
+		string(tags), workspaceID, itemID)
+	return err == nil, err
+}
+
+func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem) (notemeta.Metadata, error) {
+	file, info, err := openIndexedFile(root, row)
+	if err != nil {
+		return notemeta.Metadata{}, err
+	}
+	defer file.Close()
+	version := selfWriteFingerprint(info)
+	if version != row.LocalVersion {
+		return notemeta.Metadata{}, ErrSourceChanged
+	}
+	return readNoteMetadata(&contentReader{
+		section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version,
+	}, info.Size())
+}
+
+func readNoteMetadata(reader io.Reader, size int64) (notemeta.Metadata, error) {
+	if size > maxIndexedNoteBytes {
+		return notemeta.Parse(nil).Metadata, nil
+	}
+	source, err := io.ReadAll(io.LimitReader(reader, maxIndexedNoteBytes+1))
+	if err != nil {
+		return notemeta.Metadata{}, err
+	}
+	if int64(len(source)) != size {
+		return notemeta.Metadata{}, ErrSourceChanged
+	}
+	if !utf8.Valid(source) {
+		source = nil
+	}
+	return notemeta.Parse(source).Metadata, nil
+}
+
+func (s *Service) refreshLocalNoteMetadata(ctx context.Context, root *os.Root, workspaceID string) error {
+	return s.refreshNoteMetadata(ctx, workspaceID, nil, func(row sqlcgen.DriveItem) (notemeta.Metadata, error) {
+		return readLocalNoteMetadata(root, row)
+	})
+}
+
+// refreshNoteMetadata backfills old instances and refreshes externally edited
+// or newly eligible notes in bounded transactions. Local callers already
+// hold the Workspace lock. S3 acquires it only to publish a parsed batch.
+func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, target *s3WorkspaceTarget, read func(sqlcgen.DriveItem) (notemeta.Metadata, error)) error {
+	if !s.noteMetadataEnabled {
+		return nil
+	}
+	var afterID, bindingPath string
+	if target != nil {
+		bindingPath = target.binding().LocalRootPath
+	}
+	for {
+		rows, err := s.store.Queries().ListUnindexedNoteMetadata(ctx, sqlcgen.ListUnindexedNoteMetadataParams{
+			WorkspaceID: workspaceID, AfterID: afterID, S3BindingPath: bindingPath, PageSize: indexBatchSize,
+		})
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		// Keep only the small parsed payloads for a batch, not the source bytes.
+		updates := make([]noteMetadataUpdate, 0, len(rows))
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			meta, err := read(row.DriveItem)
+			if err != nil {
+				if !errors.Is(err, ErrSourceChanged) && !errors.Is(err, ErrNotFound) {
+					s.logger.WarnContext(ctx, "could not read Note metadata", "item_id", row.DriveItem.ID, "error", err)
+				}
+				continue // Retry this version on the next scan.
+			}
+			updates = append(updates, noteMetadataUpdate{id: row.DriveItem.ID, version: row.ContentVersion, meta: meta})
+		}
+		if len(updates) > 0 {
+			current, err := s.commitNoteMetadataBatch(ctx, workspaceID, target, updates)
+			if err != nil || !current {
+				return err
+			}
+		}
+		afterID = rows[len(rows)-1].DriveItem.ID
+	}
+}
+
+type noteMetadataUpdate struct {
+	id      string
+	version string
+	meta    notemeta.Metadata
+}
+
+func (s *Service) commitNoteMetadataBatch(ctx context.Context, workspaceID string, target *s3WorkspaceTarget, updates []noteMetadataUpdate) (bool, error) {
+	if target != nil {
+		unlock := s.lockWorkspace(workspaceID)
+		defer unlock()
+		current, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+		if errors.Is(err, ErrNotFound) || (err == nil && (!isS3 || current != *target)) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	var changes []wsync.Change
+	var current bool
+	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		current, err = noteMetadataStorageCurrent(ctx, q, workspaceID, target)
+		if err != nil || !current {
+			return err
+		}
+		for _, update := range updates {
+			changed, err := writeNoteMetadataTx(ctx, q, workspaceID, update.id, update.version, update.meta)
+			if err != nil {
+				return err
+			}
+			if changed {
+				change, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+					WorkspaceID: workspaceID, Pillar: "notes", ResourceType: "note_metadata", ResourceID: update.id, Op: wsync.OpUpsert,
+				})
+				if err != nil {
+					return err
+				}
+				changes = append(changes, change)
+			}
+		}
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("index Note metadata: %w", err)
+	}
+	s.notifyChanges(changes)
+	return current, nil
+}
+
+func noteMetadataStorageCurrent(ctx context.Context, q *sqlcgen.Queries, workspaceID string, target *s3WorkspaceTarget) (bool, error) {
+	if target == nil {
+		return true, nil
+	}
+	binding, err := q.GetDriveStorageBinding(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && sameStorageDirectory(binding, target.binding()), err
+}
+
+func (s *Service) refreshRegisteredNoteMetadata(ctx context.Context, workspaceID string) error {
+	unlock := s.lockWorkspace(workspaceID)
+	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	if err != nil {
+		unlock()
+		return err
+	}
+	if isS3 {
+		unlock()
+		return s.refreshS3NoteMetadata(ctx, workspaceID, target)
+	}
+	defer unlock()
+	root, err := s.openWorkspaceStorage(ctx, s.store.Queries(), workspaceID)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return s.refreshLocalNoteMetadata(ctx, root, workspaceID)
+}
+
+func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string, target s3WorkspaceTarget) error {
+	client := s.newS3Client(target.cfg)
+	return s.refreshNoteMetadata(ctx, workspaceID, &target, func(row sqlcgen.DriveItem) (notemeta.Metadata, error) {
+		etag := s3RowETag(row)
+		if etag == "" {
+			return notemeta.Metadata{}, ErrSourceChanged
+		}
+		reader := newS3ContentReader(ctx, client, target.objectKey(row.RelPath), s3ObjectMeta{ETag: etag, Size: row.SizeBytes})
+		defer reader.Close()
+		return readNoteMetadata(reader, row.SizeBytes)
+	})
+}
+
+func noteMetadataContentVersion(found foundItem) string {
+	if found.contentHash != "" {
+		return found.contentHash + ":" + strconv.FormatInt(found.size(), 10)
+	}
+	return found.version()
+}
+
+func (s *Service) prepareNoteMetadata(root *os.Root, found *foundItem, folders []sqlcgen.DriveItem) {
+	if found.info.IsDir() || found.class != visible || !IsMarkdownName(path.Base(found.relPath)) {
+		return
+	}
+	if _, ok := owningNoteFolder(found.relPath, folders); !ok {
+		return
+	}
+	meta, err := readLocalNoteMetadata(root, sqlcgen.DriveItem{
+		RelPath: found.relPath, Name: path.Base(found.relPath), Kind: "file", LocalVersion: found.version(),
+	})
+	if err == nil {
+		found.noteMetadata = &meta
+	}
+}
+
+func pruneUnregisteredNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
+	_, err := q.DB().ExecContext(ctx, `
+		DELETE FROM note_metadata WHERE workspace_id = ? AND NOT EXISTS (
+		  SELECT 1 FROM eligible_notes AS e WHERE e.workspace_id = note_metadata.workspace_id AND e.item_id = note_metadata.item_id
+		)`, workspaceID)
+	return err
+}
+
+var ErrInvalidNoteTag = errors.New("drive: invalid Note tag")
+
+func noteTagFilter(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", nil
+	}
+	tag := notemeta.NormalizeTag(value)
+	if tag == "" {
+		return "", ErrInvalidNoteTag
+	}
+	return tag, nil
+}

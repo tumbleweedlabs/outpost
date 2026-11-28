@@ -702,6 +702,7 @@
     background: var(--bg-canvas);
     box-shadow: var(--shadow-sheet);
   }
+  .standalone-panel[data-wide] { @apply max-w-4xl; }
   .standalone h1 { @apply text-xl font-semibold tracking-tight; }
   .standalone p { color: var(--text-secondary); }
   .standalone a { color: var(--accent-text); text-decoration: underline; }
@@ -954,6 +955,21 @@
   .share-row-actions button { @apply inline-flex items-center gap-1.5 text-xs; }
   .public-share-card { @apply grid w-full min-w-0 gap-3; }
   .public-share-meta { @apply flex flex-wrap items-center gap-1.5 text-sm; color: var(--text-secondary); }
+  .public-share-preview {
+    @apply grid min-w-0 gap-3 rounded-lg border p-3;
+    border-color: var(--border-hairline);
+  }
+  .share-preview-image { @apply mx-auto max-h-[65dvh] max-w-full object-contain; }
+  .public-share-preview .drive-video-preview { @apply h-auto w-full; }
+  .public-share-preview .drive-pdf-page { @apply max-h-[65dvh]; }
+  .share-markdown { @apply min-w-0 space-y-3; overflow-wrap: anywhere; }
+  .share-markdown :is(h2, h3, h4, h5, h6) { @apply font-semibold; }
+  .share-markdown h2 { @apply text-lg; }
+  .share-markdown ul { @apply list-disc ps-5; }
+  .share-markdown ol { @apply list-decimal ps-5; }
+  .share-markdown blockquote { @apply border-s-2 ps-3; border-color: var(--border-hairline); }
+  .share-markdown pre { @apply overflow-auto rounded p-2; background: var(--bg-elevated); }
+  .share-note-reference { @apply rounded px-1; background: var(--bg-elevated); color: var(--text-secondary); }
   .public-share-details { @apply w-full; }
   .standalone .share-download-button {
     @apply inline-flex w-full items-center justify-center gap-2;
