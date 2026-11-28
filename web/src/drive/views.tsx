@@ -120,7 +120,7 @@ export function DetailsInspector({ id, userID, item, close, onShare }: {
             {item.kind === 'file' && <div><dt>Size</dt><dd>{formatSize(metadata?.size_bytes ?? item.size_bytes)}</dd></div>}
             {item.modified_at && <div><dt>Modified</dt><dd>{modifiedTime(item.modified_at)}</dd></div>}
           </dl>
-          {item.kind === 'file' && !item.hidden && (
+          {!item.hidden && (
             <section className="drive-details-shares" aria-label="Share Links">
               <ShareLinkManager userID={userID} item={item} compact openDialog={onShare ? () => onShare(item) : undefined} />
             </section>

@@ -32,7 +32,7 @@ const (
 	publicUnavailableMessage = "This link is no longer available"
 )
 
-type publicShareInput struct {
+type PublicShareInput struct {
 	Token  string `path:"token" doc:"Opaque 128-bit Share Link token."`
 	Unlock string `cookie:"outpost_share_unlock" required:"false" doc:"Unlock cookie for a password-protected Share Link."`
 }
@@ -68,7 +68,7 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 		Security:    []map[string][]string{},
 		Errors:      []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError},
 	}
-	huma.Register(api, getOp, func(ctx context.Context, input *publicShareInput) (*publicShareOutput, error) {
+	huma.Register(api, getOp, func(ctx context.Context, input *PublicShareInput) (*publicShareOutput, error) {
 		svc := resolveSharesService(deps)
 		if svc == nil {
 			return nil, publicUnavailableProblem(ctx)
@@ -140,7 +140,10 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 			writePublicShareProblem(w, r, publicUnavailableProblem(r.Context()))
 			return
 		}
-		resolved, content, err := svc.OpenPublicDownload(r.Context(), chi.URLParam(r, "token"), ClientInfoFromContext(r.Context()).IP, publicUnlockCookie(r))
+		resolved, content, err := svc.OpenPublicDownload(r.Context(), chi.URLParam(r, "token"), ClientInfoFromContext(r.Context()).IP, publicUnlockCookie(r), r.URL.Query().Get("path"), r.Method == http.MethodHead)
+		if errors.Is(err, context.Canceled) {
+			return
+		}
 		if err != nil {
 			writePublicShareProblem(w, r, mapPublicShareProblem(r.Context(), deps, err))
 			return
@@ -156,6 +159,7 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 	root.Head(publicShareDownloadPath, downloadHandler)
 	documentPublicShareDownload(api)
 	registerPublicSharePreview(root, api, deps)
+	registerPublicShareFolders(root, api, deps)
 
 	// Standalone /s/<token> shell entry with conservative server-side text unfurls.
 	sharePageHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -277,11 +281,12 @@ func servePublicSharePage(w http.ResponseWriter, r *http.Request, deps Dependenc
 					BodyText:    "This link is password protected.",
 				}
 			} else {
-				desc := fmt.Sprintf("%s · %s · Shared via %s",
-					describeFileType(resolved.Share.Name, resolved.Share.ContentType),
-					formatHumanBytes(resolved.Share.SizeBytes),
-					resolved.Share.InstanceName,
-				)
+				desc := "Folder · Shared via " + resolved.Share.InstanceName
+				if resolved.Share.Kind == "file" {
+					desc = fmt.Sprintf("%s · %s · Shared via %s",
+						describeFileType(resolved.Share.Name, resolved.Share.ContentType),
+						formatHumanBytes(resolved.Share.SizeBytes), resolved.Share.InstanceName)
+				}
 				meta = shareUnfurlMeta{
 					Title:       fmt.Sprintf("%s · Shared via %s", resolved.Share.Name, resolved.Share.InstanceName),
 					OGTitle:     resolved.Share.Name,
@@ -456,7 +461,7 @@ func documentPublicShareDownload(api huma.API) {
 
 	getOp := addOp("downloadPublicShare", http.MethodGet, "Download a publicly shared file",
 		[]*huma.Param{
-			tokenParam, unlockParam,
+			tokenParam, unlockParam, publicShareRelativeFileParam(),
 			{Name: "Range", In: "header", Description: "Optional byte ranges.", Schema: stringType},
 			{Name: "If-Range", In: "header", Description: "Resume a range if this strong ETag still matches.", Schema: stringType},
 			ifNoneMatch, ifMatch,
@@ -479,7 +484,7 @@ func documentPublicShareDownload(api huma.API) {
 	}
 
 	headOp := addOp("headPublicShareDownload", http.MethodHead, "Inspect public Share Link download headers",
-		[]*huma.Param{tokenParam, unlockParam, ifNoneMatch, ifMatch},
+		[]*huma.Param{tokenParam, unlockParam, publicShareRelativeFileParam(), ifNoneMatch, ifMatch},
 		&huma.Response{Description: "Headers for the live shared file.", Headers: headers},
 		http.StatusUnauthorized, http.StatusNotFound, http.StatusPreconditionFailed, http.StatusTooManyRequests, http.StatusInternalServerError,
 	)
