@@ -11,6 +11,7 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { downloadItemURL, downloadSelectionURL, DriveDownloadButton } from './download';
 import { DriveEntries, type DropTarget } from './entries';
 import { DriveLightbox } from './lightbox';
+import { DriveStorageUsage } from '../settings/storage';
 import { isIndexing, useListing, type Breadcrumb, type DriveOrder, type DriveSort, type DriveView, type Item } from './listing';
 import { DriveOrganizeDialog, runDriveAction, type DriveAction } from './organize';
 import { DriveSearchBar, DriveSearchResults, isDriveSearchActive, type DriveSearchParams, type DriveSearchSort } from './search';
@@ -409,6 +410,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
         <div className="drive-folder-tree">
           <FolderBranch userID={userID} trail={trail} dropTarget={dropTarget} showHidden={prefs.showHidden} />
         </div>
+        <DriveStorageUsage userID={userID} showHidden={prefs.showHidden} />
       </nav>
     }>
       {inTrash && readOnly ? <DriveTrash userID={userID} title={title} readOnly /> : editingMarkdown ? (
@@ -466,7 +468,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
                 <DriveDownloadButton href={singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id))}
                   label={singleItem ? 'Download' : 'Download ZIP'} setNotice={setNotice} />
               )}
-              {singleItem && singleItem.kind === 'file' && canOrganize && (
+              {singleItem && !singleItem.hidden && canOrganize && (
                 <button type="button" className="secondary-button" disabled={busy}
                   onClick={() => { setNotice(''); setShareDialog({ location, item: singleItem }); }}>
                   <Link2 size={15} aria-hidden="true" />Share

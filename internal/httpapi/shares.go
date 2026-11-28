@@ -76,7 +76,7 @@ type driveTrashImpactOutput struct {
 }
 
 func registerShares(authedAPI huma.API, deps Dependencies) {
-	createOp := accountOperation("createShareLink", http.MethodPost, sharesPath, "Create a read-only Share Link for a Drive file", sharesTag)
+	createOp := accountOperation("createShareLink", http.MethodPost, sharesPath, "Create a read-only Share Link for a Drive file or folder", sharesTag)
 	createOp.DefaultStatus = http.StatusCreated
 	createOp.Errors = append(createOp.Errors, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	createOp.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{protectRequestHash: true, writer: func(_ string) creationWriter {
@@ -228,7 +228,7 @@ func mapSharesError(ctx context.Context, deps Dependencies, err error) *Problem 
 	case errors.Is(err, shares.ErrShareRevoked):
 		p = NewProblem(http.StatusConflict, "share_revoked", "Revoked Share Links cannot be edited")
 	case errors.Is(err, shares.ErrUnsupportedTarget):
-		p = NewProblem(http.StatusUnprocessableEntity, "unsupported_share_target", "Only Drive files can be shared")
+		p = NewProblem(http.StatusUnprocessableEntity, "unsupported_share_target", "Only Drive files and folders can be shared")
 	case errors.Is(err, shares.ErrValidation):
 		p = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, drive.ErrInvalidSelection):

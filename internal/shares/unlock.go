@@ -89,12 +89,18 @@ func (s *Service) UnlockPublic(ctx context.Context, token, ip, password string) 
 }
 
 func (s *Service) validUnlock(resolved ResolvedPublic, cookie string) bool {
+	return s.validUnlockAt(resolved, cookie, s.clock.Now())
+}
+
+// The request start time keeps ordinary cookie expiration from interrupting
+// an authorized ZIP. The signature still binds the current password and policy.
+func (s *Service) validUnlockAt(resolved ResolvedPublic, cookie string, now time.Time) bool {
 	expires, signature, ok := strings.Cut(cookie, ".")
 	if !ok || len(signature) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
 		return false
 	}
 	exp, err := strconv.ParseInt(expires, 10, 64)
-	if err != nil || !time.Unix(exp, 0).After(s.clock.Now()) {
+	if err != nil || !time.Unix(exp, 0).After(now) {
 		return false
 	}
 	provided, err := base64.RawURLEncoding.DecodeString(signature)

@@ -570,6 +570,21 @@ func TestDriveTUSCancelAnd24HourAbandonmentCleanup(t *testing.T) {
 	resp, body = tusPatch(t, f.ti, tusUploadsPath+"/"+refreshedID, 5, []byte("fghij"), f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 
+	// Let the cleanup due at 20h finish and schedule its next run before advancing again.
+	driveUploadEventually(t, "next upload cleanup was not scheduled", func() bool {
+		var scheduled bool
+		err := f.ti.DB.Reader().QueryRowContext(t.Context(), `
+			SELECT EXISTS (
+				SELECT 1 FROM jobs
+				WHERE kind = 'maintenance.prune_abandoned_uploads' AND status = 'queued' AND run_at > ?
+			)
+		`, f.ti.Clock.Now().UnixNano()).Scan(&scheduled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scheduled
+	})
+
 	// Advance 5 more hours (25h total): periodic maintenance job purges abandonedID only.
 	f.ti.Clock.Advance(5 * time.Hour)
 	driveUploadEventually(t, "24-hour abandonment cleanup did not purge expired tus stage", func() bool {

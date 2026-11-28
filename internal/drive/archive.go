@@ -32,10 +32,15 @@ func (e *ArchiveNameError) Unwrap() error { return e.Cause }
 // Archive is a bounded plan for a ZIP of already authorized Drive items.
 // Close releases the pinned Workspace root after the response is finished.
 type Archive struct {
+	*readStorage
+	entries       []archiveEntry
+	validateEntry func(context.Context, archiveEntry) error
+}
+
+type readStorage struct {
 	root     *os.Root
 	s3       *s3Client
 	s3Target s3WorkspaceTarget
-	entries  []archiveEntry
 }
 
 type archiveEntry struct {
@@ -71,25 +76,77 @@ func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []
 				rows = append(rows, row)
 			}
 			if err == nil {
-				archive = &Archive{s3: s.newS3Client(target.cfg), s3Target: target}
+				archive = &Archive{readStorage: &readStorage{s3: s.newS3Client(target.cfg), s3Target: target}}
 			}
 		}
 	} else if err == nil {
 		var root *os.Root
 		root, rows, err = s.resolveReadItems(ctx, workspaceID, ids)
 		if err == nil {
-			archive = &Archive{root: root}
+			archive = &Archive{readStorage: &readStorage{root: root}}
 		}
 	}
 	unlock()
 	if err != nil {
 		return nil, err
 	}
+	if err := s.planArchive(ctx, workspaceID, archive, rows, cfg, false); err != nil {
+		archive.Close()
+		return nil, err
+	}
+	return archive, nil
+}
+
+// PrepareSharedArchive uses the bounded Drive ZIP planner for one visible
+// folder inside the shared root.
+func (s *Service) PrepareSharedArchive(ctx context.Context, loc SharedLocation, cfg *config.Config) (*Archive, string, error) {
+	s.TouchWorkspace(loc.WorkspaceID)
+	unlock := s.lockWorkspace(loc.WorkspaceID)
+	storage, root, folder, err := s.sharedStorage(ctx, loc)
+	unlock()
+	if err != nil {
+		return nil, "", err
+	}
+	a := &Archive{readStorage: storage}
+	if _, err = a.inspectSharedFolder(ctx, root); err == nil && folder.ID != root.ID {
+		_, err = a.inspectSharedFolder(ctx, folder)
+	}
+	if err == nil {
+		err = s.planArchive(ctx, loc.WorkspaceID, a, []sqlcgen.DriveItem{folder}, cfg, true)
+	}
+	if err != nil {
+		a.Close()
+		return nil, "", err
+	}
+	a.validateEntry = func(ctx context.Context, entry archiveEntry) error {
+		current := loc
+		if entry.row.ID == root.ID {
+			current.Path = ""
+		} else if relative, ok := strings.CutPrefix(entry.row.RelPath, root.RelPath+"/"); ok {
+			current.Path = relative
+		} else {
+			return ErrNotFound
+		}
+		return s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			shared, item, err := sharedRows(ctx, q, current)
+			if err != nil {
+				return err
+			}
+			if shared.RelPath != root.RelPath || item.ID != entry.row.ID || item.Kind != entry.row.Kind {
+				return ErrNotFound
+			}
+			return nil
+		})
+	}
+	return a, folder.Name + ".zip", nil
+}
+
+func (s *Service) planArchive(ctx context.Context, workspaceID string, archive *Archive, rows []sqlcgen.DriveItem, cfg *config.Config, shared bool) error {
 	plan := archivePlan{
 		archive: archive, names: make(map[string]struct{}),
-		maxEntries: cfg.DriveArchiveMaxEntries, bytesLeft: cfg.DriveArchiveMaxBytes,
+		maxEntries: cfg.DriveArchiveMaxEntries, bytesLeft: cfg.DriveArchiveMaxBytes, shared: shared,
 	}
-	err = s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+	return s.store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		for i, row := range rows {
 			for j, other := range rows {
 				if i != j && (row.RelPath == other.RelPath || strings.HasPrefix(row.RelPath, other.RelPath+"/")) {
@@ -109,11 +166,6 @@ func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []
 		}
 		return nil
 	})
-	if err != nil {
-		archive.Close()
-		return nil, err
-	}
-	return archive, nil
 }
 
 type archivePlan struct {
@@ -121,10 +173,21 @@ type archivePlan struct {
 	names      map[string]struct{}
 	maxEntries int
 	bytesLeft  int64
+	shared     bool
 }
 
 func (p *archivePlan) add(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveItem, prefix string) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.shared && !shareablePath(row.Name) {
+		return nil
+	}
+	entry, err := p.inspect(ctx, row)
+	if p.shared && prefix != "." && (errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnsafePath)) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	if len(p.archive.entries) >= p.maxEntries {
@@ -143,23 +206,7 @@ func (p *archivePlan) add(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.D
 		return &ArchiveNameError{Path: row.RelPath, Cause: ErrNameTaken}
 	}
 	p.names[key] = struct{}{}
-	var entry archiveEntry
-	if p.archive.s3 != nil {
-		meta, err := p.archive.inspectS3(ctx, row)
-		if err != nil {
-			return err
-		}
-		entry = archiveEntry{row: row, name: name, version: meta.version, rawETag: meta.rawETag, modified: meta.modified, size: meta.size}
-	} else {
-		info, err := p.archive.inspect(row)
-		if err != nil {
-			return err
-		}
-		entry = archiveEntry{row: row, name: name, version: selfWriteFingerprint(info), modified: info.ModTime()}
-		if row.Kind == "file" {
-			entry.size = info.Size()
-		}
-	}
+	entry.name = name
 	if row.Kind == "file" {
 		if entry.size > p.bytesLeft {
 			return ErrArchiveLimit
@@ -171,6 +218,29 @@ func (p *archivePlan) add(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.D
 		return p.addChildren(ctx, q, row, name)
 	}
 	return nil
+}
+
+func (p *archivePlan) inspect(ctx context.Context, row sqlcgen.DriveItem) (archiveEntry, error) {
+	entry := archiveEntry{row: row}
+	if p.archive.s3 != nil {
+		if p.shared && row.Kind == "folder" {
+			modified, err := p.archive.inspectSharedFolder(ctx, row)
+			entry.modified = modified
+			return entry, err
+		}
+		meta, err := p.archive.inspectS3(ctx, row)
+		entry.version, entry.rawETag, entry.modified, entry.size = meta.version, meta.rawETag, meta.modified, meta.size
+		return entry, err
+	}
+	info, err := p.archive.inspect(row)
+	if err != nil {
+		return entry, err
+	}
+	entry.version, entry.modified = selfWriteFingerprint(info), info.ModTime()
+	if row.Kind == "file" {
+		entry.size = info.Size()
+	}
+	return entry, nil
 }
 
 func (p *archivePlan) addChildren(ctx context.Context, q *sqlcgen.Queries, parent sqlcgen.DriveItem, prefix string) error {
@@ -202,7 +272,7 @@ func (p *archivePlan) addChildren(ctx context.Context, q *sqlcgen.Queries, paren
 	}
 }
 
-func (a *Archive) inspect(row sqlcgen.DriveItem) (fs.FileInfo, error) {
+func (a *readStorage) inspect(row sqlcgen.DriveItem) (fs.FileInfo, error) {
 	if row.Kind == "file" {
 		file, info, err := openIndexedFile(a.root, row)
 		if err == nil {
@@ -218,7 +288,7 @@ func (a *Archive) inspect(row sqlcgen.DriveItem) (fs.FileInfo, error) {
 	return liveItem(parent, row)
 }
 
-func (a *Archive) Close() error {
+func (a *readStorage) Close() error {
 	if a.root != nil {
 		return a.root.Close()
 	}
@@ -228,10 +298,26 @@ func (a *Archive) Close() error {
 // Write streams one entry at a time, reopening each live path and checking its
 // planned version. A failed stream has no ZIP central directory.
 func (a *Archive) Write(ctx context.Context, dst io.Writer) error {
+	return a.WriteAuthorized(ctx, dst, nil)
+}
+
+// WriteAuthorized rechecks the authorization of a public archive between
+// entries without holding a lock for the duration of a client download.
+func (a *Archive) WriteAuthorized(ctx context.Context, dst io.Writer, authorize func(context.Context) error) error {
 	writer := zip.NewWriter(dst)
 	for _, entry := range a.entries {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if authorize != nil {
+			if err := authorize(ctx); err != nil {
+				return err
+			}
+		}
+		if a.validateEntry != nil {
+			if err := a.validateEntry(ctx, entry); err != nil {
+				return err
+			}
 		}
 		header := &zip.FileHeader{Name: entry.name, Modified: entry.modified.UTC(), Method: zip.Deflate}
 		if entry.row.Kind == "folder" {
