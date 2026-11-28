@@ -33,10 +33,17 @@ type Metadata struct {
 	Aliases  []string  `json:"aliases"`
 }
 
+// Property is a top-level string key and its directly searchable scalar values.
+type Property struct {
+	Name   string
+	Values []string
+}
+
 // Document retains the Markdown tree and its byte offset in the original file.
 // The tree's segments are relative to Body, which aliases the input.
 type Document struct {
 	Metadata
+	Properties  []Property
 	Body        []byte
 	BodyOffset  int
 	Markdown    ast.Node
@@ -85,7 +92,7 @@ func Parse(source []byte) Document {
 			tags[tag] = struct{}{}
 		}
 	}
-	readFrontmatter(&doc.Metadata, yamlSource, addTag)
+	readFrontmatter(&doc, yamlSource, addTag)
 	doc.Markdown = markdown.Parser().Parse(text.NewReader(doc.Body))
 
 	line := doc.initialLine
@@ -155,7 +162,7 @@ func splitFrontmatter(source []byte) ([]byte, int) {
 	return nil, bom
 }
 
-func readFrontmatter(out *Metadata, source []byte, addTag func(string)) {
+func readFrontmatter(out *Document, source []byte, addTag func(string)) {
 	if len(source) == 0 {
 		return
 	}
@@ -174,6 +181,19 @@ func readFrontmatter(out *Metadata, source []byte, addTag func(string)) {
 	}
 	for i := 0; i < len(fields); i += 2 {
 		key, value := fields[i].Value, fields[i+1]
+		if fields[i].Kind == yaml.ScalarNode && fields[i].Tag == "!!str" && strings.TrimSpace(key) != "" {
+			property := Property{Name: key, Values: []string{}}
+			nodes := []*yaml.Node{value}
+			if value.Kind == yaml.SequenceNode {
+				nodes = value.Content
+			}
+			for _, node := range nodes {
+				if node.Kind == yaml.ScalarNode {
+					property.Values = append(property.Values, node.Value)
+				}
+			}
+			out.Properties = append(out.Properties, property)
+		}
 		switch key {
 		case "title":
 			if value.Kind == yaml.ScalarNode && value.Tag == "!!str" {

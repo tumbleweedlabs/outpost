@@ -187,14 +187,12 @@ export async function blockExternalRequests(context: BrowserContext, origin: str
       externalRequests.push(url.origin);
     }
   });
-  await context.route(/^https?:\/\//, async (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin === origin) {
-      await route.continue();
-    } else {
-      await route.abort();
-    }
-  });
+  // Match only external URLs so the guard does not handle the same
+  // application requests as test-specific page routes.
+  await context.route(
+    (url) => (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== origin,
+    (route) => route.abort(),
+  );
   return externalRequests;
 }
 

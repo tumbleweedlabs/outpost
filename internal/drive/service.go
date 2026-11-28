@@ -64,9 +64,10 @@ type Service struct {
 	searchEnabled  bool
 	logger         *slog.Logger
 
-	noteMetadataEnabled bool
-	noteSearchEnabled   bool
-	noteLinksEnabled    bool
+	noteMetadataEnabled   bool
+	noteSearchEnabled     bool
+	notePropertiesEnabled bool
+	noteLinksEnabled      bool
 
 	storageData    localDirectory
 	storageUsers   localDirectory
@@ -175,6 +176,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 	s.searchEnabled = detectDriveSearchTables(ctx, opts.Store)
 	s.noteMetadataEnabled = detectNoteMetadata(ctx, opts.Store)
 	s.noteSearchEnabled = detectNoteSearch(ctx, opts.Store)
+	s.notePropertiesEnabled = detectNoteProperties(ctx, opts.Store)
 	s.noteLinksEnabled = detectNoteLinks(ctx, opts.Store)
 	if err := s.loadWorkspaceStorage(ctx, cfg); err != nil {
 		if users != nil {
