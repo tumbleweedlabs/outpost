@@ -12,6 +12,7 @@ import {
   serializeEditorDoc,
 } from './editor-buffer';
 import { isMarkdownFile, isPathInNoteFolders, toMarkdownFilename } from './api';
+import { formatSelection } from './styled-actions';
 
 interface FixtureEntry {
   file: string;
@@ -132,6 +133,31 @@ describe('shared Obsidian fixture corpus round-tripping in CodeMirror 6', () => 
     const modeCompartment = new Compartment();
     const state = createMarkdownEditorState({ doc: mixed, mode: 'styled', modeCompartment });
     expect(serializeEditorDoc(state)).toBe(mixed);
+  });
+
+  it('wraps a backward multiline selection in the CRLF fixture, then undoes it from Raw', () => {
+    const raw = readFileSync(resolve(corpusDir, '02-crlf-windows-obsidian.md'), 'utf8');
+    const modeCompartment = new Compartment();
+    let state = createMarkdownEditorState({ doc: raw, mode: 'styled', modeCompartment });
+    const from = state.doc.line(10).from + '> [!warning] '.length;
+    const to = state.doc.line(11).from + '> Every line'.length;
+    state = state.update({ selection: EditorSelection.range(to, from) }).state;
+    expect(formatSelection('highlight')({
+      state,
+      dispatch: (transaction) => { state = transaction.state; },
+    })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe(
+      raw.replace('Line Endings\r\n> Every line', '==Line Endings\r\n> Every line=='),
+    );
+    expect(state.selection.main.anchor).toBe(to + 2);
+    expect(state.selection.main.head).toBe(from + 2);
+
+    state = state.update({ effects: modeCompartment.reconfigure(createRawExtension()) }).state;
+    expect(undo({
+      state,
+      dispatch: (transaction) => { state = transaction.state; },
+    })).toBe(true);
+    expect(serializeEditorDoc(state)).toBe(raw);
   });
 });
 
