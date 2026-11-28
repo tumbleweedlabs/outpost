@@ -508,6 +508,10 @@ func TestDriveTUSCollisionAndVersionCheckedReplace(t *testing.T) {
 	})
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 
+	// Record the external edit before measuring events from the replacement.
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	before := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	freshID := createTUSUploadID(t, f, f.aliceCookie, folder.ID, "CAFE\u0301.txt", 12, "replace", freshETag)
 	freshLoc := tusUploadsPath + "/" + freshID
