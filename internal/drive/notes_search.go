@@ -13,8 +13,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
-const noteFTSUserColumns = "{title name headings tags aliases rel_path body_text}"
-
 type NoteSearchOptions struct {
 	Query    string
 	Tag      string
@@ -43,8 +41,10 @@ type NoteSearchResults struct {
 
 type parsedNoteSearch struct {
 	parsedSearchQuery
-	includeTags []string
-	excludeTags []string
+	includeTags   []string
+	excludeTags   []string
+	propertyName  string
+	propertyValue string
 }
 
 func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
@@ -55,6 +55,19 @@ func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
 		return parsed, err
 	} else if tag != "" {
 		parsed.includeTags = append(parsed.includeTags, tag)
+	}
+	// An equality expression is a standalone filter. Normal text search,
+	// including a quoted expression, continues to use the regular lexer.
+	if name, value, ok := strings.Cut(opts.Query, " = "); ok {
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if name != "" && value != "" && !strings.ContainsRune(name, '"') {
+			if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+				value = value[1 : len(value)-1]
+			}
+			parsed.propertyName, parsed.propertyValue = notePropertyKey(name), notePropertyKey(value)
+			parsed.hasUserFilter = true
+			return parsed, nil
+		}
 	}
 	for _, lex := range lexSearchQuery(opts.Query) {
 		if !lex.quoted {
@@ -137,11 +150,11 @@ func (s *Service) SearchNotes(ctx context.Context, workspaceID string, opts Note
 			}
 			parsed.includeExactFolders = append(parsed.includeExactFolders, folder.RelPath)
 		}
-		fromWhere, args := buildNoteSearchFromWhere(workspaceID, parsed)
+		fromWhere, args := buildNoteSearchFromWhere(workspaceID, parsed, s.notePropertiesEnabled)
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) "+fromWhere, args...).Scan(&results.TotalCount); err != nil {
 			return fmt.Errorf("Notes search: count matches: %w", err)
 		}
-		rows, err := queryNoteSearchRows(ctx, tx, fromWhere, args, len(parsed.positiveTerms) > 0, sortBy, rankDay, after, limit)
+		rows, err := queryNoteSearchRows(ctx, tx, fromWhere, args, len(parsed.positiveTerms) > 0, sortBy, rankDay, after, limit, s.notePropertiesEnabled)
 		if err != nil {
 			return err
 		}
@@ -163,13 +176,28 @@ func (s *Service) SearchNotes(ctx context.Context, workspaceID string, opts Note
 	return results, err
 }
 
-func buildNoteSearchFromWhere(workspaceID string, parsed parsedNoteSearch) (string, []any) {
+func buildNoteSearchFromWhere(workspaceID string, parsed parsedNoteSearch, propertiesEnabled bool) (string, []any) {
 	var query strings.Builder
 	query.WriteString(`FROM notes_fts
 JOIN notes_fts_entries AS entry ON entry.fts_rowid = notes_fts.rowid AND entry.item_id = notes_fts.item_id
 JOIN indexed_note_metadata AS note ON note.workspace_id = entry.workspace_id AND note.item_id = entry.item_id
 WHERE notes_fts MATCH ? AND note.workspace_id = ?`)
-	args := []any{buildFTSMatch(workspaceSearchToken(workspaceID), noteFTSUserColumns, parsed.parsedSearchQuery), workspaceID}
+	columns := "{title name headings tags aliases rel_path body_text"
+	if propertiesEnabled {
+		columns += " properties"
+	}
+	args := []any{buildFTSMatch(workspaceSearchToken(workspaceID), columns+"}", parsed.parsedSearchQuery), workspaceID}
+	if parsed.propertyName != "" {
+		if propertiesEnabled {
+			query.WriteString(` AND EXISTS (
+				SELECT 1 FROM note_search_properties AS property, json_each(property.values_json) AS scalar
+				WHERE property.fts_rowid = entry.fts_rowid AND property.name_key = ? AND scalar.value = ?
+			)`)
+			args = append(args, parsed.propertyName, parsed.propertyValue)
+		} else {
+			query.WriteString(" AND 0")
+		}
+	}
 	for _, folder := range parsed.includeExactFolders {
 		prefix := folder + "/"
 		query.WriteString(" AND substr(note.rel_path, 1, ?) = ?")
@@ -213,7 +241,7 @@ type noteSearchRow struct {
 	position searchCursor
 }
 
-func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, hasText bool, sortBy string, rankDay int64, after *searchCursor, limit int) ([]noteSearchRow, error) {
+func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, baseArgs []any, hasText bool, sortBy string, rankDay int64, after *searchCursor, limit int, propertiesEnabled bool) ([]noteSearchRow, error) {
 	// Recency can increase the magnitude of the negative BM25 score by at
 	// most 10%, with half the extra weight at a month old.
 	var query strings.Builder
@@ -227,10 +255,15 @@ func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, base
 		CASE WHEN ?1 THEN snippet(notes_fts, 8, ?3, ?4, '…', 24) ELSE '' END AS hl_body,
 		CASE WHEN ?1 THEN snippet(notes_fts, 4, ?3, ?4, '…', 24) ELSE '' END AS hl_headings,
 		CASE WHEN ?1 THEN snippet(notes_fts, 6, ?3, ?4, '…', 24) ELSE '' END AS hl_aliases,
-		CASE WHEN ?1 THEN snippet(notes_fts, 5, ?3, ?4, '…', 24) ELSE '' END AS hl_tags `)
+		CASE WHEN ?1 THEN snippet(notes_fts, 5, ?3, ?4, '…', 24) ELSE '' END AS hl_tags,`)
+	if propertiesEnabled {
+		query.WriteString(" CASE WHEN ?1 THEN snippet(notes_fts, 9, ?3, ?4, '…', 24) ELSE '' END AS hl_properties ")
+	} else {
+		query.WriteString(" '' AS hl_properties ")
+	}
 	query.WriteString(fromWhere)
 	query.WriteString(`)
-	SELECT item_id, note_folder_id, title, rel_path, modified_ns, sort_name, rank_score, hl_title, hl_path, hl_body, hl_headings, hl_aliases, hl_tags
+	SELECT item_id, note_folder_id, title, rel_path, modified_ns, sort_name, rank_score, hl_title, hl_path, hl_body, hl_headings, hl_aliases, hl_tags, hl_properties
 	FROM matched `)
 	args := []any{hasText, rankDay, highlightStartSentinel, highlightEndSentinel}
 	args = append(args, baseArgs...)
@@ -273,9 +306,9 @@ func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, base
 	hits := make([]noteSearchRow, 0, limit+1)
 	for rows.Next() {
 		var row noteSearchRow
-		var title, path, body, headings, aliases, tags string
+		var title, path, body, headings, aliases, tags, properties string
 		hit, pos := &row.hit, &row.position
-		if err := rows.Scan(&hit.ID, &hit.NoteFolderID, &hit.Title, &hit.Path, &pos.modified, &pos.name, &pos.rank, &title, &path, &body, &headings, &aliases, &tags); err != nil {
+		if err := rows.Scan(&hit.ID, &hit.NoteFolderID, &hit.Title, &hit.Path, &pos.modified, &pos.name, &pos.rank, &title, &path, &body, &headings, &aliases, &tags, &properties); err != nil {
 			return nil, fmt.Errorf("Notes search: scan row: %w", err)
 		}
 		pos.id = hit.ID
@@ -285,7 +318,7 @@ func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, base
 		}
 		hit.TitleHighlight = extractHighlights(title, hit.Title)
 		hit.PathHighlight = extractHighlights(path, hit.Path)
-		for _, snippet := range []string{body, headings, aliases, tags} {
+		for _, snippet := range []string{body, headings, aliases, tags, properties} {
 			if excerpt := driveBodySnippet(snippet); excerpt != nil {
 				hit.Snippet = excerpt
 				break

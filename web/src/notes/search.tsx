@@ -1,7 +1,7 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Search, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
@@ -44,6 +44,7 @@ export function NoteSearchBox({ params, folder, live, onChange }: {
   live: boolean;
   onChange: (next: NoteSearchParams, replace?: boolean) => void;
 }) {
+  const propertyHelpID = useId();
   const [draft, setDraft] = useState(params.q ?? '');
   const timer = useRef<number | undefined>(undefined);
   const composing = useRef(false);
@@ -90,7 +91,7 @@ export function NoteSearchBox({ params, folder, live, onChange }: {
         <label className="sr-only" htmlFor="pillar-filter">Search Notes</label>
         <div className="drive-search-input-wrap">
           <Search size={16} aria-hidden="true" />
-          <input ref={input} id="pillar-filter" data-testid="pillar-filter" type="search" name="q" maxLength={1024}
+          <input ref={input} id="pillar-filter" data-testid="pillar-filter" type="search" name="q" maxLength={1024} aria-describedby={propertyHelpID}
             value={draft} placeholder="Search Notes" autoComplete="off" autoCapitalize="none" spellCheck={false}
             onChange={(event) => update(event.currentTarget.value)}
             onCompositionStart={() => { composing.current = true; window.clearTimeout(timer.current); }}
@@ -103,6 +104,7 @@ export function NoteSearchBox({ params, folder, live, onChange }: {
         </div>
         <button type="submit" className="secondary-button">Search</button>
       </form>
+      <p id={propertyHelpID} className="drive-search-summary">Filter by property with <code>status = draft</code>.</p>
       {(folder || scoped || params.tag) && <div className="drive-search-chips" role="group" aria-label="Notes search filters">
         {(folder || scoped) && <button type="button" className="drive-chip" aria-pressed={scoped}
           title={folder && (!scoped || params.folder === folder.id) ? folder.name : undefined}
