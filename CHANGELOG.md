@@ -11,6 +11,10 @@
   start that has an explicit end, duration, or time zone requires the full event
   editor.
 
+- Create local Address Books in Contacts, sort and browse their Contacts, and
+  edit contact details in the Workspace. The REST API supports retry-safe
+  creation and conditional edits and deletion.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance
