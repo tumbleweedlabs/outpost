@@ -155,7 +155,7 @@ export function DriveFolderPicker({ userID, pending, error, confirmLabel, invali
   return (
     <>
       <h3 ref={heading} tabIndex={-1} className="drive-picker-path">
-        {crumbs.length ? ['All Files', ...crumbs.map((crumb) => crumb.name)].join(' / ') : folder ? 'Destination folder' : 'All Files'}
+        {crumbs.length ? ['Drive', ...crumbs.map((crumb) => crumb.name)].join(' / ') : folder ? 'Destination folder' : 'Drive'}
       </h3>
       {folder && (
         <button type="button" className="secondary-button drive-picker-up" disabled={pending}

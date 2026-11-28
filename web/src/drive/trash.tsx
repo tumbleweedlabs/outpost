@@ -54,7 +54,7 @@ export function DriveTrash({ userID, title, readOnly = false }: {
       <section className="work-surface drive-browser" aria-labelledby="drive-trash-title">
         <h2 id="drive-trash-title" ref={title} tabIndex={-1}>Trash</h2>
         <p role="status">Trash is not available because this Workspace uses read-only storage.</p>
-        <Link className="drive-back" to="/drive">Back to All Files</Link>
+        <Link className="drive-back" to="/drive">Back to Drive</Link>
       </section>
     );
   }
