@@ -1,0 +1,175 @@
+import { UserRound } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+
+const cropSize = 384;
+const invalidPhoto = 'Choose a valid JPEG or PNG image.';
+const maxSourceBytes = 10 * 1024 * 1024;
+const pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+export function ContactAvatar({ src, size, label }: { src?: string; size: number; label?: string }) {
+  const [failed, setFailed] = useState('');
+  return (
+    <span className="contact-avatar" style={{ inlineSize: size, blockSize: size }}>
+      {src && failed !== src
+        ? <img key={src} src={src} alt={label ?? ''} width={size} height={size} onError={() => setFailed(src)} />
+        : <UserRound size={size / 2} aria-hidden="true" />}
+    </span>
+  );
+}
+
+export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; hasPhoto: boolean; onChange: (value: string) => void }) {
+  const inputID = useId();
+  const errorID = useId();
+  const [file, setFile] = useState<File>();
+  const [error, setError] = useState('');
+  return (
+    <fieldset className="contact-photo-editor">
+      <legend>Photo</legend>
+      <ContactAvatar src={src} size={72} label="Contact photo" />
+      <label htmlFor={inputID}>{hasPhoto ? 'Replace photo' : 'Upload photo'}</label>
+      <input id={inputID} type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+        aria-invalid={error ? true : undefined} aria-describedby={error ? errorID : undefined}
+        onChange={(event) => {
+          const input = event.currentTarget;
+          const selected = input.files?.[0];
+          // Allow re-selecting the same file after a canceled or failed crop.
+          input.value = '';
+          if (selected) {
+            setError('');
+            setFile(selected);
+          }
+        }} />
+      {error && <p id={errorID} role="alert">{error}</p>}
+      {hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
+      {file && (
+        <PhotoCrop file={file} onClose={() => setFile(undefined)} onUse={onChange} onError={setError} />
+      )}
+    </fieldset>
+  );
+}
+
+function photoDimensions(buffer: ArrayBuffer): { width: number; height: number } | undefined {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  if (pngSignature.every((byte, i) => byte === bytes[i])) {
+    if (view.byteLength >= 24 && view.getUint32(8) === 13 && view.getUint32(12) === 0x49484452) {
+      return { width: view.getUint32(16), height: view.getUint32(20) };
+    }
+    return;
+  }
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return;
+  // JPEG stores its dimensions in a Start of Frame segment, before scan data.
+  let offset = 2;
+  while (bytes[offset] === 0xff) {
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (marker === undefined || marker === 0xda || marker === 0xd9 || offset + 2 > view.byteLength) return;
+    const length = view.getUint16(offset);
+    if (length < 2 || offset + length > view.byteLength) return;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (length < 8) return;
+      return { width: view.getUint16(offset + 5), height: view.getUint16(offset + 3) };
+    }
+    offset += length;
+  }
+}
+
+async function decodePhoto(file: File) {
+  if (file.size > maxSourceBytes) throw new Error('Choose a JPEG or PNG image under 10 MiB.');
+  const dimensions = photoDimensions(await file.arrayBuffer());
+  if (!dimensions?.width || !dimensions.height) throw new Error(invalidPhoto);
+  if (dimensions.width * dimensions.height > 40_000_000) {
+    throw new Error('Resize the image to 40 megapixels or less, then try again.');
+  }
+  try {
+    return await createImageBitmap(file);
+  } catch {
+    throw new Error(invalidPhoto);
+  }
+}
+
+function PhotoCrop({ file, onUse, onClose, onError }: {
+  file: File;
+  onUse: (photo: string) => void;
+  onClose: () => void;
+  onError: (message: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const titleID = useId();
+  const [image, setImage] = useState<ImageBitmap>();
+  const [zoom, setZoom] = useState(1);
+  const [horizontal, setHorizontal] = useState(50);
+  const [vertical, setVertical] = useState(50);
+  // Keep the same square in the preview and the saved image.
+  const side = image ? Math.min(image.width, image.height) / zoom : 0;
+
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (node && !node.open) node.showModal();
+  }, []);
+  useEffect(() => {
+    let active = true;
+    let bitmap: ImageBitmap | undefined;
+    void decodePhoto(file).then((result) => {
+      if (active) {
+        bitmap = result;
+        setImage(result);
+      } else {
+        result.close();
+      }
+    }).catch((error: Error) => {
+      if (active) {
+        onError(error.message);
+        dialog.current?.close();
+      }
+    });
+    return () => {
+      active = false;
+      bitmap?.close();
+    };
+  }, [file, onError]);
+  useLayoutEffect(() => {
+    const context = canvas.current?.getContext('2d');
+    if (!image || !context) return;
+    const x = (image.width - side) * horizontal / 100;
+    const y = (image.height - side) * vertical / 100;
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, cropSize, cropSize);
+    context.drawImage(image, x, y, side, side, 0, 0, cropSize, cropSize);
+  }, [image, side, horizontal, vertical]);
+
+  return (
+    <dialog ref={dialog} className="contact-vcard-dialog contact-photo-dialog" aria-labelledby={titleID} onClose={onClose}>
+      <h2 id={titleID}>Crop photo</h2>
+      {image ? (
+        <>
+          <canvas ref={canvas} width={cropSize} height={cropSize} role="img" aria-label="Crop preview" />
+          <label>
+            Zoom
+            <input type="range" min="1" max="3" step=".05" value={zoom} onChange={(e) => setZoom(e.currentTarget.valueAsNumber)} />
+          </label>
+          <label>
+            Horizontal position
+            <input type="range" min="0" max="100" value={horizontal} disabled={image.width === side}
+              onChange={(e) => setHorizontal(e.currentTarget.valueAsNumber)} />
+          </label>
+          <label>
+            Vertical position
+            <input type="range" min="0" max="100" value={vertical} disabled={image.height === side}
+              onChange={(e) => setVertical(e.currentTarget.valueAsNumber)} />
+          </label>
+        </>
+      ) : <p role="status">Loading photo…</p>}
+      <div className="contact-photo-crop-actions">
+        <button type="button" autoFocus onClick={() => dialog.current?.close()}>Cancel</button>
+        <button type="button" disabled={!image} onClick={() => {
+          const node = canvas.current;
+          if (!node) return;
+          onUse(node.toDataURL('image/jpeg', 0.9));
+          dialog.current?.close();
+        }}>Use crop</button>
+      </div>
+    </dialog>
+  );
+}

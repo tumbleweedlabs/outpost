@@ -49,9 +49,6 @@
 .contacts-list-scroll button {
   width: 100%;
   text-align: start;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .contacts-books [aria-current], .contacts-list-scroll [aria-current] {
   font-weight: 700;
@@ -148,4 +145,60 @@
   .contacts-books button, .contacts-surface button, .contacts-surface select {
     min-height: 44px;
   }
+}
+
+.contact-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--bg-hover);
+}
+.contact-avatar img {
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+}
+.contact-detail-heading, .contacts-list-scroll button {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.contact-list-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contact-photo-editor {
+  min-inline-size: 0;
+}
+.contact-photo-dialog:modal {
+  inline-size: min(26rem, calc(100% - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+}
+.contact-photo-dialog canvas {
+  display: block;
+  inline-size: min(100%, 16rem, 36dvh);
+  block-size: auto;
+  margin: .75rem auto;
+  background: var(--bg-canvas);
+}
+.contact-photo-dialog label {
+  display: block;
+  margin-block: .5rem;
+}
+.contact-photo-dialog input[type="range"] {
+  padding: 0;
+}
+.contact-photo-crop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .5rem;
+}
+.contact-photo-crop-actions button:last-child {
+  color: var(--accent-text);
+  background: var(--selection-bg);
 }

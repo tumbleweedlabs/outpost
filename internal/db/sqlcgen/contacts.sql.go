@@ -181,7 +181,10 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 
 const listContactsFirstName = `-- name: ListContactsFirstName :many
 SELECT id, first_name, last_name, organization,
-CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (?3 = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
@@ -206,9 +209,10 @@ type ListContactsFirstNameRow struct {
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
 	CardHeader   string `json:"card_header"`
+	PhotoVersion int64  `json:"photo_version"`
 }
 
-// List only the leading bytes containing the FN of locally written cards.
+// List the leading bytes containing FN and the version of an embedded photo.
 func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFirstNameParams) ([]ListContactsFirstNameRow, error) {
 	rows, err := q.db.QueryContext(ctx, listContactsFirstName,
 		arg.WorkspaceID,
@@ -232,6 +236,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 			&i.LastName,
 			&i.Organization,
 			&i.CardHeader,
+			&i.PhotoVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -248,7 +253,10 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 
 const listContactsLastName = `-- name: ListContactsLastName :many
 SELECT id, first_name, last_name, organization,
-CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (?3 = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
@@ -273,6 +281,7 @@ type ListContactsLastNameRow struct {
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
 	CardHeader   string `json:"card_header"`
+	PhotoVersion int64  `json:"photo_version"`
 }
 
 func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLastNameParams) ([]ListContactsLastNameRow, error) {
@@ -298,6 +307,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 			&i.LastName,
 			&i.Organization,
 			&i.CardHeader,
+			&i.PhotoVersion,
 		); err != nil {
 			return nil, err
 		}
