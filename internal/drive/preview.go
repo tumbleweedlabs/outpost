@@ -36,23 +36,27 @@ type PreviewMetadata struct {
 
 // PreviewDetails describes a preview without its Workspace identifiers or path.
 type PreviewDetails struct {
-	Name               string                `json:"name"`
-	SizeBytes          int64                 `json:"size_bytes"`
-	ModifiedAt         time.Time             `json:"modified_at"`
-	ETag               string                `json:"etag" doc:"Strong validator for the live file version."`
-	MediaType          string                `json:"media_type" doc:"Content-inspected media type."`
-	Category           string                `json:"category" enum:"image,text,code,table,document,office,archive,audio,video,binary"`
-	Handler            string                `json:"handler" enum:"image,svg,text,table,pdf,audio,video,fallback" doc:"Lightbox preview handler selected by content inspection."`
-	Language           string                `json:"language,omitempty" doc:"Detected source language for text or source previews."`
-	Delimiter          string                `json:"delimiter,omitempty" enum:"comma,tab" doc:"Field delimiter for tabular previews."`
-	FallbackReason     string                `json:"fallback_reason,omitempty" enum:"unsupported,office,archive" doc:"Reason a fallback metadata and download card is shown."`
-	Width              *int                  `json:"width,omitempty" doc:"Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image."`
-	Height             *int                  `json:"height,omitempty" doc:"Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image."`
-	ThumbnailSupported bool                  `json:"thumbnail_supported,omitempty" doc:"True for standard raster images within thumbnail input limits."`
-	Audio              *AudioPreviewMetadata `json:"audio,omitempty" doc:"Basic audio tags and embedded cover art when available."`
-	MaxPreviewBytes    *int64                `json:"max_preview_bytes,omitempty" doc:"Byte cap applied to bounded text or tabular previews."`
-	MaxPreviewRows     *int                  `json:"max_preview_rows,omitempty" doc:"Row cap applied to tabular previews."`
-	Truncated          bool                  `json:"truncated" doc:"True when the live file exceeds the bounded preview byte cap."`
+	Name                    string                `json:"name"`
+	SizeBytes               int64                 `json:"size_bytes"`
+	ModifiedAt              time.Time             `json:"modified_at"`
+	ETag                    string                `json:"etag" doc:"Strong validator for the live file version."`
+	MediaType               string                `json:"media_type" doc:"Content-inspected media type."`
+	Category                string                `json:"category" enum:"image,text,code,table,document,office,archive,audio,video,binary"`
+	Handler                 string                `json:"handler" enum:"image,svg,text,table,pdf,audio,video,fallback" doc:"Lightbox preview handler selected by content inspection."`
+	Language                string                `json:"language,omitempty" doc:"Detected source language for text or source previews."`
+	Delimiter               string                `json:"delimiter,omitempty" enum:"comma,tab" doc:"Field delimiter for tabular previews."`
+	FallbackReason          string                `json:"fallback_reason,omitempty" enum:"unsupported,office,archive" doc:"Reason a fallback metadata and download card is shown."`
+	Width                   *int                  `json:"width,omitempty" doc:"Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image."`
+	Height                  *int                  `json:"height,omitempty" doc:"Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image."`
+	ThumbnailSupported      bool                  `json:"thumbnail_supported,omitempty" doc:"True when this file is eligible for a generated thumbnail under the current preview capabilities."`
+	PreserveAnimation       bool                  `json:"preserve_animation,omitempty" doc:"Use the original for playback of GIF or animated WebP in native image viewers."`
+	DisplayPreviewSupported bool                  `json:"display_preview_supported,omitempty" doc:"True when this file is eligible for a generated display preview."`
+	Video                   *VideoPreviewMetadata `json:"video,omitempty" doc:"Video dimensions, duration and codecs when available."`
+	VideoMetadataPending    bool                  `json:"video_metadata_pending,omitempty" doc:"True while the video metadata worker is still running."`
+	Audio                   *AudioPreviewMetadata `json:"audio,omitempty" doc:"Basic audio tags and embedded cover art when available."`
+	MaxPreviewBytes         *int64                `json:"max_preview_bytes,omitempty" doc:"Byte cap applied to bounded text or tabular previews."`
+	MaxPreviewRows          *int                  `json:"max_preview_rows,omitempty" doc:"Row cap applied to tabular previews."`
+	Truncated               bool                  `json:"truncated" doc:"True when the live file exceeds the bounded preview byte cap."`
 }
 
 // InlineContentType returns the safe Content-Type header for GET/HEAD /content.
@@ -90,7 +94,43 @@ func (s *Service) InspectPreview(ctx context.Context, workspaceID, itemID string
 		return PreviewMetadata{}, err
 	}
 	_ = content.Reader.Close()
+	s.inspectPreviewRepresentations(ctx, thumbnailItem{workspaceID: workspaceID, itemID: itemID, showHidden: showHidden}, &meta)
 	return meta, nil
+}
+
+func (s *Service) InspectSharedPreview(ctx context.Context, loc SharedLocation) (PreviewMetadata, error) {
+	content, meta, err := s.openSharedPreview(ctx, loc, true)
+	if err != nil {
+		return PreviewMetadata{}, err
+	}
+	_ = content.Reader.Close()
+	s.inspectPreviewRepresentations(ctx, thumbnailItem{workspaceID: loc.WorkspaceID, itemID: content.ID, shared: loc}, &meta)
+	return meta, nil
+}
+
+func (s *Service) inspectPreviewRepresentations(ctx context.Context, item thumbnailItem, meta *PreviewMetadata) {
+	caps := s.PreviewToolCapabilities()
+	switch meta.MediaType {
+	case "image/heic", "image/tiff":
+		meta.ThumbnailSupported = caps.HEICTIFF && meta.SizeBytes <= maxThumbnailBytes
+		meta.DisplayPreviewSupported = meta.ThumbnailSupported
+	case "application/pdf":
+		meta.ThumbnailSupported = caps.PDFCover && meta.SizeBytes <= maxThumbnailBytes
+	}
+	if meta.Handler == "video" {
+		meta.ThumbnailSupported = caps.VideoPoster
+		if caps.VideoMetadata || caps.VideoPoster {
+			item.variant = ThumbnailVariant
+			result, err := s.openDerivedPreview(ctx, item, meta.ETag)
+			pending := result == nil && (err == nil || errors.Is(err, ErrThumbnailBusy))
+			meta.VideoMetadataPending = caps.VideoMetadata && pending
+			meta.ThumbnailSupported = caps.VideoPoster && pending
+			if result != nil {
+				meta.Video = result.video
+				meta.ThumbnailSupported = len(result.Bytes) > 0
+			}
+		}
+	}
 }
 
 // OpenPreviewContent opens a live file once, inspects its leading bytes on the
@@ -108,7 +148,11 @@ func (s *Service) openPreview(ctx context.Context, workspaceID, itemID string, s
 }
 
 // OpenSharedPreview applies the Drive preview pipeline to a scoped file.
-func (s *Service) OpenSharedPreview(ctx context.Context, loc SharedLocation, withDetails bool) (*Content, PreviewMetadata, error) {
+func (s *Service) OpenSharedPreview(ctx context.Context, loc SharedLocation) (*Content, PreviewMetadata, error) {
+	return s.openSharedPreview(ctx, loc, false)
+}
+
+func (s *Service) openSharedPreview(ctx context.Context, loc SharedLocation, withDetails bool) (*Content, PreviewMetadata, error) {
 	content, err := s.OpenSharedContent(ctx, loc)
 	if err != nil {
 		return nil, PreviewMetadata{}, err
@@ -161,22 +205,11 @@ func inspectPreview(content *Content, ra io.ReaderAt, withDetails bool) (Preview
 	// 1. Magic-byte inspection always takes precedence over filename extension.
 	if handled := inspectMagic(&meta, head, ext, withDetails, isText); handled {
 		if withDetails && meta.Handler == "image" {
-			if meta.Width == nil {
-				headerEnd := min(content.Size, maxImageHeaderRead)
-				if meta.MediaType == "image/avif" {
-					headerEnd = avifMetadataEnd(ra, content.Size)
-				}
-				input := io.NewSectionReader(ra, 0, headerEnd)
-				if cfg, err := decodeThumbnailConfig(input, meta.MediaType); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-					meta.Width, meta.Height = &cfg.Width, &cfg.Height
-				}
-			}
-			if meta.Width != nil && meta.Height != nil {
-				meta.ThumbnailSupported = content.Size <= maxThumbnailBytes && thumbnailDimensionsOK(*meta.Width, *meta.Height)
-				if imageOrientation(ra, content.Size, meta.MediaType) >= 5 {
-					meta.Width, meta.Height = meta.Height, meta.Width
-				}
-			}
+			inspectNativeImage(&meta.PreviewDetails, content, ra)
+			meta.DisplayPreviewSupported = meta.ThumbnailSupported && !meta.PreserveAnimation && oversizedImage(meta.PreviewDetails)
+		}
+		if withDetails && meta.MediaType == rawPreviewMediaType && content.Size <= maxThumbnailBytes {
+			meta.ThumbnailSupported, meta.DisplayPreviewSupported = true, true
 		}
 		if withDetails && meta.Handler == "audio" {
 			meta.Audio = inspectAudioTags(meta.MediaType, head, ra, content.Size)
@@ -241,6 +274,30 @@ func inspectPreview(content *Content, ra io.ReaderAt, withDetails bool) (Preview
 	return meta, nil
 }
 
+func inspectNativeImage(meta *PreviewDetails, content *Content, ra io.ReaderAt) {
+	if meta.Width == nil {
+		headerEnd := min(content.Size, maxImageHeaderRead)
+		if meta.MediaType == "image/avif" {
+			headerEnd = avifMetadataEnd(ra, content.Size)
+		}
+		input := io.NewSectionReader(ra, 0, headerEnd)
+		if cfg, err := decodeThumbnailConfig(input, meta.MediaType); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+			meta.Width, meta.Height = &cfg.Width, &cfg.Height
+		}
+	}
+	if meta.Width != nil && meta.Height != nil {
+		meta.ThumbnailSupported = content.Size <= maxThumbnailBytes && thumbnailDimensionsOK(*meta.Width, *meta.Height)
+		if imageOrientation(ra, content.Size, meta.MediaType) >= 5 {
+			meta.Width, meta.Height = meta.Height, meta.Width
+		}
+	}
+}
+
+func oversizedImage(meta PreviewDetails) bool {
+	return meta.SizeBytes > displayPreviewBytes ||
+		meta.Width != nil && meta.Height != nil && *meta.Height > 0 && *meta.Width > displayPreviewPixels / *meta.Height
+}
+
 func applyTextBounds(meta *PreviewMetadata) {
 	capBytes := MaxTextPreviewBytes
 	meta.MaxPreviewBytes = &capBytes
@@ -265,12 +322,14 @@ func inspectMagic(meta *PreviewMetadata, head []byte, ext string, withDimensions
 		meta.MediaType = "image/gif"
 		meta.Category = "image"
 		meta.Handler = "image"
+		meta.PreserveAnimation = true
 		return true
 	}
 	if !isText && len(head) >= 12 && bytes.Equal(head[0:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")) {
 		meta.MediaType = "image/webp"
 		meta.Category = "image"
 		meta.Handler = "image"
+		meta.PreserveAnimation = len(head) >= 21 && string(head[12:16]) == "VP8X" && head[20]&0x02 != 0
 		if withDimensions {
 			if w, h, ok := parseWebPDimensions(head); ok {
 				meta.Width, meta.Height = &w, &h
@@ -296,7 +355,7 @@ func inspectMagic(meta *PreviewMetadata, head []byte, ext string, withDimensions
 			case "avif":
 				meta.Category = "image"
 				meta.Handler = "image"
-			case "heic":
+			case "heic", "raw":
 				meta.Category = "image"
 				meta.Handler = "fallback"
 				meta.FallbackReason = "unsupported"
@@ -307,8 +366,12 @@ func inspectMagic(meta *PreviewMetadata, head []byte, ext string, withDimensions
 			return true
 		}
 	}
-	if bytes.HasPrefix(head, []byte{'I', 'I', 0x2a, 0x00}) || bytes.HasPrefix(head, []byte{'M', 'M', 0x00, 0x2a}) {
+	if bytes.HasPrefix(head, []byte("II\x2a\x00")) || bytes.HasPrefix(head, []byte("MM\x00\x2a")) ||
+		bytes.HasPrefix(head, []byte("II\x2b\x00")) || bytes.HasPrefix(head, []byte("MM\x00\x2b")) {
 		meta.MediaType = "image/tiff"
+		if rawTIFFExtension(ext) || (len(head) >= 12 && bytes.Equal(head[8:12], []byte("CR\x02\x00"))) {
+			meta.MediaType = rawPreviewMediaType
+		}
 		meta.Category = "image"
 		meta.Handler = "fallback"
 		meta.FallbackReason = "unsupported"
@@ -532,6 +595,11 @@ func inspectISOBMFF(head []byte) (kind, mediaType string) {
 		brands = append(brands, string(head[off:off+4]))
 	}
 	for _, b := range brands {
+		if b == "crx " {
+			return "raw", rawPreviewMediaType
+		}
+	}
+	for _, b := range brands {
 		if b == "avif" || b == "avis" {
 			return "avif", "image/avif"
 		}
@@ -704,7 +772,7 @@ func classifyEmptyFile(meta *PreviewMetadata, ext string) {
 		return
 	}
 	switch ext {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".svg", ".heic", ".tiff", ".tif",
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".svg", ".heic", ".tiff", ".tif", ".dng", ".cr2", ".cr3", ".nef", ".arw",
 		".pdf", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mp4", ".webm", ".mov", ".mkv", ".avi",
 		".bin", ".exe", ".dll", ".so", ".wasm", ".sqlite", ".db":
 		meta.MediaType = "application/octet-stream"

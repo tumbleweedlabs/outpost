@@ -52,10 +52,19 @@ export function useWorkspaceEvents(userID: string) {
         if (event === 'preview.ready') {
           try {
             const preview = JSON.parse(data);
-            if (preview?.variant === 'thumb' && typeof preview.item_id === 'string') {
+            if (typeof preview?.item_id !== 'string') return;
+            const variant = preview.variant === 'thumb' ? (preview.display_preview ? 'preview' : 'thumbnail') : undefined;
+            if (variant) {
               void queryClient.invalidateQueries({
-                queryKey: ['drive', 'thumbnail', userID, preview.item_id],
+                queryKey: ['drive', variant, userID, preview.item_id],
                 predicate: ({ state }) => !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+              });
+            }
+            if (variant === 'thumbnail') {
+              void queryClient.invalidateQueries({
+                queryKey: ['drive', 'preview-metadata', userID, preview.item_id],
+                predicate: ({ state }) => !!state.data && typeof state.data === 'object' &&
+                  'video_metadata_pending' in state.data && state.data.video_metadata_pending === true,
               });
             }
           } catch {

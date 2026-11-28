@@ -14,6 +14,7 @@ import {
   MAX_TABLE_ROWS, parseDelimitedTable, tokenizeSource,
 } from './preview-parsers';
 import { fetchBoundedText } from './preview-text';
+import { derivedImageURL, useDerivedImage } from './thumbnails';
 import { formatSize, modifiedTime } from './views';
 
 type PreviewMetadata = components['schemas']['PreviewMetadata'];
@@ -68,7 +69,8 @@ function fallbackCopy(meta: PreviewMetadata): { heading: string; detail: string;
   }
 }
 
-export function DriveLightbox({ items, active, onSelect, close }: {
+export function DriveLightbox({ userID, items, active, onSelect, close }: {
+  userID: string;
   items: Item[];
   active: Item;
   onSelect: (id: string) => void;
@@ -139,9 +141,11 @@ export function DriveLightbox({ items, active, onSelect, close }: {
     setDownloadNotice('');
   }, [active.id]);
 
-  const metaQuery = useQuery({
-    queryKey: ['drive', 'preview-metadata', active.id, active.hidden],
+  const metadataKey = ['drive', 'preview-metadata', userID, active.id, active.hidden];
+  const metaQuery = useQuery<PreviewMetadata>({
+    queryKey: metadataKey,
     retry: 0,
+    refetchInterval: ({ state }) => state.data?.video_metadata_pending ? 1000 : false,
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/items/{id}/metadata', {
       signal,
       params: { path: { id: active.id }, query: active.hidden ? { show_hidden: true } : undefined },
@@ -149,6 +153,14 @@ export function DriveLightbox({ items, active, onSelect, close }: {
   });
 
   const meta = metaQuery.data;
+  const display = useDerivedImage(
+    ['drive', 'preview', userID, active.id, meta?.etag],
+    meta?.display_preview_supported && !meta.preserve_animation ? derivedImageURL(active.id, active.hidden, 'preview', meta.etag) : undefined,
+  );
+  const poster = useDerivedImage(
+    ['drive', 'thumbnail', userID, active.id, meta?.etag],
+    meta?.handler === 'video' && meta.thumbnail_supported ? derivedImageURL(active.id, active.hidden, 'thumbnail', meta.etag) : undefined,
+  );
   const needsTextFetch = !!meta && (meta.handler === 'text' || meta.handler === 'table');
 
   const textQuery = useQuery({
@@ -156,7 +168,7 @@ export function DriveLightbox({ items, active, onSelect, close }: {
     enabled: needsTextFetch,
     retry: (failureCount, error) => {
       if (error instanceof APIError && error.status === 412) {
-        void queryClient.invalidateQueries({ queryKey: ['drive', 'preview-metadata', active.id, active.hidden] });
+        void queryClient.invalidateQueries({ queryKey: metadataKey });
         return false;
       }
       return failureCount < 1;
@@ -224,7 +236,7 @@ export function DriveLightbox({ items, active, onSelect, close }: {
     ? contentItemURL(active.id, active.hidden) + (active.hidden ? '&' : '?') + 'version=' + encodeURIComponent(meta.etag)
     : contentHref;
   const previewKey = active.id + ':' + meta?.etag;
-  const canReloadPreview = meta?.handler === 'pdf' || meta?.handler === 'audio' || meta?.handler === 'video';
+  const canReloadPreview = meta?.handler === 'pdf' || meta?.handler === 'audio' || meta?.handler === 'video' || meta?.display_preview_supported;
   const fallback = meta && (
     <PreviewFallback
       meta={meta}
@@ -234,8 +246,8 @@ export function DriveLightbox({ items, active, onSelect, close }: {
       reload={() => void metaQuery.refetch()}
     />
   );
-  const displayWidth = meta?.width ?? (naturalSize?.id === active.id ? naturalSize.width : undefined);
-  const displayHeight = meta?.height ?? (naturalSize?.id === active.id ? naturalSize.height : undefined);
+  const displayWidth = meta?.width ?? meta?.video?.width ?? (naturalSize?.id === active.id ? naturalSize.width : undefined);
+  const displayHeight = meta?.height ?? meta?.video?.height ?? (naturalSize?.id === active.id ? naturalSize.height : undefined);
 
   return (
     <dialog
@@ -338,7 +350,8 @@ export function DriveLightbox({ items, active, onSelect, close }: {
             </div>
           )}
 
-          {meta && (meta.handler === 'image' || meta.handler === 'svg') && (
+          {display.pending && <p className="drive-lightbox-status" role="status">Preparing image preview…</p>}
+          {!display.pending && meta && (display.url || meta.handler === 'image' || meta.handler === 'svg') && (
             <div className="drive-lightbox-media">
               {imageErrorFor === active.id + meta.etag ? (
                 <div className="drive-lightbox-fallback">
@@ -350,8 +363,10 @@ export function DriveLightbox({ items, active, onSelect, close }: {
                   {/* Rendering SVG as an image disables scripts and external subresources. */}
                   <img
                     key={active.id + meta.etag}
-                    src={contentHref}
+                    src={display.url ?? contentHref}
                     alt={active.name}
+                    width={meta.width}
+                    height={meta.height}
                     className={meta.handler === 'svg' ? 'drive-lightbox-image drive-lightbox-svg' : 'drive-lightbox-image'}
                     onLoad={(event) => {
                       const img = event.currentTarget;
@@ -513,9 +528,9 @@ export function DriveLightbox({ items, active, onSelect, close }: {
 
           {meta?.handler === 'pdf' && <PDFPreview key={previewKey} href={contentHref} etag={meta.etag} fallback={fallback} />}
           {(meta?.handler === 'audio' || meta?.handler === 'video') && (
-            <MediaPreview key={previewKey} href={mediaHref} metadata={meta} fallback={fallback} />
+            <MediaPreview key={previewKey} href={mediaHref} metadata={meta} poster={poster.url} fallback={fallback} />
           )}
-          {meta?.handler === 'fallback' && fallback}
+          {meta?.handler === 'fallback' && !display.pending && !display.url && fallback}
         </div>
 
         {metadataOpen && (
@@ -539,6 +554,7 @@ export function DriveLightbox({ items, active, onSelect, close }: {
               {meta?.delimiter && <div><dt>Delimiter</dt><dd>{meta.delimiter === 'tab' ? 'Tab (TSV)' : 'Comma (CSV)'}</dd></div>}
               {parsedTable && <div><dt>Rows shown</dt><dd>{parsedTable.shownRows.toLocaleString()}</dd></div>}
               <AudioTagRows audio={meta?.audio} />
+              <VideoMetadataRows video={meta?.video} />
               {meta?.handler === 'svg' && <div><dt>Sandbox</dt><dd>Static image rendering; scripts disabled</dd></div>}
             </dl>
           </aside>
@@ -563,6 +579,16 @@ function AudioTagRows({ audio }: { audio: PreviewMetadata['audio'] }) {
       {audio?.title && <div><dt>Title</dt><dd><bdi>{audio.title}</bdi></dd></div>}
       {audio?.artist && <div><dt>Artist</dt><dd><bdi>{audio.artist}</bdi></dd></div>}
       {audio?.album && <div><dt>Album</dt><dd><bdi>{audio.album}</bdi></dd></div>}
+    </>
+  );
+}
+
+function VideoMetadataRows({ video }: { video: PreviewMetadata['video'] }) {
+  return (
+    <>
+      {video?.duration_seconds ? <div><dt>Duration</dt><dd>{video.duration_seconds.toLocaleString(undefined, { maximumFractionDigits: 1 })} s</dd></div> : null}
+      {video?.video_codec && <div><dt>Video codec</dt><dd>{video.video_codec}</dd></div>}
+      {video?.audio_codec && <div><dt>Audio codec</dt><dd>{video.audio_codec}</dd></div>}
     </>
   );
 }
@@ -603,6 +629,8 @@ function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
         <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
         <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>
         <AudioTagRows audio={meta.audio} />
+        {meta.video?.width && meta.video.height ? <div><dt>Dimensions</dt><dd>{meta.video.width} × {meta.video.height} px</dd></div> : null}
+        <VideoMetadataRows video={meta.video} />
       </dl>
       <div className="drive-lightbox-fallback-actions">
         {changed && <button type="button" className="secondary-button" onClick={reload}>Reload preview</button>}

@@ -2,13 +2,21 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { components } from '../api/schema';
 
-export function MediaPreview({ href, metadata, fallback }: {
+export function MediaPreview({ href, metadata, poster, fallback }: {
   href: string;
   metadata: components['schemas']['PreviewDetails'];
+  poster?: string;
   fallback: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
-  if (failed) return fallback;
+  if (failed) {
+    return <>
+      {poster && <div className="drive-lightbox-media">
+        <img src={poster} alt="Video poster" className="drive-lightbox-image" />
+      </div>}
+      {fallback}
+    </>;
+  }
 
   const audio = metadata.audio;
   const cover = audio?.cover_art;
@@ -25,7 +33,7 @@ export function MediaPreview({ href, metadata, fallback }: {
         </div>
       ) : (
         <video aria-label={`Video player for ${metadata.name}`} className="drive-video-preview"
-          controls playsInline preload="metadata" width={960} height={540} src={href}
+          controls playsInline preload="metadata" width={metadata.video?.width ?? 960} height={metadata.video?.height ?? 540} poster={poster} src={href}
           onError={() => setFailed(true)} />
       )}
     </div>

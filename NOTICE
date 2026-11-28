@@ -10,3 +10,9 @@ See LICENSE for details.
 The embedded web client serves dependency attributions at
 /third-party-licenses.md, including the OFL-1.1 notices for Inter and
 JetBrains Mono.
+
+The Debian container includes FFmpeg, libvips with the libheif/libde265
+decoder, and Poppler as separate command-line tools. Their package copyright
+and license files are under /usr/share/doc/<package>/copyright in the image.
+Exact Debian Corresponding Source links for the bundled packages are listed
+in /usr/share/doc/outpost/debian-sources.txt in the same image.

@@ -172,7 +172,8 @@ function PublicFolderFile({ token, share, refresh, relative }: FolderShareProps 
             <section className="public-share-preview" aria-label="File preview">
               <SharedFilePreview key={relative + preview.data.etag} metadata={preview.data}
                 contentURL={shareAPIURL(token, 'content', relative)} thumbnailURL={shareAPIURL(token, 'thumbnail', relative)}
-                folderNote={{ token, relative }} reload={() => void preview.refetch()} />
+                displayURL={shareAPIURL(token, 'preview', relative)} folderNote={{ token, relative }}
+                reload={() => void preview.refetch()} />
             </section>
             <a className="primary-button share-download-button" href={shareAPIURL(token, 'download', relative)}
               download={preview.data.name} referrerPolicy="no-referrer">
