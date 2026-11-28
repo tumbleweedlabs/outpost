@@ -13,7 +13,8 @@ import (
 
 type noteProjection struct {
 	notemeta.Metadata
-	body string
+	body       string
+	references []notemeta.Reference
 }
 
 func detectNoteSearch(ctx context.Context, store *db.Store) bool {
@@ -22,14 +23,26 @@ func detectNoteSearch(ctx context.Context, store *db.Store) bool {
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts_entries'").Scan(&name) == nil
 }
 
-func parseNoteProjection(source []byte, search bool) noteProjection {
+type noteProjectionOptions struct {
+	search bool
+	links  bool
+}
+
+func (s *Service) noteProjectionOptions() noteProjectionOptions {
+	return noteProjectionOptions{search: s.noteSearchEnabled, links: s.noteLinksEnabled}
+}
+
+func parseNoteProjection(source []byte, options noteProjectionOptions) noteProjection {
 	if len(source) > maxIndexedNoteBytes {
 		source = nil
 	}
 	doc := notemeta.Parse(source)
 	projection := noteProjection{Metadata: doc.Metadata}
-	if search {
+	if options.search {
 		projection.body = normalizeDriveSearchBody([]byte(doc.SearchText()))
+	}
+	if options.links {
+		projection.references = doc.References()
 	}
 	return projection
 }

@@ -523,6 +523,21 @@
         ],
         "type": "object"
       },
+      "CreateWikilinkInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "Wikilink text inside the brackets.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
       "DefaultStorageThreshold": {
         "additionalProperties": false,
         "properties": {
@@ -1795,6 +1810,30 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "NoteLinkTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "in_note_folder": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "path",
+          "in_note_folder"
         ],
         "type": "object"
       },
@@ -3196,6 +3235,89 @@
         },
         "required": [
           "password"
+        ],
+        "type": "object"
+      },
+      "RelatedNoteLink": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "description": "Destination text, including a heading when present.",
+            "type": "string"
+          },
+          "embed": {
+            "description": "True for an Obsidian embed or Markdown image.",
+            "type": "boolean"
+          },
+          "excerpt": {
+            "description": "Bounded source text around the reference.",
+            "type": "string"
+          },
+          "heading_line": {
+            "description": "One-based line of the matching destination heading.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "label": {
+            "description": "Explicit wikilink display label or embed modifier.",
+            "type": "string"
+          },
+          "line": {
+            "description": "One-based line number of the reference.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "note": {
+            "$ref": "#/components/schemas/NoteLinkTarget",
+            "description": "Note containing the reference."
+          },
+          "target": {
+            "$ref": "#/components/schemas/NoteLinkTarget",
+            "description": "Current destination when resolved."
+          }
+        },
+        "required": [
+          "note",
+          "destination",
+          "embed",
+          "line",
+          "excerpt"
+        ],
+        "type": "object"
+      },
+      "RelatedNoteLinks": {
+        "additionalProperties": false,
+        "properties": {
+          "backlinks": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedNoteLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "backlinks_truncated": {
+            "type": "boolean"
+          },
+          "outgoing": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedNoteLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "outgoing_truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "backlinks",
+          "outgoing",
+          "backlinks_truncated",
+          "outgoing_truncated"
         ],
         "type": "object"
       },
@@ -4841,6 +4963,75 @@
         "required": [
           "mode",
           "state"
+        ],
+        "type": "object"
+      },
+      "WikilinkResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "creatable": {
+            "description": "The target names a missing Note in an existing folder where creation can be attempted.",
+            "type": "boolean"
+          },
+          "heading_line": {
+            "description": "One-based source line of the matching heading, if indexed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "resolved",
+              "missing",
+              "ambiguous"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/NoteLinkTarget"
+          }
+        },
+        "required": [
+          "status",
+          "creatable"
+        ],
+        "type": "object"
+      },
+      "WikilinkSuggestion": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "target": {
+            "description": "Text to insert inside the wikilink brackets.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "WikilinkSuggestions": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WikilinkSuggestion"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -14481,6 +14672,94 @@
         ]
       }
     },
+    "/api/v1/notes/{id}/related": {
+      "get": {
+        "operationId": "getRelatedNoteLinks",
+        "parameters": [
+          {
+            "description": "Shared Drive/Notes item ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Shared Drive/Notes item ID.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedNoteLinks"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read linked backlinks and outgoing links for a Note",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
     "/api/v1/notes/{id}/template": {
       "post": {
         "operationId": "renderNoteTemplate",
@@ -14594,6 +14873,317 @@
           }
         ],
         "summary": "Expand a Markdown template for insertion without changing the Note",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/{id}/wikilink": {
+      "get": {
+        "operationId": "resolveWikilink",
+        "parameters": [
+          {
+            "description": "Shared Drive/Notes item ID of the referring Note.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Shared Drive/Notes item ID of the referring Note.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Wikilink text inside the brackets. May include a heading and display label.",
+            "explode": false,
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "description": "Wikilink text inside the brackets. May include a heading and display label.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikilinkResolution"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Resolve a wikilink from a registered Note",
+        "tags": [
+          "Notes"
+        ]
+      },
+      "post": {
+        "operationId": "createWikilinkNote",
+        "parameters": [
+          {
+            "description": "Shared Drive/Notes item ID of the referring Note.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Shared Drive/Notes item ID of the referring Note.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWikilinkInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteDocument"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create the missing Note named by a wikilink",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/{id}/wikilink-suggestions": {
+      "get": {
+        "operationId": "suggestWikilinks",
+        "parameters": [
+          {
+            "description": "Shared Drive/Notes item ID of the referring Note.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Shared Drive/Notes item ID of the referring Note.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filename, path, alias, or a Note target followed by a partial heading.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Filename, path, alias, or a Note target followed by a partial heading.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikilinkSuggestions"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Suggest wikilink targets and headings",
         "tags": [
           "Notes"
         ]
