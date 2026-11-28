@@ -31,6 +31,9 @@ type Preferences struct {
 	NotesSort                  string                     `json:"notes_sort" enum:"modified,name,created"`
 	NotesAttachmentDestination NotesAttachmentDestination `json:"notes_attachment_destination"`
 	NotesAttachmentSyntax      string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
+	NotesTemplatesFolderID     string                     `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
+	NotesDailyFolderID         string                     `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
+	NotesDailyTemplateID       string                     `json:"notes_daily_template_id,omitempty" doc:"Markdown template used to start a new Daily Note."`
 	ShowHiddenFiles            bool                       `json:"show_hidden_files"`
 	Shortcuts                  map[string]string          `json:"shortcuts"`
 	ETag                       string                     `json:"etag"`
@@ -47,6 +50,9 @@ type PreferencePatch struct {
 	NotesSort                  *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
 	NotesAttachmentDestination *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
 	NotesAttachmentSyntax      *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
+	NotesTemplatesFolderID     *string                     `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
+	NotesDailyFolderID         *string                     `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
+	NotesDailyTemplateID       *string                     `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Starter template ID. An empty string clears the starter."`
 	ShowHiddenFiles            *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -165,6 +171,16 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.NotesAttachmentSyntax != nil {
 			prefs.NotesAttachmentSyntax = *patch.NotesAttachmentSyntax
+		}
+		if patch.NotesTemplatesFolderID != nil && *patch.NotesTemplatesFolderID != prefs.NotesTemplatesFolderID {
+			prefs.NotesTemplatesFolderID = *patch.NotesTemplatesFolderID
+			prefs.NotesDailyTemplateID = ""
+		}
+		if patch.NotesDailyFolderID != nil {
+			prefs.NotesDailyFolderID = *patch.NotesDailyFolderID
+		}
+		if patch.NotesDailyTemplateID != nil {
+			prefs.NotesDailyTemplateID = *patch.NotesDailyTemplateID
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

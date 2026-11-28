@@ -122,6 +122,17 @@ relative Markdown image syntax. In Styled mode, click an image to edit its
 source. To embed an image already in Drive, choose **Embed Drive image** from
 the slash menu or start typing `![[` followed by its name.
 
+Pick a **Templates folder** under **User Settings → Notes** and put ordinary
+`.md` files directly in it. Use **New from Template** in the Notes sidebar or
+`/template` in the Styled editor. Templates expand `{{title}}`, `{{date}}`
+(`YYYY-MM-DD`), and `{{time}}` (24-hour `HH:mm`) in your browser's time zone.
+
+**Today** in the Notes sidebar and Command Palette opens the same
+`YYYY-MM-DD.md` for your local date. It uses the first registered Note Folder
+by default. In Notes settings you can choose a destination within a Note Folder
+and a template to seed each new Daily Note. If the starter goes missing, Today
+creates a blank Note. Read-only storage can open an existing Daily Note.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`

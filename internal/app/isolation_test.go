@@ -384,6 +384,17 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, notesBasePath + "/{id}/template"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
+				templates := driveCreateFolder(t, f, folder.ID, "Isolation Templates", nil)
+				template := createNoteHTTP(t, f, map[string]any{"parent_id": templates.ID, "name": "Template.md", "content": "# {{title}}"}, nil)
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Target.md"}, nil)
+				patchNoteTemplatePreferences(t, f, map[string]string{"notes_templates_folder_id": templates.ID})
+				return isolationTarget{id: note.ID, payload: map[string]string{"template_id": template.ID}}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodPut, notesBasePath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Write.md", "content": "original\n"}, nil)
