@@ -217,8 +217,10 @@ startup, Drive reports that Workspace as unavailable and keeps its index.
 Restore the original directory before restarting, or explicitly select a
 different directory in Admin settings or server configuration.
 
-Drive offers All Files, Recent, Starred, and a folder tree. Recent starts with
-the most recently modified files and skips external tool directories. Sort by
+The main **Drive** link opens the active Workspace root. Open folders from the
+listing and use the path at the bottom to return to a parent folder. The sidebar
+contains **Recent**, **Starred**, **Shared**, and **Trash**. Recent starts with the
+most recently modified files and skips external tool directories. Sort by
 Name, Modified, Size, or Type, with folders first. Use **Display** to save a List or Grid layout for the current
 folder or set your account default. Photos, Videos, and their subfolders start
 in Grid. Use **Details** (or press **I**) to see a selected item's Workspace-relative path
@@ -234,12 +236,17 @@ The scan keeps previously indexed entries in unreadable subfolders and
 continues through the rest of the tree. It also recovers completed files
 if an interruption prevents their index update.
 
-Use **New folder** while browsing ordinary folders. Select items with their checkboxes,
-Shift-click for a range, or Ctrl-click (Command-click on macOS) to toggle
-individual rows. **Rename** appears for a single selection. **Move to…** and
+Use **New folder** while browsing ordinary folders. The **Upload** menu opens
+the file or folder picker. Click an item to select it, Shift-click to select a
+range, or Ctrl-click (Command-click on macOS) to toggle individual items. You
+can also use the checkboxes. The same selection works in live search results.
+Double-click an item or press Enter on its name
+to open it. Right-click a row or use **More** for selection actions.
+**Rename** and **Share** apply to eligible single items. **Move to…** and
 **Copy to…** open a folder picker. You can also drag an item or selection
-onto a folder in the list, sidebar, or breadcrumbs. Hold Ctrl or Option
-while dropping to copy.
+onto a folder in the listing or footer path. Hold Ctrl or Option while
+dropping to copy. Use the **Markdown** search filter to find Markdown anywhere
+in Drive.
 
 Drive preserves item IDs when renaming or moving and assigns new IDs to
 copies. New names use NFC normalization and reject case-insensitive

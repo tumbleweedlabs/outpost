@@ -1,10 +1,13 @@
 import { useInfiniteQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { File, Folder, Search, X } from 'lucide-react';
-import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { File, Folder, ListFilter, Search, X } from 'lucide-react';
+import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
+import { Menu as BaseMenu } from '@base-ui/react/menu';
+import { Menu, MenuTrigger } from '../components/ui/menu';
+import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
 import { formatSize, modifiedTime } from './views';
 
@@ -30,6 +33,7 @@ export interface DriveSearchParams {
 }
 
 const typeChips: readonly { value: string; label: string }[] = [
+  { value: 'markdown', label: 'Markdown' },
   { value: 'folder', label: 'Folders' },
   { value: 'document', label: 'Documents' },
   { value: 'pdf', label: 'PDF' },
@@ -126,7 +130,6 @@ export function DriveSearchBar({
   latestParams.current = params;
   const active = isDriveSearchActive(params);
   const searchLabel = inTrash ? 'Search Trash' : 'Search Drive';
-  const formID = useId();
 
   useEffect(() => {
     setDraft(params.q ?? '');
@@ -202,7 +205,7 @@ export function DriveSearchBar({
 
   return (
     <search aria-label={searchLabel} className="drive-search">
-      <form id={formID} className="drive-search-form" onSubmit={handleSubmit}>
+      <form className="drive-search-form" onSubmit={handleSubmit}>
         <label htmlFor="pillar-filter" className="sr-only">{searchLabel}</label>
         <div className="drive-search-input-wrap">
           <Search size={16} aria-hidden="true" />
@@ -212,8 +215,9 @@ export function DriveSearchBar({
             data-testid="drive-search-input"
             type="search"
             name="q"
+            title={`${searchLabel} (/)`}
             value={draft}
-            placeholder={`${searchLabel} by name, path, or type (/)`}
+            placeholder={searchLabel}
             autoComplete="off"
             onChange={(event) => handleInputChange(event.currentTarget.value)}
             onKeyDown={(event) => {
@@ -224,66 +228,32 @@ export function DriveSearchBar({
             }}
           />
           {(draft || active) && (
-            <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" onClick={handleClear}>
+            <button type="button" className="icon-button drive-search-clear" aria-label="Clear search" title="Clear search" onClick={handleClear}>
               <X size={15} aria-hidden="true" />
             </button>
           )}
         </div>
-        <button type="submit" className="secondary-button">Search</button>
       </form>
-      <div className="drive-search-chips" role="group" aria-label="Search filters">
+      <Menu side="bottom" trigger={<MenuTrigger className="icon-button" aria-label="Search filters" title="Search filters"
+        data-active={!!(params.type || params.scope || params.hidden) || undefined}>
+        <ListFilter size={17} aria-hidden="true" />
+      </MenuTrigger>}>
         {typeChips.map((chip) => (
-          <button
-            key={chip.value}
-            type="button"
-            className="drive-chip"
-            aria-pressed={params.type === chip.value}
-            onClick={() => toggleType(chip.value)}
-          >
-            {chip.label}
-          </button>
+          <BaseMenu.CheckboxItem key={chip.value} className="menu-item drive-search-filter" checked={params.type === chip.value}
+            closeOnClick onCheckedChange={() => toggleType(chip.value)}>{chip.label}</BaseMenu.CheckboxItem>
         ))}
-        {folder && folderLabel && (
-          <button
-            type="button"
-            className="drive-chip"
-            aria-pressed={params.scope === 'folder'}
-            onClick={() => toggleScope('folder')}
-          >
-            In <bdi>{folderLabel}</bdi>
-          </button>
-        )}
-        {allowTrash && !inTrash && <button
-          type="button"
-          className="drive-chip"
-          aria-pressed={params.scope === 'trash'}
-          onClick={() => toggleScope('trash')}
-        >
-          In Trash
-        </button>}
-        <button
-          type="button"
-          className="drive-chip"
-          aria-pressed={!!params.hidden}
-          onClick={toggleHidden}
-        >
-          Include hidden
-        </button>
-      </div>
+        {folder && folderLabel && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
+          checked={params.scope === 'folder'} closeOnClick onCheckedChange={() => toggleScope('folder')}>In <bdi>{folderLabel}</bdi></BaseMenu.CheckboxItem>}
+        {allowTrash && !inTrash && <BaseMenu.CheckboxItem className="menu-item drive-search-filter"
+          checked={params.scope === 'trash'} closeOnClick onCheckedChange={() => toggleScope('trash')}>In Trash</BaseMenu.CheckboxItem>}
+        <BaseMenu.CheckboxItem className="menu-item drive-search-filter" checked={!!params.hidden}
+          closeOnClick onCheckedChange={toggleHidden}>Include hidden</BaseMenu.CheckboxItem>
+      </Menu>
     </search>
   );
 }
 
-export function DriveSearchResults({
-  userID, params, folder, inTrash, onSortChange, onClear,
-}: {
-  userID: string;
-  params: DriveSearchParams;
-  folder?: string;
-  inTrash: boolean;
-  onSortChange: (sort: DriveSearchSort) => void;
-  onClear: () => void;
-}) {
+export function useDriveSearchResults(userID: string, params: DriveSearchParams, folder: string | undefined, inTrash: boolean, enabled: boolean) {
   const sort: DriveSearchSort = params.sort ?? 'relevance';
   const queryParams: Omit<SearchQuery, 'cursor'> = {
     q: params.q?.trim() || undefined,
@@ -296,6 +266,7 @@ export function DriveSearchResults({
 
   const query = useInfiniteQuery<SearchResults, Error, InfiniteData<SearchResults>, QueryKey, string | undefined>({
     queryKey: ['drive', userID, 'search', queryParams],
+    enabled,
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
@@ -303,12 +274,28 @@ export function DriveSearchResults({
     queryFn: ({ signal, pageParam }) => searchDriveRequest({ ...queryParams, cursor: pageParam }, signal),
   });
 
+  const pages = query.data?.pages ?? [];
+  return {
+    query,
+    sort,
+    hits: pages.flatMap((page) => page.items ?? []),
+    totalCount: pages[0]?.total_count ?? 0,
+    selectionKey: JSON.stringify(queryParams),
+  };
+}
+
+export function DriveSearchResults({ results, selection, contextActions, renderName, onSortChange, onClear }: {
+  results: ReturnType<typeof useDriveSearchResults>;
+  selection?: DriveEntrySelection;
+  contextActions: ReactNode;
+  renderName: (hit: SearchHit, name: ReactNode) => ReactNode;
+  onSortChange: (sort: DriveSearchSort) => void;
+  onClear: () => void;
+}) {
+  const { query, sort, hits, totalCount } = results;
   const indexing = isIndexing(query.error);
   const unavailable = query.error instanceof APIError && query.error.code === 'storage_unavailable';
   const missingScope = query.error instanceof APIError && query.error.status === 404;
-  const pages = query.data?.pages ?? [];
-  const items = pages.flatMap((page) => page.items ?? []);
-  const totalCount = pages[0]?.total_count ?? 0;
 
   let summary: ReactNode = '';
   if (query.isSuccess) {
@@ -316,6 +303,52 @@ export function DriveSearchResults({
       ? 'No matching items found.'
       : `${totalCount} ${totalCount === 1 ? 'result' : 'results'}`;
   }
+
+  const table = (
+    <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
+      <table className="drive-table drive-search-table" data-selectable={!!selection || undefined}>
+        <caption className="sr-only">Drive search results</caption>
+        <thead>
+          <tr>
+            {selection && <th scope="col"><span className="sr-only">Select</span></th>}
+            <th scope="col">Name</th>
+            <th scope="col">Path</th>
+            <th scope="col">Type</th>
+            <th scope="col">Size</th>
+            <th scope="col">{hits[0]?.in_trash ? 'Expires' : 'Modified'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {hits.map((hit) => {
+            const Icon = hit.kind === 'folder' ? Folder : File;
+            const interaction = hit.in_trash ? undefined : selection;
+            const name = <bdi><HighlightedTextView value={hit.name_highlight} /></bdi>;
+            return (
+              <tr key={hit.id} {...(interaction && driveEntrySelectionProps(hit, interaction))}>
+                {selection && <td>{interaction && <DriveEntryCheckbox item={hit} {...interaction} />}</td>}
+                <th scope="row">
+                  <div className="drive-search-hit-name">
+                    {hit.in_trash ? <Link to="/drive" search={{ view: 'trash' }} className="drive-item-name">
+                      <Icon size={16} aria-hidden="true" />{name}
+                    </Link> : renderName(hit, name)}
+                    {hit.in_trash && <span className="drive-badge">Trash</span>}
+                    {hit.hidden && <span className="drive-badge">Hidden</span>}
+                  </div>
+                  {hit.body_snippet && (
+                    <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
+                  )}
+                </th>
+                <td className="drive-search-path"><bdi><HighlightedTextView value={hit.path_highlight} /></bdi></td>
+                <td>{formatHitType(hit)}</td>
+                <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : '—'}</td>
+                <td>{hit.in_trash ? modifiedTime(hit.expires_at) : modifiedTime(hit.modified_at)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <div className="drive-search-results">
@@ -353,55 +386,9 @@ export function DriveSearchResults({
         </div>
       )}
 
-      {query.isSuccess && items.length > 0 && (
-        <div className="drive-table-scroll" role="region" aria-label="Drive search results" tabIndex={0}>
-          <table className="drive-table drive-search-table">
-            <caption className="sr-only">Drive search results</caption>
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Path</th>
-                <th scope="col">Type</th>
-                <th scope="col">Size</th>
-                <th scope="col">{items[0]?.in_trash ? 'Expires' : 'Modified'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((hit) => {
-                const Icon = hit.kind === 'folder' ? Folder : File;
-                const destination = hit.in_trash
-                  ? { view: 'trash' as const }
-                  : hit.kind === 'folder'
-                    ? { folder: hit.id }
-                    : hit.parent_id
-                      ? { folder: hit.parent_id }
-                      : {};
-                return (
-                  <tr key={hit.id}>
-                    <th scope="row">
-                      <div className="drive-search-hit-name">
-                        <Link to="/drive" search={destination} className="drive-item-name">
-                          <Icon size={16} aria-hidden="true" />
-                          <bdi><HighlightedTextView value={hit.name_highlight} /></bdi>
-                        </Link>
-                        {hit.in_trash && <span className="drive-badge">Trash</span>}
-                        {hit.hidden && <span className="drive-badge">Hidden</span>}
-                      </div>
-                      {hit.body_snippet && (
-                        <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
-                      )}
-                    </th>
-                    <td className="drive-search-path"><bdi><HighlightedTextView value={hit.path_highlight} /></bdi></td>
-                    <td>{formatHitType(hit)}</td>
-                    <td>{hit.kind === 'file' || hit.in_trash ? formatSize(hit.size_bytes) : '—'}</td>
-                    <td>{hit.in_trash ? modifiedTime(hit.expires_at) : modifiedTime(hit.modified_at)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {query.isSuccess && hits.length > 0 && (selection
+        ? <DriveEntryContextMenu {...selection} actions={contextActions}>{table}</DriveEntryContextMenu>
+        : table)}
 
       {query.isFetchNextPageError && <p role="status">Could not load more results.</p>}
       {query.hasNextPage && (
