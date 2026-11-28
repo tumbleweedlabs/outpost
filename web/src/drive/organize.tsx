@@ -3,6 +3,7 @@ import { useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
+import { formatLinkUpdates } from '../notes/link-updates';
 import { useListing, type Breadcrumb, type Item } from './listing';
 import { canTransferTo } from './transfer';
 
@@ -32,7 +33,8 @@ export async function runDriveAction(action: DriveAction, value?: string) {
         params: { path: { id: action.item.id } }, body: { name: value! },
       }));
       if ('job_id' in item) return 'Rename queued in Activity & Uploads.';
-      return item.name.startsWith('.') ? 'Item renamed and hidden in Drive.' : 'Item renamed.';
+      const message = item.name.startsWith('.') ? 'Item renamed and hidden in Drive.' : 'Item renamed.';
+      return [message, formatLinkUpdates(item.link_updates)].filter(Boolean).join(' ');
     }
     case 'move':
     case 'copy': {
@@ -40,7 +42,7 @@ export async function runDriveAction(action: DriveAction, value?: string) {
         body: { item_ids: action.items.map((item) => item.id), operation: action.kind, destination_id: value },
       }));
       if ('job_id' in result) return 'Transfer queued in Activity & Uploads.';
-      if (action.kind === 'move') return 'Items moved.';
+      if (action.kind === 'move') return ['Items moved.', formatLinkUpdates(result.link_updates)].filter(Boolean).join(' ');
       const skipped = result.skipped_entries ?? 0;
       if (skipped === 1) return 'Items copied. One ignored entry was skipped.';
       return skipped > 1 ? `Items copied. ${skipped} ignored entries were skipped.` : 'Items copied.';

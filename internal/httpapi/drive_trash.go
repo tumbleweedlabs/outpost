@@ -52,7 +52,7 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 	trash.Responses = driveMutationResponses[struct{}](api, http.StatusNoContent, "")
 	huma.Register(api, trash, func(ctx context.Context, input *trashDriveItemsInput) (*driveMutationOutput, error) {
 		req := drive.S3MutationRequest{Action: drive.S3Trash, ItemIDs: input.Body.ItemIDs}
-		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string) (any, error) {
+		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
 			return nil, svc.Trash(ctx, workspaceID, input.Body.ItemIDs)
 		})
 	})
@@ -61,7 +61,7 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 	restore.Responses = driveMutationResponses[drive.RestoreResult](api, http.StatusOK, "RestoreResult")
 	huma.Register(api, restore, func(ctx context.Context, input *driveTrashItemInput) (*driveMutationOutput, error) {
 		req := drive.S3MutationRequest{Action: drive.S3Restore, ItemIDs: []string{input.ID}}
-		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string) (any, error) {
+		return runDriveMutation(ctx, deps, req, http.StatusOK, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
 			return svc.Restore(ctx, workspaceID, input.ID)
 		})
 	})
@@ -71,7 +71,7 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 	remove.Responses = driveMutationResponses[struct{}](api, http.StatusNoContent, "")
 	huma.Register(api, remove, func(ctx context.Context, input *driveTrashItemInput) (*driveMutationOutput, error) {
 		req := drive.S3MutationRequest{Action: drive.S3Purge, ItemIDs: []string{input.ID}}
-		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string) (any, error) {
+		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
 			return nil, svc.DeleteTrash(ctx, workspaceID, input.ID)
 		})
 	})
@@ -81,7 +81,7 @@ func registerDriveTrash(api huma.API, deps Dependencies) {
 	empty.Responses = driveMutationResponses[struct{}](api, http.StatusNoContent, "")
 	huma.Register(api, empty, func(ctx context.Context, _ *struct{}) (*driveMutationOutput, error) {
 		req := drive.S3MutationRequest{Action: drive.S3Empty}
-		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string) (any, error) {
+		return runDriveMutation(ctx, deps, req, http.StatusNoContent, func(svc *drive.Service, workspaceID string, _ bool) (any, error) {
 			return nil, svc.EmptyTrash(ctx, workspaceID)
 		})
 	})

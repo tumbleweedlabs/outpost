@@ -52,10 +52,21 @@ func acceptedDriveJob(jobID string) *driveMutationOutput {
 	}
 }
 
-func runDriveMutation(ctx context.Context, deps Dependencies, req drive.S3MutationRequest, success int, local func(*drive.Service, string) (any, error)) (*driveMutationOutput, error) {
+func runDriveMutation(ctx context.Context, deps Dependencies, req drive.S3MutationRequest, success int, local func(*drive.Service, string, bool) (any, error)) (*driveMutationOutput, error) {
 	svc, principal, err := driveRequest(ctx, deps)
 	if err != nil {
 		return nil, err
+	}
+	if req.Action == drive.S3Rename || req.Action == drive.S3Move {
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		req.UpdateLinks = prefs.NotesAutoUpdateLinks
 	}
 	jobID, err := svc.QueueS3Mutation(ctx, principal.WorkspaceID, req)
 	if err != nil {
@@ -64,7 +75,7 @@ func runDriveMutation(ctx context.Context, deps Dependencies, req drive.S3Mutati
 	if jobID != "" {
 		return acceptedDriveJob(jobID), nil
 	}
-	body, err := local(svc, principal.WorkspaceID)
+	body, err := local(svc, principal.WorkspaceID, req.UpdateLinks)
 	if err != nil {
 		return nil, mapDriveError(ctx, deps, err)
 	}

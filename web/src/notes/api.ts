@@ -10,6 +10,7 @@ export type NotesSort = components['schemas']['Preferences']['notes_sort'];
 export type NotesLayout = components['schemas']['Preferences']['notes_layout'];
 export type NoteDocument = components['schemas']['NoteDocument'];
 export type NoteSaveResult = components['schemas']['NoteSaveResult'];
+export type NoteRenameResult = components['schemas']['NoteRenameResult'];
 export type NoteList = components['schemas']['NoteList'];
 export type NoteTag = components['schemas']['NoteTag'];
 type NoteTagList = components['schemas']['NoteTagList'];
@@ -156,7 +157,7 @@ export async function saveNoteRequest(itemID: string, content: string, etag: str
   return requireData(result);
 }
 
-export async function renameNoteRequest(itemID: string, name: string, etag?: string): Promise<NoteSaveResult> {
+export async function renameNoteRequest(itemID: string, name: string, etag?: string): Promise<NoteRenameResult> {
   const result = await apiClient.PATCH('/api/v1/notes/{id}', {
     params: {
       path: { id: itemID },
