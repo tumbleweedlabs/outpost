@@ -383,20 +383,21 @@ and ETag can preserve an item's ID when a key moves.
 
 ## Local verification
 
-Install the locked web dependencies and Playwright's Chromium headless shell
-once. On Linux hosts that need browser system libraries, add `--with-deps` to
-the browser install command.
+Use the Go version in `go.mod` and Node 26. From a ticket worktree, run:
 
 ```sh
-npm --prefix web ci
-npm --prefix web exec -- playwright install --only-shell chromium
-go test -race ./...
-make check-openapi
-npm --prefix web test
-make test-smoke
-make check-licenses
-make oasdiff BASE=origin/master
+make preflight-setup   # first use and after web/package-lock.json changes
+make preflight         # both required CI jobs
 ```
+
+On supported Linux hosts that need Chromium system libraries, run
+`make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps`.
+For readable Go output during iteration, use `go test -race ./path/to/package`.
+For one job, use `make ci-go` (race-enabled Go suite) or `make ci-contract`
+(contract, web tests, production build, licenses and Chromium). Use
+`make oasdiff BASE=origin/master` for the advisory API compatibility report.
+Run one browser/build invocation per worktree at a time. Use separate
+worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
 
 `make test-smoke` builds the pure-Go binary with the production SPA and uses a
 fresh temporary data directory and loopback port for each smoke test. The smoke
