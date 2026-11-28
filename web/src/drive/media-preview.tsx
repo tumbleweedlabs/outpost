@@ -4,7 +4,7 @@ import type { components } from '../api/schema';
 
 export function MediaPreview({ href, metadata, fallback }: {
   href: string;
-  metadata: components['schemas']['PreviewMetadata'];
+  metadata: components['schemas']['PreviewDetails'];
   fallback: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);

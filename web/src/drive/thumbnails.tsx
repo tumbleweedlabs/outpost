@@ -8,7 +8,7 @@ const maxConcurrentRequests = 3;
 let activeRequests = 0;
 const waitingRequests: Array<() => void> = [];
 
-async function fetchThumbnail(item: Item, signal: AbortSignal): Promise<ThumbnailResult> {
+export async function fetchThumbnail(href: string, signal: AbortSignal): Promise<ThumbnailResult> {
   // Leave HTTP/1.1 connections available for SSE, navigation, and mutations.
   await new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
@@ -29,8 +29,7 @@ async function fetchThumbnail(item: Item, signal: AbortSignal): Promise<Thumbnai
     }
   });
   try {
-    const path = '/api/v1/drive/items/' + encodeURIComponent(item.id) + '/thumbnail';
-    const response = await fetch(path + (item.hidden ? '?show_hidden=true' : ''), { signal });
+    const response = await fetch(href, { signal });
     if (response.status === 200) return await response.blob();
     await response.body?.cancel();
     const retryAfter = response.headers.get('Retry-After');
@@ -63,16 +62,31 @@ export function DriveThumbnail({ userID, item, fallback }: {
     return () => observer.disconnect();
   }, [item.kind, visible]);
 
+  const href = '/api/v1/drive/items/' + encodeURIComponent(item.id) + '/thumbnail' + (item.hidden ? '?show_hidden=true' : '');
   const thumbnail = useQuery({
     queryKey: ['drive', 'thumbnail', userID, item.id, item.hidden, item.modified_at, item.size_bytes],
     enabled: visible && item.kind === 'file',
     staleTime: 30_000,
     retry: false,
-    queryFn: ({ signal }) => fetchThumbnail(item, signal),
-    refetchInterval: ({ state }) => state.data && 'retryAfter' in state.data ? state.data.retryAfter * 1000 : false,
+    queryFn: ({ signal }) => fetchThumbnail(href, signal),
+    refetchInterval: ({ state }) => thumbnailRetryInterval(state.data),
   });
 
-  const blob = thumbnail.data instanceof Blob ? thumbnail.data : undefined;
+  const imageURL = useThumbnailURL(thumbnail.data);
+
+  return (
+    <span className="drive-thumbnail" ref={frame} aria-hidden="true">
+      {imageURL ? <img src={imageURL} alt="" decoding="async" draggable={false} /> : fallback}
+    </span>
+  );
+}
+
+export function thumbnailRetryInterval(result: ThumbnailResult | undefined) {
+  return result && 'retryAfter' in result ? result.retryAfter * 1000 : false;
+}
+
+export function useThumbnailURL(result: ThumbnailResult | undefined) {
+  const blob = result instanceof Blob ? result : undefined;
   const [image, setImage] = useState<{ blob: Blob; url: string }>();
   useEffect(() => {
     if (!blob) return;
@@ -81,9 +95,5 @@ export function DriveThumbnail({ userID, item, fallback }: {
     return () => URL.revokeObjectURL(url);
   }, [blob]);
 
-  return (
-    <span className="drive-thumbnail" ref={frame} aria-hidden="true">
-      {image && image.blob === blob ? <img src={image.url} alt="" decoding="async" draggable={false} /> : fallback}
-    </span>
-  );
+  return image?.blob === blob ? image?.url : undefined;
 }
