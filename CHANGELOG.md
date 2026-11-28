@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Calendar now opens an Agenda with local Calendars and single-event editing. The
+  authenticated API exposes Calendar collections at `/api/v1/calendars` and
+  events at `/api/v1/calendar/events`. Timed events created in Agenda use local
+  wall-clock time. Agenda displays resolved zoned starts in the browser's time
+  zone and labels starts stored in custom time zones. Recurring events are
+  visible and require a series editor for editing or deletion. Changing an event
+  start that has an explicit end, duration, or time zone requires the full event
+  editor.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance
