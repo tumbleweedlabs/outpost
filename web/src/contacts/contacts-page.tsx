@@ -11,6 +11,7 @@ import './contacts.css';
 type Card = components['schemas']['ContactOutputBody'];
 type Summary = components['schemas']['ContactSummary'];
 type Detail = components['schemas']['Detail'];
+type DetailChoice = Detail['kind'] | 'X-ABDATE';
 type Edit = components['schemas']['Edit'];
 type Address = components['schemas']['Address'];
 
@@ -24,11 +25,15 @@ const identityFields = [
   ['organization', 'Organization', 'organization'],
   ['department', 'Department', 'off'],
 ] as const;
-const detailNames: Record<Detail['kind'], string> = {
+const detailNames: Record<DetailChoice, string> = {
   EMAIL: 'Email', TEL: 'Phone', ADR: 'Address', URL: 'Website', BDAY: 'Birthday',
-  ANNIVERSARY: 'Anniversary', IMPP: 'Instant messaging', 'X-SOCIALPROFILE': 'Social profile',
+  ANNIVERSARY: 'Anniversary', 'X-ABDATE': 'Other important date', IMPP: 'Instant messaging', 'X-SOCIALPROFILE': 'Social profile',
   NOTE: 'Note', TITLE: 'Job title', NICKNAME: 'Nickname',
 };
+
+function detailName(detail: Detail) {
+  return detailNames[detail.other_date ? 'X-ABDATE' : detail.kind];
+}
 
 const addressFields = [
   ['street', 'Street address'],
@@ -45,7 +50,16 @@ function isStale(error: Error | null) {
 }
 
 function displayName(contact: Summary) {
-  return [contact.name_prefix, contact.first_name, contact.middle_name, contact.last_name, contact.name_suffix].filter(Boolean).join(' ') || contact.organization;
+  return contact.display_name ||
+    [contact.name_prefix, contact.first_name, contact.middle_name, contact.last_name, contact.name_suffix].filter(Boolean).join(' ') ||
+    contact.organization;
+}
+
+function ContactEmail({ value }: { value: string }) {
+  const address = value.trim();
+  if (!address.includes('@') || /[\u0000-\u001f\u007f]/.test(address)) return value;
+  const recipient = encodeURIComponent(address).replaceAll('%40', '@');
+  return <a className="contact-email" href={`mailto:${recipient}`}>{value}</a>;
 }
 
 export function ContactsPage({ userID }: { userID: string }) {
@@ -217,10 +231,10 @@ export function ContactsPage({ userID }: { userID: string }) {
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
                 <dl>{card.details?.map((d) => (
-                  <div key={d.line}><dt>{detailNames[d.kind]} {d.label && '· ' + d.label}</dt>
+                  <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
                     <dd>{d.address
                       ? addressFields.map(([field]) => d.address?.[field]).filter(Boolean).join('\n')
-                      : d.value}</dd></div>
+                      : d.kind === 'EMAIL' ? <ContactEmail value={d.value} /> : d.value}</dd></div>
                 ))}</dl>
                 {mode === 'delete' ? (
                   <>
@@ -230,6 +244,7 @@ export function ContactsPage({ userID }: { userID: string }) {
                   </>
                 ) : <>
                   <button type="button" onClick={() => { save.reset(); setMode('edit'); }}>Edit Contact</button>
+                  <RawVCard key={card.id} userID={userID} contactID={card.id} />
                   <button type="button" onClick={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}>Delete Contact</button>
                 </>}
               </>
@@ -239,6 +254,36 @@ export function ContactsPage({ userID }: { userID: string }) {
       </div>
     </PillarLayout>
   );
+}
+
+function RawVCard({ userID, contactID }: { userID: string; contactID: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => { dialog.current?.showModal(); setOpen(true); }}>View raw vCard</button>
+      <dialog ref={dialog} className="contact-vcard-dialog" aria-labelledby="contact-vcard-title" onClose={() => setOpen(false)}>
+        <div className="contact-vcard-heading">
+          <h1 id="contact-vcard-title">Raw vCard</h1>
+          <form method="dialog"><button type="submit">Close</button></form>
+        </div>
+        {open && <RawVCardSource userID={userID} contactID={contactID} />}
+      </dialog>
+    </>
+  );
+}
+
+function RawVCardSource({ userID, contactID }: { userID: string; contactID: string }) {
+  const source = useQuery({
+    queryKey: ['contacts', userID, 'vcard', contactID],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/contacts/{id}/vcard', {
+      params: { path: { id: contactID } }, signal,
+    })),
+    gcTime: 0,
+  });
+  if (source.isPending) return <p role="status">Loading vCard…</p>;
+  if (source.isError) return <p role="alert">{source.error.message}</p>;
+  return <pre role="region" aria-label="vCard source" tabIndex={0}><code>{source.data.vcard}</code></pre>;
 }
 
 const rowHeight = 44;
@@ -313,7 +358,7 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
   const [details, setDetails] = useState(() => (card?.details ?? []).map((detail, key) => ({ ...detail, key, removed: false })));
   const nextDetail = useRef(details.length);
   const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
-  const [kind, setKind] = useState<Detail['kind']>('EMAIL');
+  const [kind, setKind] = useState<DetailChoice>('EMAIL');
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (changed) return;
@@ -353,7 +398,7 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
         ))}
         {details.map((d) => d.removed ? null : (
           <fieldset key={d.key}>
-            <legend>{detailNames[d.kind]}</legend>
+            <legend>{detailName(d)}</legend>
             <label htmlFor={'contact-label-' + d.key}>Label</label>
             <input id={'contact-label-' + d.key} value={d.label} maxLength={128}
               onChange={(e) => update(d.key, { label: e.target.value })} />
@@ -369,7 +414,7 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
               </div>
             )) : (
               <>
-                <label htmlFor={'contact-value-' + d.key}>{detailNames[d.kind]}</label>
+                <label htmlFor={'contact-value-' + d.key}>{detailName(d)}</label>
                 <textarea id={'contact-value-' + d.key} value={d.value} maxLength={4000} rows={d.kind === 'NOTE' ? 3 : 1}
                   onChange={(e) => update(d.key, { value: e.target.value })} />
               </>
@@ -378,17 +423,19 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
               if (d.line < 0) setDetails((all) => all.filter((item) => item.key !== d.key));
               else update(d.key, { removed: true });
             }}>
-              Remove {detailNames[d.kind].toLowerCase()}
+              Remove {detailName(d).toLowerCase()}
             </button>
           </fieldset>
         ))}
         <label htmlFor="contact-detail-kind">Detail type</label>
-        <select id="contact-detail-kind" value={kind} onChange={(e) => setKind(e.target.value as Detail['kind'])}>
-          {(Object.keys(detailNames) as Detail['kind'][]).map((type) => <option key={type} value={type}>{detailNames[type]}</option>)}
+        <select id="contact-detail-kind" value={kind} onChange={(e) => setKind(e.target.value as DetailChoice)}>
+          {(Object.keys(detailNames) as DetailChoice[]).map((type) => <option key={type} value={type}>{detailNames[type]}</option>)}
         </select>
         <button type="button" onClick={() => {
           const key = nextDetail.current++;
-          setDetails((all) => [...all, { key, kind, line: -1, label: '', value: '', removed: false }]);
+          const detail: Detail = { kind: kind === 'X-ABDATE' ? 'ANNIVERSARY' : kind, line: -1, label: '', value: '' };
+          if (kind === 'X-ABDATE') detail.other_date = true;
+          setDetails((all) => [...all, { ...detail, key, removed: false }]);
         }}>Add detail</button>
         <button type="submit" disabled={changed}>Save Contact</button>
         <button type="button" onClick={cancel}>Cancel</button>
