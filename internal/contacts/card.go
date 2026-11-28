@@ -153,6 +153,7 @@ func Project(card string) (Fields, []Detail) {
 		}
 	}
 	version := cardVersion(lines)
+	hasOrganization := false
 	for i, line := range lines {
 		head, group, kind, value := property(line)
 		otherDate := kind == "X-ABDATE"
@@ -172,7 +173,8 @@ func Project(card string) (Fields, []Detail) {
 					*target = unescape.Replace(parts[i])
 				}
 			}
-		case kind == "ORG":
+		case kind == "ORG" && !hasOrganization:
+			hasOrganization = true
 			parts := components(value)
 			fields.Organization = unescape.Replace(parts[0])
 			if len(parts) > 1 {

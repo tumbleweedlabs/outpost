@@ -7,6 +7,7 @@ import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
+import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -69,7 +70,8 @@ export function ContactsPage({ userID }: { userID: string }) {
   const [bookID, setBookID] = useState('');
   const [contactID, setContactID] = useState('');
   const [groupID, setGroupID] = useState('');
-  const [selection, setSelection] = useState<string[]>([]);
+  const [selection, setSelection] = useState<MergeChoice[]>([]);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
   const [sort, setSort] = useState<'first' | 'last'>('first');
   const [deleteETag, setDeleteETag] = useState('');
@@ -87,6 +89,8 @@ export function ContactsPage({ userID }: { userID: string }) {
   const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const activeBook = bookID || addressBooks[0]?.id || '';
   const groupScope = { userID, bookID: activeBook };
+  const writableSource = addressBooks.find(({ id }) => id === activeBook)?.writable;
+  const selectedIDs = selection.map(({ id }) => id);
   const list = useInfiniteQuery({
     queryKey: [...root, 'list', activeBook, sort, groupID],
     enabled: !!activeBook,
@@ -112,6 +116,7 @@ export function ContactsPage({ userID }: { userID: string }) {
     setMode(undefined);
   }
   function selectGroup(id: string) {
+    merge.reset();
     setGroupID(id);
     setSelection([]);
     setAssignmentGroupID('');
@@ -160,11 +165,39 @@ export function ContactsPage({ userID }: { userID: string }) {
     onSuccess: () => {
       select('');
       cache.removeQueries({ queryKey: [...root, 'card', contactID] });
-      setSelection((current) => current.filter((id) => id !== contactID));
+      setSelection((current) => current.filter(({ id }) => id !== contactID));
       void refreshContactGroups(cache, groupScope);
     },
   });
-  const busy = save.isPending || remove.isPending;
+  const merge = useMutation({
+    mutationFn: async (survivorID: string) => {
+      const result = await apiClient.POST('/api/v1/address-books/{id}/contacts/merge', {
+        params: { path: { id: activeBook } },
+        body: { survivor_id: survivorID, confirmed: true, contacts: selection.map(({ id, if_match }) => ({ id, if_match })) },
+      });
+      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
+    },
+    onSuccess: async (result) => {
+      for (const id of selectedIDs) {
+        if (id !== result.card.id) cache.removeQueries({ queryKey: [...root, 'card', id] });
+        cache.removeQueries({ queryKey: [...root, 'vcard', id] });
+        cache.removeQueries({ queryKey: [...root, 'merge-preview', id] });
+      }
+      cache.setQueryData([...root, 'card', result.card.id], result);
+      select(result.card.id);
+      setSelection([]);
+      setAssignmentGroupID('');
+      await refreshContactGroups(cache, groupScope);
+    },
+    onError: async (failure) => {
+      if (isStale(failure) || (failure instanceof APIError && failure.status === 404)) {
+        setSelection([]);
+      }
+      await refreshContactGroups(cache, groupScope);
+      if (contactID) await detail.refetch();
+    },
+  });
+  const busy = save.isPending || remove.isPending || merge.isPending || createBook.isPending;
   const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const changed = isStale(save.error) || isStale(remove.error);
   const error = createBook.error || books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
@@ -210,6 +243,19 @@ export function ContactsPage({ userID }: { userID: string }) {
     }>
       <div className="work-surface contacts-surface">
         {error && <p role="alert">{error.message}</p>}
+        {merge.error && <p role="alert">{isStale(merge.error)
+          ? 'A selected Contact changed. Select the current Contacts and try again.'
+          : merge.error.message}</p>}
+        {merge.data && <p role="status">Merged into {displayName(merge.data.card)}.</p>}
+        {mergeOpen && <ContactMergeDialog choices={selection} userID={userID}
+          close={(selectionChanged) => {
+            setMergeOpen(false);
+            if (selectionChanged) {
+              setSelection([]);
+              void list.refetch();
+            }
+          }}
+          confirm={(id) => merge.mutate(id)} />}
         <div className="contacts-panes" data-detail={!!(contactID || mode)}>
           <section className="contacts-list" aria-label="Contact list">
             {activeBook && <>
@@ -223,21 +269,27 @@ export function ContactsPage({ userID }: { userID: string }) {
               {(selection.length > 0 || assignmentGroupID) && (
                 <div className="contact-bulk-assignment">
                   <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
-                  <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selection} bulk disabled={busy}
+                  <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
                     initialGroupID={assignmentGroupID} complete={(assigned) => {
-                      setSelection((current) => current.filter((id) => !assigned.includes(id)));
+                      setSelection((current) => current.filter(({ id }) => !assigned.includes(id)));
                       setAssignmentGroupID('');
                     }} />
+                  {selection.length >= 2 && writableSource && (
+                    <button type="button" disabled={busy || !!mode}
+                      onClick={() => { merge.reset(); setMergeOpen(true); }}>Merge selected Contacts</button>
+                  )}
                   <button type="button" disabled={busy} onClick={() => { setSelection([]); setAssignmentGroupID(''); }}>
                     Clear selection
                   </button>
                 </div>
               )}
               {list.isSuccess && rows.length === 0 && <p>{groupID ? 'No Contacts in this Group' : 'No contacts in this Address Book'}</p>}
-              <ContactList key={activeBook + sort + groupID} rows={rows} selected={contactID} disabled={busy}
-                selection={selection} onToggle={(id) => setSelection((current) => current.includes(id)
-                  ? current.filter((item) => item !== id)
-                  : current.length < groupSelectionLimit ? [...current, id] : current)} onSelect={select} />
+              <ContactList key={activeBook + sort + groupID} rows={rows} selected={contactID} disabled={busy || list.isRefetching}
+                selection={selectedIDs} onToggle={(row) => setSelection((current) => current.some(({ id }) => id === row.id)
+                  ? current.filter(({ id }) => id !== row.id)
+                  : current.length < groupSelectionLimit
+                    ? [...current, { id: row.id, if_match: row.etag, name: displayName(row) }]
+                    : current)} onSelect={select} />
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
@@ -327,7 +379,7 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
   selected: string;
   disabled: boolean;
   selection: string[];
-  onToggle: (id: string) => void;
+  onToggle: (row: Summary) => void;
   onSelect: (id: string) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -370,7 +422,7 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
             <label className="contact-checkbox">
               <input type="checkbox" aria-label={'Select ' + displayName(row)} checked={selection.includes(row.id)}
                 disabled={disabled || (selection.length >= groupSelectionLimit && !selection.includes(row.id))}
-                onChange={() => onToggle(row.id)} />
+                onChange={() => onToggle(row)} />
             </label>
             <button data-contact-index={index} type="button" disabled={disabled} aria-current={selected === row.id ? 'true' : undefined}
               onKeyDown={(event) => {
