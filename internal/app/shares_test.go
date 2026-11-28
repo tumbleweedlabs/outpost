@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -416,6 +417,106 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 	driveFixtureFile(t, filepath.Join(root, "Files", "Ephemeral.txt"), []byte("brand new file at same path"))
 	scanDriveDownloads(t, f.ti)
 	assertPublicUnavailable(t, f.ti, doomedToken)
+}
+
+func TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	dataDir := f.ti.DataDir
+	const original = "shared bytes"
+	file := seedDownloadFile(t, f, "original.txt", original)
+	link := createShareLinkForTest(t, f, file.ID, "Report")
+	token := extractShareToken(t, link.URL)
+	publicDownload := "/api/v1/public/shares/" + token + "/download"
+	var identity string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT local_identity FROM drive_items WHERE id = ?", file.ID).Scan(&identity); err != nil {
+		t.Fatal(err)
+	}
+	legacy, _, hasIncarnation := strings.Cut(identity, "@")
+
+	// Simulate a pre-upgrade index with the original device/inode encoding.
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	setStoppedDriveIdentity(t, dataDir, file.ID, legacy)
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", time.Time{})
+	if got := getDriveItem(t, f.ti, f.aliceCookie, file.ID); got.Name != file.Name {
+		t.Fatalf("upgraded item = %+v, want %s", got, file.Name)
+	}
+	res, body := doJSONReq(t, f.ti, http.MethodGet, publicDownload, nil, nil, nil)
+	assertAccountStatus(t, res, body, http.StatusOK, "")
+
+	// A recognized incarnation preserves an offline move even if the bytes
+	// change before the same scan. With only a legacy identity, content must match.
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(root, "moved.txt")
+	if err := os.Rename(filepath.Join(root, file.Name), moved); err != nil {
+		t.Fatal(err)
+	}
+	sharedBytes := original
+	if hasIncarnation {
+		sharedBytes = "shared bytes after the local move and edit"
+		driveFixtureFile(t, moved, []byte(sharedBytes))
+	}
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", time.Time{})
+	if got := getDriveItem(t, f.ti, f.aliceCookie, file.ID); got.Name != "moved.txt" {
+		t.Fatalf("moved item = %+v, want moved.txt", got)
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodGet, publicDownload, nil, nil, nil)
+	assertAccountStatus(t, res, body, http.StatusOK, "")
+	if string(body) != sharedBytes {
+		t.Fatalf("moved Share Link downloaded %q, want %q", body, sharedBytes)
+	}
+
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(moved); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(root, "private-copy.txt")
+	if hasIncarnation {
+		// Replay an inode reuse regardless of how the filesystem allocates
+		// inode numbers. Even identical bytes are unrelated in this case.
+		driveFixtureFile(t, replacement, []byte(sharedBytes))
+		info, err := os.Lstat(replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		setStoppedDriveIdentity(t, dataDir, file.ID, fmt.Sprintf("%d:%d@1:1", uint64(stat.Dev), stat.Ino))
+	} else {
+		driveFixtureFile(t, replacement, []byte("unrelated private bytes"))
+	}
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", time.Time{})
+	if got := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "private-copy.txt"); got.ID == file.ID {
+		t.Fatalf("replacement inherited the deleted item's ID %s", got.ID)
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+file.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
+	assertPublicUnavailable(t, f.ti, token)
+	eventuallyDrive(t, 6*time.Second, "deletion revokes the old Share Link", func() bool {
+		got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
+		return got.Status == shares.StatusRevoked && got.RevokedReason == "target_deleted"
+	})
+}
+
+func setStoppedDriveIdentity(t *testing.T, dataDir, itemID, identity string) {
+	t.Helper()
+	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, updateErr := store.Writer().ExecContext(t.Context(), "UPDATE drive_items SET local_identity = ? WHERE id = ?", identity, itemID)
+	if closeErr := store.Close(); updateErr != nil || closeErr != nil {
+		t.Fatalf("set stored Drive identity: %v, close: %v", updateErr, closeErr)
+	}
 }
 
 func TestShareLinksOwnerSuspensionDeletionAndMasterKeyRecovery(t *testing.T) {

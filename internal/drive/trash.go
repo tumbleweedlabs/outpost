@@ -160,20 +160,22 @@ func (s *Service) trashItem(ctx context.Context, m *storageMutation, dest *os.Ro
 	if err != nil {
 		return err
 	}
-	row, identity := item.row, (foundItem{info: item.info}).identity()
+	row := item.row
 	live, err := liveItem(item.source, row)
 	if err != nil {
 		return err
 	}
-	if identity == "" || !os.SameFile(item.info, live) || row.LocalIdentity != "" && row.LocalIdentity != identity {
+	identity := localIdentityIn(item.source, row.Name, live)
+	if identity == "" || !os.SameFile(item.info, live) || row.LocalIdentity != "" && !matchesLocalInode(row.LocalIdentity, identity) {
 		return ErrSourceChanged
 	}
 	if err := requireAvailableName(dest, row.ID); err != nil {
 		return err
 	}
+	// Keep the journal's device/inode encoding readable by older Outpost builds.
 	if err := s.store.WriteQueries().InsertDriveTrashItem(ctx, sqlcgen.InsertDriveTrashItemParams{
 		WorkspaceID: m.workspaceID, ItemID: row.ID, OriginalPath: row.RelPath, Kind: row.Kind,
-		SizeBytes: size, ExpiresAt: expiresAt, StorageIdentity: identity,
+		SizeBytes: size, ExpiresAt: expiresAt, StorageIdentity: inodePart(identity),
 	}); err != nil {
 		return err
 	}
@@ -230,7 +232,7 @@ func (s *Service) Restore(ctx context.Context, workspaceID, itemID string) (Rest
 			return err
 		}
 		defer source.Close()
-		info, err := inspectTrashPath(source, itemID, trash)
+		info, _, err := inspectTrashPath(source, itemID, trash)
 		if err != nil {
 			return err
 		}
@@ -363,8 +365,8 @@ func (m *storageMutation) recordRestoreParent(ctx context.Context, dir *os.Root,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	found := foundItem{relPath: rel, info: info, class: visible}
-	found.preserveIdentity = !created && row.Kind == "folder" && row.LocalIdentity == found.identity()
+	found := foundItem{relPath: rel, info: info, class: visible, localID: localIdentityIn(dir, ".", info)}
+	found.preserveIdentity = !created && row.Kind == "folder" && matchesLocalInode(row.LocalIdentity, found.localID)
 	if found.preserveIdentity && row.MissingSince == 0 && len(m.applied) == 0 {
 		return nil
 	}
@@ -397,19 +399,21 @@ func trashIndexRow(ctx context.Context, m *storageMutation, trash sqlcgen.DriveT
 
 // Match the directory entry without following symlinks or adopting bytes
 // placed at the same name by an external tool.
-func inspectTrashPath(parent *os.Root, name string, row sqlcgen.DriveTrashItem) (fs.FileInfo, error) {
+func inspectTrashPath(parent *os.Root, name string, row sqlcgen.DriveTrashItem) (fs.FileInfo, string, error) {
 	info, err := parent.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if (row.Kind == "folder" && info.IsDir() || row.Kind == "file" && info.Mode().IsRegular()) &&
-		(foundItem{info: info}).identity() == row.StorageIdentity {
-		return info, nil
+	if row.Kind == "folder" && info.IsDir() || row.Kind == "file" && info.Mode().IsRegular() {
+		identity := localIdentityIn(parent, name, info)
+		if matchesLocalInode(row.StorageIdentity, identity) {
+			return info, identity, nil
+		}
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 func setTrashState(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.DriveTrashItem, state, restorePath string) error {

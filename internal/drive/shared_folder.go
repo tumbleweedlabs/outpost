@@ -128,7 +128,7 @@ func (a *readStorage) openSharedLocalFolder(row sqlcgen.DriveItem) (*os.Root, fs
 		_ = folder.Close()
 		return nil, nil, readPathError(err)
 	}
-	if row.LocalIdentity != "" && (foundItem{info: info}).identity() != row.LocalIdentity {
+	if row.LocalIdentity != "" && !matchesLocalInode(row.LocalIdentity, localIdentityIn(folder, ".", info)) {
 		_ = folder.Close()
 		return nil, nil, ErrNotFound
 	}
