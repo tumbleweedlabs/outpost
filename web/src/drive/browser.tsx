@@ -397,7 +397,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
   const canShare = !!singleItem && !singleItem.hidden;
   const canDownload = canOrganize && withinBulkLimit;
   const canMutateSelection = canDownload && !selectedItems.some((item) => item.kind === 'folder' && item.path === 'Notes');
-  const downloadLabel = selectedItems.length > 1 ? 'Download ZIP' : 'Download';
+  const downloadLabel = selectedItems.length > 1 ? 'Download ZIP' : singleItem?.kind === 'folder' ? 'Download folder' : 'Download';
   const canDownloadFolder = !searchActive && !!folder && crumbs.at(-1)?.id === folder && !currentFolderHidden;
   function renderItemName(item: Item, name: ReactNode, icon: ReactNode) {
     const content = <>{icon}{name}</>;
@@ -506,7 +506,7 @@ export function DriveBrowser({ userID, folder, view, file, preview, showHiddenPr
                   }}>Clear selection</MenuItem>
                 </>}
                 {canDownloadFolder && <MenuItem className="menu-item" disabled={download.checking}
-                  onClick={() => void download.start(downloadItemURL(folder))}>Download folder</MenuItem>}
+                  onClick={() => void download.start(downloadItemURL(folder))}>Download this folder</MenuItem>}
               </Menu>}
             </div>
           )}

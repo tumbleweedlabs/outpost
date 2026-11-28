@@ -17,7 +17,10 @@ import (
 
 const MaxArchiveSelection = 100
 
-var ErrArchiveLimit = errors.New("drive: archive limit exceeded")
+var (
+	ErrArchiveLimit        = errors.New("drive: archive limit exceeded")
+	ErrWorkspaceRootExport = errors.New("drive: Workspace root export is unavailable")
+)
 
 // ArchiveNameError identifies an indexed item that cannot be named safely in
 // the ZIP. Path is relative to the Workspace.
@@ -52,7 +55,7 @@ type archiveEntry struct {
 	size     int64
 }
 
-func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []string, cfg *config.Config) (*Archive, error) {
+func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []string, cfg *config.Config, folderContents bool) (*Archive, error) {
 	if len(ids) == 0 || len(ids) > MaxArchiveSelection {
 		return nil, ErrInvalidSelection
 	}
@@ -90,7 +93,7 @@ func (s *Service) PrepareArchive(ctx context.Context, workspaceID string, ids []
 	if err != nil {
 		return nil, err
 	}
-	if err := s.planArchive(ctx, workspaceID, archive, rows, cfg, false); err != nil {
+	if err := s.planArchive(ctx, workspaceID, archive, rows, cfg, false, folderContents); err != nil {
 		archive.Close()
 		return nil, err
 	}
@@ -112,7 +115,7 @@ func (s *Service) PrepareSharedArchive(ctx context.Context, loc SharedLocation, 
 		_, err = a.inspectSharedFolder(ctx, folder)
 	}
 	if err == nil {
-		err = s.planArchive(ctx, loc.WorkspaceID, a, []sqlcgen.DriveItem{folder}, cfg, true)
+		err = s.planArchive(ctx, loc.WorkspaceID, a, []sqlcgen.DriveItem{folder}, cfg, true, false)
 	}
 	if err != nil {
 		a.Close()
@@ -141,7 +144,7 @@ func (s *Service) PrepareSharedArchive(ctx context.Context, loc SharedLocation, 
 	return a, folder.Name + ".zip", nil
 }
 
-func (s *Service) planArchive(ctx context.Context, workspaceID string, archive *Archive, rows []sqlcgen.DriveItem, cfg *config.Config, shared bool) error {
+func (s *Service) planArchive(ctx context.Context, workspaceID string, archive *Archive, rows []sqlcgen.DriveItem, cfg *config.Config, shared, folderContents bool) error {
 	plan := archivePlan{
 		archive: archive, names: make(map[string]struct{}),
 		maxEntries: cfg.DriveArchiveMaxEntries, bytesLeft: cfg.DriveArchiveMaxBytes, shared: shared,
@@ -153,6 +156,13 @@ func (s *Service) planArchive(ctx context.Context, workspaceID string, archive *
 					return ErrInvalidSelection
 				}
 			}
+		}
+		if !shared && len(rows) > 1 {
+			if err := validateArchiveSelectionRoot(ctx, q, workspaceID, rows); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
 			current, err := findVisibleItem(ctx, q, workspaceID, row.ID)
 			if err != nil {
 				return err
@@ -160,12 +170,50 @@ func (s *Service) planArchive(ctx context.Context, workspaceID string, archive *
 			if current.RelPath != row.RelPath || current.Kind != row.Kind {
 				return ErrNotFound
 			}
+			if folderContents && len(rows) == 1 && current.Kind == "folder" {
+				// Check the folder itself and count it against the existing
+				// archive limit, even though its contents start at the ZIP root.
+				if _, err := plan.inspect(ctx, current); err != nil {
+					return err
+				}
+				if plan.maxEntries < 1 {
+					return ErrArchiveLimit
+				}
+				plan.maxEntries--
+				return plan.addChildren(ctx, q, current, ".")
+			}
 			if err := plan.add(ctx, q, current, "."); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// Compare against the same visible Workspace root used by Drive listings,
+// with a bounded query: a larger root cannot be covered by this selection.
+func validateArchiveSelectionRoot(ctx context.Context, q *sqlcgen.Queries, workspaceID string, rows []sqlcgen.DriveItem) error {
+	selected := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		selected[row.ID] = struct{}{}
+	}
+	rootItems, err := q.ListDriveChildren(ctx, sqlcgen.ListDriveChildrenParams{
+		WorkspaceID:  workspaceID,
+		AfterSortKey: sql.NullString{Valid: true}, AfterItemID: sql.NullString{Valid: true},
+		PageSize: int64(len(selected) + 1),
+	})
+	if err != nil {
+		return err
+	}
+	for _, item := range rootItems {
+		if _, ok := selected[item.ID]; !ok {
+			return nil
+		}
+	}
+	if len(rootItems) > 0 {
+		return ErrWorkspaceRootExport
+	}
+	return nil
 }
 
 type archivePlan struct {
