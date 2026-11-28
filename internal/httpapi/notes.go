@@ -104,6 +104,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 	registerNotesSearch(api, deps)
 	registerNoteFolderMutations(api, deps)
 	registerNoteAttachments(api, deps)
+	registerNoteLinks(api, deps)
 	registerToday(api, deps)
 	registerInsertTemplate(api, deps)
 
@@ -335,6 +336,10 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 				WithExtension("updated_at", conflict.ModifiedAt).
 				WithHeader("ETag", conflict.ETag)
 		}
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrWikilinkUnavailable):
+		p := NewProblem(http.StatusConflict, "wikilink_unavailable", "This link already resolves, is ambiguous, or cannot create a Note at its destination.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
 	case errors.Is(err, drive.ErrInvalidNoteTag):

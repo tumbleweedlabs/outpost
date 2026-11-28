@@ -375,6 +375,34 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, notesBasePath + "/{id}/related"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Links.md", "content": "[[Private target]]"}, nil)
+				return isolationTarget{id: note.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, notesBasePath + "/{id}/wikilink"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Resolve.md"}, nil)
+				return isolationTarget{id: note.ID, query: url.Values{"target": {"#Private"}}}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodGet, notesBasePath + "/{id}/wikilink-suggestions"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Suggest.md"}, nil)
+				return isolationTarget{id: note.ID, query: url.Values{"q": {"Isolation"}}}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPost, notesBasePath + "/{id}/wikilink"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Create From Link.md"}, nil)
+				return isolationTarget{id: note.ID, payload: map[string]string{"target": "Isolation Created"}}
+			},
+			allowed: http.StatusCreated,
+		},
 		{http.MethodGet, notesBasePath + "/{id}/attachment"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Attachment.md"}, nil)
