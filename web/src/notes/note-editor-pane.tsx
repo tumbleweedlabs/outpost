@@ -1,9 +1,10 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
 import { AlertTriangle, ArrowLeft, Check, Copy, FolderInput, RotateCcw } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { APIError } from '../api/result';
+import { preferencesQuery } from '../api/queries';
 import { isIndexing } from '../drive/listing';
 import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
 import {
@@ -16,6 +17,7 @@ import {
   type NoteDocument,
 } from './api';
 import type { EditorMode } from './editor-buffer';
+import { NoteTemplateDialog } from './templates';
 
 const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
 
@@ -69,6 +71,11 @@ export function NoteEditorPane({
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
+  const { data: prefs } = useQuery(preferencesQuery(userID));
+  const [insertTemplate, setInsertTemplate] = useState<(source: string) => void>();
+  const openTemplate = useCallback((insert: (source: string) => void) => {
+    setInsertTemplate(() => insert);
+  }, []);
 
   const [titleValue, setTitleValue] = useState('');
   const [renameError, setRenameError] = useState('');
@@ -729,9 +736,14 @@ export function NoteEditorPane({
             onChange={handleEditorChange}
             onToggleMode={toggleMode}
             editorViewRef={editorViewRef}
+            openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
           />
         </Suspense>
       </div>
+
+      {insertTemplate && prefs?.notes_templates_folder_id && <NoteTemplateDialog
+        userID={userID} folderID={prefs.notes_templates_folder_id}
+        action={{ kind: 'insert', itemID, insert: insertTemplate }} close={() => setInsertTemplate(undefined)} />}
 
       <dialog
         ref={reloadDialogRef}

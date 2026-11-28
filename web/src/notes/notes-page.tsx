@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
-import { BookOpen, FolderPlus, Plus, Search } from 'lucide-react';
+import { BookOpen, CalendarDays, FolderPlus, Plus, Search } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse } from '../api/result';
@@ -19,6 +19,8 @@ import { NoteFolderTree, NoteRows, type NoteNavigation } from './navigation';
 import { NoteEditorPane } from './note-editor-pane';
 import { NotesViewControls, useNotesPreferences } from './preferences';
 import { TagBrowser } from './tag-browser';
+import { NoteTemplateDialog } from './templates';
+import { useToday } from './today';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
@@ -34,6 +36,7 @@ export function NotesPage({ userID }: { userID: string }) {
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [newFolderParent, setNewFolderParent] = useState<string>();
+  const [templateParent, setTemplateParent] = useState<string>();
   const draggedNote = useRef<ListedNote>(null);
 
   const foldersQuery = useNoteFolders(userID);
@@ -45,6 +48,7 @@ export function NotesPage({ userID }: { userID: string }) {
     : folders[0];
   const indexing = isIndexing(foldersQuery.error);
   const normalizedFilter = filter.trim().toLowerCase();
+  const today = useToday(userID, () => setFilter(''));
 
   async function refresh() {
     await Promise.all([
@@ -120,7 +124,7 @@ export function NotesPage({ userID }: { userID: string }) {
     },
   };
 
-  const error = createNote.error ?? pin.error ?? dropMove.error;
+  const error = today.error ?? createNote.error ?? pin.error ?? dropMove.error;
   const sidebar = (
     <div className="notes-sidebar">
       {canWrite && activeFolder && <div className="notes-capture-actions">
@@ -132,6 +136,14 @@ export function NotesPage({ userID }: { userID: string }) {
           onClick={() => setNewFolderParent(activeFolder.id)}>
           <FolderPlus size={17} aria-hidden="true" />
         </button>
+      </div>}
+      {(canWrite || readOnly) && activeFolder && <div className="notes-template-actions">
+        <button type="button" className="secondary-button" disabled={today.isPending || indexing} onClick={() => today.mutate()}>
+          <CalendarDays size={16} aria-hidden="true" />Today
+        </button>
+        {canWrite && prefs.templatesFolderID && <button type="button" className="secondary-button" onClick={() => setTemplateParent(activeFolder.id)}>
+          New from Template
+        </button>}
       </div>}
       {readOnly && <p role="status">This Workspace is read-only.</p>}
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : 'The Notes change could not be saved.'}</p>}
@@ -199,6 +211,15 @@ export function NotesPage({ userID }: { userID: string }) {
       {newFolderParent && <DriveOrganizeDialog userID={userID} action={{ kind: 'new-folder', parent: newFolderParent }}
         close={() => setNewFolderParent(undefined)} refresh={refresh}
         submit={async (action, value) => { await runDriveAction(action, value); await refresh(); }} />}
+      {templateParent && prefs.templatesFolderID && <NoteTemplateDialog userID={userID} folderID={prefs.templatesFolderID}
+        close={() => setTemplateParent(undefined)} action={{
+          kind: 'create', parentID: templateParent,
+          onCreate: (note) => {
+            setFilter('');
+            void refresh();
+            void navigate({ to: '/notes/$noteId', params: { noteId: note.id } });
+          },
+        }} />}
       <Outlet />
     </PillarLayout>
   );
