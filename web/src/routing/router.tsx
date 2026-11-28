@@ -94,6 +94,10 @@ const notesIndex = createRoute({
 const noteDetail = createRoute({
   getParentRoute: () => notes,
   path: '/$noteId',
+  validateSearch: (search: Record<string, unknown>): { line?: number } => {
+    const { line } = search;
+    return typeof line === 'number' && Number.isSafeInteger(line) && line > 0 ? { line } : {};
+  },
   component: () => null,
 });
 

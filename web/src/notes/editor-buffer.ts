@@ -1,3 +1,4 @@
+import { autocompletion } from '@codemirror/autocomplete';
 import { Annotation, Compartment, EditorState, StateField, Text, type Extension } from '@codemirror/state';
 import {
   Decoration,
@@ -19,6 +20,7 @@ import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
 import { attachmentWidgets } from './attachment-widgets';
+import { completeWikilink, wikilinkWidgets } from './wikilink-editor';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
@@ -110,6 +112,7 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
     styledMarkdown,
     styledActions(openTemplate),
     attachmentWidgets,
+    wikilinkWidgets,
     styledFrontmatter,
     protectHiddenFrontmatter,
     EditorView.atomicRanges.of((view) => view.state.field(styledFrontmatter)),
@@ -119,6 +122,7 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
 export function createRawExtension(): Extension {
   return [
     lineNumbers(),
+    autocompletion({ override: [completeWikilink], interactionDelay: 0 }),
     EditorView.editorAttributes.of({ class: 'outpost-cm-raw' }),
   ];
 }
@@ -127,7 +131,7 @@ export interface EditorBufferConfig {
   doc: string;
   mode: EditorMode;
   modeCompartment: Compartment;
-  attachmentExtensions?: Extension;
+  resourceExtensions?: Extension;
   onToggleMode?: () => void;
   onDocChange?: (nextDoc: string) => void;
   openTemplate?: OpenTemplatePicker;
@@ -137,7 +141,7 @@ export function createMarkdownEditorState({
   doc,
   mode,
   modeCompartment,
-  attachmentExtensions,
+  resourceExtensions,
   onToggleMode,
   onDocChange,
   openTemplate,
@@ -180,7 +184,7 @@ export function createMarkdownEditorState({
     modeCompartment.of(mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension()),
   ];
 
-  if (attachmentExtensions) extensions.push(attachmentExtensions);
+  if (resourceExtensions) extensions.push(resourceExtensions);
 
   if (onDocChange) {
     extensions.push(

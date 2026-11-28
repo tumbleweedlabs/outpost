@@ -1547,7 +1547,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect.poll(() => readFile(notePath, 'utf8')).toBe(expected);
     await expect(page.getByRole('button', { name: '#garden/flowers 1' })).toBeVisible();
     await expect(page.getByRole('button', { name: '#garden/herbs 1' })).toHaveCount(0);
-    await page.getByText('Outline', { exact: true }).click();
+    await page.getByText('Outline & links', { exact: true }).click();
     await expect(page.getByRole('button', { name: 'Not a heading' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Second Section', exact: true }).click();
     await expect(editor).toBeFocused();

@@ -78,12 +78,13 @@ type NoteSaveResult struct {
 }
 
 type NoteCreateOptions struct {
-	AutoNumber       bool
-	DriveDestination bool
-	Template         NoteTemplate
-	Before           func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
-	Remember         func(context.Context, *sqlcgen.Queries, NoteDocument) error
-	openExisting     bool
+	AutoNumber          bool
+	DriveDestination    bool
+	Template            NoteTemplate
+	Before              func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
+	Remember            func(context.Context, *sqlcgen.Queries, NoteDocument) error
+	openExisting        bool
+	wikilinkDestination func(context.Context, *sqlcgen.Queries) (string, string, error)
 }
 
 // IsMarkdownName reports whether a filename represents a Markdown note.
@@ -425,13 +426,17 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 	if !utf8.Valid(content) {
 		return NoteDocument{}, ErrInvalidUTF8
 	}
-	if rawName == "" {
-		rawName = "Untitled.md"
-		options.AutoNumber = true
-	}
-	name, err := normalizeName(rawName)
-	if err != nil || !IsMarkdownName(name) {
-		return NoteDocument{}, ErrInvalidName
+	var name string
+	if options.wikilinkDestination == nil {
+		if rawName == "" {
+			rawName = "Untitled.md"
+			options.AutoNumber = true
+		}
+		var err error
+		name, err = normalizeName(rawName)
+		if err != nil || !IsMarkdownName(name) {
+			return NoteDocument{}, ErrInvalidName
+		}
 	}
 	if err := s.CheckWritable(ctx, workspaceID); err != nil {
 		return NoteDocument{}, err
@@ -472,6 +477,13 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 			replayed, err := options.Before(ctx, m.queries)
 			replay = replayed
 			if err != nil || replay != nil {
+				return err
+			}
+		}
+		if options.wikilinkDestination != nil {
+			var err error
+			parentID, name, err = options.wikilinkDestination(ctx, m.queries)
+			if err != nil {
 				return err
 			}
 		}
