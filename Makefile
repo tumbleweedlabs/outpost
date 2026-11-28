@@ -39,3 +39,23 @@ test-smoke: build-binary
 check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
+
+.PHONY: preflight-setup ci-go ci-contract preflight
+
+# Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
+preflight-setup:
+	npm --prefix web ci
+	npm --prefix web exec -- playwright install $(PLAYWRIGHT_INSTALL_FLAGS) --only-shell chromium
+
+# Stream test events and give Go time to print timeout stacks before CI cancels the job.
+ci-go:
+	go test -race -json -timeout=15m ./...
+
+ci-contract:
+	$(MAKE) check-openapi
+	npm --prefix web test
+	$(MAKE) build-binary
+	$(MAKE) check-licenses
+	npm --prefix web run test:e2e
+
+preflight: ci-go ci-contract
