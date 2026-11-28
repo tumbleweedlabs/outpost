@@ -62,6 +62,12 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodPatch, calendarEventsPath + "/{id}"}:  {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
 		{http.MethodDelete, calendarEventsPath + "/{id}"}: {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
 
+		{"GET", addressBooksPath + "/{id}/contacts"}:  {target: contactIsolationTarget(false), allowed: 200},
+		{"POST", addressBooksPath + "/{id}/contacts"}: {target: contactIsolationTarget(false), allowed: 201},
+		{"GET", contactsPath + "/{id}"}:               {target: contactIsolationTarget(true), allowed: 200},
+		{"PATCH", contactsPath + "/{id}"}:             {target: contactIsolationTarget(true), allowed: 200},
+		{"DELETE", contactsPath + "/{id}"}:            {target: contactIsolationTarget(true), allowed: 204},
+
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{

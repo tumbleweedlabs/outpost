@@ -15,6 +15,13 @@ type ActiveNoteFolder struct {
 	RelPath     string `json:"rel_path"`
 }
 
+type AddressBook struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	Slug        string `json:"slug"`
+}
+
 type AppPassword struct {
 	ID         string         `json:"id"`
 	UserID     string         `json:"user_id"`
@@ -60,6 +67,17 @@ type CalendarEvent struct {
 	EditableStart       bool   `json:"editable_start"`
 	Recurring           bool   `json:"recurring"`
 	Version             int64  `json:"version"`
+}
+
+type Contact struct {
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	FirstName     string `json:"first_name"`
+	LastName      string `json:"last_name"`
+	Organization  string `json:"organization"`
+	Card          string `json:"card"`
+	Version       int64  `json:"version"`
 }
 
 type DriveFolderLayout struct {

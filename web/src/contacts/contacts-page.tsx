@@ -1,0 +1,398 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { apiClient } from '../api/client';
+import { APIError, checkResponse, requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { newIdempotencyKey } from '../notes/api';
+import { PillarLayout } from '../shell/pillar-frame';
+import { pillars } from '../shell/pillars';
+import './contacts.css';
+
+type Card = components['schemas']['ContactOutputBody'];
+type Summary = components['schemas']['ContactSummary'];
+type Detail = components['schemas']['Detail'];
+type Edit = components['schemas']['Edit'];
+type Address = components['schemas']['Address'];
+
+const pillar = pillars.find(({ path }) => path === '/contacts')!;
+const identityFields = [
+  ['name_prefix', 'Name prefix', 'honorific-prefix'],
+  ['first_name', 'First name', 'given-name'],
+  ['middle_name', 'Middle name', 'additional-name'],
+  ['last_name', 'Last name', 'family-name'],
+  ['name_suffix', 'Name suffix', 'honorific-suffix'],
+  ['organization', 'Organization', 'organization'],
+  ['department', 'Department', 'off'],
+] as const;
+const detailNames: Record<Detail['kind'], string> = {
+  EMAIL: 'Email', TEL: 'Phone', ADR: 'Address', URL: 'Website', BDAY: 'Birthday',
+  ANNIVERSARY: 'Anniversary', IMPP: 'Instant messaging', 'X-SOCIALPROFILE': 'Social profile',
+  NOTE: 'Note', TITLE: 'Job title', NICKNAME: 'Nickname',
+};
+
+const addressFields = [
+  ['street', 'Street address'],
+  ['extended', 'Apartment or suite'],
+  ['po_box', 'PO box'],
+  ['locality', 'City'],
+  ['region', 'State or region'],
+  ['postal_code', 'Postal code'],
+  ['country', 'Country'],
+] as const;
+
+function isStale(error: Error | null) {
+  return error instanceof APIError && error.status === 412;
+}
+
+function displayName(contact: Summary) {
+  return [contact.name_prefix, contact.first_name, contact.middle_name, contact.last_name, contact.name_suffix].filter(Boolean).join(' ') || contact.organization;
+}
+
+export function ContactsPage({ userID }: { userID: string }) {
+  const cache = useQueryClient();
+  const root = ['contacts', userID];
+  const [bookID, setBookID] = useState('');
+  const [contactID, setContactID] = useState('');
+  const [sort, setSort] = useState<'first' | 'last'>('first');
+  const [deleteETag, setDeleteETag] = useState('');
+  const [formRevision, setFormRevision] = useState(0);
+  const [mode, setMode] = useState<'new' | 'edit' | 'delete'>();
+  const bookKey = useRef<string>(undefined);
+  const books = useInfiniteQuery({
+    queryKey: [...root, 'books'],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books', {
+      params: { query: { cursor: pageParam } }, signal,
+    })),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  });
+  const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
+  const activeBook = bookID || addressBooks[0]?.id || '';
+  const list = useInfiniteQuery({
+    queryKey: [...root, 'list', activeBook, sort],
+    enabled: !!activeBook,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
+      params: { path: { id: activeBook }, query: { cursor: pageParam, sort } }, signal,
+    })),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  });
+  const detail = useQuery({
+    queryKey: [...root, 'card', contactID],
+    enabled: !!contactID,
+    queryFn: async ({ signal }) => {
+      const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
+      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
+    },
+  });
+
+  function select(id: string) {
+    save.reset();
+    remove.reset();
+    setContactID(id);
+    setMode(undefined);
+  }
+  async function refreshAfterConflict(error: Error) {
+    if (isStale(error)) {
+      await detail.refetch();
+      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+    }
+  }
+  const createBook = useMutation({
+    mutationFn: async (name: string) => requireData(await apiClient.POST('/api/v1/address-books', {
+      body: { name }, headers: { 'Idempotency-Key': bookKey.current ??= newIdempotencyKey() },
+    })),
+    onSuccess: (book) => {
+      bookKey.current = undefined;
+      setBookID(book.id);
+      select('');
+      void cache.invalidateQueries({ queryKey: [...root, 'books'] });
+    },
+  });
+  const save = useMutation({
+    mutationFn: async ({ body, key, ifMatch }: { body: Edit; key: string; ifMatch: string }) => {
+      const result = mode === 'new'
+        ? await apiClient.POST('/api/v1/address-books/{id}/contacts', {
+          params: { path: { id: activeBook } }, headers: { 'Idempotency-Key': key }, body,
+        })
+        : await apiClient.PATCH('/api/v1/contacts/{id}', {
+          params: { path: { id: contactID } }, headers: { 'If-Match': ifMatch }, body,
+        });
+      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
+    },
+    onError: refreshAfterConflict,
+    onSuccess: (result) => {
+      cache.setQueryData([...root, 'card', result.card.id], result);
+      select(result.card.id);
+      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: async (etag: string) => checkResponse(await apiClient.DELETE('/api/v1/contacts/{id}', {
+      params: { path: { id: contactID } }, headers: { 'If-Match': etag },
+    })),
+    onError: refreshAfterConflict,
+    onSuccess: () => {
+      select('');
+      cache.removeQueries({ queryKey: [...root, 'card', contactID] });
+      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+    },
+  });
+  const busy = save.isPending || remove.isPending;
+  const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
+  const changed = isStale(save.error) || isStale(remove.error);
+  const error = createBook.error || books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
+  const card = detail.data?.card;
+
+  async function reloadContact() {
+    const latest = detail.isSuccess ? detail : await detail.refetch();
+    if (!latest.isSuccess) return;
+    setDeleteETag(latest.data.etag);
+    setFormRevision((revision) => revision + 1);
+    save.reset();
+    remove.reset();
+  }
+  return (
+    <PillarLayout pillar={pillar} sidebar={
+      <div className="contacts-books">
+        <h2 id="address-books-heading">Address Books</h2>
+        <nav aria-labelledby="address-books-heading">
+          {addressBooks.map((book) => (
+            <button type="button" className="section-link" key={book.id}
+              aria-current={book.id === activeBook ? 'true' : undefined} disabled={busy}
+              onClick={() => { setBookID(book.id); select(''); }}>{book.name}</button>
+          ))}
+        </nav>
+        {books.hasNextPage && <button onClick={() => void books.fetchNextPage()} disabled={books.isFetchingNextPage}>More Address Books</button>}
+        <form aria-labelledby="create-book" onSubmit={(event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const name = String(new FormData(form).get('name') ?? '').trim();
+          if (name) createBook.mutate(name, { onSuccess: () => form.reset() });
+        }}>
+          <label htmlFor="address-book-name">Address Book name</label>
+          <input id="address-book-name" name="name" required maxLength={128}
+            onChange={() => { bookKey.current = undefined; }} disabled={createBook.isPending} />
+          <button id="create-book" type="submit" disabled={createBook.isPending || busy}>Create Address Book</button>
+        </form>
+      </div>
+    }>
+      <div className="work-surface contacts-surface">
+        {error && <p role="alert">{error.message}</p>}
+        <div className="contacts-panes" data-detail={!!(contactID || mode)}>
+          <section className="contacts-list" aria-label="Contact list">
+            {activeBook && <>
+              <div className="contacts-list-actions">
+                <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>
+                <label htmlFor="contact-sort">Sort by</label>
+                <select id="contact-sort" value={sort} onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
+                  <option value="first">First name</option><option value="last">Last name</option>
+                </select>
+              </div>
+              {list.isSuccess && rows.length === 0 && <p>No contacts in this Address Book</p>}
+              <ContactList key={activeBook + sort} rows={rows} selected={contactID} disabled={busy}
+                onSelect={select} />
+              {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
+                onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
+            </>}
+            {books.isSuccess && !activeBook && <p>Create an Address Book to add Contacts.</p>}
+          </section>
+          <section className="contacts-detail" aria-label="Contact details">
+            {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
+            {changed && <>
+              <p role="alert">
+                This Contact changed. Reload it to see the latest version.
+                {mode === 'edit' && ' Reloading discards your unsaved edits.'}
+              </p>
+              <button type="button" disabled={detail.isFetching} onClick={() => void reloadContact()}>Reload Contact</button>
+            </>}
+            {mode === 'new' || (mode === 'edit' && card) ? (
+              <ContactForm key={mode + contactID + ':' + formRevision} card={mode === 'new' ? undefined : card}
+                etag={detail.data?.etag ?? ''} pending={busy} changed={changed}
+                cancel={() => { save.reset(); setMode(undefined); }}
+                save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
+            ) : card && (
+              <>
+                <h2>{displayName(card)}</h2>
+                {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
+                {card.department && <p>{card.department}</p>}
+                <dl>{card.details?.map((d) => (
+                  <div key={d.line}><dt>{detailNames[d.kind]} {d.label && '· ' + d.label}</dt>
+                    <dd>{d.address
+                      ? addressFields.map(([field]) => d.address?.[field]).filter(Boolean).join('\n')
+                      : d.value}</dd></div>
+                ))}</dl>
+                {mode === 'delete' ? (
+                  <>
+                    <p>Delete {displayName(card)} from this Address Book?</p>
+                    <button type="button" disabled={busy || changed} onClick={() => remove.mutate(deleteETag)}>Confirm deletion</button>
+                    <button type="button" disabled={busy} onClick={() => { remove.reset(); setMode(undefined); }}>Cancel</button>
+                  </>
+                ) : <>
+                  <button type="button" onClick={() => { save.reset(); setMode('edit'); }}>Edit Contact</button>
+                  <button type="button" onClick={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}>Delete Contact</button>
+                </>}
+              </>
+            )}
+          </section>
+        </div>
+      </div>
+    </PillarLayout>
+  );
+}
+
+const rowHeight = 44;
+const overscan = 6;
+
+function ContactList({ rows, selected, disabled, onSelect }: {
+  rows: Summary[]; selected: string; disabled: boolean; onSelect: (id: string) => void;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [bounds, setBounds] = useState({ offset: 0, height: 480 });
+  const [focused, setFocused] = useState(-1);
+  const focusNext = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const index = focusNext.current;
+    if (index === null) return;
+    const row = viewport.current?.querySelector<HTMLButtonElement>('[data-contact-index="' + index + '"]');
+    if (row) {
+      focusNext.current = null;
+      row.focus();
+    }
+  });
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      setBounds({ offset: node.scrollTop, height: node.clientHeight });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const start = Math.max(0, Math.min(rows.length, Math.floor(bounds.offset / rowHeight) - overscan));
+  const end = Math.min(rows.length, Math.ceil((bounds.offset + bounds.height) / rowHeight) + overscan);
+  const visible = rows.slice(start, end).map((row, index) => ({ row, index: start + index }));
+  if (rows[focused] && focused < start) visible.unshift({ row: rows[focused], index: focused });
+  if (rows[focused] && focused >= end) visible.push({ row: rows[focused], index: focused });
+  return (
+    <div className="contact-list-scroll" ref={viewport} onScroll={(e) => {
+      setBounds({ offset: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight });
+    }}>
+      <ul style={{ height: rows.length * rowHeight }}>
+        {visible.map(({ row, index }) => (
+          <li key={row.id} aria-posinset={index + 1} aria-setsize={rows.length} style={{ top: index * rowHeight, height: rowHeight }}>
+            <button data-contact-index={index} type="button" disabled={disabled} aria-current={selected === row.id ? 'true' : undefined}
+              onFocus={() => setFocused(index)} onBlur={() => setFocused(-1)}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                event.preventDefault();
+                const target = index + (event.key === 'ArrowDown' ? 1 : -1);
+                const node = viewport.current;
+                if (target < 0 || target >= rows.length || !node) return;
+                focusNext.current = target;
+                const top = target * rowHeight;
+                if (top < node.scrollTop) node.scrollTop = top;
+                if (top + rowHeight > node.scrollTop + node.clientHeight) {
+                  node.scrollTop = top + rowHeight - node.clientHeight;
+                }
+                setBounds({ offset: node.scrollTop, height: node.clientHeight });
+              }}
+              onClick={() => onSelect(row.id)}>{displayName(row)}</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ContactForm({ card, etag, pending, changed, save, cancel }: {
+  card?: Card; etag: string; pending: boolean; changed: boolean; save: (body: Edit, key: string, ifMatch: string) => void; cancel: () => void;
+}) {
+  const [ifMatch] = useState(etag);
+  const [originalCard] = useState(card);
+  const [details, setDetails] = useState(() => (card?.details ?? []).map((detail, key) => ({ ...detail, key, removed: false })));
+  const nextDetail = useRef(details.length);
+  const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
+  const [kind, setKind] = useState<Detail['kind']>('EMAIL');
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changed) return;
+    const form = new FormData(event.currentTarget);
+    const original = originalCard?.details ?? [];
+    const body: Edit = {};
+    for (const [field] of identityFields) {
+      const value = String(form.get(field) ?? '').trim();
+      if (originalCard ? value !== (originalCard[field] ?? '') : !!value) body[field] = value;
+    }
+    body.details = details.flatMap(({ key: _key, removed, ...detail }) => {
+      if (removed) return [{ ...detail, value: '', address: undefined }];
+      const old = original.find((item) => item.line === detail.line);
+      const addressChanged = addressFields.some(([field]) =>
+        (detail.address?.[field] ?? '') !== (old?.address?.[field] ?? ''));
+      const dirty = old
+        ? detail.value !== old.value || detail.label !== old.label || addressChanged
+        : !!detail.value || addressChanged;
+      return dirty ? [detail] : [];
+    });
+    const signature = JSON.stringify(body);
+    if (lastAttempt.current?.signature !== signature) lastAttempt.current = { signature, key: newIdempotencyKey() };
+    save(body, lastAttempt.current.key, ifMatch);
+  }
+  function update(key: number, patch: Partial<Detail & { removed: boolean }>) {
+    setDetails((all) => all.map((d) => d.key === key ? { ...d, ...patch } : d));
+  }
+  return (
+    <form className="contact-edit" aria-labelledby="edit-contact-heading" onSubmit={submit}>
+      <h2 id="edit-contact-heading">{card ? 'Edit Contact' : 'New Contact'}</h2>
+      <fieldset disabled={pending}>
+        {identityFields.map(([field, label, autocomplete]) => (
+          <div className="contact-identity-field" key={field}>
+            <label htmlFor={'contact-' + field}>{label}</label>
+            <input id={'contact-' + field} name={field} autoComplete={autocomplete} defaultValue={card?.[field]} maxLength={512} />
+          </div>
+        ))}
+        {details.map((d) => d.removed ? null : (
+          <fieldset key={d.key}>
+            <legend>{detailNames[d.kind]}</legend>
+            <label htmlFor={'contact-label-' + d.key}>Label</label>
+            <input id={'contact-label-' + d.key} value={d.label} maxLength={128}
+              onChange={(e) => update(d.key, { label: e.target.value })} />
+            {d.kind === 'ADR' ? addressFields.map(([field, label]) => (
+              <div className="contact-identity-field" key={field}>
+                <label htmlFor={`contact-${d.key}-${field}`}>{label}</label>
+                <textarea id={`contact-${d.key}-${field}`} value={d.address?.[field] ?? ''}
+                  rows={field === 'street' ? 2 : 1} maxLength={4000}
+                  onChange={(e) => {
+                    const address: Address = { ...d.address, [field]: e.target.value };
+                    update(d.key, { address });
+                  }} />
+              </div>
+            )) : (
+              <>
+                <label htmlFor={'contact-value-' + d.key}>{detailNames[d.kind]}</label>
+                <textarea id={'contact-value-' + d.key} value={d.value} maxLength={4000} rows={d.kind === 'NOTE' ? 3 : 1}
+                  onChange={(e) => update(d.key, { value: e.target.value })} />
+              </>
+            )}
+            <button type="button" onClick={() => {
+              if (d.line < 0) setDetails((all) => all.filter((item) => item.key !== d.key));
+              else update(d.key, { removed: true });
+            }}>
+              Remove {detailNames[d.kind].toLowerCase()}
+            </button>
+          </fieldset>
+        ))}
+        <label htmlFor="contact-detail-kind">Detail type</label>
+        <select id="contact-detail-kind" value={kind} onChange={(e) => setKind(e.target.value as Detail['kind'])}>
+          {(Object.keys(detailNames) as Detail['kind'][]).map((type) => <option key={type} value={type}>{detailNames[type]}</option>)}
+        </select>
+        <button type="button" onClick={() => {
+          const key = nextDetail.current++;
+          setDetails((all) => [...all, { key, kind, line: -1, label: '', value: '', removed: false }]);
+        }}>Add detail</button>
+        <button type="submit" disabled={changed}>Save Contact</button>
+        <button type="button" onClick={cancel}>Cancel</button>
+      </fieldset>
+    </form>
+  );
+}

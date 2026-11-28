@@ -1,0 +1,35 @@
+-- name: CreateAddressBook :one
+INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, ?, ?)
+ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING *;
+
+-- name: GetAddressBook :one
+SELECT * FROM address_books WHERE workspace_id = ? AND id = ?;
+
+-- name: ListAddressBooks :many
+SELECT * FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?;
+
+-- name: CreateContact :one
+INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card)
+VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *;
+
+-- name: GetContact :one
+SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
+
+-- name: ListContactsFirstName :many
+SELECT id, first_name, last_name, organization FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (sqlc.arg(first_cursor), sqlc.arg(last_cursor), sqlc.arg(id_cursor))
+ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
+
+-- name: ListContactsLastName :many
+SELECT id, first_name, last_name, organization FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (sqlc.arg(last_cursor), sqlc.arg(first_cursor), sqlc.arg(id_cursor))
+ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
+
+-- name: UpdateContact :one
+UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
+WHERE workspace_id = ? AND id = ? RETURNING *;
+
+-- name: DeleteContact :exec
+DELETE FROM contacts WHERE workspace_id = ? AND id = ?;
