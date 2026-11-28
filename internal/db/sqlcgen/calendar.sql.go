@@ -290,6 +290,68 @@ func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEvents
 	return items, nil
 }
 
+const listCalendarOccurrenceSources = `-- name: ListCalendarOccurrenceSources :many
+SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events
+WHERE workspace_id = ?1
+    AND (id > ?2 OR (id = ?2 AND ?3))
+    AND (recurring = 1 OR (starts_at < ?4 AND (ends_at >= ?5 OR ends_at = '')))
+ORDER BY id LIMIT ?6
+`
+
+type ListCalendarOccurrenceSourcesParams struct {
+	WorkspaceID  string      `json:"workspace_id"`
+	AfterID      string      `json:"after_id"`
+	ResumeSeries interface{} `json:"resume_series"`
+	LatestStart  string      `json:"latest_start"`
+	EarliestEnd  string      `json:"earliest_end"`
+	PageSize     int64       `json:"page_size"`
+}
+
+func (q *Queries) ListCalendarOccurrenceSources(ctx context.Context, arg ListCalendarOccurrenceSourcesParams) ([]CalendarEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listCalendarOccurrenceSources,
+		arg.WorkspaceID,
+		arg.AfterID,
+		arg.ResumeSeries,
+		arg.LatestStart,
+		arg.EarliestEnd,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CalendarEvent{}
+	for rows.Next() {
+		var i CalendarEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.CalendarID,
+			&i.Uid,
+			&i.Ical,
+			&i.Summary,
+			&i.StartsAt,
+			&i.UnresolvedStartZone,
+			&i.EditableStart,
+			&i.Recurring,
+			&i.Version,
+			&i.EndsAt,
+			&i.UnresolvedEndZone,
+			&i.DavName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCalendars = `-- name: ListCalendars :many
 SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `

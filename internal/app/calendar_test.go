@@ -30,7 +30,7 @@ func createCalendarHTTP(t *testing.T, f isolationFixture) httpapi.CalendarResour
 	return decodeIsolation[httpapi.CalendarResource](t, body)
 }
 
-func createCalendarEventHTTP(t *testing.T, f isolationFixture, payload map[string]string, key string) httpapi.CalendarEventDocument {
+func createCalendarEventHTTP(t *testing.T, f isolationFixture, payload any, key string) httpapi.CalendarEventDocument {
 	t.Helper()
 	headers := sameOriginHeaders(f.ti)
 	if key != "" {

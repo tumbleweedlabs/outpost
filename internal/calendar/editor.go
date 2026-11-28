@@ -14,20 +14,21 @@ import (
 
 // Fields is a partial edit. An empty value clears an optional field.
 type Fields struct {
-	Summary      *string  `json:"summary,omitempty" maxLength:"255"`
-	Start        *string  `json:"start,omitempty" doc:"Start date or local wall time."`
-	End          *string  `json:"end,omitempty" doc:"Exclusive end date or local wall time. Empty clears the explicit end and duration."`
-	Timezone     *string  `json:"timezone,omitempty" doc:"IANA time zone for timed events. Empty means floating time."`
-	Location     *string  `json:"location,omitempty"`
-	URL          *string  `json:"url,omitempty" doc:"HTTP or HTTPS meeting URL."`
-	Description  *string  `json:"description,omitempty"`
-	Availability *string  `json:"availability,omitempty" enum:"busy,free"`
-	Attendees    []string `json:"attendees,omitempty" doc:"Attendee email addresses. An empty list removes email attendees."`
+	Summary      *string         `json:"summary,omitempty" maxLength:"255"`
+	Start        *string         `json:"start,omitempty" doc:"Start date or local wall time."`
+	End          *string         `json:"end,omitempty" doc:"Exclusive end date or local wall time. Empty clears the explicit end and duration."`
+	Timezone     *string         `json:"timezone,omitempty" doc:"IANA time zone for timed events. Empty means floating time."`
+	Location     *string         `json:"location,omitempty"`
+	URL          *string         `json:"url,omitempty" doc:"HTTP or HTTPS meeting URL."`
+	Description  *string         `json:"description,omitempty"`
+	Availability *string         `json:"availability,omitempty" enum:"busy,free"`
+	Recurrence   *RecurrenceRule `json:"recurrence,omitempty" doc:"Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern."`
+	Attendees    []string        `json:"attendees,omitempty" doc:"Attendee email addresses. An empty list removes email attendees."`
 }
 
 func (f Fields) empty() bool {
 	return f.Summary == nil && f.Start == nil && f.End == nil && f.Timezone == nil &&
-		f.Location == nil && f.URL == nil && f.Description == nil && f.Availability == nil && f.Attendees == nil
+		f.Location == nil && f.URL == nil && f.Description == nil && f.Availability == nil && f.Attendees == nil && f.Recurrence == nil
 }
 
 // Details exposes the editable fields without replacing the Agenda projections.
@@ -62,11 +63,10 @@ func wallValue(prop *ical.Prop) string {
 	return strings.Replace(wall.Format(output), " ", "T", 1)
 }
 
-func projectDetails(event ical.Event, start *ical.Prop, startValue, endValue, endZone string) Details {
+func eventDetails(event ical.Event) Details {
 	location, _ := event.Props.Text(ical.PropLocation)
 	description, _ := event.Props.Text(ical.PropDescription)
 	d := Details{
-		WallStart: wallValue(start), Timezone: propertyZone(start), EndTimezone: propertyZone(start),
 		Location: location, Description: description, Availability: "busy", Attendees: []string{},
 	}
 	if prop := event.Props.Get(ical.PropURL); prop != nil {
@@ -80,6 +80,12 @@ func projectDetails(event ical.Event, start *ical.Prop, startValue, endValue, en
 			d.Attendees = append(d.Attendees, address)
 		}
 	}
+	return d
+}
+
+func projectDetails(event ical.Event, start *ical.Prop, startValue, endValue, endZone string) Details {
+	d := eventDetails(event)
+	d.WallStart, d.Timezone, d.EndTimezone = wallValue(start), propertyZone(start), propertyZone(start)
 	if endValue == startValue && (endZone == "" || endZone == d.Timezone) {
 		return d
 	}
@@ -175,11 +181,31 @@ func patch(event ical.Event, current Payload, fields Fields, raw string) (Payloa
 	if err := editTiming(event, current.Details, fields, edits); err != nil {
 		return Payload{}, err
 	}
-	cal, _, edited, err := decode(applyContentEdits(event, raw, edits))
+	cal, master, edited, err := decode(applyContentEdits(event, raw, edits))
 	if err != nil {
 		return Payload{}, err
 	}
-	if fields.Start != nil || fields.End != nil || fields.Timezone != nil {
+	timingChanged := fields.Start != nil || fields.Timezone != nil
+	rule := fields.Recurrence
+	if rule == nil && current.Recurring && timingChanged {
+		if current.Recurrence == nil {
+			// An advanced series can have exceptions tied to the original
+			// start. Changing it requires an explicit schedule replacement.
+			return Payload{}, errors.New("replace the recurrence schedule before changing its start or time zone")
+		}
+		rule = current.Recurrence
+	}
+	if rule != nil {
+		editedRaw, err := replaceRecurrence(cal, master, edited.Raw, *rule)
+		if err != nil {
+			return Payload{}, err
+		}
+		cal, _, edited, err = decode(editedRaw)
+		if err != nil {
+			return Payload{}, err
+		}
+	}
+	if timingChanged || fields.End != nil || fields.Recurrence != nil {
 		edited.Raw = includeEditorTimezones(cal, edited)
 	}
 	return edited, nil
@@ -241,7 +267,7 @@ func applyContentEdits(event ical.Event, raw string, edits map[string]contentEdi
 		remaining[name] = edit.lines
 	}
 	slices.Sort(names)
-	return rewriteEventLines(raw, func(out *strings.Builder, line, name string, delimiter int) bool {
+	return rewriteEventLines(raw, true, func(out *strings.Builder, line, name string, delimiter int) bool {
 		if name == "BEGIN" || name == "END" {
 			// New properties must precede any nested components, such as VALARM.
 			for _, field := range names {
@@ -279,9 +305,13 @@ func applyContentEdits(event ical.Event, raw string, edits map[string]contentEdi
 	})
 }
 
-func rewriteEventLines(raw string, replace func(out *strings.Builder, line, name string, delimiter int) bool) string {
+func rewriteEventLines(raw string, masterOnly bool, replace func(out *strings.Builder, line, name string, delimiter int) bool) string {
 	var out strings.Builder
 	depth, inEvent := 0, false
+	exceptions := map[int]int{}
+	if masterOnly {
+		exceptions = exceptionComponents(raw)
+	}
 	walkCalendarLines(raw, func(line string, start, end int) {
 		upper := strings.ToUpper(line)
 		if inEvent && depth == 2 {
@@ -292,7 +322,7 @@ func rewriteEventLines(raw string, replace func(out *strings.Builder, line, name
 		}
 		switch {
 		case strings.HasPrefix(upper, "BEGIN:"):
-			inEvent = inEvent || (upper == "BEGIN:VEVENT" && depth == 1)
+			inEvent = inEvent || (upper == "BEGIN:VEVENT" && depth == 1 && exceptions[start] == 0)
 			depth++
 		case strings.HasPrefix(upper, "END:"):
 			depth--
@@ -386,7 +416,7 @@ func propertyDelimiter(line string, start int) int {
 
 // Duplicate copies the whole event, including any recurrence exceptions, with a new UID.
 func Duplicate(raw, uid string) (Payload, error) {
-	copy := rewriteEventLines(raw, func(out *strings.Builder, line, name string, delimiter int) bool {
+	copy := rewriteEventLines(raw, false, func(out *strings.Builder, line, name string, delimiter int) bool {
 		if name != ical.PropUID {
 			return false
 		}

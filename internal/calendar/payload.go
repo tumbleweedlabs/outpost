@@ -11,18 +11,20 @@ import (
 	"github.com/emersion/go-ical"
 )
 
-var ErrRecurring = errors.New("recurring events require a series editor")
+var ErrRecurring = errors.New("recurring events require explicit series scope")
 
 type Payload struct {
-	Raw           string
-	UID           string
-	Summary       string
-	Start         string
-	StartZone     string
-	End           string
-	EndZone       string
-	EditableStart bool
-	Recurring     bool
+	Raw               string
+	UID               string
+	Summary           string
+	Start             string
+	StartZone         string
+	End               string
+	EndZone           string
+	EditableStart     bool
+	Recurring         bool
+	Recurrence        *RecurrenceRule
+	RecurrenceSummary string
 	Details
 }
 
@@ -51,12 +53,12 @@ func Create(raw, uid string, fields Fields, now time.Time) (Payload, error) {
 	return patch(*event, Payload{}, fields, rawEvent.String())
 }
 
-func Patch(raw string, fields Fields) (Payload, error) {
+func Patch(raw string, fields Fields, series bool) (Payload, error) {
 	_, event, result, err := decode(raw)
 	if err != nil {
 		return Payload{}, err
 	}
-	if result.Recurring {
+	if result.Recurring && !series {
 		return Payload{}, ErrRecurring
 	}
 	return patch(event, result, fields, raw)
@@ -126,13 +128,15 @@ func projectCalendar(cal *ical.Calendar, raw string) (ical.Event, Payload, error
 		return ical.Event{}, Payload{}, errors.New("invalid event summary")
 	}
 	recurring := len(events) > 1
-	for _, prop := range []string{"RRULE", "RDATE", "EXRULE", "EXDATE"} {
+	for _, prop := range recurrenceProperties {
 		recurring = recurring || master.Props.Get(prop) != nil
 	}
 	end, endZone := projectEnd(master, start, startValue, startZone)
+	rule, recurrenceSummary := projectRecurrence(cal, master, start, recurring, len(events) > 1)
 	return master, Payload{
 		Raw: raw, UID: uid, Summary: summary, Start: startValue, StartZone: startZone, End: end, EndZone: endZone,
 		EditableStart: !recurring && canChangeStart(master, start), Recurring: recurring,
+		Recurrence: rule, RecurrenceSummary: recurrenceSummary,
 		Details: projectDetails(master, start, startValue, end, endZone),
 	}, nil
 }
@@ -191,22 +195,9 @@ func projectEnd(event ical.Event, start *ical.Prop, startValue, startZone string
 }
 
 func endFromDuration(start, duration *ical.Prop, startValue string) string {
-	total, err := duration.Duration()
-	if err != nil || total <= 0 {
+	days, total, ok := durationParts(duration)
+	if !ok {
 		return ""
-	}
-	// Days and weeks are nominal calendar days. Exact hours, minutes and
-	// seconds are added after resolving the resulting local day across DST.
-	days := 0
-	if nominal, _, _ := strings.Cut(strings.ToUpper(duration.Value), "T"); nominal != "P" && nominal != "+P" {
-		part := *duration
-		part.Value = nominal
-		dayDuration, err := part.Duration()
-		if err != nil || dayDuration < 0 || dayDuration > total {
-			return ""
-		}
-		days = int(dayDuration / (24 * time.Hour))
-		total -= dayDuration
 	}
 	if start.ValueType() == ical.ValueDate {
 		if total != 0 || days == 0 {

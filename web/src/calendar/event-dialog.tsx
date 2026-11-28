@@ -5,6 +5,8 @@ import { checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { addDays, formatDate, formatMinutes, wallMinutes, type CalendarEvent, type CalendarResource, type TimeFormat } from './dates';
 
+import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
+
 type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
   quick: 'New event', create: 'Event options', edit: 'Edit event', duplicate: 'Duplicate event', delete: 'Delete event?',
@@ -22,6 +24,7 @@ type Draft = {
   description: string;
   availability: 'busy' | 'free';
   attendees: string;
+  recurrence?: RecurrenceRule;
 };
 
 function initialDraft(date: string, calendar: string, timezone: string, event?: EventDocument): Draft {
@@ -49,6 +52,7 @@ function payload(draft: Draft, original?: Draft) {
     ...(!original || original.description !== draft.description ? { description: draft.description } : {}),
     ...(!original || original.availability !== draft.availability ? { availability: draft.availability } : {}),
     ...(!original || original.attendees !== draft.attendees ? { attendees } : {}),
+    ...(draft.recurrence ? { recurrence: draft.recurrence } : {}),
   };
 }
 
@@ -110,10 +114,17 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
   });
   const event = details.data;
   const recurring = event?.recurring ?? false;
+  const occurrence = selection === 'new' ? undefined : selection.occurrence_details;
+  const shown = occurrence && selection !== 'new' ? { ...selection, ...occurrence } : event;
+  const seriesAction = snapshot?.recurring ?? false;
+  const advancedSummary = seriesAction && !snapshot?.recurrence ? snapshot?.recurrence_summary : undefined;
+  const timingLocked = !!advancedSummary && !draft.recurrence;
   const full = mode === 'create' || mode === 'edit';
   const title = mode === 'details'
-    ? (event ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
-    : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series' : editorTitles[mode];
+    ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
+    : seriesAction && mode === 'duplicate' ? 'Duplicate series'
+      : seriesAction && mode === 'edit' ? 'Edit series'
+        : seriesAction && mode === 'delete' ? 'Delete series?' : editorTitles[mode];
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -133,6 +144,18 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function updateRecurrence(recurrence?: RecurrenceRule) {
+    if (recurrence || !advancedSummary || !snapshot) {
+      update('recurrence', recurrence);
+      return;
+    }
+    const original = initialDraft(date, snapshot.calendar_id, timezone, snapshot);
+    setDraft((current) => ({
+      ...current, recurrence, start: original.start, allDay: original.allDay, timezone: original.timezone,
+      end: current.allDay === original.allDay ? current.end : original.end,
+    }));
   }
 
   function toggleAllDay(allDay: boolean) {
@@ -172,7 +195,7 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
     void save(async () => {
       if (mode === 'delete' && snapshot) {
         checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
-          params: { path: { id: snapshot.id }, header: { 'If-Match': snapshot.etag } },
+          params: { path: { id: snapshot.id }, query: snapshot.recurring ? { scope: 'series' } : undefined, header: { 'If-Match': snapshot.etag } },
         }));
         return;
       }
@@ -189,9 +212,11 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
       if (mode === 'edit' && snapshot) {
         const body = payload(draft, initialDraft(date, draft.calendar_id, timezone, snapshot));
         if (Object.keys(body).length === 0) return;
-        onSaved(requireData(await apiClient.PATCH('/api/v1/calendar/events/{id}', {
-          body, params: { path: { id: snapshot.id }, header: { 'If-Match': snapshot.etag } },
-        })));
+        const edited = requireData(await apiClient.PATCH('/api/v1/calendar/events/{id}', {
+          body, params: { path: { id: snapshot.id }, query: snapshot.recurring ? { scope: 'series' } : undefined,
+            header: { 'If-Match': snapshot.etag } },
+        }));
+        if (!snapshot.recurring) onSaved(edited);
         return;
       }
       const body = { ...payload(draft), calendar_id: draft.calendar_id };
@@ -207,7 +232,7 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
     </select></label>
   );
   const dateType = draft.allDay ? 'date' : 'datetime-local';
-  const join = meetingHref(event?.url);
+  const join = meetingHref(shown?.url);
   const importedZone = snapshot?.timezone;
   const zoneOptions = importedZone && !timeZones.includes(importedZone) ? [importedZone, ...timeZones] : timeZones;
 
@@ -220,55 +245,64 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
         <>
           {details.isPending && <p role="status">Loading event…</p>}
           {details.isError && <p role="alert">Could not load event details.</p>}
-          {event && (
+          {shown && (
             <dl className="calendar-event-details">
-              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === event.calendar_id)?.name}</dd>
-              <dt>Start</dt><dd><time dateTime={event.start}>{detailTime(event.wall_start, format, event.timezone)}</time></dd>
-              {event.start.length === 10 ? event.end > addDays(event.start, 1) && <>
-                <dt>Last day</dt><dd>{detailTime(addDays(event.end, -1), format)}</dd>
-              </> : event.wall_end && <>
-                <dt>End</dt><dd><time dateTime={event.end}>{detailTime(event.wall_end, format, event.end_timezone)}</time></dd>
+              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === shown.calendar_id)?.name}</dd>
+              <dt>Start</dt><dd><time dateTime={shown.start}>{detailTime(shown.wall_start, format, shown.timezone)}</time></dd>
+              {shown.start.length === 10 ? shown.end > addDays(shown.start, 1) && <>
+                <dt>Last day</dt><dd>{detailTime(addDays(shown.end, -1), format)}</dd>
+              </> : shown.wall_end && <>
+                <dt>End</dt><dd><time dateTime={shown.end}>{detailTime(shown.wall_end, format, shown.end_timezone)}</time></dd>
               </>}
-              {event.location && <><dt>Location</dt><dd>{event.location}</dd></>}
-              {event.description && <><dt>Description</dt><dd className="calendar-event-description">{event.description}</dd></>}
-              <dt>Availability</dt><dd>{event.availability === 'free' ? 'Free' : 'Busy'}</dd>
-              {!!event.attendees?.length && <><dt>Attendees</dt><dd>{event.attendees.join(', ')}</dd></>}
-              {recurring && <><dt>Repeats</dt><dd>Recurring series</dd></>}
+              {shown.location && <><dt>Location</dt><dd>{shown.location}</dd></>}
+              {shown.description && <><dt>Description</dt><dd className="calendar-event-description">{shown.description}</dd></>}
+              <dt>Availability</dt><dd>{shown.availability === 'free' ? 'Free' : 'Busy'}</dd>
+              {!!shown.attendees?.length && <><dt>Attendees</dt><dd>{shown.attendees.join(', ')}</dd></>}
+              {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
             </dl>
           )}
           <div className="calendar-event-actions">
             {join && <a className="primary-button" href={join} target="_blank" rel="noopener noreferrer">Join meeting</a>}
-            {event && !recurring && <button className="secondary-button" type="button" onClick={() => openAction('edit')}>Edit event</button>}
+            {event && <button className="secondary-button" type="button" onClick={() => openAction('edit')}>
+              {recurring ? 'Edit series' : 'Edit event'}
+            </button>}
             {event && !!calendars.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
               {recurring ? 'Duplicate series' : 'Duplicate event'}
             </button>}
-            {event && !recurring && <button ref={deleteButton} className="secondary-button" type="button" onClick={() => openAction('delete')}>Delete event</button>}
+            {event && <button ref={deleteButton} className="secondary-button" type="button" onClick={() => openAction('delete')}>
+              {recurring ? 'Delete series' : 'Delete event'}
+            </button>}
             <button className="secondary-button" type="button" onClick={onClose}>Close</button>
           </div>
         </>
       ) : (
         <form onSubmit={submit} aria-busy={pending}>
-          <fieldset disabled={pending} className="calendar-event-fields">
-            {mode === 'duplicate' ? calendarField : mode === 'delete' ? <p>{snapshot?.summary || 'Untitled event'}</p> : (
+          <fieldset disabled={pending} className="calendar-event-fields" aria-label={title}>
+            {mode === 'duplicate' ? calendarField : mode === 'delete' ? <>
+              <p>{snapshot?.summary || 'Untitled event'}</p>
+              {seriesAction && <p>This deletes every occurrence in the series.</p>}
+            </> : (
               <>
                 <label>Event title<input ref={titleInput} required maxLength={255} value={draft.summary} onChange={(change) => update('summary', change.currentTarget.value)} /></label>
                 {calendarField}
-                <label className="calendar-event-all-day"><input type="checkbox" checked={draft.allDay}
+                <label className="calendar-event-all-day"><input type="checkbox" checked={draft.allDay} disabled={timingLocked}
                   onChange={(change) => toggleAllDay(change.currentTarget.checked)} /> All day</label>
                 <div className="calendar-event-times">
-                  <label>Start<input type={dateType} step={draft.allDay ? undefined : 1} required value={draft.start}
+                  <label>Start<input type={dateType} step={draft.allDay ? undefined : 1} required value={draft.start} disabled={timingLocked}
                     onChange={(change) => update('start', normalizeWall(change.currentTarget.value))} /></label>
                   {full && <label>End<input type={dateType} step={draft.allDay ? undefined : 1} value={draft.end}
                     aria-describedby={draft.allDay ? id + '-exclusive' : undefined}
                     onChange={(change) => update('end', normalizeWall(change.currentTarget.value))} /></label>}
                 </div>
                 {full && draft.allDay && <small id={id + '-exclusive'}>The end date is the first day after the event.</small>}
-                {full && !draft.allDay && <label>Event time zone<select value={draft.timezone} onChange={(change) => update('timezone', change.currentTarget.value)}>
+                {full && !draft.allDay && <label>Event time zone<select value={draft.timezone} disabled={timingLocked} onChange={(change) => update('timezone', change.currentTarget.value)}>
                   <option value="">Floating (local wall time)</option>
                   {zoneOptions.map((zone) => <option key={zone}>{zone}</option>)}
                 </select></label>}
                 <label>Location<input value={draft.location} onChange={(change) => update('location', change.currentTarget.value)} /></label>
                 {full && <>
+                  <RecurrenceEditor original={snapshot?.recurrence} advancedSummary={advancedSummary} start={draft.start}
+                    onChange={updateRecurrence} />
                   <label>Meeting URL<input inputMode="url" value={draft.url} onChange={(change) => update('url', change.currentTarget.value)} /></label>
                   <label>Description<textarea rows={3} value={draft.description} onChange={(change) => update('description', change.currentTarget.value)} /></label>
                   <label>Availability<select value={draft.availability} onChange={(change) => update('availability', change.currentTarget.value === 'free' ? 'free' : 'busy')}>
@@ -283,8 +317,8 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
             <div className="calendar-event-actions">
               {mode === 'quick' && <button className="secondary-button" type="button" onClick={() => setMode('create')}>More options</button>}
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
-              <button className="primary-button" type="submit">{mode === 'delete' ? 'Delete event'
-                : mode === 'duplicate' ? title : 'Save event'}</button>
+              <button className="primary-button" type="submit">{mode === 'delete' ? seriesAction ? 'Delete series' : 'Delete event'
+                : mode === 'duplicate' ? title : seriesAction ? 'Save series' : 'Save event'}</button>
             </div>
           </fieldset>
         </form>
