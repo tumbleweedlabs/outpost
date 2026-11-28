@@ -176,7 +176,7 @@ func (s *Service) recoverMutation(ctx context.Context, m *storageMutation) error
 	s.unavailable.Store(m.workspaceID, struct{}{})
 	ctx = context.WithoutCancel(ctx)
 	if _, err := s.scan(ctx, m.root, m.workspaceID, false, nil); err != nil {
-		s.logger.ErrorContext(ctx, "could not recover Drive index after mutation", "workspace_id", m.workspaceID, "error", err)
+		s.logger.ErrorContext(ctx, "could not recover Drive index after mutation", "workspace_id", m.workspaceID, scanErrorAttr(err))
 		return err
 	}
 	s.unavailable.Delete(m.workspaceID)
