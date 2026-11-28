@@ -60,6 +60,72 @@ func (q *Queries) DeleteNotePin(ctx context.Context, arg DeleteNotePinParams) (i
 	return result.RowsAffected()
 }
 
+const findWikiAttachmentMatches = `-- name: FindWikiAttachmentMatches :many
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since
+FROM drive_items
+WHERE workspace_id = ?1 AND kind = 'file'
+  AND classification = 'visible' AND missing_since = 0
+  AND name = ?2 COLLATE NOCASE
+  AND (rel_path = ?3 COLLATE NOCASE OR
+       substr(rel_path, -length(CAST(?3 AS TEXT)) - 1) = '/' || ?3 COLLATE NOCASE)
+  AND (CAST(?4 AS TEXT) = '' OR (rel_path >= ?4 AND rel_path < ?5))
+LIMIT 2
+`
+
+type FindWikiAttachmentMatchesParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	Target      string `json:"target"`
+	FolderStart string `json:"folder_start"`
+	FolderEnd   string `json:"folder_end"`
+}
+
+func (q *Queries) FindWikiAttachmentMatches(ctx context.Context, arg FindWikiAttachmentMatchesParams) ([]DriveItem, error) {
+	rows, err := q.db.QueryContext(ctx, findWikiAttachmentMatches,
+		arg.WorkspaceID,
+		arg.Name,
+		arg.Target,
+		arg.FolderStart,
+		arg.FolderEnd,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DriveItem{}
+	for rows.Next() {
+		var i DriveItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.RelPath,
+			&i.ParentID,
+			&i.Name,
+			&i.Kind,
+			&i.SizeBytes,
+			&i.ModifiedNs,
+			&i.Classification,
+			&i.ScanGeneration,
+			&i.SelfWrite,
+			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hasNoteFolderOverlap = `-- name: HasNoteFolderOverlap :one
 SELECT EXISTS(
     SELECT 1 FROM visible_note_folders

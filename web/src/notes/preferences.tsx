@@ -3,6 +3,7 @@ import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import type { components } from '../api/schema';
 import { savePreferences } from '../settings/save-preferences';
+import type { AttachmentDestination, AttachmentSyntax } from './attachment-api';
 import type { NotesLayout, NotesSort } from './api';
 
 export function useNotesPreferences(userID: string) {
@@ -20,6 +21,12 @@ export function useNotesPreferences(userID: string) {
   return {
     layout: preferences?.notes_layout ?? 'compact',
     sort: preferences?.notes_sort ?? 'modified',
+    attachmentDestination: preferences?.notes_attachment_destination ?? { location: 'note_folder' as const },
+    attachmentSyntax: preferences?.notes_attachment_syntax ?? 'wiki',
+    attachmentPending: save.isPending,
+    setAttachmentDestination: (destination: AttachmentDestination) =>
+      save.mutateAsync({ notes_attachment_destination: destination }),
+    setAttachmentSyntax: (syntax: AttachmentSyntax) => save.mutate({ notes_attachment_syntax: syntax }),
     templatesFolderID: preferences?.notes_templates_folder_id,
     dailyFolderID: preferences?.notes_daily_folder_id,
     dailyTemplateID: preferences?.notes_daily_template_id ?? '',

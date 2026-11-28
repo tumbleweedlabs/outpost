@@ -8,6 +8,11 @@ import { sendTusUpload, terminateTusUpload } from './tus-upload';
 import { resolveUploadFolder, type UploadSelectionEntry, type UploadSource } from './upload-folders';
 import { sendUpload, uploadAttempt, type Collision, type CollisionChoice, type UploadAttempt, type UploadOutcome, type UploadProgress } from './upload-request';
 
+type UploadFinished = (upload?: {
+  item: Extract<UploadOutcome, { kind: 'success' }>['result'];
+  reportDetail: (detail: string) => void;
+}) => void;
+
 const MiB = 1024 * 1024;
 const defaultTusChunkBytes = 16 * MiB;
 
@@ -28,6 +33,7 @@ type UploadJob = {
   preferred?: CollisionChoice;
   conflict?: Collision;
   detail?: string;
+  onFinished?: UploadFinished;
 };
 
 const Uploads = createContext<{
@@ -36,7 +42,7 @@ const Uploads = createContext<{
   readOnly: boolean;
   canWrite: boolean;
   backend?: 'local' | 's3';
-  enqueue: (sources: UploadSelectionEntry[], parent?: string) => void;
+  enqueue: (sources: UploadSelectionEntry[], parent?: string, onFinished?: UploadFinished) => void;
 } | null>(null);
 
 export function useDriveUploads() {
@@ -82,7 +88,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   const jobsRef = useRef<UploadJob[]>(jobs);
   jobsRef.current = jobs;
 
-  const enqueue = useCallback((sources: UploadSelectionEntry[], parent?: string) => {
+  const enqueue = useCallback((sources: UploadSelectionEntry[], parent?: string, onFinished?: UploadFinished) => {
     if (!limit || sources.length === 0) return;
     const batch: UploadBatch = { parent, folders: new Map() };
     const newJobs = sources.map((source): UploadJob => {
@@ -96,6 +102,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
         source,
         isFolder: !file,
         status: 'queued',
+        onFinished: file ? onFinished : undefined,
         resumable: Boolean(file && file.size > limit),
       };
     });
@@ -136,6 +143,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
         tusURL: undefined,
         offset: file?.size ?? 0,
         detail: undefined,
+        onFinished: undefined,
       });
       setAnnouncement(file ? 'Uploaded ' + name + '.' : name + ' is ready.');
       void client.invalidateQueries({ queryKey: ['drive', userID] });
@@ -144,21 +152,33 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     const handleOutcome = (outcome: UploadOutcome) => {
       setProgress(undefined);
       switch (outcome.kind) {
-        case 'success':
-          finish([...folders, outcome.result.name].join('/'));
+        case 'success': {
+          const name = [...folders, outcome.result.name].join('/');
+          finish(name);
+          job.onFinished?.({
+            item: outcome.result,
+            reportDetail(detail) {
+              updateByID(jobID, { detail });
+              setAnnouncement('Uploaded ' + name + '. ' + detail);
+            },
+          });
           break;
+        }
         case 'error': {
           const missingFolder = folders.length > 0 && outcome.httpStatus === 404;
           if (folders.length > 0 && (missingFolder || outcome.resetSession)) batch.folders.clear();
           const reset = outcome.resetSession || missingFolder;
+          const retryable = outcome.retryable || missingFolder;
           updateByID(jobID, (entry) => ({
             status: 'failed',
             detail: outcome.detail,
-            source: outcome.retryable || missingFolder ? entry.source : undefined,
+            source: retryable ? entry.source : undefined,
+            onFinished: retryable ? entry.onFinished : undefined,
             tusURL: reset ? undefined : entry.tusURL,
             offset: reset ? 0 : entry.offset,
             attempt: reset ? uploadAttempt(entry.attempt.policy, entry.attempt.etag) : entry.attempt,
           }));
+          if (!retryable) job.onFinished?.();
           setAnnouncement('Upload failed for ' + jobName + '.');
           break;
         }
@@ -169,6 +189,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
           if (autoResolve && current?.tusURL) {
             terminateTusUpload(current.tusURL);
           }
+          if (autoResolve && current.preferred === 'skip') job.onFinished?.();
           updateByID(jobID, (entry) => {
             if (!outcome.conflict.stale && entry.preferred && (entry.preferred !== 'replace' || outcome.conflict.etag)) {
               return resolveCollision(entry.preferred, outcome.conflict);
@@ -239,6 +260,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   function resolve(job: UploadJob, choice: CollisionChoice, apply: boolean) {
     if (job.tusURL) terminateTusUpload(job.tusURL);
     const resolution = resolveCollision(choice, job.conflict!);
+    if (choice === 'skip') job.onFinished?.();
     setJobs((current) => current.map((entry) => {
       if (entry.id === job.id) return { ...entry, ...resolution };
       if (apply && entry.batch === job.batch && canUseBatchChoice(entry)) return { ...entry, preferred: choice };
@@ -271,15 +293,16 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   function cancel(job: UploadJob) {
     if (job.tusURL) terminateTusUpload(job.tusURL);
     setProgress((current) => current?.jobID === job.id ? undefined : current);
-    updateByID(job.id, { status: 'canceled', source: undefined, tusURL: undefined, detail: undefined });
+    updateByID(job.id, { status: 'canceled', source: undefined, tusURL: undefined, detail: undefined, onFinished: undefined });
+    job.onFinished?.();
     setAnnouncement('Canceled ' + job.name + '.');
   }
 
   function clearFinished() {
     for (const job of jobs) {
-      if (job.status !== 'queued' && job.status !== 'paused' && job.status !== 'collision' && job.tusURL) {
-        terminateTusUpload(job.tusURL);
-      }
+      if (job.status === 'queued' || job.status === 'paused' || job.status === 'collision') continue;
+      if (job.tusURL) terminateTusUpload(job.tusURL);
+      job.onFinished?.();
     }
     setJobs((current) => current.filter((job) =>
       job.status === 'queued' || job.status === 'paused' || job.status === 'collision'));
@@ -399,7 +422,7 @@ export function formatUploadLimit(bytes: number) {
 }
 
 function resolveCollision(choice: CollisionChoice, conflict: Collision): Partial<UploadJob> {
-  if (choice === 'skip') return { status: 'skipped', source: undefined, conflict: undefined, tusURL: undefined, offset: 0 };
+  if (choice === 'skip') return { status: 'skipped', source: undefined, conflict: undefined, tusURL: undefined, offset: 0, onFinished: undefined };
   return {
     status: 'queued',
     conflict: undefined,

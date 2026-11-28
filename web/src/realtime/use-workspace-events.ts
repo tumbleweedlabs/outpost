@@ -50,7 +50,7 @@ export function useWorkspaceEvents(userID: string) {
           }
         }
         if (event === 'item.changed' || event === 'sync.status') {
-          let payload: { pillar?: unknown; resource_type?: unknown } | null = null;
+          let payload: { pillar?: unknown; resource_type?: unknown; resource_id?: unknown } | null = null;
           try {
             payload = JSON.parse(data);
           } catch {
@@ -61,6 +61,13 @@ export function useWorkspaceEvents(userID: string) {
             void queryClient.invalidateQueries({ queryKey: [pillar] });
             if (pillar === 'drive') void queryClient.invalidateQueries({ queryKey: ['notes'] });
             if (pillar === 'notes') void queryClient.invalidateQueries({ queryKey: ['drive'] });
+          }
+          if (event === 'item.changed' && pillar === 'drive') {
+            void queryClient.invalidateQueries({
+              queryKey: ['note-attachments', userID],
+              // A note's own autosave does not change the files it links to.
+              predicate: ({ queryKey }) => queryKey[2] !== payload?.resource_id,
+            });
           }
           if (event === 'item.changed' && pillar === 'drive' && payload?.resource_type === 'storage') {
             void queryClient.invalidateQueries({ queryKey: ['capabilities'] });
