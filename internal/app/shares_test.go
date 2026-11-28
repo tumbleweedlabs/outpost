@@ -1220,3 +1220,95 @@ func TestSharePasswordAttemptLimitsAndLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestShareLinkPasswordRevealRequiresRecentOwnerVerification(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	file := seedDownloadFile(t, f, "password-reveal.txt", "shared payload")
+	const original = "custom share password"
+	const replacement = "replacement share password"
+	headers := sameOriginHeaders(f.ti)
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+		"item_id": file.ID, "password": original,
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	link := decodeIsolation[shares.ShareLink](t, raw)
+	if !link.CanRevealPassword || bytes.Contains(raw, []byte(original)) {
+		t.Fatal("creation should advertise reveal without returning the password")
+	}
+
+	owner := sharesAPIPath + "/" + link.ID
+	reveal := func(cookie *http.Cookie, status int, code, want string) {
+		t.Helper()
+		res, raw := doJSONReq(t, f.ti, http.MethodPost, owner+"/password/reveal", nil, cookie, headers)
+		assertAccountStatus(t, res, raw, status, code)
+		if status == http.StatusOK {
+			if res.Header.Get("Cache-Control") != "private, no-store" ||
+				decodeIsolation[map[string]string](t, raw)["password"] != want {
+				t.Fatal("reveal should return the saved password in a non-cacheable response")
+			}
+		} else if bytes.Contains(raw, []byte(original)) || bytes.Contains(raw, []byte(replacement)) {
+			t.Fatal("failed reveal disclosed a password")
+		}
+	}
+	ciphertextCleared := func() {
+		t.Helper()
+		var cleared bool
+		err := f.ti.DB.Writer().QueryRowContext(t.Context(),
+			"SELECT password_ciphertext IS NULL FROM share_links WHERE id = ?", link.ID).Scan(&cleared)
+		if err != nil || !cleared {
+			t.Fatalf("encrypted copy was not cleared: %v", err)
+		}
+	}
+
+	reveal(f.aliceCookie, http.StatusOK, "", original)
+	f.ti.Clock.Advance(16 * time.Minute)
+	reveal(f.aliceCookie, http.StatusForbidden, "step_up_required", "")
+	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	stepUpAccount(t, f.ti, f.bobCookie, isolationPassword)
+	reveal(f.adminCookie, http.StatusNotFound, "not_found", "")
+	reveal(f.bobCookie, http.StatusNotFound, "not_found", "")
+	stepUpAccount(t, f.ti, f.aliceCookie, isolationPassword)
+	reveal(f.aliceCookie, http.StatusOK, "", original)
+
+	for _, path := range []string{sharesAPIPath, owner} {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		if !bytes.Contains(raw, []byte("\"can_reveal_password\":true")) ||
+			bytes.Contains(raw, []byte(original)) || bytes.Contains(raw, []byte("password_ciphertext")) {
+			t.Fatal("routine responses should only advertise password reveal")
+		}
+	}
+
+	// Simulate a password created before the encrypted copy column existed.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		"UPDATE share_links SET password_ciphertext = NULL WHERE id = ?", link.ID); err != nil {
+		t.Fatal(err)
+	}
+	legacy := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
+	if !legacy.PasswordProtected || legacy.CanRevealPassword {
+		t.Fatal("a hash-only password must still protect the link")
+	}
+	reveal(f.aliceCookie, http.StatusConflict, "share_password_unavailable", "")
+	public := "/api/v1/public/shares/" + extractShareToken(t, link.URL)
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, public+"/unlock", map[string]string{"password": original}, nil, headers)
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, owner, map[string]string{"password": replacement}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	reveal(f.aliceCookie, http.StatusOK, "", replacement)
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, owner, map[string]bool{"clear_password": true}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	reveal(f.aliceCookie, http.StatusConflict, "share_password_unavailable", "")
+	ciphertextCleared()
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, owner, map[string]string{"password": replacement}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	res, raw = doJSONReq(t, f.ti, http.MethodDelete, owner, nil, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusNoContent, "")
+	reveal(f.aliceCookie, http.StatusConflict, "share_password_unavailable", "")
+	ciphertextCleared()
+	if logs := f.ti.Logs.String(); strings.Contains(logs, original) || strings.Contains(logs, replacement) {
+		t.Fatal("logs disclosed a Share Link password")
+	}
+}

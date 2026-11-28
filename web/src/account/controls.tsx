@@ -69,13 +69,17 @@ export function SelectField({ label, name, hint, children, ...select }: SelectPr
   );
 }
 
-export function PasswordField({ label = 'Password', name = 'password', fresh = false, required = true, hint }: {
+export function PasswordField({ label = 'Password', name = 'password', fresh = false, required = true, hint, value, onChange, disabled }: {
   label?: string; name?: string; fresh?: boolean; required?: boolean; hint?: string;
+  value?: string;
+  onChange?: InputHTMLAttributes<HTMLInputElement>['onChange'];
+  disabled?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
   return (
     <div className="password-field">
       <Field label={label} id={name} name={name} type={visible ? 'text' : 'password'}
+        value={value} onChange={onChange} disabled={disabled}
         autoComplete={fresh ? 'new-password' : 'current-password'} required={required} maxLength={1024}
         minLength={fresh ? 8 : undefined} hint={hint ?? (fresh ? 'At least 8 characters.' : undefined)} />
       <button className="text-button" type="button" onClick={() => setVisible(!visible)}>
