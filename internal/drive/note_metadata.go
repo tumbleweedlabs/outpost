@@ -135,7 +135,7 @@ func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, w
 	}
 	var searchWritten, linksWritten bool
 	if s.noteSearchEnabled {
-		searchWritten, err = writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0)
+		searchWritten, err = writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0, s.notePropertiesEnabled)
 		if err != nil {
 			return false, err
 		}

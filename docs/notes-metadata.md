@@ -19,11 +19,22 @@ Notes Properties edits go through the same CodeMirror buffer and conditional sav
 ## Notes search
 
 `GET /api/v1/notes/search` searches titles, filenames, headings, tags, aliases,
-paths, and Markdown text. Use `q` for prefix- and accent-insensitive terms,
+paths, top-level property names and scalar values, and Markdown text.
+Use `q` for prefix- and accent-insensitive terms,
 quoted phrases, and `-exclusions`. Use `tag` for a tag and its descendants
 or `folder_id` for a Drive folder subtree. The query also accepts
 `tag:garden -tag:garden/trees folder:"Field Notes"`. The same filters and
 sort apply when following `next_cursor`.
+
+Use a standalone expression such as `status = draft` to match a property
+name and a complete scalar value, including individual scalar list entries.
+Equality ignores case and surrounding whitespace. Double quotes may enclose
+a value, as in `status = "in progress"`. Use the folder and tag controls or
+the independent `folder_id` and `tag` API parameters to narrow a property
+search. Within `q`, everything after the equals sign is the property value.
+Nested values and body text do not participate in property filters. The Properties editor suggests existing
+names from `GET /api/v1/notes/property-suggestions?q=sta`, preserving their
+spelling and allowing custom names.
 
 Search joins the current Notes metadata and the canonical Workspace in
 addition to matching the authenticated Workspace's token inside FTS5. Only

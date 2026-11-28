@@ -231,7 +231,7 @@ export function MarkdownEditor({
   return (
     <div className="notes-document-editing">
       <Suspense fallback={<p className="notes-properties" role="status">Loading properties…</p>}>
-        <NoteProperties yaml={yaml} hasFrontmatter={Boolean(frontmatter) || incomplete} incomplete={incomplete}
+        <NoteProperties userID={userID} inNotesTree={note.in_note_folder} yaml={yaml} hasFrontmatter={Boolean(frontmatter) || incomplete} incomplete={incomplete}
           disabled={propertiesDisabled} lineBreak={viewRef.current?.state.lineBreak ?? '\n'} summaryID={propertiesID}
           onRaw={openRaw} onApply={applyProperties} />
       </Suspense>
