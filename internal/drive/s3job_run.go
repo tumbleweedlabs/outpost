@@ -81,7 +81,7 @@ func (s *Service) applyS3Job(ctx context.Context, rc jobs.RunContext, m *s3Mutat
 			payload.Progress.Skipped += plan.Skipped
 		}
 		if payload.UpdateLinks {
-			if err := s.collectS3LinkUpdates(ctx, rc.Job.WorkspaceID, payload); err != nil {
+			if err := s.collectS3LinkUpdates(ctx, rc.Job.WorkspaceID, m, payload); err != nil {
 				return err
 			}
 		}
