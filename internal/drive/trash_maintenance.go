@@ -159,11 +159,11 @@ func (s *Service) maintainTrash(ctx context.Context, root *os.Root, workspaceID 
 					rel = row.RestorePath
 				}
 				skipped[rel] = struct{}{}
-				s.logger.WarnContext(ctx, "could not reconcile Drive Trash move", "workspace_id", workspaceID, "item_id", row.ItemID, "error", err)
+				s.logger.WarnContext(ctx, "could not reconcile Drive Trash move", "workspace_id", workspaceID, "item_id", row.ItemID, scanErrorAttr(err))
 			}
 		case trashReady, trashPurging:
 			if err := s.purgeTrashItem(ctx, root, row); err != nil {
-				s.logger.WarnContext(ctx, "could not purge Drive Trash item", "workspace_id", workspaceID, "item_id", row.ItemID, "error", err)
+				s.logger.WarnContext(ctx, "could not purge Drive Trash item", "workspace_id", workspaceID, "item_id", row.ItemID, scanErrorAttr(err))
 			}
 		}
 	}

@@ -278,7 +278,7 @@ func (s *Service) buildS3Discovery(ctx context.Context, workspaceID, listPrefix 
 		if _, isFolder := folders[rel]; isFolder {
 			if s.logger != nil {
 				s.logger.WarnContext(ctx, "S3 object collides with folder prefix; skipping file key",
-					"workspace_id", workspaceID, "path", rel)
+					"workspace_id", workspaceID)
 			}
 			continue
 		}
