@@ -15,6 +15,7 @@ type noteProjection struct {
 	notemeta.Metadata
 	body       string
 	references []notemeta.Reference
+	properties []notemeta.Property
 }
 
 func detectNoteSearch(ctx context.Context, store *db.Store) bool {
@@ -40,6 +41,7 @@ func parseNoteProjection(source []byte, options noteProjectionOptions) noteProje
 	projection := noteProjection{Metadata: doc.Metadata}
 	if options.search {
 		projection.body = normalizeDriveSearchBody([]byte(doc.SearchText()))
+		projection.properties = doc.Properties
 	}
 	if options.links {
 		projection.references = doc.References()
@@ -50,7 +52,7 @@ func parseNoteProjection(source []byte, options noteProjectionOptions) noteProje
 // writeNoteSearchTx publishes only the projection of current, eligible metadata.
 // The mapping's lifecycle follows note_metadata, while the search query also
 // joins canonical metadata for live eligibility and Workspace isolation.
-func writeNoteSearchTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, projection noteProjection, changed bool) (bool, error) {
+func writeNoteSearchTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, projection noteProjection, changed, propertiesEnabled bool) (bool, error) {
 	var rowID int64
 	err := q.DB().QueryRowContext(ctx, `
 		INSERT INTO notes_fts_entries (workspace_id, item_id)
@@ -73,11 +75,21 @@ func writeNoteSearchTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, ite
 	for i, heading := range projection.Headings {
 		headings[i] = heading.Text
 	}
-	_, err = q.DB().ExecContext(ctx, `
-		INSERT INTO notes_fts (rowid, ws_token, item_id, title, name, headings, tags, aliases, rel_path, body_text)
-		SELECT ?, ?, item_id, title, substr(name, 1, length(name) - 3), ?, ?, ?, rel_path, ?
-		FROM indexed_note_metadata WHERE workspace_id = ? AND item_id = ? AND content_version = ?`,
-		rowID, workspaceSearchToken(workspaceID), strings.Join(headings, " "), strings.Join(projection.Tags, " "),
-		strings.Join(projection.Aliases, " "), projection.body, workspaceID, itemID, version)
+	columns := "rowid, ws_token, item_id, title, name, headings, tags, aliases, rel_path, body_text"
+	values := "?, ?, item_id, title, substr(name, 1, length(name) - 3), ?, ?, ?, rel_path, ?"
+	args := []any{rowID, workspaceSearchToken(workspaceID), strings.Join(headings, " "), strings.Join(projection.Tags, " "),
+		strings.Join(projection.Aliases, " "), projection.body}
+	if propertiesEnabled {
+		properties, err := writeNoteSearchProperties(ctx, q, rowID, projection.properties, changed)
+		if err != nil {
+			return false, err
+		}
+		columns += ", properties"
+		values += ", ?"
+		args = append(args, properties)
+	}
+	args = append(args, workspaceID, itemID, version)
+	_, err = q.DB().ExecContext(ctx, "INSERT INTO notes_fts ("+columns+") SELECT "+values+
+		" FROM indexed_note_metadata WHERE workspace_id = ? AND item_id = ? AND content_version = ?", args...)
 	return err == nil, err
 }

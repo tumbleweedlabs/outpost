@@ -1597,6 +1597,47 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(editor).toBeFocused();
   });
 
+  test('suggests existing property spelling and searches frontmatter', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const source = '---\nnested: {keep: true} # preserve\n---\nBody stays.\n';
+    const target = join(root, 'Target.md');
+    await writeFile(target, source);
+    await writeFile(join(root, 'Template.md'), '---\nReviewStatus: published\ntags: [work, draft]\n---\n');
+    await writeFile(join(root, 'Decoy.md'), 'reviewstatus = draft\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByRole('link', { name: 'Target', exact: true }).click();
+    await page.getByText('Properties (1)', { exact: true }).click();
+    const name = page.getByLabel('Property name');
+    const value = page.getByLabel('Property value');
+    await name.fill('reviewstatus');
+    await expect.poll(() => name.evaluate((input: HTMLInputElement) =>
+      Array.from(input.list?.options ?? [], (option) => option.value))).toEqual(['ReviewStatus']);
+    await value.fill('draft');
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+    const expected = source.replace('---\nBody', 'ReviewStatus: draft\n---\nBody');
+    await expect.poll(() => readFile(target, 'utf8')).toBe(expected);
+
+    await name.fill('CustomField');
+    await value.fill('frontmatteronly');
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+    await expect.poll(() => readFile(target, 'utf8')).toBe(expected.replace('---\nBody', 'CustomField: frontmatteronly\n---\nBody'));
+
+    await page.goto('/notes');
+    const search = page.getByRole('searchbox', { name: 'Search Notes' });
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    for (const [query, title] of [
+      ['customfield', 'Target'], ['frontmatteronly', 'Target'],
+      ['reviewstatus = draft', 'Target'], ['tags = draft', 'Template'],
+    ] as const) {
+      await search.fill(query);
+      await search.press('Enter');
+      await expect(results.getByRole('link')).toHaveText([title]);
+    }
+  });
+
   test('captures Untitled notes, edits Styled/Raw with shortcuts safe, handles 412 conflict, and routes Drive Markdown', async ({ page, context, origin, dataDir }) => {
     const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     await mkdir(join(workspaceRoot, 'Notes', '.obsidian', 'plugins'), { recursive: true });
