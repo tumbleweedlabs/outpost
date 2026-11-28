@@ -1075,6 +1075,12 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != rewritten {
 		t.Fatalf("link rewrite changed unrelated Markdown bytes: %q", data)
 	}
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"paperbloom"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
+		t.Fatalf("S3 autosave was not immediately searchable: %+v", got)
+	}
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"parchmentrose"}}); got.TotalCount != 0 {
+		t.Fatalf("S3 autosave left stale search results: %+v", got)
+	}
 	saved := decodeIsolation[drive.NoteSaveResult](t, body)
 	s3.Rename(bucket, "ws/Vault/Links.md", "ws/Vault/links.md")
 	headers["If-Match"] = saved.ETag
@@ -1093,12 +1099,6 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 		t.Fatalf("recovery changed Markdown bytes: %q", data)
 	}
 
-	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"paperbloom"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
-		t.Fatalf("S3 autosave was not immediately searchable: %+v", got)
-	}
-	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"parchmentrose"}}); got.TotalCount != 0 {
-		t.Fatalf("S3 autosave left stale search results: %+v", got)
-	}
 	s3.Put(bucket, "ws/Vault/External.md", []byte("# Remotewillow\n"), time.Time{})
 	res, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, body, http.StatusAccepted, "")
