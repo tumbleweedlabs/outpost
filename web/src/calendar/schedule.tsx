@@ -1,0 +1,152 @@
+import { useLayoutEffect, useRef, type CSSProperties } from 'react';
+import {
+  eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
+  type CalendarEvent, type ScheduledEvent, type TimeFormat,
+} from './dates';
+
+type ScheduleProps = {
+  days: string[];
+  events: ScheduledEvent[];
+  today: string;
+  format: TimeFormat;
+  busy: boolean;
+  onEvent: (event: CalendarEvent) => void;
+};
+
+export function calendarColor(value: string): CSSProperties {
+  return { '--calendar-color': value } as CSSProperties;
+}
+
+function EventButton({ item, format, busy, onEvent, style, showTime = false }: {
+  item: ScheduledEvent;
+  format: TimeFormat;
+  busy: boolean;
+  onEvent: ScheduleProps['onEvent'];
+  style?: CSSProperties;
+  showTime?: boolean;
+}) {
+  const name = item.event.summary || 'Untitled event';
+  const time = eventTimeLabel(item, format);
+  const sourceZone = item.event.start_zone || item.event.end_zone;
+  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone].filter(Boolean).join(', ');
+  const content = <><span>{name}</span>{showTime && <span className="calendar-event-time">{time}</span>}</>;
+  const props = {
+    className: 'calendar-event',
+    style: { ...calendarColor(item.calendar.color), ...style },
+    title: [name, description].join(' · '),
+  };
+  if (item.event.recurring) return <div {...props}>{content}<span className="calendar-event-time">Repeats</span></div>;
+  return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
+    onClick={() => onEvent(item.event)}>{content}</button>;
+}
+
+export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDay }: ScheduleProps & {
+  now: string;
+  onDay: (date: string) => void;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const dayCount = days.length;
+  useLayoutEffect(() => {
+    if (scroller.current && grid.current) scroller.current.scrollTop = grid.current.offsetHeight * 7 / 24;
+  }, [dayCount]);
+
+  const strips = layoutDayStrips(events, days);
+  const options = { weekday: 'short', day: 'numeric' } as const;
+  return (
+    <div className="calendar-time-scroll" ref={scroller} style={{ '--day-count': dayCount } as CSSProperties}>
+      <div className="calendar-time-header">
+        <div className="calendar-grid-tracks calendar-day-headings">
+          {days.map((day, index) => <button key={day} type="button" style={{ gridColumn: index + 2 }}
+            aria-label={formatDate(day, { dateStyle: 'full' })} aria-current={day === today ? 'date' : undefined}
+            onClick={() => onDay(day)}>{formatDate(day, options)}</button>)}
+        </div>
+        <section className="calendar-grid-tracks calendar-day-strips" aria-label="All-day and multi-day events">
+          <span className="calendar-hour-label" style={{ gridArea: '1 / 1' }}>All day</span>
+          {strips.map(({ item, row, start, end }) => <EventButton key={item.event.id} {...{ item, format, busy, onEvent }}
+            style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
+        </section>
+      </div>
+      <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid}>
+        <div aria-hidden="true" className="calendar-hours">
+          {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="calendar-hour-label">{formatMinutes(hour * 60, format)}</div>)}
+        </div>
+        {days.map((day) => {
+          const blocks = layoutTimedEvents(events.filter((item) => item.firstDay === day && item.lastDay === day && !item.allDay));
+          return (
+            <div key={day} className="calendar-time-column" role="group" aria-label={formatDate(day, { dateStyle: 'full' })}>
+              {blocks.map(({ item, start, end, column, columns }) => <EventButton key={item.event.id}
+                {...{ item, format, busy, onEvent }} showTime={end - start >= 45} style={{
+                  insetBlockStart: `${start / 14.4}%`,
+                  blockSize: `${(end - start) / 14.4}%`,
+                  insetInlineStart: `calc(${column / columns * 100}% + 2px)`,
+                  inlineSize: `calc(${100 / columns}% - 4px)`,
+                }} />)}
+              {day === today && <time className="calendar-now" dateTime={now}
+                style={{ insetBlockStart: `${wallMinutes(now) / 14.4}%` }} title={formatMinutes(wallMinutes(now), format)}>
+                <span className="sr-only">Current time</span>
+              </time>}
+            </div>
+          );
+        })}
+      </section>
+    </div>
+  );
+}
+
+export function MonthGrid({ days, events, today, format, busy, onEvent, date, onDay }: ScheduleProps & {
+  date: string;
+  onDay: (date: string) => void;
+}) {
+  return (
+    <div className="calendar-month-grid">
+      {days.slice(0, 7).map((day) => (
+        <div key={day} className="calendar-month-weekday">{formatDate(day, { weekday: 'short' })}</div>
+      ))}
+      {days.map((day) => (
+        <div className="calendar-month-day" key={day} role="group" aria-label={formatDate(day, { dateStyle: 'full' })}
+          data-outside={day.slice(0, 7) !== date.slice(0, 7) || undefined}>
+          <button className="calendar-date-button" type="button" aria-label={formatDate(day, { dateStyle: 'full' })}
+            aria-current={day === today ? 'date' : undefined} onClick={() => onDay(day)}>{Number(day.slice(-2))}</button>
+          {events.filter((item) => item.firstDay <= day && item.lastDay >= day).map((item) => (
+            <EventButton key={item.event.id} {...{ item, format, busy, onEvent }} />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function AgendaList({ days, events, format, busy, onEvent }: ScheduleProps) {
+  const from = days[0]!;
+  const to = days.at(-1)!;
+  const entries = new Map<string, ScheduledEvent[]>();
+  for (const item of events) {
+    if (item.firstDay > to || item.lastDay < from) continue;
+    const day = item.firstDay < from ? from : item.firstDay;
+    const group = entries.get(day);
+    if (group) group.push(item);
+    else entries.set(day, [item]);
+  }
+  if (!entries.size) return <p className="calendar-empty">No events in this period.</p>;
+  return (
+    <div className="calendar-agenda">
+      {[...entries].map(([day, items]) => (
+        <div key={day}>
+          <h3><time dateTime={day}>{formatDate(day, { dateStyle: 'full' })}</time></h3>
+          <ul className="agenda-events">
+            {items.map((item) => (
+              <li key={item.event.id} style={calendarColor(item.calendar.color)}>
+                {!item.allDay && <time dateTime={item.event.start}>{eventTimeLabel(item, format)}</time>}
+                <EventButton {...{ item, format, busy, onEvent }} />
+                <span>{item.allDay ? 'All day · ' : ''}{item.calendar.name}</span>
+                {(item.event.start_zone || item.event.end_zone) && <span>{item.event.start_zone || item.event.end_zone}</span>}
+                {item.allDay && item.firstDay !== item.lastDay && <span>{eventDayLabel(item)}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}

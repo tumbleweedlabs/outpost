@@ -1,0 +1,44 @@
+import { expect, it } from 'vitest';
+import { createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
+
+const calendar: CalendarResource = {
+  id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, etag: '1',
+};
+
+function event(summary: string, start: string, end: string): CalendarEvent {
+  return { id: summary, calendar_id: calendar.id, summary, start, end, editable_start: true, recurring: false, etag: '1' };
+}
+
+it('keeps overlapping cards in separate columns and clips late cards at midnight', () => {
+  const scheduled = scheduleEvents([
+    event('A', '2027-03-14T09:00:00', '2027-03-14T10:00:00'),
+    event('B', '2027-03-14T09:15:00', '2027-03-14T09:35:00'),
+    event('C', '2027-03-14T23:50:00', '2027-03-14T23:50:00'),
+  ], [calendar], (value) => value);
+
+  expect(layoutTimedEvents(scheduled).map(({ column, columns, end }) => ({ column, columns, end }))).toEqual([
+    { column: 0, columns: 2, end: 600 },
+    { column: 1, columns: 2, end: 585 },
+    { column: 0, columns: 1, end: 1440 },
+  ]);
+});
+
+it('ends all-day strips before the exclusive end date on a Monday-starting week', () => {
+  const days = visibleDays('2027-03-17', 'week', 'monday');
+  const scheduled = scheduleEvents([
+    event('Trip', '2027-03-15', '2027-03-17'),
+    event('Overnight', '2027-03-16T23:00:00', '2027-03-17T00:00:00'),
+  ], [calendar], (value) => value);
+
+  expect(days[0]).toBe('2027-03-15');
+  expect(layoutDayStrips(scheduled, days).map(({ start, end }) => [start, end])).toEqual([[0, 1]]);
+  expect(scheduled[1]?.lastDay).toBe('2027-03-16');
+});
+
+it('projects absolute times across DST while keeping floating times and dates unchanged', () => {
+  const { project } = createCalendarClock('America/New_York');
+  expect(project('2027-03-14T06:30:00Z')).toBe('2027-03-14T01:30:00');
+  expect(project('2027-03-14T07:30:00Z')).toBe('2027-03-14T03:30:00');
+  expect(project('2027-03-14T02:30:00')).toBe('2027-03-14T02:30:00');
+  expect(project('2027-03-14')).toBe('2027-03-14');
+});

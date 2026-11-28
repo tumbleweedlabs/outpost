@@ -9,6 +9,13 @@ export type ShortcutActionId =
   | 'nav.notes'
   | 'nav.calendar'
   | 'calendar.newEvent'
+  | 'calendar.today'
+  | 'calendar.previous'
+  | 'calendar.next'
+  | 'calendar.day'
+  | 'calendar.week'
+  | 'calendar.month'
+  | 'calendar.agenda'
   | 'nav.contacts'
   | 'nav.settings'
   | 'drive.hiddenFiles'
@@ -32,7 +39,14 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.drive', label: 'Go to Drive', scope: 'Navigation', description: 'Open Drive', binding: 'g d' },
   { id: 'nav.notes', label: 'Go to Notes', scope: 'Navigation', description: 'Open Notes', binding: 'g n' },
   { id: 'nav.calendar', label: 'Go to Calendar', scope: 'Navigation', description: 'Open Calendar', binding: 'g c' },
-  { id: 'calendar.newEvent', label: 'New event', scope: 'Calendar', description: 'Open the Agenda event form', binding: 'a' },
+  { id: 'calendar.newEvent', label: 'New event', scope: 'Calendar', description: 'Open the Calendar event form', binding: 'c' },
+  { id: 'calendar.today', label: 'Today', scope: 'Calendar', description: 'Jump to today', binding: 't' },
+  { id: 'calendar.previous', label: 'Previous period', scope: 'Calendar', description: 'Go to the previous day, week, or month', binding: 'arrowleft' },
+  { id: 'calendar.next', label: 'Next period', scope: 'Calendar', description: 'Go to the next day, week, or month', binding: 'arrowright' },
+  { id: 'calendar.day', label: 'Day view', scope: 'Calendar', description: 'Show one day', binding: 'd' },
+  { id: 'calendar.week', label: 'Week view', scope: 'Calendar', description: 'Show one week', binding: 'w' },
+  { id: 'calendar.month', label: 'Month view', scope: 'Calendar', description: 'Show one month', binding: 'm' },
+  { id: 'calendar.agenda', label: 'Agenda view', scope: 'Calendar', description: 'Show a chronological list', binding: 'a' },
   { id: 'nav.contacts', label: 'Go to Contacts', scope: 'Navigation', description: 'Open Contacts', binding: 'g k' },
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
