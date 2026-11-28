@@ -1,4 +1,8 @@
-import { Fragment, useId, useMemo, useState, type FormEvent } from 'react';
+import { keepPreviousData, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Fragment, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { caseFold } from 'unicode-case-folding';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
 import { isMap, isScalar, isSeq, parseDocument, Scalar } from 'yaml';
 
 export interface SourcePatch {
@@ -88,6 +92,8 @@ function scalarPatch(field: PropertyField, value: string | boolean): SourcePatch
 
 interface NotePropertiesProps {
   yaml: string;
+  userID: string;
+  inNotesTree: boolean;
   hasFrontmatter: boolean;
   incomplete: boolean;
   disabled: boolean;
@@ -110,13 +116,37 @@ export function NoteProperties(props: NotePropertiesProps) {
   );
 }
 
-function PropertyForm({ yaml, hasFrontmatter, incomplete, disabled, onApply, onRaw, lineBreak, summaryID, model }:
+function PropertyForm({ yaml, userID, inNotesTree, hasFrontmatter, incomplete, disabled, onApply, onRaw, lineBreak, summaryID, model }:
   NotePropertiesProps & { model: PropertiesModel }) {
   const id = useId();
   const [error, setError] = useState('');
+  const [nameDraft, setNameDraft] = useState('');
+  const queryClient = useQueryClient();
+  const [prefix, setPrefix] = useState('');
+  const [applying, setApplying] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setPrefix(nameDraft.trim()), 150);
+    return () => window.clearTimeout(timer);
+  }, [nameDraft]);
+  const suggestionOptions = (query: string) => queryOptions({
+    queryKey: ['notes', userID, 'property-suggestions', query],
+    retry: false,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/notes/property-suggestions', {
+      signal, params: { query: { q: query } },
+    })).names ?? [],
+  });
+  const suggestions = useQuery({
+    ...suggestionOptions(prefix),
+    enabled: inNotesTree && model.editable && model.canAdd && !incomplete && !disabled && prefix.length <= 1024,
+    placeholderData: keepPreviousData,
+  });
+  const nameKey = (name: string) => caseFold(name.trim()).normalize('NFC');
+  const existingKeys = new Set(model.keys.map(nameKey));
+  const propertyNames = (inNotesTree ? suggestions.data ?? [] : []).filter((name) => !existingKeys.has(nameKey(name)));
 
-  function apply(event: FormEvent<HTMLFormElement>) {
+  async function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (applying || disabled) return;
     setError('');
     const data = new FormData(event.currentTarget);
     try {
@@ -126,12 +156,21 @@ function PropertyForm({ yaml, hasFrontmatter, incomplete, disabled, onApply, onR
         const patch = scalarPatch(field, value);
         return patch ? [patch] : [];
       });
-      const name = String(data.get('new-name') ?? '').trim();
+      const enteredName = String(data.get('new-name') ?? '').trim();
+      let name = enteredName;
       const value = String(data.get('new-value') ?? '');
       if (name || value) {
         if (!name) throw new Error('Enter a name for the new property.');
-        if (model.keys.includes(name)) throw new Error('A property with that name already exists.');
+        if (existingKeys.has(nameKey(name))) throw new Error('A property with that name already exists.');
         if (name === '<<' || /[\r\n]/.test(name)) throw new Error('Use a different property name.');
+        if (inNotesTree && name.length <= 1024) {
+          setApplying(true);
+          const names = await queryClient.fetchQuery({
+            ...suggestionOptions(enteredName),
+            staleTime: 5000,
+          }).catch(() => []);
+          name = names.find((suggestion) => nameKey(suggestion) === nameKey(enteredName)) ?? enteredName;
+        }
         patches.push({
           from: yaml.length, to: yaml.length,
           insert: `${stringScalar(name)}: ${stringScalar(value)}${lineBreak}`,
@@ -140,6 +179,8 @@ function PropertyForm({ yaml, hasFrontmatter, incomplete, disabled, onApply, onR
       if (patches.length) onApply(patches);
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Could not apply properties.');
+    } finally {
+      setApplying(false);
     }
   }
 
@@ -152,7 +193,7 @@ function PropertyForm({ yaml, hasFrontmatter, incomplete, disabled, onApply, onR
             const name = String(index);
             if (typeof field.value === 'boolean') return (
               <div className="notes-property-checkbox" key={index}>
-                <input id={inputID} name={name} type="checkbox" defaultChecked={field.value} disabled={disabled} />
+                <input id={inputID} name={name} type="checkbox" defaultChecked={field.value} disabled={disabled || applying} />
                 <label htmlFor={inputID}>{field.label}</label>
               </div>
             );
@@ -160,15 +201,20 @@ function PropertyForm({ yaml, hasFrontmatter, incomplete, disabled, onApply, onR
               <Fragment key={index}>
                 <label htmlFor={inputID}>{field.label}</label>
                 <input id={inputID} name={name} type="text" defaultValue={String(field.value)}
-                  inputMode={typeof field.value === 'number' ? 'decimal' : undefined} disabled={disabled} />
+                  inputMode={typeof field.value === 'number' ? 'decimal' : undefined} disabled={disabled || applying} />
               </Fragment>
             );
           })}
           {model.canAdd && (
-            <fieldset className="notes-property-new" disabled={disabled}>
+            <fieldset className="notes-property-new" disabled={disabled || applying}>
               <legend>Add a text property</legend>
               <label htmlFor={`${id}-name`}>Property name</label>
-              <input id={`${id}-name`} name="new-name" type="text" />
+              <input id={`${id}-name`} name="new-name" type="text" list={`${id}-names`}
+                autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+                value={nameDraft} onChange={(event) => setNameDraft(event.currentTarget.value)} />
+              <datalist id={`${id}-names`}>
+                {propertyNames.map((name) => <option key={name} value={name} />)}
+              </datalist>
               <label htmlFor={`${id}-value`}>Property value</label>
               <input id={`${id}-value`} name="new-value" type="text" />
             </fieldset>
@@ -176,7 +222,7 @@ function PropertyForm({ yaml, hasFrontmatter, incomplete, disabled, onApply, onR
           {model.limited && <p>For complex values or changes to list structure, edit raw YAML.</p>}
           {error && <p role="alert" className="inline-error">{error}</p>}
           {(model.fields.length > 0 || model.canAdd) &&
-            <button type="submit" className="secondary-button" disabled={disabled}>Apply properties</button>}
+            <button type="submit" className="secondary-button" disabled={disabled || applying}>Apply properties</button>}
         </form>
       ) : <p>Open raw YAML to edit this frontmatter.</p>}
       {(hasFrontmatter || !model.editable) &&
