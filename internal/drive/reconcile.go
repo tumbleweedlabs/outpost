@@ -457,9 +457,12 @@ func (s *Service) reconcileItem(ctx context.Context, q *sqlcgen.Queries, workspa
 	var err error
 	switch {
 	case item.created:
-		err = q.UpsertDriveItem(ctx, sqlcgen.UpsertDriveItemParams{
+		// Insert the observation with the new row to avoid preparing triggers
+		// for an update of missing_since on an item that started active.
+		err = q.InsertDiscoveredDriveItem(ctx, sqlcgen.InsertDiscoveredDriveItemParams{
 			ID: item.id, WorkspaceID: workspaceID, RelPath: found.relPath, ParentID: item.parentID,
 			Name: path.Base(found.relPath), Kind: item.kind, SizeBytes: item.size, ModifiedNs: item.modified, Classification: found.class,
+			LocalIdentity: found.localID, LocalVersion: found.version(), ContentHash: found.contentHash,
 		})
 	case item.changed:
 		var updated int64
@@ -474,8 +477,10 @@ func (s *Service) reconcileItem(ctx context.Context, q *sqlcgen.Queries, workspa
 	if err != nil {
 		return wsync.Change{}, err
 	}
-	if err := setDriveObservation(ctx, q, workspaceID, item.id, found); err != nil {
-		return wsync.Change{}, err
+	if !item.created {
+		if err := setDriveObservation(ctx, q, workspaceID, item.id, found); err != nil {
+			return wsync.Change{}, err
+		}
 	}
 	if !item.changed {
 		return wsync.Change{}, nil
