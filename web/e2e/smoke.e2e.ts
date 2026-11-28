@@ -1548,7 +1548,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
   });
 });
 
-test.describe('Read-only file Share Links', () => {
+test.describe('Read-only Share Links', () => {
   test.use({ driveSeed: admin });
 
   test('Admin caps and revokes another User’s Share Links without viewing their files', async ({ page, context, browser, origin }) => {
@@ -1701,6 +1701,83 @@ test.describe('Read-only file Share Links', () => {
         return el.currentTime;
       })).toBeCloseTo(4);
       expect(externalRequests).toEqual([]);
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test('recipient browses a protected folder and resolves only scoped Note assets', async ({ page, context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(root, 'Notes', 'Field trip'));
+    await mkdir(join(root, 'Notes', 'Attachments'));
+    await writeFile(join(root, 'Notes', 'Field trip', 'Journal.md'), [
+      '# A shared journal',
+      '![Permit](../Attachments/permit.png)',
+      '![[PERMIT.PNG|Permit wiki embed]]',
+      '[Travel plan](../Plan.md)',
+      '[[Plan|Wiki itinerary]]',
+      '[[Meeting 2024.01.05]]',
+      '[Missing](../missing.md)',
+      '![Outside image](../../Files/private.png)',
+      '![Hidden image](../.hidden.png)',
+      '![Remote](https://example.test/remote.png)',
+    ].join('\n\n'));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU/8AAAAASUVORK5CYII=', 'base64');
+    await writeFile(join(root, 'Notes', 'Attachments', 'permit.png'), png);
+    await writeFile(join(root, 'Notes', '.hidden.png'), png);
+    await writeFile(join(root, 'Files', 'private.png'), png);
+    await writeFile(join(root, 'Notes', 'Plan.md'), '# Route plan');
+    await writeFile(join(root, 'Notes', 'Meeting 2024.01.05.md'), '# Meeting');
+    await writeFile(join(root, 'Notes', 'Supplies.txt'), 'Pack water');
+
+    await page.goto('/drive');
+    await page.getByRole('checkbox', { name: 'Select Notes', exact: true }).check();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Share Notes' });
+    await dialog.getByLabel('Password (optional)', { exact: true }).fill('folder recipient password');
+    await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const link = dialog.getByTestId('share-link-row').locator('code');
+    await expect(link).toHaveText(/\/s\/[A-Za-z0-9_-]{22}$/);
+
+    const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', acceptDownloads: true });
+    try {
+      const externalRequests = await blockExternalRequests(anon, origin);
+      const recipient = await anon.newPage();
+      await recipient.goto(new URL((await link.textContent())!.trim()).pathname);
+      await recipient.getByLabel('Password', { exact: true }).fill('folder recipient password');
+      await recipient.getByRole('button', { name: 'Unlock' }).click();
+
+      const filter = recipient.getByLabel('Filter by filename');
+      await filter.fill('suppl');
+      await expect(recipient.getByRole('link', { name: 'Supplies.txt', exact: true })).toBeVisible();
+      await expect(recipient.getByRole('link', { name: 'Plan.md', exact: true })).toHaveCount(0);
+      await filter.clear();
+      await recipient.getByRole('link', { name: 'Field trip', exact: true }).click();
+      await recipient.getByRole('link', { name: 'Journal.md', exact: true }).click();
+      const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
+      await expect(rendered.getByRole('heading', { name: 'A shared journal' })).toBeVisible();
+      await expect(rendered.getByRole('img', { name: 'Permit', exact: true })).toBeVisible();
+      await expect(rendered.getByRole('img', { name: 'Permit wiki embed', exact: true })).toBeVisible();
+      await expect.poll(() => rendered.getByRole('img', { name: 'Permit', exact: true }).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+      await expect(rendered.getByRole('link', { name: 'Wiki itinerary' })).toBeVisible();
+      await expect(rendered.getByRole('link', { name: 'Meeting 2024.01.05' })).toBeVisible();
+      await expect(rendered.getByText('Missing', { exact: true })).toBeVisible();
+      await expect(rendered.getByRole('link', { name: 'Missing' })).toHaveCount(0);
+      await expect(rendered.getByText(/Attachment unavailable/)).toHaveCount(3);
+      expect(externalRequests).toEqual([]);
+
+      await rendered.getByRole('link', { name: 'Travel plan' }).click();
+      await expect(recipient.getByRole('heading', { name: 'Route plan' })).toBeVisible();
+      const fileDownload = recipient.waitForEvent('download');
+      await recipient.getByRole('link', { name: 'Download file' }).click();
+      const downloaded = await fileDownload;
+      expect(downloaded.suggestedFilename()).toBe('Plan.md');
+      expect(await readFile((await downloaded.path())!, 'utf8')).toBe('# Route plan');
+      await recipient.getByRole('navigation', { name: 'Shared folder path' }).getByRole('link', { name: 'Notes', exact: true }).click();
+      const zip = recipient.waitForEvent('download');
+      await recipient.getByRole('button', { name: 'Download ZIP' }).click();
+      expect((await zip).suggestedFilename()).toBe('Notes.zip');
     } finally {
       await anon.close();
     }

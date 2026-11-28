@@ -955,6 +955,20 @@
   .share-row-actions button { @apply inline-flex items-center gap-1.5 text-xs; }
   .public-share-card { @apply grid w-full min-w-0 gap-3; }
   .public-share-meta { @apply flex flex-wrap items-center gap-1.5 text-sm; color: var(--text-secondary); }
+  .public-share-breadcrumbs ol { @apply flex flex-wrap items-center gap-x-2 gap-y-1; }
+  .public-share-breadcrumbs li { @apply flex min-w-0 items-baseline gap-2; overflow-wrap: anywhere; }
+  .public-share-breadcrumbs li + li::before { content: "/" / ""; color: var(--text-secondary); }
+  .public-share-breadcrumbs a[aria-current="page"] { @apply font-semibold; }
+  .public-share-folder-tools { @apply flex flex-wrap items-end gap-3; }
+  .public-share-folder-tools label { @apply flex-1; min-inline-size: min(100%, 14rem); }
+  .public-share-entries li {
+    @apply grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b py-2 text-sm;
+    border-color: var(--border-hairline);
+  }
+  .public-share-entries li > :first-child { @apply flex min-w-0 items-center gap-2; }
+  .public-share-entries bdi { overflow-wrap: anywhere; }
+  .public-share-entries svg { @apply shrink-0; }
+  .public-share-entries .secondary-button { @apply inline-flex items-center justify-center; min-inline-size: 2.25rem; }
   .public-share-preview {
     @apply grid min-w-0 gap-3 rounded-lg border p-3;
     border-color: var(--border-hairline);
