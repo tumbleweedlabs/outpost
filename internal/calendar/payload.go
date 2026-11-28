@@ -1,4 +1,4 @@
-// Package calendar owns the canonical iCalendar payload and its Agenda projection.
+// Package calendar owns the canonical iCalendar payload and its read projection.
 package calendar
 
 import (
@@ -19,6 +19,8 @@ type Payload struct {
 	Summary       string
 	Start         string
 	StartZone     string
+	End           string
+	EndZone       string
 	EditableStart bool
 	Recurring     bool
 }
@@ -102,7 +104,7 @@ func decode(raw string) (*ical.Calendar, ical.Event, Payload, error) {
 	if start == nil || len(master.Props.Values(ical.PropDateTimeStart)) != 1 {
 		return nil, ical.Event{}, Payload{}, errors.New("expected one event start")
 	}
-	startValue, startZone, err := projectStart(start)
+	startValue, startZone, err := projectDateTime(start)
 	if err != nil {
 		return nil, ical.Event{}, Payload{}, err
 	}
@@ -114,29 +116,30 @@ func decode(raw string) (*ical.Calendar, ical.Event, Payload, error) {
 	for _, prop := range []string{"RRULE", "RDATE", "EXRULE", "EXDATE"} {
 		recurring = recurring || master.Props.Get(prop) != nil
 	}
+	end, endZone := projectEnd(master, start, startValue, startZone)
 	return cal, master, Payload{
-		Raw: raw, UID: uid, Summary: summary, Start: startValue, StartZone: startZone,
+		Raw: raw, UID: uid, Summary: summary, Start: startValue, StartZone: startZone, End: end, EndZone: endZone,
 		EditableStart: !recurring && canChangeStart(master, start), Recurring: recurring,
 	}, nil
 }
 
-func projectStart(start *ical.Prop) (value, unresolvedZone string, err error) {
-	switch start.ValueType() {
+func projectDateTime(prop *ical.Prop) (value, unresolvedZone string, err error) {
+	switch prop.ValueType() {
 	case ical.ValueDate:
-		at, err := time.Parse("20060102", start.Value)
+		at, err := time.Parse("20060102", prop.Value)
 		if err == nil {
 			return at.Format("2006-01-02"), "", nil
 		}
 	case ical.ValueDateTime:
-		zone := start.Params.Get(ical.ParamTimezoneID)
-		if strings.HasSuffix(start.Value, "Z") {
-			at, err := time.Parse("20060102T150405Z", start.Value)
+		zone := prop.Params.Get(ical.ParamTimezoneID)
+		if strings.HasSuffix(prop.Value, "Z") {
+			at, err := time.Parse("20060102T150405Z", prop.Value)
 			if err == nil {
 				return at.Format(time.RFC3339), "", nil
 			}
 			break
 		}
-		wall, err := time.Parse("20060102T150405", start.Value)
+		wall, err := time.Parse("20060102T150405", prop.Value)
 		if err != nil {
 			break
 		}
@@ -145,13 +148,78 @@ func projectStart(start *ical.Prop) (value, unresolvedZone string, err error) {
 				return zonedStart(wall, loc).Format(time.RFC3339), "", nil
 			}
 		}
-		// Preserve custom TZID starts and show their source zone in the Agenda.
+		// Keep custom TZIDs as wall times with their source zone.
 		return wall.Format("2006-01-02T15:04:05"), zone, nil
 	}
-	return "", "", errors.New("invalid event start")
+	return "", "", errors.New("invalid event date or time")
 }
 
-// RFC 5545 uses the earlier offset for repeated and skipped wall-clock times.
+func projectEnd(event ical.Event, start *ical.Prop, startValue, startZone string) (string, string) {
+	allDay := start.ValueType() == ical.ValueDate
+	if end := event.Props.Get(ical.PropDateTimeEnd); end != nil {
+		value, zone, err := projectDateTime(end)
+		sameClock := strings.HasSuffix(startValue, "Z") == strings.HasSuffix(value, "Z") && startZone == zone
+		if err == nil && end.ValueType() == start.ValueType() && (!sameClock || value > startValue) {
+			return value, zone
+		}
+	} else if duration := event.Props.Get(ical.PropDuration); duration != nil {
+		if value := endFromDuration(start, duration, startValue); value != "" {
+			return value, startZone
+		}
+	}
+	// Older payloads can carry an unusable end. Retain the event and use the
+	// RFC 5545 defaults: one day for a DATE and zero duration for a DATE-TIME.
+	if allDay {
+		day, _ := time.Parse(time.DateOnly, startValue)
+		return day.AddDate(0, 0, 1).Format(time.DateOnly), ""
+	}
+	return startValue, startZone
+}
+
+func endFromDuration(start, duration *ical.Prop, startValue string) string {
+	total, err := duration.Duration()
+	if err != nil || total <= 0 {
+		return ""
+	}
+	// Days and weeks are nominal calendar days. Exact hours, minutes and
+	// seconds are added after resolving the resulting local day across DST.
+	days := 0
+	if nominal, _, _ := strings.Cut(strings.ToUpper(duration.Value), "T"); nominal != "P" && nominal != "+P" {
+		part := *duration
+		part.Value = nominal
+		dayDuration, err := part.Duration()
+		if err != nil || dayDuration < 0 || dayDuration > total {
+			return ""
+		}
+		days = int(dayDuration / (24 * time.Hour))
+		total -= dayDuration
+	}
+	if start.ValueType() == ical.ValueDate {
+		if total != 0 || days == 0 {
+			return ""
+		}
+		day, _ := time.Parse(time.DateOnly, startValue)
+		return day.AddDate(0, 0, days).Format(time.DateOnly)
+	}
+	if strings.HasSuffix(startValue, "Z") {
+		instant, _ := time.Parse(time.RFC3339, startValue)
+		zone := start.Params.Get(ical.ParamTimezoneID)
+		if !strings.HasSuffix(start.Value, "Z") && days > 0 {
+			loc, err := time.LoadLocation(zone)
+			if err != nil {
+				return ""
+			}
+			wall, _ := time.Parse("20060102T150405", start.Value)
+			instant = zonedStart(wall.AddDate(0, 0, days), loc)
+			days = 0
+		}
+		return instant.AddDate(0, 0, days).Add(total).Format(time.RFC3339)
+	}
+	wall, _ := time.Parse("2006-01-02T15:04:05", startValue)
+	return wall.AddDate(0, 0, days).Add(total).Format("2006-01-02T15:04:05")
+}
+
+// RFC 5545 uses the pre-transition offset for repeated and skipped wall-clock times.
 func zonedStart(wall time.Time, loc *time.Location) time.Time {
 	at := time.Date(wall.Year(), wall.Month(), wall.Day(), wall.Hour(), wall.Minute(), wall.Second(), 0, loc)
 	_, offset := at.Zone()

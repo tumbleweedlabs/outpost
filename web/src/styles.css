@@ -655,12 +655,120 @@
   }
 
   .pillar-surface { @apply grid min-h-64 place-items-center p-6; }
-  .agenda { @apply min-w-0 space-y-4 overflow-auto p-4; }
-  .agenda header, .agenda-events li { @apply flex flex-wrap items-center gap-3; }
-  .agenda fieldset { @apply space-y-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
-  .agenda label { @apply block; }
-  .agenda input:not([type="checkbox"]), .agenda select { @apply ml-2 max-w-full rounded px-2 py-1; border: 1px solid var(--border-hairline); background: var(--bg-subtle); }
-  .agenda-events li { @apply py-2; border-block-end: 1px solid var(--border-hairline); }
+  .calendar-workspace { @apply min-w-0 space-y-4 p-4; }
+  .calendar-toolbar, .calendar-range, .calendar-period, .calendar-views { @apply flex flex-wrap items-center gap-2; }
+  .calendar-toolbar { @apply justify-between; }
+  .calendar-range h2 { @apply text-sm font-semibold; }
+  .calendar-range p { @apply font-semibold; }
+  .calendar-range span { @apply text-xs; color: var(--text-secondary); }
+  .calendar-new-event { @apply inline-flex items-center gap-1.5; }
+  .calendar-views { @apply gap-0 rounded-md p-0.5; border: 1px solid var(--border-hairline); }
+  .calendar-views button { @apply min-h-8 rounded-sm px-2.5 text-sm; }
+  .calendar-views button[aria-pressed="true"] { background: var(--selection-bg); color: var(--accent-text); font-weight: 600; }
+  .calendar-views button:hover, .calendar-day-headings button:hover, .calendar-date-button:hover { background: var(--bg-subtle); }
+
+  .calendar-mini-heading, .calendar-sidebar-heading { @apply flex items-center gap-0.5; }
+  .calendar-mini-heading strong, .calendar-sidebar-heading h2 { @apply mr-auto text-sm font-semibold; }
+  .calendar-mini-heading .icon-button, .calendar-collection .icon-button { @apply size-7; }
+  .calendar-mini table { @apply w-full table-fixed text-center text-xs; }
+  .calendar-mini th { @apply py-1 font-medium; color: var(--text-secondary); }
+  .calendar-mini td { @apply p-0; }
+  .calendar-date-button { @apply min-h-7 min-w-7 rounded-sm text-xs; }
+  .calendar-mini .calendar-date-button { @apply w-full; }
+  .calendar-date-button[data-outside], .calendar-month-day[data-outside] > button { color: var(--text-secondary); }
+  .calendar-mini [aria-selected="true"] > button { background: var(--accent); color: var(--accent-fg); }
+  .calendar-date-button[aria-current="date"], .calendar-day-headings button[aria-current="date"] { font-weight: 700; text-decoration: underline; text-underline-offset: 0.25em; }
+  .calendar-collection-row, .calendar-collection-row label { @apply flex min-w-0 items-center gap-2; }
+  .calendar-collection-row { @apply justify-between; }
+  .calendar-collection-row label { @apply min-h-7 cursor-pointer text-sm; }
+  .calendar-collection-row label > :last-child { overflow-wrap: anywhere; }
+  .calendar-collection-row input { accent-color: var(--accent); }
+  .calendar-swatch { @apply size-2.5 shrink-0 rounded-full; background: var(--calendar-color); border: 1px solid var(--border-hairline); }
+  .calendar-preferences { @apply pt-3 text-sm; border-block-start: 1px solid var(--border-hairline); }
+  .calendar-preferences summary { @apply cursor-pointer; }
+  .calendar-preferences fieldset { @apply mt-2 grid gap-2; }
+  .calendar-preferences label { @apply grid gap-0.5; }
+  .calendar-preferences select, .calendar-editor input:not([type="checkbox"]), .calendar-editor select {
+    @apply min-w-0 max-w-full rounded px-2 py-1;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+  }
+  .calendar-editor fieldset { @apply flex flex-wrap items-end gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
+  .calendar-editor legend { @apply px-1 text-sm font-semibold; }
+  .calendar-editor label { @apply flex flex-wrap items-center gap-1.5 text-sm; }
+  .calendar-editor label:has(input[type="checkbox"]) { @apply min-h-8; }
+  .calendar-editor input[type="color"] { @apply h-8 w-12 p-0.5; }
+
+  .calendar-time-scroll, .calendar-month-grid {
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+  }
+  .calendar-time-scroll {
+    --hour-size: 3rem;
+    max-block-size: min(64dvb, 44rem);
+    overflow: auto;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    padding-block-end: calc(var(--hour-size) / 2);
+  }
+  .calendar-grid-tracks {
+    display: grid;
+    grid-template-columns: 4.25rem repeat(var(--day-count), minmax(4rem, 1fr));
+  }
+  .calendar-time-header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    inline-size: max(100%, calc(4.25rem + 4rem * var(--day-count)));
+    background: var(--bg-canvas);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+  .calendar-day-headings button { @apply min-w-0 px-1.5 py-2 text-sm; border-inline-start: 1px solid var(--border-hairline); }
+  .calendar-day-strips { @apply gap-y-0.5 py-1; border-block-start: 1px solid var(--border-hairline); }
+  .calendar-day-strips .calendar-event { @apply mx-0.5; }
+  .calendar-timed { block-size: calc(24 * var(--hour-size)); }
+  .calendar-hours { display: grid; grid-auto-rows: var(--hour-size); }
+  .calendar-hour-label { @apply px-1.5 py-1 text-xs; color: var(--text-secondary); }
+  .calendar-time-column {
+    position: relative;
+    min-inline-size: 0;
+    border-inline-start: 1px solid var(--border-hairline);
+    background-image: linear-gradient(to bottom, var(--border-hairline) 1px, transparent 1px);
+    background-size: 100% var(--hour-size);
+  }
+  .calendar-event {
+    @apply flex min-w-0 flex-col items-start gap-0.5 rounded px-1.5 py-1 text-start text-xs font-medium;
+    background: color-mix(in oklab, var(--calendar-color) 14%, var(--bg-canvas));
+    border-inline-start: 3px solid var(--calendar-color);
+    color: var(--text-primary);
+  }
+  button.calendar-event:hover { background: color-mix(in oklab, var(--calendar-color) 22%, var(--bg-canvas)); }
+  .calendar-event > span { @apply max-w-full truncate; }
+  .calendar-event .calendar-event-time { color: var(--text-secondary); font-weight: 400; }
+  .calendar-time-column > .calendar-event { position: absolute; overflow: clip; line-height: 1; }
+  .calendar-now { position: absolute; inset-inline: 0; z-index: 1; pointer-events: none; border-block-start: 2px solid var(--status-err); }
+  .calendar-now::before {
+    content: '';
+    position: absolute;
+    inset-block-start: -0.3125rem;
+    inset-inline-start: -0.1875rem;
+    @apply size-2 rounded-full;
+    background: var(--status-err);
+  }
+  .calendar-month-grid { @apply grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .calendar-month-weekday { @apply p-1.5 text-center text-xs font-medium; color: var(--text-secondary); }
+  .calendar-month-day {
+    @apply grid min-h-24 content-start gap-0.5 p-1;
+    border-block-start: 1px solid var(--border-hairline);
+    border-inline-start: 1px solid var(--border-hairline);
+  }
+  .calendar-month-day > .calendar-date-button { @apply justify-self-start; }
+  .calendar-month-day[data-outside] { background: var(--bg-subtle); }
+  .calendar-agenda { @apply space-y-4; }
+  .calendar-agenda h3 { @apply py-2 text-sm font-semibold; border-block-end: 1px solid var(--border-hairline); }
+  .agenda-events li { @apply flex flex-wrap items-center gap-2 py-2 text-sm; border-block-end: 1px solid var(--border-hairline); }
+  .agenda-events li > span { @apply text-xs; color: var(--text-secondary); }
+  .calendar-empty { @apply py-3 text-sm; color: var(--text-secondary); }
   .agenda-confirm[open] {
     @apply m-auto max-w-[calc(100%-2rem)] space-y-3 rounded-xl p-4;
     background: var(--bg-elevated);
@@ -850,6 +958,8 @@
     .pillar-panes, .pillar-panes[data-sidebar="closed"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
     .pillar-panes[data-sidebar="closed"] { grid-template-rows: 1fr; }
     .pillar-sidebar { border-inline-end: 0; border-block-end: 1px solid var(--border-hairline); }
+    [data-pillar="calendar"] .pillar-sidebar { max-block-size: 15rem; overflow: auto; }
+    .calendar-mini { max-inline-size: 18rem; }
   }
 
   @media (forced-colors: active) {

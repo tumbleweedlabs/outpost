@@ -19,6 +19,7 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { CommandPalette, ShortcutGuide, type PaletteEntry } from './overlays';
 import { pillars } from './pillars';
 import { Rail } from './rail';
+import { ShellShortcutActions } from './shortcut-actions';
 import { useShellState } from './state';
 import type { components } from '../api/schema';
 
@@ -89,7 +90,9 @@ function WorkspaceChrome({ user }: { user: User }) {
     }
   }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
   const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
-  useShortcuts(onAction, overlay !== null, shellShortcuts);
+  // Calendar shares one matcher with the shell so chords like G D take
+  // precedence over a single D when the prefix is active.
+  useShortcuts(onAction, overlay !== null || currentPillar?.path === '/calendar', shellShortcuts);
 
   const signOutForm = useRef<HTMLFormElement>(null);
   const signOut = useMutation({
@@ -151,7 +154,9 @@ function WorkspaceChrome({ user }: { user: User }) {
             {user.is_admin && <AdminNotices userID={user.id} />}
             <WorkspaceStorageNotice userID={user.id} />
             {user.is_admin && <AdminStorageNotice userID={user.id} />}
-            <Outlet />
+            <ShellShortcutActions.Provider value={onAction}>
+              <Outlet />
+            </ShellShortcutActions.Provider>
             {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
             {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
             <div role="status" className="connection-notice" data-testid="connection-status">
