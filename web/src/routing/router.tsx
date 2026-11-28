@@ -12,7 +12,8 @@ import { PillarFrame } from '../shell/pillar-frame';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
-import { Agenda } from '../calendar/agenda';
+import { CalendarPage } from '../calendar/agenda';
+import { validateCalendarSearch } from '../calendar/dates';
 import { ContactsPage } from '../contacts/contacts-page';
 import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
@@ -74,13 +75,23 @@ const home = createRoute({
   beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
 });
 
-const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes' && pillar.path !== '/contacts').map((pillar) => createRoute({
+const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes' && pillar.path !== '/calendar' && pillar.path !== '/contacts').map((pillar) => createRoute({
   getParentRoute: () => workspace,
   path: pillar.path,
-  component: () => pillar.path === "/calendar"
-    ? <Agenda pillar={pillar} userID={workspace.useRouteContext().user.id} />
-    : <PillarFrame pillar={pillar} key={pillar.path} />,
+  component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
+
+const calendar = createRoute({
+  getParentRoute: () => workspace,
+  path: '/calendar',
+  validateSearch: validateCalendarSearch,
+  component: () => {
+    const navigate = calendar.useNavigate();
+    return <CalendarPage pillar={pillars.find((pillar) => pillar.path === '/calendar')!}
+      userID={calendar.useRouteContext().user.id} search={calendar.useSearch()}
+      onNavigate={(search) => { void navigate({ search, resetScroll: false }); }} />;
+  },
+});
 
 const contacts = createRoute({
   getParentRoute: () => workspace,
@@ -329,7 +340,7 @@ const publicShareCatchAll = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, drive, contacts, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
+    home, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
     settings.addChildren([appearance, storageSettings, notesSettings, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
