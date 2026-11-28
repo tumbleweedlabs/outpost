@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 type Fields struct {
+	DisplayName  string `json:"display_name,omitempty"`
 	Department   string `json:"department,omitempty" maxLength:"512"`
 	NameSuffix   string `json:"name_suffix,omitempty" maxLength:"512"`
 	NamePrefix   string `json:"name_prefix,omitempty" maxLength:"512"`
@@ -25,6 +27,8 @@ type Detail struct {
 	Label   string   `json:"label" maxLength:"128"`
 	Value   string   `json:"value" maxLength:"4000"`
 	Address *Address `json:"address,omitempty"`
+	// OtherDate distinguishes an Apple X-ABDATE from a standard anniversary.
+	OtherDate bool `json:"other_date,omitempty"`
 }
 
 // Address follows the vCard ADR component order.
@@ -94,13 +98,17 @@ func property(line string) (head, group, kind, value string) {
 }
 
 func components(value string) []string {
+	return splitValue(value, ';')
+}
+
+func splitValue(value string, separator byte) []string {
 	var out []string
 	start := 0
 	for i := 0; i < len(value); i++ {
 		switch value[i] {
 		case '\\':
 			i++
-		case ';':
+		case separator:
 			out = append(out, value[start:i])
 			start = i + 1
 		}
@@ -114,6 +122,19 @@ func editable(kind string) bool {
 		return true
 	}
 	return false
+}
+
+// FormattedName reads the first complete FN property from a card or its header.
+func FormattedName(card string) string {
+	for _, line := range physicalLines(card) {
+		if !strings.HasSuffix(line, "\n") {
+			break
+		}
+		if _, _, kind, value := property(line); kind == "FN" && value != "" {
+			return unescape.Replace(value)
+		}
+	}
+	return ""
 }
 
 func Project(card string) (Fields, []Detail) {
@@ -130,7 +151,15 @@ func Project(card string) (Fields, []Detail) {
 	version := cardVersion(lines)
 	for i, line := range lines {
 		head, group, kind, value := property(line)
+		otherDate := kind == "X-ABDATE"
+		if kind == "X-ANNIVERSARY" || otherDate {
+			kind = "ANNIVERSARY"
+		} else if version == "3.0" && kind == "ANNIVERSARY" {
+			continue
+		}
 		switch {
+		case kind == "FN" && fields.DisplayName == "":
+			fields.DisplayName = unescape.Replace(value)
 		case kind == "N":
 			parts := components(value)
 			names := []*string{&fields.LastName, &fields.FirstName, &fields.MiddleName, &fields.NamePrefix, &fields.NameSuffix}
@@ -145,12 +174,12 @@ func Project(card string) (Fields, []Detail) {
 			if len(parts) > 1 {
 				fields.Department = unescape.Replace(parts[1])
 			}
-		case editable(kind) && !(version == "3.0" && kind == "ANNIVERSARY"):
+		case editable(kind):
 			label := labels[group]
 			if label == "" {
 				label = typeLabel(head)
 			}
-			detail := Detail{Line: i, Kind: kind, Label: label}
+			detail := Detail{Line: i, Kind: kind, Label: label, OtherDate: otherDate}
 			if kind == "ADR" {
 				detail.Address = &Address{}
 				parts := components(value)
@@ -248,30 +277,57 @@ func removeTypeLabel(params []string) string {
 	return strings.Join(kept, ";")
 }
 
+func valueType(head string) string {
+	for _, parameter := range splitParameters(head)[1:] {
+		key, value, _ := strings.Cut(parameter, "=")
+		if strings.EqualFold(key, "VALUE") {
+			return strings.ToLower(strings.Trim(value, "\""))
+		}
+	}
+	return ""
+}
+
 func detailValue(version, head, kind, value string) (string, error) {
-	switch kind {
-	case "URL", "IMPP", "X-SOCIALPROFILE", "TEL":
-		if kind != "TEL" || strings.HasPrefix(strings.ToLower(value), "tel:") {
-			if strings.ContainsAny(value, "\r\n") {
-				return "", errors.New("enter the contact detail on one line")
-			}
-			return value, nil
+	valueKind := valueType(head)
+	if kind == "TEL" && valueKind == "uri" {
+		if strings.ContainsAny(value, "\r\n") {
+			return "", errors.New("enter the contact detail on one line")
 		}
-	case "BDAY", "ANNIVERSARY":
-		for _, parameter := range splitParameters(head)[1:] {
-			if version != "3.0" && strings.EqualFold(parameter, "VALUE=text") {
-				return escape.Replace(value), nil
+		if !strings.Contains(value, ":") {
+			value = "tel:" + value
+		}
+		if strings.HasPrefix(strings.ToLower(value), "tel:") {
+			subscriber, parameters, hasParameters := strings.Cut(value, ";")
+			value = strings.Join(strings.Fields(subscriber), "")
+			if hasParameters {
+				value += ";" + parameters
 			}
 		}
+		if strings.ContainsFunc(value, unicode.IsSpace) {
+			return "", errors.New("the phone URI contains whitespace")
+		}
+	}
+	switch {
+	case kind == "URL", kind == "IMPP", kind == "X-SOCIALPROFILE", kind == "TEL" && valueKind == "uri":
+		if strings.ContainsAny(value, "\r\n") {
+			return "", errors.New("enter the contact detail on one line")
+		}
+		return value, nil
+	case kind == "BDAY", kind == "ANNIVERSARY":
+		if version != "3.0" && valueKind == "text" {
+			return escape.Replace(value), nil
+		}
+		_, _, propertyKind, _ := property(head + ":")
+		extendedDate := version == "3.0" || propertyKind == "X-ANNIVERSARY" || propertyKind == "X-ABDATE"
 		for _, layout := range []string{"2006-01-02", "20060102"} {
 			if parsed, err := time.Parse(layout, value); err == nil {
-				if version == "3.0" {
+				if extendedDate {
 					return parsed.Format("2006-01-02"), nil
 				}
 				return parsed.Format("20060102"), nil
 			}
 		}
-		if version != "3.0" {
+		if !extendedDate {
 			if parsed, err := time.Parse("--0102", value); err == nil {
 				return parsed.Format("--0102"), nil
 			}
@@ -321,6 +377,9 @@ func fold(line, lineEnding string) string {
 // Patch replaces only explicitly edited properties. Physical lines (including
 // continuations and parameter spelling) for untouched properties stay intact.
 func Patch(card string, edit Edit) (string, error) {
+	if !utf8.ValidString(card) {
+		return "", errors.New("canonical vCards must be encoded in UTF-8")
+	}
 	lines := physicalLines(card)
 	if len(lines) < 2 {
 		return "", errors.New("invalid canonical card")
@@ -352,45 +411,19 @@ func Patch(card string, edit Edit) (string, error) {
 			groups[group]++
 		}
 	}
-	var formattedName string
 	nameChanged := edit.LastName != nil || edit.FirstName != nil || edit.MiddleName != nil || edit.NamePrefix != nil || edit.NameSuffix != nil
 	orgChanged := edit.Organization != nil || edit.Department != nil
-	if nameChanged || orgChanged {
-		assign := func(target *string, incoming *string) {
-			if incoming != nil {
-				*target = strings.TrimSpace(*incoming)
-			}
-		}
-		assign(&fields.FirstName, edit.FirstName)
-		assign(&fields.MiddleName, edit.MiddleName)
-		assign(&fields.LastName, edit.LastName)
-		assign(&fields.NamePrefix, edit.NamePrefix)
-		assign(&fields.NameSuffix, edit.NameSuffix)
-		assign(&fields.Organization, edit.Organization)
-		assign(&fields.Department, edit.Department)
-		displayParts := []string{}
-		for _, part := range []string{fields.NamePrefix, fields.FirstName, fields.MiddleName, fields.LastName, fields.NameSuffix} {
-			if part != "" {
-				displayParts = append(displayParts, part)
-			}
-		}
-		display := strings.Join(displayParts, " ")
-		if nameChanged || (edit.Organization != nil && display == "") {
-			if display == "" {
-				display = fields.Organization
-			}
-			if display == "" {
-				return "", errors.New("enter a name or organization")
-			}
-			formattedName = escape.Replace(display)
-		}
+	var oldNickname string
+	if fields.DisplayName != "" && fields.Organization == "" && formattedPersonalName(fields, Edit{}) == "" {
+		oldNickname = nicknameFromLines(lines)
 	}
+	nicknameChanged := false
 	version := cardVersion(lines)
 	var additions []string
 	used := map[int]bool{}
 	touchedGroups := map[string]bool{}
 	for _, detail := range edit.Details {
-		if !editable(detail.Kind) || (version == "3.0" && detail.Kind == "ANNIVERSARY") {
+		if !editable(detail.Kind) || (detail.OtherDate && detail.Kind != "ANNIVERSARY") {
 			return "", errors.New("unsupported contact detail")
 		}
 		if (detail.Kind == "ADR" && detail.Value != "") || (detail.Kind != "ADR" && detail.Address != nil) {
@@ -398,6 +431,16 @@ func Patch(card string, edit Edit) (string, error) {
 		}
 		prev := original[detail.Line]
 		head, group, rawValue := detail.Kind, "", ""
+		if detail.Line < 0 {
+			switch {
+			case detail.OtherDate:
+				head = "X-ABDATE"
+			case version == "3.0" && detail.Kind == "ANNIVERSARY":
+				head = "X-ANNIVERSARY"
+			case version == "4.0" && detail.Kind == "TEL" && strings.HasPrefix(strings.ToLower(detail.Value), "tel:"):
+				head = "TEL;VALUE=uri"
+			}
+		}
 		if detail.Line >= 0 {
 			if prev.Kind != detail.Kind || used[detail.Line] {
 				return "", errors.New("invalid detail reference")
@@ -412,6 +455,9 @@ func Patch(card string, edit Edit) (string, error) {
 		remove := detail.Value == ""
 		if detail.Kind == "ADR" {
 			remove = detail.Address == nil || *detail.Address == (Address{})
+		}
+		if detail.Kind == "NICKNAME" && valueChanged {
+			nicknameChanged = true
 		}
 		if remove {
 			if detail.Line >= 0 {
@@ -496,6 +542,31 @@ func Patch(card string, edit Edit) (string, error) {
 	pendingName, pendingOrg := nameChanged, orgChanged
 	nameParts := []*string{edit.LastName, edit.FirstName, edit.MiddleName, edit.NamePrefix, edit.NameSuffix}
 	orgParts := []*string{edit.Organization, edit.Department}
+	var formattedName string
+	if nameChanged || edit.Organization != nil || nicknameChanged {
+		name := formattedPersonalName(fields, edit)
+		org := fields.Organization
+		if edit.Organization != nil {
+			org = strings.TrimSpace(*edit.Organization)
+		}
+		nicknameWasDisplayName := fields.DisplayName == "" || fields.DisplayName == oldNickname
+		if nameChanged || (name == "" && (edit.Organization != nil || (org == "" && nicknameChanged && nicknameWasDisplayName))) {
+			display := name
+			if display == "" {
+				display = org
+			}
+			if display == "" {
+				display = nicknameFromLines(lines)
+			}
+			if display == "" {
+				display = nicknameFromLines(additions)
+			}
+			if display == "" {
+				return "", errors.New("enter a name, nickname, or organization")
+			}
+			formattedName = escape.Replace(display)
+		}
+	}
 	for _, line := range lines[:len(lines)-1] {
 		head, _, kind, value := property(line)
 		switch {
@@ -526,6 +597,43 @@ func Patch(card string, edit Edit) (string, error) {
 	}
 	output.WriteString(lines[len(lines)-1])
 	return output.String(), nil
+}
+
+func formattedPersonalName(fields Fields, edit Edit) string {
+	parts := []struct {
+		original string
+		edit     *string
+	}{
+		{fields.NamePrefix, edit.NamePrefix},
+		{fields.FirstName, edit.FirstName},
+		{fields.MiddleName, edit.MiddleName},
+		{fields.LastName, edit.LastName},
+		{fields.NameSuffix, edit.NameSuffix},
+	}
+	var name []string
+	for _, part := range parts {
+		value := part.original
+		if part.edit != nil {
+			value = *part.edit
+		}
+		if value = strings.TrimSpace(value); value != "" {
+			name = append(name, value)
+		}
+	}
+	return strings.Join(name, " ")
+}
+
+func nicknameFromLines(lines []string) string {
+	for _, line := range lines {
+		if _, _, kind, value := property(line); kind == "NICKNAME" {
+			for _, nickname := range splitValue(value, ',') {
+				if name := strings.TrimSpace(unescape.Replace(nickname)); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func patchComponents(value string, edits []*string) string {
