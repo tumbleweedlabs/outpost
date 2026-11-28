@@ -3,10 +3,13 @@ package app_test
 import (
 	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -14,6 +17,147 @@ import (
 
 const addressBooksPath = "/api/v1/address-books"
 const contactsPath = "/api/v1/contacts"
+
+func TestContactVCardInspectionAndConditionalEdit(t *testing.T) {
+	f := newIsolationFixture(t)
+	for _, version := range []string{"v3", "v4"} {
+		t.Run(version, func(t *testing.T) {
+			original, err := os.ReadFile("../contacts/testdata/" + version + ".vcf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ending, phone, date := "\n", "TEL;VALUE=uri;PREF=1:tel:+15550100", "ANNIVERSARY:20240315"
+			if version == "v3" {
+				ending, phone, date = "\r\n", "TEL;TYPE=HOME,VOICE:+15550100", "X-ANNIVERSARY:2024-03-15"
+			}
+			richFields := strings.Join([]string{
+				phone, date,
+				"item3.X-ABDATE:2000-12-31", "item3.X-ABLABEL:Milestone",
+				"ADR;TYPE=WORK:Box 1;Unit 5;1 Main St\\nFloor 2;Old City;County;12345;Country",
+				"URL:https://example.test/a?x=1&y=2",
+				"IMPP:xmpp:mary@example.test",
+				"X-SOCIALPROFILE;TYPE=example;X-USER=mary:https://example.test/mary",
+				"NOTE:Keep the comma\\, and the newline\\nverbatim",
+			}, ending)
+			source := strings.Replace(string(original), "FN:Mary Example", "FN:Dr. Mary"+ending+"  Example", 1)
+			original = []byte(strings.Replace(source, "END:VCARD", richFields+ending+"END:VCARD", 1))
+			headers := sameOriginHeaders(f.ti)
+			resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": version}, f.aliceCookie, headers)
+			assertAccountStatus(t, resp, body, 201, "")
+			book := decodeIsolation[struct{ ID string }](t, body)
+			resp, body = doJSONReq(t, f.ti, "POST", addressBooksPath+"/"+book.ID+"/contacts", map[string]string{"first_name": "Mary", "last_name": "Example", "organization": "Example Inc"}, f.aliceCookie, headers)
+			assertAccountStatus(t, resp, body, 201, "")
+			contact := decodeIsolation[struct{ ID string }](t, body)
+			// Import and CardDAV are separate tickets. Seed a canonical native card
+			// in an existing Contact, then exercise all reads and edits over HTTP.
+			_, err = f.ti.DB.Writer().ExecContext(t.Context(), "UPDATE contacts SET card = ? WHERE id = ?", string(original), contact.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := contactsPath + "/" + contact.ID
+			resp, body = doJSONReq(t, f.ti, "GET", path, nil, f.aliceCookie, nil)
+			assertAccountStatus(t, resp, body, 200, "")
+			oldETag := resp.Header.Get("ETag")
+			listResp, listBody := doJSONReq(t, f.ti, "GET", addressBooksPath+"/"+book.ID+"/contacts", nil, f.aliceCookie, nil)
+			assertAccountStatus(t, listResp, listBody, 200, "")
+			names := decodeIsolation[struct {
+				Items []struct {
+					DisplayName string `json:"display_name"`
+				}
+			}](t, listBody).Items
+			if len(names) != 1 || names[0].DisplayName != "Dr. Mary Example" {
+				t.Fatalf("Contact list lost the formatted name: %s", listBody)
+			}
+			card := decodeIsolation[struct {
+				Details []contacts.Detail
+			}](t, body)
+			fields := map[string]contacts.Detail{}
+			for _, detail := range card.Details {
+				if detail.OtherDate {
+					fields["X-ABDATE"] = detail
+				} else {
+					fields[detail.Kind] = detail
+				}
+			}
+			if fields["EMAIL"].Label != "Personal projects" || fields["X-ABDATE"].Label != "Milestone" ||
+				fields["ADR"].Address == nil || fields["ADR"].Address.Street != "1 Main St\nFloor 2" ||
+				fields["URL"].Value != "https://example.test/a?x=1&y=2" || fields["IMPP"].Value != "xmpp:mary@example.test" ||
+				fields["X-SOCIALPROFILE"].Value != "https://example.test/mary" || fields["NOTE"].Value != "Keep the comma, and the newline\nverbatim" {
+				t.Fatalf("unexpected rich-card projection: %s", body)
+			}
+			checkRaw := func(want, etag string) {
+				t.Helper()
+				rawResp, rawBody := doJSONReq(t, f.ti, "GET", path+"/vcard", nil, f.aliceCookie, nil)
+				assertAccountStatus(t, rawResp, rawBody, 200, "")
+				raw := decodeIsolation[struct{ VCard string }](t, rawBody)
+				if raw.VCard != want || rawResp.Header.Get("ETag") != etag || rawResp.Header.Get("Cache-Control") != "no-store" {
+					t.Fatalf("unexpected raw vCard or headers: %q %v", raw.VCard, rawResp.Header)
+				}
+			}
+			checkRaw(string(original), oldETag)
+			email, milestone, tel := fields["EMAIL"], fields["X-ABDATE"], fields["TEL"]
+			email.Value = "marie@example.test"
+			tel.Value = "+15550123"
+			milestone.Value = "2001-01-01"
+			edit := map[string]any{"department": "Research", "details": []contacts.Detail{email, tel, milestone}}
+			resp, body = doJSONReq(t, f.ti, "PATCH", path, edit, f.aliceCookie, headers)
+			assertAccountStatus(t, resp, body, 428, "precondition_required")
+			headers["If-Match"] = oldETag
+			resp, body = doJSONReq(t, f.ti, "PATCH", path, edit, f.aliceCookie, headers)
+			assertAccountStatus(t, resp, body, 200, "")
+			newETag := resp.Header.Get("ETag")
+			if newETag == "" || newETag == oldETag {
+				t.Fatalf("edit did not advance the ETag: %q to %q", oldETag, newETag)
+			}
+			resp, body = doJSONReq(t, f.ti, "PATCH", path, map[string]string{"first_name": "Stale draft"}, f.aliceCookie, headers)
+			assertAccountStatus(t, resp, body, 412, "precondition_failed")
+			want := strings.NewReplacer("ORG:Example Inc;Engineering", "ORG:Example Inc;Research",
+				"EMAIL;TYPE=INTERNET:mary@example.test", "EMAIL;TYPE=INTERNET:marie@example.test",
+				"+15550100", "+15550123", "X-ABDATE:2000-12-31", "X-ABDATE:2001-01-01").Replace(string(original))
+			checkRaw(want, newETag)
+		})
+	}
+}
+
+func TestNicknameOnlyContact(t *testing.T) {
+	f := newIsolationFixture(t)
+	headers := sameOriginHeaders(f.ti)
+	resp, body := doJSONReq(t, f.ti, "POST", addressBooksPath, map[string]string{"name": "Friends"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	book := decodeIsolation[struct{ ID string }](t, body)
+	listPath := addressBooksPath + "/" + book.ID + "/contacts"
+	resp, body = doJSONReq(t, f.ti, "POST", listPath, map[string]any{
+		"details": []any{map[string]any{"kind": "NICKNAME", "line": -1, "value": "Ada", "label": ""}},
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	type identity struct {
+		ID          string
+		DisplayName string `json:"display_name"`
+		FirstName   string `json:"first_name"`
+	}
+	card := decodeIsolation[struct {
+		identity
+		Details []struct{ Line int }
+	}](t, body)
+	if card.DisplayName != "Ada" || card.FirstName != "" {
+		t.Fatalf("nickname should name the Contact: %s", body)
+	}
+	path := contactsPath + "/" + card.ID
+	headers["If-Match"] = resp.Header.Get("ETag")
+	resp, body = doJSONReq(t, f.ti, "PATCH", path, map[string]any{
+		"details": []any{map[string]any{"kind": "NICKNAME", "line": card.Details[0].Line, "value": "Augusta", "label": ""}},
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	if got := decodeIsolation[identity](t, body); got.DisplayName != "Augusta" {
+		t.Fatalf("nickname did not update the displayed name: %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, "GET", listPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	items := decodeIsolation[struct{ Items []identity }](t, body).Items
+	if len(items) != 1 || items[0].DisplayName != "Augusta" || items[0].FirstName != "" {
+		t.Fatalf("nickname-only Contact is not identifiable in the list: %s", body)
+	}
+}
 
 func TestLocalContacts(t *testing.T) {
 	f := newIsolationFixture(t)

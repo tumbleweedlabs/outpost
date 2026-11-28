@@ -2647,7 +2647,10 @@ test.describe('Read-only Share Links', () => {
 
       // Revoke only the first link; second link continues working.
       await details.getByRole('button', { name: 'Revoke Partner review' }).click();
-      await expect(details.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
+      const currentLinks = details.getByRole('list', { name: 'Current Share Links' });
+      await expect(currentLinks.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toHaveCount(0);
+      const detailsArchive = details.getByRole('region', { name: 'Archive', exact: true });
+      await expect(detailsArchive.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
       await page.getByRole('link', { name: 'Shared', exact: true }).click();
       const revokedRow = page.getByRole('region', { name: 'Archive', exact: true }).getByTestId('share-link-row').filter({ hasText: 'Partner review' });
       await expect(revokedRow).toContainText('Revoked');
@@ -3045,11 +3048,14 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.getByLabel('Last name').fill('Lovelace');
   await page.getByRole('button', { name: 'Add detail' }).click();
   await page.getByLabel('Label', { exact: true }).fill('Personal');
-  await page.getByLabel('Email', { exact: true }).fill('ada@example.test');
+  await page.getByLabel('Email', { exact: true }).fill('ada&friends@example.test');
   await page.getByLabel('Detail type').selectOption('ADR');
   await page.getByRole('button', { name: 'Add detail' }).click();
   await page.getByLabel('Street address').fill('1 Main St\nSuite 2');
   await page.getByLabel('City').fill('Springfield');
+  await page.getByLabel('Detail type').selectOption('NOTE');
+  await page.getByRole('button', { name: 'Add detail' }).click();
+  await page.getByLabel('Note', { exact: true }).fill('Literal <strong>text</strong>');
   await page.getByRole('button', { name: 'Save Contact' }).click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
   await page.reload();
@@ -3061,8 +3067,19 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.getByRole('button', { name: 'Save Contact' }).click();
   await expect(page.getByRole('heading', { name: 'Augusta Ada Lovelace' })).toBeVisible();
   await expect(page.getByText('Email · Personal')).toBeVisible();
-  await expect(page.getByText('ada@example.test')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'ada&friends@example.test' })).toHaveAttribute('href', 'mailto:ada%26friends@example.test');
   await expect(page.getByText('1 Main St Suite 2 Springfield')).toBeVisible();
+  const viewVCard = page.getByRole('button', { name: 'View raw vCard' });
+  await viewVCard.click();
+  const vCardDialog = page.getByRole('dialog', { name: 'Raw vCard' });
+  const source = vCardDialog.getByRole('region', { name: 'vCard source' });
+  await expect(source).toContainText('FN:Augusta Ada Lovelace');
+  await expect(source).toContainText('item1.X-ABLABEL:Personal');
+  await expect(source).toContainText('NOTE:Literal <strong>text</strong>');
+  await expect(source.locator('strong')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(vCardDialog).toBeHidden();
+  await expect(viewVCard).toBeFocused();
   await page.getByRole('button', { name: 'Delete Contact' }).click();
   await page.getByRole('button', { name: 'Confirm deletion' }).click();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
@@ -3141,4 +3158,32 @@ test('CalDAV settings provide copyable credentials for live discovery', async ({
   });
   expect(response.status()).toBe(207);
   expect(await response.text()).toContain(serverURL.pathname + 'calendars/');
+});
+
+test('creates nickname-only and company-only Contacts with labeled dates', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/address-books', { name: 'Friends' });
+  await page.goto('/contacts');
+  const newContact = page.getByRole('button', { name: 'New Contact' });
+  const saveContact = page.getByRole('button', { name: 'Save Contact' });
+  const detailType = page.getByLabel('Detail type');
+  const addDetail = page.getByRole('button', { name: 'Add detail' });
+  await newContact.click();
+  await detailType.selectOption('NICKNAME');
+  await addDetail.click();
+  await page.getByLabel('Nickname', { exact: true }).fill('Augusta');
+  await saveContact.click();
+  await expect(page.getByRole('heading', { name: 'Augusta' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Augusta' })).toBeVisible();
+
+  await newContact.click();
+  await page.getByLabel('Organization').fill('Analytical Engine');
+  await detailType.selectOption('X-ABDATE');
+  await addDetail.click();
+  await page.getByLabel('Label', { exact: true }).fill('Founding date');
+  await page.getByLabel('Other important date', { exact: true }).fill('2000-01-01');
+  await saveContact.click();
+  await expect(page.getByRole('heading', { name: 'Analytical Engine' })).toBeVisible();
+  await expect(page.getByText('Other important date · Founding date')).toBeVisible();
+  await expect(page.getByText('2000-01-01')).toBeVisible();
 });

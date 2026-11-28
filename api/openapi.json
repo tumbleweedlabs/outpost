@@ -590,6 +590,9 @@
               "null"
             ]
           },
+          "display_name": {
+            "type": "string"
+          },
           "first_name": {
             "maxLength": 512,
             "type": "string"
@@ -635,6 +638,9 @@
             "maxLength": 512,
             "type": "string"
           },
+          "display_name": {
+            "type": "string"
+          },
           "first_name": {
             "maxLength": 512,
             "type": "string"
@@ -668,6 +674,18 @@
           "first_name",
           "last_name",
           "organization"
+        ],
+        "type": "object"
+      },
+      "ContactVCardOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "vcard": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "vcard"
         ],
         "type": "object"
       },
@@ -992,6 +1010,9 @@
             "format": "int64",
             "minimum": -1,
             "type": "integer"
+          },
+          "other_date": {
+            "type": "boolean"
           },
           "value": {
             "maxLength": 4000,
@@ -11019,6 +11040,127 @@
           }
         ],
         "summary": "Edit a Contact",
+        "tags": [
+          "Contacts"
+        ]
+      }
+    },
+    "/api/v1/contacts/{id}/vcard": {
+      "get": {
+        "operationId": "getContactVCard",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactVCardOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Inspect a Contact's canonical vCard",
         "tags": [
           "Contacts"
         ]

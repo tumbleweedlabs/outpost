@@ -622,6 +622,23 @@ export interface paths {
         patch: operations["editContact"];
         trace?: never;
     };
+    "/api/v1/contacts/{id}/vcard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect a Contact's canonical vCard */
+        get: operations["getContactVCard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/downloads": {
         parameters: {
             query?: never;
@@ -2210,6 +2227,7 @@ export interface components {
             address_book_id: string;
             department?: string;
             details: components["schemas"]["Detail"][] | null;
+            display_name?: string;
             first_name: string;
             id: string;
             last_name: string;
@@ -2220,6 +2238,7 @@ export interface components {
         };
         ContactSummary: {
             department?: string;
+            display_name?: string;
             first_name: string;
             id: string;
             last_name: string;
@@ -2227,6 +2246,9 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+        };
+        ContactVCardOutputBody: {
+            vcard: string;
         };
         CreateAppPasswordInputBody: {
             /**
@@ -2335,6 +2357,7 @@ export interface components {
             label: string;
             /** Format: int64 */
             line: number;
+            other_date?: boolean;
             value: string;
         };
         DriveAcceptedJob: {
@@ -7572,6 +7595,93 @@ export interface operations {
             };
             /** @description Precondition Required */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getContactVCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactVCardOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
