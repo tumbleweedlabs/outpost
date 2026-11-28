@@ -76,7 +76,7 @@ Notes** to continue the same query in the pillar's full search.
 
 Drive search returns matching excerpts from standalone Markdown, supported
 plain-text files up to 2 MiB, and embedded text in PDFs up to 25 MiB. It indexes
-up to 256 KiB of extracted text per file in the background. Registered Notes
+up to 256 KiB of extracted text per file in the background. Notes under `Notes/`
 appear in Drive search by filename and path. The Docker image includes
 `pdftotext`. On a standalone installation, install Poppler to enable PDF body
 search, then restart Outpost to index existing PDFs. PDF filenames and other
@@ -103,14 +103,14 @@ interruption and purging abandoned partial uploads after 24 hours. Set
 set `max_simple_upload_bytes` and `tus_chunk_bytes` in `[drive]` in
 `outpost.toml`. Restart Outpost to apply changes.
 
-## Note Folders
+## Notes storage
 
-Use **Manage Note Folders** in the Notes sidebar or **User Settings → Notes**
-to register, reorder, or remove Drive folders from Notes. You can remove the
-starter **Notes** folder and register it again later. Removing a registration
-keeps its files in Drive. Opening Markdown from Drive uses the Notes editor
-when the file belongs to a registered folder, or the standalone editor in Drive
-otherwise.
+Notes shows the Markdown tree under `Notes/` at the Workspace storage root.
+The same folder appears in Drive, where you can manage its contents. The
+`Notes/` folder itself is protected from rename, move, and Trash operations.
+Open Markdown elsewhere in the Workspace directly from Drive. To include a
+previously registered folder in Notes after upgrading, move it under `Notes/`
+through Drive.
 
 Use the folder tree to browse and select the destination for **New note**.
 Create subfolders from the sidebar and move a note with the editor's
@@ -132,7 +132,7 @@ relative Markdown image syntax. In Styled mode, click an image to edit its
 source. To embed an image already in Drive, choose **Embed Drive image** from
 the slash menu or start typing `![[` followed by its name.
 
-Press `/` in Notes to search registered notes by title, heading, tag, alias,
+Press `/` in Notes to search notes in the Workspace Notes tree by title, heading, tag, alias,
 path, or text. Search matches prefixes even when you omit accents and
 supports quoted phrases and `-excluded` terms. Narrow the results with
 **This folder** or the sidebar **Tags** browser.
@@ -143,8 +143,8 @@ Pick a **Templates folder** under **User Settings → Notes** and put ordinary
 (`YYYY-MM-DD`), and `{{time}}` (24-hour `HH:mm`) in your browser's time zone.
 
 **Today** in the Notes sidebar and Command Palette opens the same
-`YYYY-MM-DD.md` for your local date. It uses the first registered Note Folder
-by default. In Notes settings you can choose a destination within a Note Folder
+`YYYY-MM-DD.md` for your local date. It uses the Workspace’s `Notes/` folder
+by default. In Notes settings you can choose a destination within that folder
 and a template to seed each new Daily Note. If the starter goes missing, Today
 creates a blank Note. Read-only storage can open an existing Daily Note.
 
@@ -164,11 +164,10 @@ Signing out explicitly also clears your recovery drafts from that browser.
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`
 when the Instance starts. The default storage root is `<data.dir>/storage`.
-Each new Workspace gets Files, Photos, Music, Videos, and Notes. An upgrade
-keeps existing storage slugs and file bytes and saves the pre-migration SQLite
-snapshot under `<data.dir>/backups/pre-migration/`. If a legacy file or symlink
-occupies a starter folder name, Outpost leaves it in place and seeds a
-numbered folder such as `Notes (2)`.
+Each new Workspace gets one `Notes/` folder. An upgrade keeps existing storage
+slugs and file bytes and saves the pre-migration SQLite snapshot under
+`<data.dir>/backups/pre-migration/`. If a file or symlink occupies `Notes/`,
+Outpost preserves that item and reports the occupied path in Notes.
 
 Drive watches local directories for changes and runs a full safety check every
 15 minutes. It checks every five seconds when filesystem watches are unavailable.

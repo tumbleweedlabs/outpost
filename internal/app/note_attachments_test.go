@@ -68,6 +68,7 @@ func TestNoteAttachmentPaths(t *testing.T) {
 func TestNoteAttachmentSecondaryIDAndPreferences(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	note := createNoteHTTP(t, f, map[string]any{"name": "Plan.md"}, nil)
 	foreign := successfulUploadInOtherWorkspace(t, f, uuid.NewString())
 	foreignPath := "/api/v1/notes/" + note.ID + "/attachment?"

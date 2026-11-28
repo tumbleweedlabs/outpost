@@ -108,6 +108,7 @@ func assertPublicUnavailable(t *testing.T, ti *testutil.TestInstance, token stri
 func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	filesFolder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 
 	// Seed a scriptable HTML file to verify safe download headers and text-only unfurls.
@@ -310,6 +311,7 @@ func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T)
 func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", time.Time{})
 	filesFolder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")

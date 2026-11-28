@@ -1288,9 +1288,9 @@ test.describe('Resumable Drive uploads', () => {
 test.describe('Notes and standalone Drive Markdown', () => {
   test.use({ driveSeed: admin });
 
-  test('manages Note Folders and persists nested navigation, pins, and view preferences', async ({ page, context, origin, dataDir }) => {
+  test('shows the protected Notes tree and persists nested navigation, pins, and view preferences', async ({ page, context, origin, dataDir }) => {
     const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
-    const vault = join(workspaceRoot, 'Files', 'Projects');
+    const vault = join(workspaceRoot, 'Notes', 'Projects');
     await mkdir(join(vault, 'Ideas'), { recursive: true });
     await mkdir(join(vault, 'Ideas', '.obsidian'), { recursive: true });
     await writeFile(join(vault, 'Ideas', 'Alpha.md'), '# Alpha\n');
@@ -1301,12 +1301,6 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await post(context, origin, '/drive/rescan');
 
     await page.goto('/notes');
-    await page.getByText('Manage Note Folders', { exact: true }).click();
-    await page.getByRole('button', { name: 'Add Note Folder' }).click();
-    const picker = page.getByRole('dialog', { name: 'Add Note Folder' });
-    await picker.getByRole('button', { name: 'Files', exact: true }).click();
-    await picker.getByRole('button', { name: 'Projects', exact: true }).click();
-    await picker.getByRole('button', { name: 'Register this folder' }).click();
     const tree = page.getByRole('navigation', { name: 'Note Folders' });
     await tree.getByRole('button', { name: 'Projects', exact: true }).click();
     await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
@@ -1330,14 +1324,14 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(list.getByText('An ordinary note preview.')).toBeVisible();
     await expect(list.getByText('private: frontmatter')).toHaveCount(0);
     await list.getByRole('link', { name: 'Zulu', exact: false }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Files/Projects/Ideas/Zulu.md');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Ideas/Zulu.md');
 
     await page.getByRole('button', { name: 'Move note', exact: true }).click();
     const move = page.getByRole('dialog', { name: 'Move to folder' });
-    await move.getByRole('button', { name: 'Files', exact: true }).click();
+    await move.getByRole('button', { name: 'Notes', exact: true }).click();
     await move.getByRole('button', { name: 'Projects', exact: true }).click();
     await move.getByRole('button', { name: 'Move here', exact: true }).click();
-    await expect(page.getByTestId('note-path')).toHaveText('Files/Projects/Zulu.md');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Zulu.md');
     const noteURL = page.url();
     expect(await readFile(join(vault, 'Zulu.md'), 'utf8')).toBe(zuluContent);
 
@@ -1354,27 +1348,11 @@ test.describe('Notes and standalone Drive Markdown', () => {
     expect(await readFile(join(vault, 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
 
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Projects', exact: true }).click();
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Notes', exact: true }).click();
+    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).click();
     await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).click();
     await expect(page).toHaveURL(noteURL);
 
-    await page.goto('/settings/notes');
-    const registrations = page.getByRole('list', { name: 'Registered Note Folders' });
-    await registrations.getByRole('button', { name: 'Move Projects up' }).click();
-    await expect(registrations.getByRole('listitem').first()).toContainText('Projects');
-    await page.reload();
-    await expect(registrations.getByRole('listitem').first()).toContainText('Projects');
-    await registrations.getByRole('button', { name: 'Unregister Notes' }).click();
-    await registrations.getByRole('button', { name: 'Unregister Projects' }).click();
-    await page.goto('/notes');
-    await expect(page.getByRole('heading', { name: 'No registered Note Folders' })).toBeVisible();
-    await expect(page.getByTestId('new-note-button')).toHaveCount(0);
-
-    await page.goto(noteURL);
-    await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
-    await expect(page.getByTestId('note-path')).toHaveText('Files/Projects/Zulu.md');
-    await expect(page.getByRole('link', { name: 'Back to folder' })).toBeVisible();
   });
 
   test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {
@@ -1792,7 +1770,8 @@ test.describe('Notes and standalone Drive Markdown', () => {
     // Keep a later edit from the same buffer across revalidation.
     let rejectedResponse = false;
     const lostResponse = async (route: import('@playwright/test').Route) => {
-      if (!rejectedResponse && route.request().method() === 'PUT') {
+      if (route.request().method() !== 'PUT') return route.continue();
+      if (!rejectedResponse) {
         rejectedResponse = true;
         await expect(await route.fetch()).toBeOK();
       }
@@ -1802,7 +1781,7 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await editor.press('ControlOrMeta+End');
     await page.keyboard.insertText('Committed');
     await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
-    expect(await readFile(moved, 'utf8')).toContain('Committed');
+    await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
     await page.keyboard.insertText(' then edited again');
     await page.unroute('**/api/v1/notes/' + note.id, lostResponse);
     await expect.poll(() => readFile(moved, 'utf8')).toBe('external write after the draft saved\r\nCommitted then edited again');
@@ -1925,13 +1904,12 @@ test.describe('Read-only Share Links', () => {
       await post(ownerContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const owner = await ownerContext.newPage();
       await owner.goto('/drive');
-      await owner.getByRole('link', { name: 'Files', exact: true }).first().click();
       await owner.getByLabel('Files to upload').setInputFiles({
         name: 'Private governance note.md',
         mimeType: 'text/markdown',
         buffer: Buffer.from('# Private governance title\n\nPrivate governance contents'),
       });
-      const list = owner.getByRole('table', { name: 'Files list' });
+      const list = owner.getByRole('table', { name: 'All Files list' });
       await list.getByRole('checkbox', { name: 'Select Private governance note.md', exact: true }).check();
       await owner.getByRole('button', { name: 'Share', exact: true }).click();
       const shareDialog = owner.getByTestId('drive-share-dialog');

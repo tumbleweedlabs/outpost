@@ -19,6 +19,7 @@ import (
 func TestDriveOrganizeCommitsBytesAndStableIdentities(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	folders := listDrive(t, f.ti, f.aliceCookie, "").Items
@@ -156,11 +157,12 @@ func TestDriveOrganizeCommitsBytesAndStableIdentities(t *testing.T) {
 func TestDriveOrganizeRejectsUnsafeAndForeignDestinationsBeforeWriting(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	folders := listDrive(t, f.ti, f.aliceCookie, "").Items
 	files := driveItemNamed(t, folders, "Files")
 	photos := driveItemNamed(t, folders, "Photos")
-	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	first := driveCreateFolder(t, f, files.ID, "First", nil)
 	project := driveCreateFolder(t, f, files.ID, "Café", nil)
 	child := driveCreateFolder(t, f, project.ID, "Child", nil)
@@ -213,10 +215,11 @@ func TestDriveOrganizeRejectsUnsafeAndForeignDestinationsBeforeWriting(t *testin
 func TestDriveFolderCreateCanReuseAnExistingBatchDestination(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	project := driveCreateFolder(t, f, files.ID, "Café", nil)
 	file := successfulUpload(t, f, files.ID, "Blocked", []byte("existing file"), nil)
-	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	if err := os.Symlink("Café", filepath.Join(f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID), "Files", "Alias")); err != nil {
 		t.Fatal(err)
 	}
@@ -272,6 +275,7 @@ func TestDriveFolderCreateReplaysWithoutAnotherWrite(t *testing.T) {
 func TestDriveCopyReportsSkippedEntriesAndRecoversIndexWithoutRestart(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	folders := listDrive(t, f.ti, f.aliceCookie, "").Items
@@ -321,6 +325,7 @@ func TestDriveCopyReportsSkippedEntriesAndRecoversIndexWithoutRestart(t *testing
 func TestDriveOrganizeUsesAttachedWorkspaceStorage(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	original := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	attached := t.TempDir()
 	body := []byte("original attachment bytes")
@@ -342,7 +347,7 @@ func TestDriveOrganizeUsesAttachedWorkspaceStorage(t *testing.T) {
 	if len(copies) != 1 || copies[0].ID == source.ID {
 		t.Fatalf("copy did not create a new ID: %+v", copies)
 	}
-	moved := driveTransfer(t, f, driveItemNamed(t, listing, "Files").ID, "move", []string{source.ID})
+	moved := driveTransfer(t, f, driveCreateFolder(t, f, "", "Files", nil).ID, "move", []string{source.ID})
 	if len(moved) != 1 || moved[0].ID != source.ID {
 		t.Fatalf("move did not preserve the attached item's ID: %+v", moved)
 	}
@@ -358,6 +363,7 @@ func TestDriveOrganizeUsesAttachedWorkspaceStorage(t *testing.T) {
 func TestDriveStartupReapsOnlyOwnedCopyStages(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	marker, err := os.ReadFile(filepath.Join(f.ti.DataDir, "storage", ".outpost-storage-id"))
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -179,38 +178,27 @@ func findEquivalentNameExcept(parent *os.Root, name, except string) (string, err
 	}
 }
 
-// ensureFolder is used for canonical seeds. If an external non-directory
-// occupies a starter name, leave it in place and use a numbered folder.
-func ensureFolder(parent *os.Root, raw string) (string, fs.FileInfo, bool, error) {
-	base, err := normalizeName(raw)
+func ensureLocalNotes(root *os.Root) (fs.FileInfo, bool, error) {
+	name, err := findEquivalentName(root, notesRoot)
 	if err != nil {
-		return "", nil, false, err
+		return nil, false, err
 	}
-	for n := 1; ; n++ {
-		name := base
-		if n > 1 {
-			name += " (" + strconv.Itoa(n) + ")"
-		}
-		existing, err := findEquivalentName(parent, name)
-		if err != nil {
-			return "", nil, false, err
-		}
-		created := false
-		if existing != "" {
-			name = existing
-		} else if err := parent.Mkdir(name, 0o750); err == nil {
-			created = true
-		} else if !errors.Is(err, fs.ErrExist) {
-			return "", nil, false, err
-		}
-		info, err := parent.Lstat(name)
-		if err != nil {
-			return "", nil, false, err
-		}
-		if info.IsDir() {
-			return name, info, created, nil
+	if name != "" && name != notesRoot {
+		return nil, false, ErrNameTaken
+	}
+	info, err := root.Lstat(notesRoot)
+	created := false
+	if errors.Is(err, fs.ErrNotExist) {
+		err = root.Mkdir(notesRoot, 0o750)
+		created = err == nil
+		if err == nil || errors.Is(err, fs.ErrExist) {
+			info, err = root.Lstat(notesRoot)
 		}
 	}
+	if err == nil && !info.IsDir() {
+		err = ErrNameTaken
+	}
+	return info, created, err
 }
 
 func commitNewFile(ctx context.Context, staging, parent *os.Root, name string, source io.Reader) (fs.FileInfo, error) {

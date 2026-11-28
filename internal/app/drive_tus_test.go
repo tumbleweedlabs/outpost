@@ -77,6 +77,7 @@ func tusPatch(t *testing.T, ti *testutil.TestInstance, loc string, offset int64,
 func TestDriveTUSOptionsVersionAndChunkedCommit(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	staging := filepath.Join(f.ti.DataDir, "uploads")
@@ -187,6 +188,7 @@ func TestDriveTUSOptionsVersionAndChunkedCommit(t *testing.T) {
 func TestDriveTUSInterruptHeadRecoveryAndRestart(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	staging := filepath.Join(f.ti.DataDir, "uploads")
@@ -266,6 +268,7 @@ func TestDriveTUSInterruptHeadRecoveryAndRestart(t *testing.T) {
 func TestDriveTUSOffsetChecksAndConcurrentPatch(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 
@@ -359,8 +362,9 @@ func TestDriveTUSOffsetChecksAndConcurrentPatch(t *testing.T) {
 func TestDriveTUSCreateRetriesIdempotency(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	bobFolder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	bobFolder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	staging := filepath.Join(f.ti.DataDir, "uploads")
 	key := uuid.NewString()
 
@@ -446,6 +450,7 @@ func TestDriveTUSCreateRetriesIdempotency(t *testing.T) {
 func TestDriveTUSCollisionAndVersionCheckedReplace(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	target := filepath.Join(root, "Files", "Café.txt")
@@ -540,6 +545,7 @@ func TestDriveTUSCollisionAndVersionCheckedReplace(t *testing.T) {
 func TestDriveTUSCancelAnd24HourAbandonmentCleanup(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	staging := filepath.Join(f.ti.DataDir, "uploads")
@@ -652,8 +658,8 @@ func TestDriveTUSScopesCrossWorkspaceParentAndConfigLimits(t *testing.T) {
 	if bobReadStatus != http.StatusOK || bobWriteStatus != http.StatusOK {
 		t.Fatal("could not issue OAuth tokens")
 	}
-	aliceFiles := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	aliceFiles := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
+	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 
 	// workspace:read gets 403 on POST.
 	readHeaders := bearer(bobRead.Access)

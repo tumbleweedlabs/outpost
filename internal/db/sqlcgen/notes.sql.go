@@ -9,40 +9,6 @@ import (
 	"context"
 )
 
-const appendNoteFolderRegistration = `-- name: AppendNoteFolderRegistration :exec
-INSERT INTO note_folders (workspace_id, item_id, position)
-VALUES (?1, ?2, (
-    SELECT COALESCE(MAX(position) + 1, 0) FROM note_folders WHERE workspace_id = ?1
-)) ON CONFLICT DO NOTHING
-`
-
-type AppendNoteFolderRegistrationParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ItemID      string `json:"item_id"`
-}
-
-func (q *Queries) AppendNoteFolderRegistration(ctx context.Context, arg AppendNoteFolderRegistrationParams) error {
-	_, err := q.db.ExecContext(ctx, appendNoteFolderRegistration, arg.WorkspaceID, arg.ItemID)
-	return err
-}
-
-const deleteNoteFolderRegistration = `-- name: DeleteNoteFolderRegistration :execrows
-DELETE FROM note_folders WHERE workspace_id = ? AND item_id = ?
-`
-
-type DeleteNoteFolderRegistrationParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ItemID      string `json:"item_id"`
-}
-
-func (q *Queries) DeleteNoteFolderRegistration(ctx context.Context, arg DeleteNoteFolderRegistrationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteNoteFolderRegistration, arg.WorkspaceID, arg.ItemID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const deleteNoteLinks = `-- name: DeleteNoteLinks :exec
 DELETE FROM note_links WHERE workspace_id = ? AND item_id = ?
 `
@@ -154,36 +120,6 @@ func (q *Queries) FindWikiAttachmentMatches(ctx context.Context, arg FindWikiAtt
 	return items, nil
 }
 
-const hasNoteFolderOverlap = `-- name: HasNoteFolderOverlap :one
-SELECT EXISTS(
-    SELECT 1 FROM visible_note_folders
-    WHERE workspace_id = ?1
-      AND (
-          (rel_path >= ?2 AND rel_path < ?3)
-          OR (?4 >= rel_path || '/' AND ?4 < rel_path || '0')
-      )
-)
-`
-
-type HasNoteFolderOverlapParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ChildStart  string `json:"child_start"`
-	ChildEnd    string `json:"child_end"`
-	FolderPath  string `json:"folder_path"`
-}
-
-func (q *Queries) HasNoteFolderOverlap(ctx context.Context, arg HasNoteFolderOverlapParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, hasNoteFolderOverlap,
-		arg.WorkspaceID,
-		arg.ChildStart,
-		arg.ChildEnd,
-		arg.FolderPath,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const insertNotePin = `-- name: InsertNotePin :execrows
 INSERT INTO note_pins(workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING
 `
@@ -201,29 +137,25 @@ func (q *Queries) InsertNotePin(ctx context.Context, arg InsertNotePinParams) (i
 	return result.RowsAffected()
 }
 
-const listNoteFolderPositions = `-- name: ListNoteFolderPositions :many
-SELECT item_id, position FROM active_note_folders WHERE workspace_id = ?
-ORDER BY position, rel_path, item_id
+const listFormerNoteFolders = `-- name: ListFormerNoteFolders :many
+SELECT rel_path FROM visible_note_folders WHERE workspace_id = ?
+  AND rel_path <> 'Notes' AND rel_path NOT GLOB 'Notes/*'
+ORDER BY rel_path
 `
 
-type ListNoteFolderPositionsRow struct {
-	ItemID   string `json:"item_id"`
-	Position int64  `json:"position"`
-}
-
-func (q *Queries) ListNoteFolderPositions(ctx context.Context, workspaceID string) ([]ListNoteFolderPositionsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listNoteFolderPositions, workspaceID)
+func (q *Queries) ListFormerNoteFolders(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listFormerNoteFolders, workspaceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListNoteFolderPositionsRow{}
+	items := []string{}
 	for rows.Next() {
-		var i ListNoteFolderPositionsRow
-		if err := rows.Scan(&i.ItemID, &i.Position); err != nil {
+		var rel_path string
+		if err := rows.Scan(&rel_path); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, rel_path)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -420,7 +352,6 @@ FROM drive_items
 JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item_id = drive_items.id
 LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
 WHERE drive_items.workspace_id = ?1 AND drive_items.id > CAST(?2 AS TEXT)
-  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = ?1)
   AND (CAST(?3 AS TEXT) = '' OR EXISTS (
       SELECT 1 FROM drive_workspaces WHERE workspace_id = ?1
         AND local_root_path = ?3 AND local_root_inode = 's3'
@@ -496,7 +427,6 @@ LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = 
 LEFT JOIN notes_fts_entries AS f ON f.workspace_id = e.workspace_id AND f.item_id = e.item_id
 LEFT JOIN note_link_sources AS links ON links.workspace_id = e.workspace_id AND links.item_id = e.item_id
 WHERE drive_items.workspace_id = ?1 AND drive_items.id > CAST(?2 AS TEXT)
-  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = ?1)
   AND (CAST(?3 AS TEXT) = '' OR EXISTS (
       SELECT 1 FROM drive_workspaces WHERE workspace_id = ?1
         AND local_root_path = ?3 AND local_root_inode = 's3'
@@ -572,7 +502,6 @@ JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item
 LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
 LEFT JOIN notes_fts_entries AS f ON f.workspace_id = e.workspace_id AND f.item_id = e.item_id
 WHERE drive_items.workspace_id = ?1 AND drive_items.id > CAST(?2 AS TEXT)
-  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = ?1)
   AND (CAST(?3 AS TEXT) = '' OR EXISTS (
       SELECT 1 FROM drive_workspaces WHERE workspace_id = ?1
         AND local_root_path = ?3 AND local_root_inode = 's3'
@@ -638,35 +567,4 @@ func (q *Queries) ListUnindexedNoteSearch(ctx context.Context, arg ListUnindexed
 		return nil, err
 	}
 	return items, nil
-}
-
-const noteFolderRegistrationExists = `-- name: NoteFolderRegistrationExists :one
-SELECT EXISTS(SELECT 1 FROM note_folders WHERE workspace_id = ? AND item_id = ?)
-`
-
-type NoteFolderRegistrationExistsParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ItemID      string `json:"item_id"`
-}
-
-func (q *Queries) NoteFolderRegistrationExists(ctx context.Context, arg NoteFolderRegistrationExistsParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, noteFolderRegistrationExists, arg.WorkspaceID, arg.ItemID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const updateNoteFolderPosition = `-- name: UpdateNoteFolderPosition :exec
-UPDATE note_folders SET position = ? WHERE workspace_id = ? AND item_id = ?
-`
-
-type UpdateNoteFolderPositionParams struct {
-	Position    int64  `json:"position"`
-	WorkspaceID string `json:"workspace_id"`
-	ItemID      string `json:"item_id"`
-}
-
-func (q *Queries) UpdateNoteFolderPosition(ctx context.Context, arg UpdateNoteFolderPositionParams) error {
-	_, err := q.db.ExecContext(ctx, updateNoteFolderPosition, arg.Position, arg.WorkspaceID, arg.ItemID)
-	return err
 }

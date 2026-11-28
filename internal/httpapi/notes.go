@@ -27,7 +27,7 @@ type noteFoldersOutput struct {
 
 type listNotesInput struct {
 	Tag      string `query:"tag" maxLength:"256" doc:"Match an inline or YAML tag and its descendants. Case-insensitive."`
-	ParentID string `query:"parent_id" doc:"Optional registered Note Folder or subfolder ID."`
+	ParentID string `query:"parent_id" doc:"Optional Workspace Notes folder or descendant ID."`
 	Preview  bool   `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
 	Direct   bool   `query:"direct" doc:"List only notes directly in the selected folder."`
 	Sort     string `query:"sort" default:"modified" enum:"modified,name,created" doc:"Pins always come first. Created sorts by the time Outpost first indexed the file."`
@@ -53,11 +53,11 @@ type noteDocumentOutput struct {
 type createNoteInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
 	Body           struct {
-		ParentID         string `json:"parent_id,omitempty" doc:"Optional destination folder. Defaults to the first registered Note Folder, or the Drive root when drive_destination is true."`
+		ParentID         string `json:"parent_id,omitempty" doc:"Optional destination folder. Defaults to the Workspace Notes folder, or the Drive root when drive_destination is true."`
 		Name             string `json:"name,omitempty" doc:"Optional .md filename. Defaults to auto-numbered Untitled.md."`
 		AutoNumber       bool   `json:"auto_number,omitempty" doc:"Number the filename when a collision exists."`
 		Content          string `json:"content,omitempty" doc:"Optional initial UTF-8 Markdown content."`
-		DriveDestination bool   `json:"drive_destination,omitempty" doc:"Allow a visible Drive folder outside registered Note Folders when recovering standalone Markdown."`
+		DriveDestination bool   `json:"drive_destination,omitempty" doc:"Allow a visible Drive folder outside the Workspace Notes tree when recovering standalone Markdown."`
 		TemplateID       string `json:"template_id,omitempty" maxLength:"64" doc:"Optional Markdown template ID in the configured Templates folder. Use in place of content."`
 		TimeZone         string `json:"time_zone,omitempty" maxLength:"128" doc:"IANA time zone for template placeholders. Defaults to UTC."`
 	}
@@ -142,7 +142,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 		return &noteMetadataOutput{CacheControl: "private, no-store", Body: metadata}, nil
 	})
 
-	foldersOp := accountOperation("listNoteFolders", http.MethodGet, notesBasePath+"/folders", "List registered Note Folders", "Notes")
+	foldersOp := accountOperation("listNoteFolders", http.MethodGet, notesBasePath+"/folders", "Get the Workspace Notes folder and availability", "Notes")
 	foldersOp.Errors = append(foldersOp.Errors, http.StatusServiceUnavailable)
 	huma.Register(api, foldersOp, func(ctx context.Context, _ *struct{}) (*noteFoldersOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
@@ -156,7 +156,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 		return &noteFoldersOutput{CacheControl: "private, no-store", Body: folders}, nil
 	})
 
-	listOp := accountOperation("listNotes", http.MethodGet, notesBasePath, "List Markdown notes in registered Note Folders", "Notes")
+	listOp := accountOperation("listNotes", http.MethodGet, notesBasePath, "List Markdown notes in the Workspace Notes tree", "Notes")
 	listOp.Errors = append(listOp.Errors, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	huma.Register(api, listOp, func(ctx context.Context, input *listNotesInput) (*listNotesOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
@@ -172,7 +172,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 		return &listNotesOutput{CacheControl: "private, no-store", Body: listing}, nil
 	})
 
-	createOp := accountOperation("createNote", http.MethodPost, notesBasePath, "Create a Markdown note in a registered Note Folder", "Notes")
+	createOp := accountOperation("createNote", http.MethodPost, notesBasePath, "Create a Markdown note in the Workspace Notes tree", "Notes")
 	createOp.DefaultStatus = http.StatusCreated
 	createOp.MaxBodyBytes = drive.MaxNoteBytes + (64 << 10)
 	createOp.Errors = append(createOp.Errors, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
@@ -376,16 +376,8 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 		p := NewProblem(http.StatusUnprocessableEntity, "invalid_utf8", "This Markdown file contains non-UTF-8 bytes and cannot be edited here.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
-	case errors.Is(err, drive.ErrNoteFolderOverlap):
-		p := NewProblem(http.StatusConflict, "note_folder_overlap", "This folder overlaps an existing Note Folder.")
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return p
-	case errors.Is(err, drive.ErrNoteFolderPosition):
-		p := NewProblem(http.StatusUnprocessableEntity, "note_folder_position", "That position is no longer in the Note Folder list.")
-		p.RequestID = logging.RequestIDFromContext(ctx)
-		return p
 	case errors.Is(err, drive.ErrNoNoteFolder):
-		p := NewProblem(http.StatusConflict, "no_note_folder", "No Note Folder is registered for this Workspace.")
+		p := NewProblem(http.StatusConflict, "no_note_folder", "The Workspace Notes folder is unavailable.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
 	case errors.Is(err, drive.ErrContentChanged):

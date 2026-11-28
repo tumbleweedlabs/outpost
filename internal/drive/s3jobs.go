@@ -253,6 +253,9 @@ func (s *Service) planS3Mutation(ctx context.Context, m *storageMutation, req S3
 		if err != nil {
 			return nil, err
 		}
+		if req.Action != S3Copy && protectedNotes(row) {
+			return nil, ErrProtectedNotes
+		}
 		if _, exists := paths[row.RelPath]; exists {
 			return nil, ErrInvalidSelection
 		}

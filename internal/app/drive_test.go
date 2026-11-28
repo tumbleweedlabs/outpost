@@ -71,14 +71,12 @@ func TestDriveUpgradesPhaseZeroAndDiscoversPlainFiles(t *testing.T) {
 	for _, item := range rootPage.Items {
 		names = append(names, item.Name)
 	}
-	if !slices.Equal(names, []string{"Files", "Music", "Notes (2)", "Photos", "Videos (2)", "Notes", oddName}) {
+	if !slices.Equal(names, []string{"Files", "Notes", oddName}) {
 		t.Fatalf("unexpected visible names: %q", names)
 	}
 	files := driveItemNamed(t, rootPage.Items, "Files")
-	notes := driveItemNamed(t, rootPage.Items, "Notes (2)")
-	var noteFolder string
-	if err := ti.DB.Reader().QueryRowContext(t.Context(), "SELECT item_id FROM note_folders WHERE workspace_id = ?", user.WorkspaceID).Scan(&noteFolder); err != nil || noteFolder != notes.ID {
-		t.Fatalf("default Notes folder = %q, error %v", noteFolder, err)
+	if item := driveItemNamed(t, rootPage.Items, "Notes"); item.Kind != "file" {
+		t.Fatalf("occupied Notes path changed: %+v", item)
 	}
 	query := "?parent_id=" + files.ID + "&limit=13"
 	var all []drive.Item
@@ -165,10 +163,10 @@ func TestDriveNewAccountsDoNotClaimExistingDirectories(t *testing.T) {
 		}
 		session := loginAccount(t, ti, test.username, isolationPassword)
 		items := listDrive(t, ti, session, "").Items
-		if len(items) != 5 {
+		if len(items) != 1 {
 			t.Fatalf("new Workspace has %d items", len(items))
 		}
-		for _, seed := range []string{"Files", "Photos", "Music", "Videos", "Notes"} {
+		for _, seed := range []string{"Notes"} {
 			item := driveItemNamed(t, items, seed)
 			if item.Kind != "folder" {
 				t.Fatalf("seed %q is not a folder", seed)
@@ -181,6 +179,7 @@ func TestDriveNewAccountsDoNotClaimExistingDirectories(t *testing.T) {
 func TestDriveListingIsScopedForSessionsAndBearer(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	first := listDrive(t, f.ti, f.aliceCookie, "?limit=1")
 	if first.NextCursor == nil {
 		t.Fatal("expected a cursor for Alice")
@@ -372,11 +371,12 @@ func TestDriveAdoptsExistingProvisionedRoot(t *testing.T) {
 func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	service := f.ti.Instance.Drive()
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	otherFolder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	otherFolder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	initial := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	for _, name := range []string{"../escape", "a\\b", "a:b", "COM1.txt", "LPT².TXT", ".trash", ".git", "tail ", "tail.", "~$temp", "a\x00b"} {
 		if _, err := service.CreateFile(ctx, f.alice.WorkspaceID, files.ID, name, strings.NewReader("bytes")); !errors.Is(err, drive.ErrInvalidName) {
@@ -446,6 +446,7 @@ func TestDriveMutationStagesBytesAndRecordsOneChange(t *testing.T) {
 func TestDriveCommitRechecksNamesAfterStaging(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	service := f.ti.Instance.Drive()
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
@@ -532,6 +533,7 @@ func TestDriveCancellationAndRecreation(t *testing.T) {
 func TestDriveScanFailureStaysInItsWorkspace(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	aliceRoot := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	bobRoot := f.ti.WorkspaceStoragePath(t, f.bob.WorkspaceID)
 	if err := f.ti.Instance.Close(); err != nil {
@@ -549,12 +551,13 @@ func TestDriveScanFailureStaysInItsWorkspace(t *testing.T) {
 	if bytes.Contains(raw, []byte(bobRoot)) {
 		t.Fatal("storage error exposed a host path")
 	}
-	driveItemNamed(t, listDrive(t, restarted, f.bobCookie, "").Items, "Files")
+	driveItemNamed(t, listDrive(t, restarted, f.bobCookie, "").Items, "Notes")
 }
 
 func TestDriveRecoversPublishedBytesAfterIndexFailure(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	ctx := t.Context()
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	_, err := f.ti.DB.Writer().ExecContext(ctx, `CREATE TRIGGER test_abort_drive_index
@@ -570,7 +573,7 @@ func TestDriveRecoversPublishedBytesAfterIndexFailure(t *testing.T) {
 	assertDriveBytes(t, filepath.Join(root, "committed.txt"), []byte("complete bytes"))
 	res, raw := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
-	driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	if _, err := f.ti.DB.Writer().ExecContext(ctx, "DROP TRIGGER test_abort_drive_index"); err != nil {
 		t.Fatal(err)
 	}
@@ -814,4 +817,11 @@ func latestWorkspaceChange(t *testing.T, ti *testutil.TestInstance, workspaceID 
 		t.Fatal(err)
 	}
 	return latest
+}
+
+func createOrdinaryDriveFolders(t *testing.T, f isolationFixture) {
+	t.Helper()
+	for _, name := range []string{"Files", "Photos", "Music", "Videos"} {
+		driveCreateFolder(t, f, "", name, nil)
+	}
 }

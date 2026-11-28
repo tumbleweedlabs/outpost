@@ -5,34 +5,10 @@ JOIN drive_items AS d ON d.workspace_id = nf.workspace_id AND d.id = nf.item_id
 WHERE nf.workspace_id = ?
 ORDER BY nf.position, d.rel_path, d.id;
 
--- name: AppendNoteFolderRegistration :exec
-INSERT INTO note_folders (workspace_id, item_id, position)
-VALUES (sqlc.arg(workspace_id), sqlc.arg(item_id), (
-    SELECT COALESCE(MAX(position) + 1, 0) FROM note_folders WHERE workspace_id = sqlc.arg(workspace_id)
-)) ON CONFLICT DO NOTHING;
-
--- name: NoteFolderRegistrationExists :one
-SELECT EXISTS(SELECT 1 FROM note_folders WHERE workspace_id = ? AND item_id = ?);
-
--- name: HasNoteFolderOverlap :one
-SELECT EXISTS(
-    SELECT 1 FROM visible_note_folders
-    WHERE workspace_id = sqlc.arg(workspace_id)
-      AND (
-          (rel_path >= sqlc.arg(child_start) AND rel_path < sqlc.arg(child_end))
-          OR (sqlc.arg(folder_path) >= rel_path || '/' AND sqlc.arg(folder_path) < rel_path || '0')
-      )
-);
-
--- name: ListNoteFolderPositions :many
-SELECT item_id, position FROM active_note_folders WHERE workspace_id = ?
-ORDER BY position, rel_path, item_id;
-
--- name: UpdateNoteFolderPosition :exec
-UPDATE note_folders SET position = ? WHERE workspace_id = ? AND item_id = ?;
-
--- name: DeleteNoteFolderRegistration :execrows
-DELETE FROM note_folders WHERE workspace_id = ? AND item_id = ?;
+-- name: ListFormerNoteFolders :many
+SELECT rel_path FROM visible_note_folders WHERE workspace_id = ?
+  AND rel_path <> 'Notes' AND rel_path NOT GLOB 'Notes/*'
+ORDER BY rel_path;
 
 -- name: InsertNotePin :execrows
 INSERT INTO note_pins(workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING;
@@ -95,7 +71,6 @@ FROM drive_items
 JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item_id = drive_items.id
 LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
 WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAST(sqlc.arg(after_id) AS TEXT)
-  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = sqlc.arg(workspace_id))
   AND (CAST(sqlc.arg(s3_binding_path) AS TEXT) = '' OR EXISTS (
       SELECT 1 FROM drive_workspaces WHERE workspace_id = sqlc.arg(workspace_id)
         AND local_root_path = sqlc.arg(s3_binding_path) AND local_root_inode = 's3'
@@ -112,7 +87,6 @@ LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = 
 LEFT JOIN notes_fts_entries AS f ON f.workspace_id = e.workspace_id AND f.item_id = e.item_id
 LEFT JOIN note_link_sources AS links ON links.workspace_id = e.workspace_id AND links.item_id = e.item_id
 WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAST(sqlc.arg(after_id) AS TEXT)
-  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = sqlc.arg(workspace_id))
   AND (CAST(sqlc.arg(s3_binding_path) AS TEXT) = '' OR EXISTS (
       SELECT 1 FROM drive_workspaces WHERE workspace_id = sqlc.arg(workspace_id)
         AND local_root_path = sqlc.arg(s3_binding_path) AND local_root_inode = 's3'
@@ -140,7 +114,6 @@ JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item
 LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
 LEFT JOIN notes_fts_entries AS f ON f.workspace_id = e.workspace_id AND f.item_id = e.item_id
 WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAST(sqlc.arg(after_id) AS TEXT)
-  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = sqlc.arg(workspace_id))
   AND (CAST(sqlc.arg(s3_binding_path) AS TEXT) = '' OR EXISTS (
       SELECT 1 FROM drive_workspaces WHERE workspace_id = sqlc.arg(workspace_id)
         AND local_root_path = sqlc.arg(s3_binding_path) AND local_root_inode = 's3'

@@ -18,7 +18,7 @@ const (
 	// driveSearchSchemaVersion tracks the FTS5 table/tokenizer/tokenization
 	// schema version. Bumping this triggers a non-blocking background rebuild
 	// via the durable jobs queue for existing Workspaces.
-	driveSearchSchemaVersion = 2
+	driveSearchSchemaVersion = 3
 
 	// DriveSearchRebuildJobKind is the durable job kind for rebuilding a
 	// Workspace's Drive FTS5 search index in bounded batches.

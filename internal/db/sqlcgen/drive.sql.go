@@ -590,20 +590,6 @@ func (q *Queries) MarkDriveItemMissing(ctx context.Context, arg MarkDriveItemMis
 	return err
 }
 
-const registerNoteFolder = `-- name: RegisterNoteFolder :exec
-INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING
-`
-
-type RegisterNoteFolderParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ItemID      string `json:"item_id"`
-}
-
-func (q *Queries) RegisterNoteFolder(ctx context.Context, arg RegisterNoteFolderParams) error {
-	_, err := q.db.ExecContext(ctx, registerNoteFolder, arg.WorkspaceID, arg.ItemID)
-	return err
-}
-
 const relocateDriveItem = `-- name: RelocateDriveItem :execrows
 UPDATE drive_items
 SET rel_path = ?, parent_id = ?, name = ?, size_bytes = ?, modified_ns = ?, classification = ?, self_write = ?

@@ -24,6 +24,7 @@ const (
 func TestDriveFollowsExternalMovesAndReplaysAfterRestart(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", time.Time{})
 	waitDriveWatch(t, f.ti, f.bobCookie, "watch", "ready", time.Time{})

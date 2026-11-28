@@ -72,7 +72,7 @@ func TestWorkspaceStorageAttachAndDetach(t *testing.T) {
 	if attachedItem.ID == oldItem.ID {
 		t.Fatal("same-named items in different roots shared an ID")
 	}
-	driveItemNamed(t, items, "Notes (2)")
+	driveItemNamed(t, items, "Notes")
 	report := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+reports.ID).Items, "private-report.txt")
 	if _, err := f.ti.Instance.Drive().CreateFile(t.Context(), f.alice.WorkspaceID, reports.ID, "new.txt", strings.NewReader("new file")); err != nil {
 		t.Fatal(err)
@@ -194,6 +194,7 @@ func TestWorkspaceStorageRejectsOverlappingConfigAtStartup(t *testing.T) {
 func TestWorkspaceStorageKeepsIndexWhenVolumeIsAbsentAtStartup(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	endpoint := adminUserPath + "/" + f.alice.ID + "/storage"
 	mountpoint := filepath.Join(t.TempDir(), "mounted")
 	parkedVolume := filepath.Join(filepath.Dir(mountpoint), "volume")
@@ -219,7 +220,7 @@ func TestWorkspaceStorageKeepsIndexWhenVolumeIsAbsentAtStartup(t *testing.T) {
 	missing := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir))
 	res, raw = driveGetAfterIndex(t, missing, f.aliceCookie, driveItemsPath)
 	assertAccountStatus(t, res, raw, http.StatusServiceUnavailable, "storage_unavailable")
-	driveItemNamed(t, listDrive(t, missing, f.bobCookie, "").Items, "Files")
+	driveItemNamed(t, listDrive(t, missing, f.bobCookie, "").Items, "Notes")
 	entries, err := os.ReadDir(mountpoint)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("Outpost seeded the empty mountpoint: %v, %v", entries, err)

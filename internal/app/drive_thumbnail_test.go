@@ -158,6 +158,7 @@ func TestDriveThumbnailRejectsOverLimitAndMalformedImages(t *testing.T) {
 func TestDriveThumbnailCacheReusesMovesAndRejectsLiveEdits(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t, testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_PREVIEW_CACHE_BYTES": "8192"}))
+	createOrdinaryDriveFolders(t, f)
 	photo := seedPreviewBytes(t, f, "01-photo.png", makeTestPNG(t, 200, 150))
 	second := seedPreviewBytes(t, f, "02-photo.png", makeTestPNG(t, 100, 50))
 	third := seedPreviewBytes(t, f, "03-photo.png", makeTestPNG(t, 50, 20))
