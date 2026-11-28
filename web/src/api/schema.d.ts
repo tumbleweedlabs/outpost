@@ -2582,6 +2582,11 @@ export interface components {
             hidden: boolean;
             id: string;
             name: string;
+            /**
+             * Format: int64
+             * @description Display order shared with native Calendar clients. Lower values appear first.
+             */
+            order: number;
             slug: string;
         };
         CapabilityOutputBody: {

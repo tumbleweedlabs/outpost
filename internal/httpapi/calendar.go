@@ -32,6 +32,7 @@ type CalendarResource struct {
 	Slug   string `json:"slug"`
 	Color  string `json:"color" doc:"Local display color as #RRGGBB."`
 	Hidden bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
+	Order  int64  `json:"order" doc:"Display order shared with native Calendar clients. Lower values appear first."`
 	ETag   string `json:"etag"`
 }
 
@@ -123,7 +124,7 @@ var calendarSlugSeparator = regexp.MustCompile("[^a-z0-9]+")
 func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 	tag := calendarETag(row.ID, row.Version)
 	return &calendarOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarResource{
-		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, ETag: tag,
+		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, Order: row.DavOrder, ETag: tag,
 	}}
 }
 

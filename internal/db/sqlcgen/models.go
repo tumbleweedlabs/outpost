@@ -48,13 +48,24 @@ type AuditLog struct {
 }
 
 type Calendar struct {
-	ID          string `json:"id"`
-	WorkspaceID string `json:"workspace_id"`
-	Slug        string `json:"slug"`
-	Name        string `json:"name"`
-	Version     int64  `json:"version"`
-	Color       string `json:"color"`
-	Hidden      bool   `json:"hidden"`
+	ID               string `json:"id"`
+	WorkspaceID      string `json:"workspace_id"`
+	Slug             string `json:"slug"`
+	Name             string `json:"name"`
+	Version          int64  `json:"version"`
+	Color            string `json:"color"`
+	Hidden           bool   `json:"hidden"`
+	DavRevision      int64  `json:"dav_revision"`
+	DavColorAlpha    string `json:"dav_color_alpha"`
+	DavSymbolicColor string `json:"dav_symbolic_color"`
+	DavOrder         int64  `json:"dav_order"`
+}
+
+type CalendarDavChange struct {
+	CalendarID string         `json:"calendar_id"`
+	Name       string         `json:"name"`
+	Revision   int64          `json:"revision"`
+	EventID    sql.NullString `json:"event_id"`
 }
 
 type CalendarEvent struct {
