@@ -25,6 +25,10 @@
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe
   creation and conditional edits and deletion.
+- Inspect the stored vCard from a Contact or open its email addresses in the
+  system mail app. Contacts support nickname-only cards and labeled important
+  dates. The authenticated API serves the canonical card at
+  `GET /api/v1/contacts/{id}/vcard`.
 
 - Settings → Security → App Passwords provides a copyable CalDAV server URL
   and username. `GET /api/v1/me/dav` returns those details to authenticated
