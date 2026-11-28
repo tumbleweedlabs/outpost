@@ -1,0 +1,93 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, post, test } from './instance';
+
+const account = { email: 'admin@example.test', password: 'outpost smoke admin password' };
+test.use({ driveSeed: account });
+
+test('reads and edits Styled Markdown widgets without rewriting the source', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Styled.md');
+  const corpus = await readFile(new URL('../../testdata/obsidian/02-crlf-windows-obsidian.md', import.meta.url), 'utf8');
+  const source = corpus + '\r\n%%\r\n# A hidden heading\r\n\r\n- [ ] Hidden task\r\n%% Visible after the comment.\r\n';
+  await writeFile(path, source);
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'Styled', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  const table = editor.getByRole('table');
+  await expect(table.getByRole('columnheader', { name: 'Key' })).toBeVisible();
+  await expect(table.getByRole('cell', { name: 'crlf' })).toBeVisible();
+  await expect(editor).toContainText('Line Endings');
+  await expect(editor).not.toContainText('[!warning]');
+  await expect(editor.locator('.cm-styled-highlight')).toHaveText('highlights');
+  await expect(editor).not.toContainText('inline comment');
+  await expect(editor).not.toContainText('A hidden heading');
+  await expect(editor.getByRole('checkbox', { name: 'Hidden task' })).toHaveCount(0);
+  await expect(editor).toContainText('Visible after the comment.');
+
+  await table.getByRole('cell', { name: 'crlf' }).click();
+  await expect(table).toHaveCount(0);
+  await expect(editor).toContainText('| eol   | crlf  |');
+  await editor.press('ControlOrMeta+Home');
+  await expect(table).toBeVisible();
+
+  await editor.getByRole('button', { name: 'Edit hidden comment' }).first().click();
+  await expect(editor).toContainText('%%inline comment%%');
+  await expect(editor).not.toContainText('==highlights==');
+  await editor.press('ControlOrMeta+Home');
+  await expect(editor).not.toContainText('inline comment');
+
+  await editor.getByRole('checkbox', { name: /Sync with/ }).check();
+  await expect.poll(() => readFile(path, 'utf8')).toBe(source.replace('* [ ] Sync', '* [x] Sync'));
+  await editor.press('ControlOrMeta+e');
+  await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(table).toHaveCount(0);
+  await editor.press('ControlOrMeta+z');
+  await expect.poll(() => readFile(path, 'utf8')).toBe(source);
+});
+
+test('formats a selection and inserts a slash action in the same editor history', async ({ page, context, origin, dataDir }) => {
+  const path = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes', 'Formatting.md');
+  await writeFile(path, 'Alpha beta\r\n\r\n');
+  await post(context, origin, '/auth/login', { identifier: account.email, password: account.password });
+  await post(context, origin, '/drive/rescan');
+  await page.goto('/notes');
+  await page.getByRole('link', { name: 'Formatting', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Note editor' });
+  await editor.press('ControlOrMeta+Home');
+  for (let count = 0; count < 5; count++) await editor.press('Shift+ArrowRight');
+  const formats = page.getByRole('toolbar', { name: 'Text formatting' });
+  await expect(formats).toBeVisible();
+  await editor.press('Alt+F10');
+  await expect(formats.getByRole('button', { name: 'Bold' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(formats.getByRole('button', { name: 'Italic' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(editor).toBeFocused();
+  await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n');
+  await editor.press('ControlOrMeta+i');
+
+  await editor.press('ControlOrMeta+End');
+  await page.keyboard.type('/tip');
+  await expect(page.getByRole('option', { name: /Tip callout/i })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n> [!tip] Tip\r\n> ');
+
+  await editor.press('ControlOrMeta+e');
+  await expect(formats).toHaveCount(0);
+  await editor.press('ControlOrMeta+z');
+  await expect(editor).toContainText('/tip');
+
+  // A divider inserted immediately after prose must stay a divider.
+  await editor.press('ControlOrMeta+e');
+  await editor.press('ControlOrMeta+Home');
+  await editor.press('End');
+  await editor.press('Enter');
+  await page.keyboard.type('/divider');
+  await expect(page.getByRole('option', { name: 'Divider' })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => readFile(path, 'utf8')).toBe('*Alpha* beta\r\n\r\n---\r\n\r\n/tip');
+});
