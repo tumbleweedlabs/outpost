@@ -282,7 +282,7 @@ func (s *Service) followWorkspace(ctx context.Context, workspace sqlcgen.ListDri
 			continue
 		case err, ok := <-watchErrors:
 			if ok {
-				s.logger.WarnContext(ctx, "Drive watcher interrupted", "workspace_id", workspace.WorkspaceID, "error", err)
+				s.logger.WarnContext(ctx, "Drive watcher interrupted", "workspace_id", workspace.WorkspaceID, scanErrorAttr(err))
 			}
 			watch.close()
 			watch.retryAfter = time.Now().Add(pollInterval)
@@ -374,7 +374,7 @@ func (s *Service) followS3Step(ctx context.Context, workspace sqlcgen.ListDriveW
 	}
 	if err != nil || outcome.partial {
 		if err != nil && m.snapshot().State != "failed" {
-			s.logger.WarnContext(ctx, "could not list Workspace S3 storage", "workspace_id", workspace.WorkspaceID, "error", err)
+			s.logger.WarnContext(ctx, "could not list Workspace S3 storage", "workspace_id", workspace.WorkspaceID, scanErrorAttr(err))
 		}
 		status.State = "failed"
 		interval = s3RetryPollInterval
@@ -397,7 +397,7 @@ func (s *Service) followS3Step(ctx context.Context, workspace sqlcgen.ListDriveW
 	// Project Note metadata afterward and publish its own change signals.
 	if outcome.s3NoteTarget != nil {
 		if err := s.refreshS3NoteMetadata(ctx, workspace.WorkspaceID, *outcome.s3NoteTarget); err != nil && ctx.Err() == nil {
-			s.logger.WarnContext(ctx, "could not refresh S3 Note metadata", "workspace_id", workspace.WorkspaceID, "error", err)
+			s.logger.WarnContext(ctx, "could not refresh S3 Note metadata", "workspace_id", workspace.WorkspaceID, scanErrorAttr(err))
 		}
 	}
 

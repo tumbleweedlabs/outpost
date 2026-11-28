@@ -406,7 +406,7 @@ func (s *Service) scanAndReport(ctx context.Context, workspace sqlcgen.ListDrive
 	}
 	if err != nil {
 		if _, failed := s.unavailable.LoadOrStore(workspace.WorkspaceID, struct{}{}); !failed {
-			s.logger.ErrorContext(ctx, "could not scan Workspace storage", "workspace_id", workspace.WorkspaceID, "error", err)
+			s.logger.ErrorContext(ctx, "could not scan Workspace storage", "workspace_id", workspace.WorkspaceID, scanErrorAttr(err))
 		}
 	} else {
 		s.unavailable.Delete(workspace.WorkspaceID)

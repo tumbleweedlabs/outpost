@@ -39,7 +39,7 @@ func (s *Service) reconcileFailedS3Copies(ctx context.Context, workspaceID strin
 			cleanupErr = ErrReadOnly
 		}
 		if cleanupErr != nil {
-			s.logger.WarnContext(ctx, "S3 copy cleanup pending", "workspace_id", workspaceID, "job_id", row.ID, "error", cleanupErr)
+			s.logger.WarnContext(ctx, "S3 copy cleanup pending", "workspace_id", workspaceID, "job_id", row.ID, scanErrorAttr(cleanupErr))
 			// The listing is older than cleanup. Hide the unfinished copy until
 			// rollback or retry is possible. Existing index rows remain usable.
 			for _, obj := range plan.Objects {
