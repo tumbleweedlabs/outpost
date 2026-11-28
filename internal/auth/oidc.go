@@ -30,9 +30,10 @@ const (
 type OIDCPurpose string
 
 const (
-	OIDCLogin  OIDCPurpose = "login"
-	OIDCLink   OIDCPurpose = "link"
-	OIDCStepUp OIDCPurpose = "step_up"
+	OIDCLogin             OIDCPurpose = "login"
+	OIDCLink              OIDCPurpose = "link"
+	OIDCStepUp            OIDCPurpose = "step_up"
+	OIDCMasterKeyDownload OIDCPurpose = "master_key_download"
 )
 
 type OIDCStart struct {
@@ -57,7 +58,7 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 	}
 	switch purpose {
 	case OIDCLogin:
-	case OIDCLink, OIDCStepUp:
+	case OIDCLink, OIDCStepUp, OIDCMasterKeyDownload:
 		if p == nil || p.AuthKind != authctx.AuthKindSession {
 			return OIDCStart{}, authctx.ErrUnauthenticated
 		}
@@ -66,6 +67,11 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 		}
 	default:
 		return OIDCStart{}, ErrOIDCFlow
+	}
+	if purpose == OIDCMasterKeyDownload {
+		if err := s.CheckMasterKeyBackup(ctx, p); err != nil {
+			return OIDCStart{}, err
+		}
 	}
 	next, err := ValidateNextRedirect(next)
 	if err != nil {
@@ -98,7 +104,7 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 	}
 	err = s.store.WriteQueries().InsertOIDCFlow(ctx, sqlcgen.InsertOIDCFlowParams{
 		StateHash: hashOpaqueToken("oidc.state", state), BrowserHash: hashOpaqueToken("oidc.browser", browserToken),
-		ConfigHash: oidcConfigHash(cfg), Nonce: nonce, Verifier: verifier,
+		ConfigHash: s.oidcFlowConfigHash(cfg, purpose), Nonce: nonce, Verifier: verifier,
 		Purpose: string(purpose), SessionID: sessionID, NextUrl: next, ExpiresAt: db.FormatTime(expires),
 	})
 	if err != nil {
@@ -106,7 +112,7 @@ func (s *Service) BeginOIDC(ctx context.Context, purpose OIDCPurpose, p *authctx
 	}
 	client := provider.client(cfg, "")
 	options := []oauth2.AuthCodeOption{oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)}
-	if purpose == OIDCStepUp {
+	if purpose == OIDCStepUp || purpose == OIDCMasterKeyDownload {
 		options = append(options, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
 	}
 	return OIDCStart{URL: client.AuthCodeURL(state, options...), State: state, BrowserToken: browserToken, ExpiresAt: expires}, nil
@@ -127,10 +133,10 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 		return OIDCResult{}, err
 	}
 	cfg := s.cfgFn()
-	if input.Code == "" || !cfg.OIDCEnabled() || flow.ConfigHash != oidcConfigHash(cfg) {
+	purpose := OIDCPurpose(flow.Purpose)
+	if input.Code == "" || !cfg.OIDCEnabled() || flow.ConfigHash != s.oidcFlowConfigHash(cfg, purpose) {
 		return OIDCResult{}, ErrOIDCFlow
 	}
-	purpose := OIDCPurpose(flow.Purpose)
 	p := input.Principal
 	if purpose != OIDCLogin && (p == nil || p.AuthKind != authctx.AuthKindSession || p.TokenID != flow.SessionID.String) {
 		return OIDCResult{}, ErrOIDCFlow
@@ -170,7 +176,7 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	if flow.ConfigHash != oidcConfigHash(s.cfgFn()) {
+	if flow.ConfigHash != s.oidcFlowConfigHash(s.cfgFn(), purpose) {
 		return OIDCResult{}, ErrOIDCFlow
 	}
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -180,7 +186,12 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 				return err
 			}
 			return bindOIDCIdentity(ctx, q, p.UserID, p.WorkspaceID, token.Issuer, token.Subject, input.ClientIP, now)
-		case OIDCStepUp:
+		case OIDCStepUp, OIDCMasterKeyDownload:
+			if purpose == OIDCMasterKeyDownload {
+				if err := s.checkMasterKeyBackup(ctx, q, p); err != nil {
+					return err
+				}
+			}
 			return s.finishOIDCStepUp(ctx, q, cfg, p, flow, token, claims, input.ClientIP)
 		case OIDCLogin:
 			user, err := s.resolveOIDCUser(ctx, q, cfg, token, claims, input.ClientIP, now)
@@ -210,7 +221,23 @@ func (s *Service) FinishOIDC(ctx context.Context, input OIDCCallback) (OIDCResul
 			return ErrOIDCFlow
 		}
 	})
+	if err == nil && purpose == OIDCMasterKeyDownload {
+		verifiedAt := time.Unix(claims.AuthTime, 0)
+		if verifiedAt.After(now) {
+			verifiedAt = now
+		}
+		s.GrantMasterKeyDownload(p, verifiedAt.Add(StepUpWindow))
+	}
 	return result, err
+}
+
+// An in-flight download verification is also bound to the key active at start.
+func (s *Service) oidcFlowConfigHash(cfg *config.Config, purpose OIDCPurpose) string {
+	hash := oidcConfigHash(cfg)
+	if purpose == OIDCMasterKeyDownload {
+		return hashOpaqueToken("oidc.master_key_download", hash+":"+s.crypto.Ring().PrimaryFingerprint())
+	}
+	return hash
 }
 
 func (s *Service) finishOIDCStepUp(ctx context.Context, q *sqlcgen.Queries, cfg *config.Config, p *authctx.Principal,
