@@ -37,6 +37,7 @@ type capabilityOutput struct {
 		} `json:"limits"`
 		Features struct {
 			AppPasswords bool `json:"app_passwords"`
+			Calendar     bool `json:"calendar"`
 			Drive        bool `json:"drive"`
 			DriveWrite   bool `json:"drive_write"`
 			DAV          bool `json:"dav"`
@@ -82,6 +83,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		out.Body.Limits.MaxSimpleUploadBytes = int(maxSimpleUploadBytes(deps))
 		out.Body.Limits.TUSChunkBytes = int(tusChunkBytes(deps))
 		out.Body.Features.AppPasswords = true
+		out.Body.Features.Calendar = deps.Store != nil && deps.Store() != nil
 		out.Body.Drive.Backend = drive.StorageBackendLocal
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {
