@@ -47,10 +47,11 @@ export function DisplayControls({
           <option value="type">Type</option>
         </select>
       </label>
-      <button type="button" className="icon-button" aria-label={order === 'asc' ? 'Sort descending' : 'Sort ascending'} onClick={setOrder}>
+      <button type="button" className="icon-button" aria-label={order === 'asc' ? 'Sort descending' : 'Sort ascending'}
+        title={order === 'asc' ? 'Sort descending' : 'Sort ascending'} onClick={setOrder}>
         {order === 'asc' ? <ArrowUp size={16} aria-hidden="true" /> : <ArrowDown size={16} aria-hidden="true" />}
       </button>
-      <Menu trigger={<MenuTrigger className="secondary-button"><SlidersHorizontal size={16} aria-hidden="true" />Display</MenuTrigger>}>
+      <Menu side="bottom" trigger={<MenuTrigger className="secondary-button"><SlidersHorizontal size={16} aria-hidden="true" />Display</MenuTrigger>}>
         {folderLayout !== undefined && (
           <BaseMenu.RadioGroup value={folderLayout} onValueChange={(value) => setFolderLayout(value as FolderLayout)} aria-label="This folder">
             <div aria-hidden="true" className="drive-menu-label">This folder</div>
