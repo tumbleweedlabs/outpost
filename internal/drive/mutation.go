@@ -43,13 +43,14 @@ func (s *Service) lockWorkspace(workspaceID string) func() {
 }
 
 type storageMutation struct {
-	root        *os.Root
-	s3          *s3Mutation
-	workspaceID string
-	queries     *sqlcgen.Queries
-	applied     []appliedMutation
-	needsScan   bool
-	finalize    func(context.Context, *sqlcgen.Queries, []Item) error
+	root            *os.Root
+	s3              *s3Mutation
+	workspaceID     string
+	indexNoteSearch bool
+	queries         *sqlcgen.Queries
+	applied         []appliedMutation
+	needsScan       bool
+	finalize        func(context.Context, *sqlcgen.Queries, []Item) error
 }
 
 type appliedMutation struct {
@@ -193,7 +194,7 @@ func (s *Service) openMutation(ctx context.Context, q *sqlcgen.Queries, workspac
 		if err := s.RequireIdleS3StorageTx(ctx, q, workspaceID); err != nil {
 			return nil, err
 		}
-		return &storageMutation{workspaceID: workspaceID, queries: q, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}, nil
+		return &storageMutation{workspaceID: workspaceID, indexNoteSearch: s.noteSearchEnabled, queries: q, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}, nil
 	}
 	root, err := s.openWorkspace(workspaceID, slug)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -274,7 +275,7 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 				return nil, nil, err
 			}
 			if found.noteMetadata != nil {
-				if _, err := writeNoteMetadataTx(ctx, q, m.workspaceID, row.ID, noteMetadataContentVersion(found), *found.noteMetadata); err != nil {
+				if _, err := s.writeNoteMetadataTx(ctx, q, m.workspaceID, row.ID, noteMetadataContentVersion(found), *found.noteMetadata); err != nil {
 					return nil, nil, err
 				}
 			}

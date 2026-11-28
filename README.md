@@ -122,6 +122,11 @@ relative Markdown image syntax. In Styled mode, click an image to edit its
 source. To embed an image already in Drive, choose **Embed Drive image** from
 the slash menu or start typing `![[` followed by its name.
 
+Press `/` in Notes to search registered notes by title, heading, tag, alias,
+path, or text. Search matches prefixes even when you omit accents and
+supports quoted phrases and `-excluded` terms. Narrow the results with
+**This folder** or the sidebar **Tags** browser.
+
 Pick a **Templates folder** under **User Settings → Notes** and put ordinary
 `.md` files directly in it. Use **New from Template** in the Notes sidebar or
 `/template` in the Styled editor. Templates expand `{{title}}`, `{{date}}`

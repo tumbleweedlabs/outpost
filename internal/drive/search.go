@@ -540,6 +540,13 @@ func driveBodySnippet(marked string) *HighlightedText {
 }
 
 func encodeSearchCursor(fingerprint, sortBy string, row driveSearchRow) pagination.Cursor {
+	return encodeSearchPosition(fingerprint, sortBy, searchCursor{
+		rank: row.rank, modified: row.modified, size: row.size,
+		name: row.sortName, id: row.hit.ID,
+	})
+}
+
+func encodeSearchPosition(fingerprint, sortBy string, row searchCursor) pagination.Cursor {
 	var primary string
 	switch sortBy {
 	case "relevance":
@@ -552,8 +559,8 @@ func encodeSearchCursor(fingerprint, sortBy string, row driveSearchRow) paginati
 		primary = ""
 	}
 	return pagination.Cursor{
-		Timestamp: fingerprint + "\x00" + primary + "\x00" + row.sortName,
-		ID:        row.hit.ID,
+		Timestamp: fingerprint + "\x00" + primary + "\x00" + row.name,
+		ID:        row.id,
 	}
 }
 
@@ -562,6 +569,10 @@ func decodeSearchCursor(raw, fingerprint, sortBy string) (searchCursor, error) {
 	if err != nil {
 		return searchCursor{}, err
 	}
+	return decodeSearchPosition(c, fingerprint, sortBy)
+}
+
+func decodeSearchPosition(c pagination.Cursor, fingerprint, sortBy string) (searchCursor, error) {
 	if _, err := id.Parse(id.PrefixItem, c.ID); err != nil {
 		return searchCursor{}, pagination.ErrInvalidCursor
 	}

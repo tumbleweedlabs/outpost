@@ -252,6 +252,24 @@ type NoteTagPath struct {
 	Path        string `json:"path"`
 }
 
+type NotesFt struct {
+	WsToken  string `json:"ws_token"`
+	ItemID   string `json:"item_id"`
+	Title    string `json:"title"`
+	Name     string `json:"name"`
+	Headings string `json:"headings"`
+	Tags     string `json:"tags"`
+	Aliases  string `json:"aliases"`
+	RelPath  string `json:"rel_path"`
+	BodyText string `json:"body_text"`
+}
+
+type NotesFtsEntry struct {
+	FtsRowid    int64  `json:"fts_rowid"`
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+}
+
 type OauthApproval struct {
 	ApprovalHash string `json:"approval_hash"`
 	ClientID     string `json:"client_id"`

@@ -160,6 +160,11 @@ func TestPreMigrationBackupAndFailingMigrationRollback(t *testing.T) {
 	if err := store1.SetOperationalSetting(ctx, "instance.name", "Before Upgrade"); err != nil {
 		t.Fatalf("SetOperationalSetting error = %v", err)
 	}
+	var baseVersion int
+	if err := store1.Reader().QueryRowContext(ctx,
+		"SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&baseVersion); err != nil {
+		t.Fatalf("read pre-upgrade migration version: %v", err)
+	}
 	if err := store1.Close(); err != nil {
 		t.Fatalf("Close(1) error = %v", err)
 	}
@@ -168,7 +173,6 @@ func TestPreMigrationBackupAndFailingMigrationRollback(t *testing.T) {
 	// and then executes invalid SQL so the transaction must roll back.
 	fc.Advance(time.Hour)
 	failingFS := fstest.MapFS{}
-	var baseCount int
 	err = fs.WalkDir(db.MigrationsFS(), ".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
@@ -178,7 +182,6 @@ func TestPreMigrationBackupAndFailingMigrationRollback(t *testing.T) {
 			return readErr
 		}
 		failingFS[path] = &fstest.MapFile{Data: data}
-		baseCount++
 		return nil
 	})
 	if err != nil {
@@ -226,13 +229,13 @@ DROP TABLE IF EXISTS should_not_exist;
 		t.Fatalf("instance.name after rollback = %q, want %q", got, "Before Upgrade")
 	}
 
-	// Verify pre-migration backup snapshot for baseCount->99999 exists, passes integrity_check,
+	// Verify pre-migration backup snapshot from the applied version to 99999 exists, passes integrity_check,
 	// and contains the exact pre-migration state.
 	entries, err := os.ReadDir(store2.PreMigrationBackupDir())
 	if err != nil {
 		t.Fatalf("read pre-migration backup dir: %v", err)
 	}
-	expectedPrefix := fmt.Sprintf("outpost-pre-migration-v%d-", baseCount)
+	expectedPrefix := fmt.Sprintf("outpost-pre-migration-v%d-", baseVersion)
 	var preUpgradeBackup string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), expectedPrefix) && strings.HasSuffix(e.Name(), ".db") {
