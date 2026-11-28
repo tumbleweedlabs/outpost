@@ -80,7 +80,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 						return ctx.Err()
 					default:
 						outcome.partial = true
-						s.logger.WarnContext(ctx, "Drive scan could not hash file", "workspace_id", workspaceID, "path", found.relPath, "error", err)
+						s.logger.WarnContext(ctx, "Drive scan could not hash file", "workspace_id", workspaceID, scanErrorAttr(err))
 					}
 				}
 			}
@@ -94,7 +94,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 			}
 			skipped[rel] = struct{}{}
 			outcome.partial = true
-			s.logger.WarnContext(ctx, "Drive scan could not inspect path", "workspace_id", workspaceID, "path", rel, "error", cause)
+			s.logger.WarnContext(ctx, "Drive scan could not inspect path", "workspace_id", workspaceID, scanErrorAttr(cause))
 			return nil
 		},
 	}
