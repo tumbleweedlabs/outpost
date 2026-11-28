@@ -133,9 +133,10 @@ type logoutOutput struct {
 }
 
 type stepUpRequestBody struct {
-	Password     string `json:"password" doc:"Current User password."`
-	TOTPCode     string `json:"totp_code,omitempty" doc:"6-digit TOTP code (required when TOTP MFA is enabled)."`
-	RecoveryCode string `json:"recovery_code,omitempty" doc:"Single-use recovery code (alternative when TOTP MFA is enabled)."`
+	MasterKeyDownload bool   `json:"master_key_download,omitempty" doc:"Authorize download of the pending generated Master Key after verification over HTTPS."`
+	Password          string `json:"password" doc:"Current User password."`
+	TOTPCode          string `json:"totp_code,omitempty" doc:"6-digit TOTP code (required when TOTP MFA is enabled)."`
+	RecoveryCode      string `json:"recovery_code,omitempty" doc:"Single-use recovery code (alternative when TOTP MFA is enabled)."`
 }
 
 type stepUpInput struct {
@@ -406,6 +407,14 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 			return nil, err
 		}
 		ci := ClientInfoFromContext(ctx)
+		if input.Body.MasterKeyDownload {
+			if err := requireMasterKeyHTTPS(ctx); err != nil {
+				return nil, err
+			}
+			if err := svc.CheckMasterKeyBackup(ctx, principal); err != nil {
+				return nil, mapAuthError(ctx, deps.Logger, err)
+			}
+		}
 		res, err := svc.StepUp(ctx, auth.StepUpInput{
 			UserID:       principal.UserID,
 			WorkspaceID:  principal.WorkspaceID,
@@ -417,6 +426,9 @@ func registerAuthRoutes(api huma.API, authedAPI huma.API, stepUpAPI huma.API, de
 		})
 		if err != nil {
 			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		if input.Body.MasterKeyDownload {
+			svc.GrantMasterKeyDownload(principal, res.StepUpExpiresAt)
 		}
 		return &stepUpOutput{
 			Body: stepUpResponseBody{
@@ -827,6 +839,8 @@ func mapAuthError(ctx context.Context, logger *slog.Logger, err error) *Problem 
 		p = NewProblem(http.StatusUnauthorized, "unauthenticated", err.Error())
 	case errors.Is(err, auth.ErrAdminRequired):
 		p = NewProblem(http.StatusForbidden, "admin_required", err.Error())
+	case errors.Is(err, auth.ErrMasterKeyBackupUnavailable):
+		return NewProblem(http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, auth.ErrStepUpRequired):
 		p = NewProblem(http.StatusForbidden, "step_up_required", err.Error())
 	case errors.Is(err, config.ErrSettingLocked):
