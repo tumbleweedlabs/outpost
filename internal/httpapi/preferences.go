@@ -66,8 +66,8 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		}
 		return &preferencesOutput{ETag: prefs.ETag, Body: prefs}, nil
 	})
-	patchOp := accountOperation("patchMyPreferences", http.MethodPatch, path, "Patch User appearance preferences", "Preferences")
-	patchOp.Errors = []int{http.StatusPreconditionFailed}
+	patchOp := accountOperation("patchMyPreferences", http.MethodPatch, path, "Patch User preferences", "Preferences")
+	patchOp.Errors = []int{http.StatusNotFound, http.StatusPreconditionFailed, http.StatusUnprocessableEntity}
 	huma.Register(api, patchOp, func(ctx context.Context, input *patchPreferencesInput) (*preferencesOutput, error) {
 		return updatePreferences(ctx, deps, input.IfMatch, input.Body, nil)
 	})
@@ -94,6 +94,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 				}
 				out.Body.Features.Drive = true
 				out.Body.Features.Previews = true
+				out.Body.Features.SoftQuota = true
 				out.Body.Drive.Backend = caps.Backend
 				out.Body.Drive.ReadOnly = caps.ReadOnly
 				previewTools := svc.PreviewToolCapabilities()

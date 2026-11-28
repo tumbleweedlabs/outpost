@@ -10,19 +10,22 @@ import { fetchThumbnail, thumbnailRetryInterval, useThumbnailURL } from '../driv
 
 const SharedMarkdown = lazy(() => import('./markdown').then((module) => ({ default: module.SharedMarkdown })));
 type PreviewDetails = components['schemas']['PreviewDetails'];
+type FolderNote = { token: string; relative: string };
 
-export function SharedFilePreview({ contentURL, thumbnailURL, displayURL, metadata, reload }: {
+export function SharedFilePreview({ contentURL, thumbnailURL, displayURL, metadata, reload, folderNote }: {
   contentURL: string;
   thumbnailURL: string;
   displayURL?: string;
   metadata: PreviewDetails;
   reload: () => void;
+  folderNote?: FolderNote;
 }) {
-  const version = '?version=' + encodeURIComponent(metadata.etag);
-  const versioned = contentURL + version;
-  const thumb = metadata.thumbnail_supported ? thumbnailURL + version : undefined;
+  const version = 'version=' + encodeURIComponent(metadata.etag);
+  const withVersion = (href: string) => href + (href.includes('?') ? '&' : '?') + version;
+  const versioned = withVersion(contentURL);
+  const thumb = metadata.thumbnail_supported ? withVersion(thumbnailURL) : undefined;
   const display = metadata.display_preview_supported && !metadata.preserve_animation && displayURL
-    ? displayURL + version : undefined;
+    ? withVersion(displayURL) : undefined;
   const poster = useScopedPreview(metadata.handler === 'video' ? thumb : undefined);
   const fallback = <p role="status">Preview unavailable. Download the file to open it.</p>;
   switch (metadata.handler) {
@@ -38,7 +41,7 @@ export function SharedFilePreview({ contentURL, thumbnailURL, displayURL, metada
       return display || thumb ? <SharedImage displayURL={display} thumbnailURL={thumb} name={metadata.name} /> : fallback;
     case 'text':
     case 'table':
-      return <SharedText href={versioned} metadata={metadata} reload={reload} />;
+      return <SharedText href={versioned} metadata={metadata} reload={reload} folderNote={folderNote} />;
     default:
       return fallback;
   }
@@ -78,7 +81,9 @@ function SharedImage({ href, displayURL, thumbnailURL, name }: {
   );
 }
 
-function SharedText({ href, metadata, reload }: { href: string; metadata: PreviewDetails; reload: () => void }) {
+function SharedText({ href, metadata, reload, folderNote }: {
+  href: string; metadata: PreviewDetails; reload: () => void; folderNote?: FolderNote;
+}) {
   const query = useQuery({
     queryKey: ['share-preview-text', href, metadata.etag],
     queryFn: ({ signal }) => fetchBoundedText(href, metadata, signal),
@@ -118,7 +123,7 @@ function SharedText({ href, metadata, reload }: { href: string; metadata: Previe
           </table>
         </div>
       ) : metadata.language === 'markdown' ? (
-        <Suspense fallback={<p role="status">Loading Markdown preview…</p>}><SharedMarkdown source={text} /></Suspense>
+        <Suspense fallback={<p role="status">Loading Markdown preview…</p>}><SharedMarkdown source={text} folder={folderNote} /></Suspense>
       ) : (
         <div className="drive-preview-code-scroll" role="region" aria-label={metadata.name + ' source'} tabIndex={0}>
           <pre className="drive-preview-code"><code>{text}</code></pre>

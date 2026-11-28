@@ -417,12 +417,16 @@ func (s *Service) openS3Content(ctx context.Context, workspaceID string, target 
 	if err != nil {
 		return nil, err
 	}
+	return makeS3Content(ctx, s.newS3Client(target.cfg), target, row, meta), nil
+}
+
+func makeS3Content(ctx context.Context, client *s3Client, target s3WorkspaceTarget, row sqlcgen.DriveItem, meta s3ObjectMeta) *Content {
 	return &Content{
 		ID: row.ID, Name: row.Name, Path: row.RelPath, Size: meta.Size,
 		ModifiedAt: meta.LastModified, ETag: s3ContentETag(meta),
 		thumbnailOrigin: target.bindingKey(), thumbnailS3Tag: meta.ETag,
-		Reader: newS3ContentReader(ctx, s.newS3Client(target.cfg), target.objectKey(row.RelPath), meta),
-	}, nil
+		Reader: newS3ContentReader(ctx, client, target.objectKey(row.RelPath), meta),
+	}
 }
 
 // s3ContentReader streams S3 object bytes on demand via GetObject with Range
@@ -610,7 +614,7 @@ func (r *s3ContentReader) closeBody() error {
 }
 
 // inspectS3 validates a file or folder entry on S3 during ZIP planning.
-func (a *Archive) inspectS3(ctx context.Context, row sqlcgen.DriveItem) (archiveEntryMeta, error) {
+func (a *readStorage) inspectS3(ctx context.Context, row sqlcgen.DriveItem) (archiveEntryMeta, error) {
 	if row.Kind == "folder" {
 		return archiveEntryMeta{modified: time.Unix(0, 0).UTC()}, nil
 	}

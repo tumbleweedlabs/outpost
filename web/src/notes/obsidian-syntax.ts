@@ -12,6 +12,11 @@ function commentEnd(text: string, from: number): number {
   return -1;
 }
 
+// Other Obsidian assets retain their existing Markdown parsing.
+export function isWikiImageTarget(target: string) {
+  return /\.(apng|avif|bmp|gif|jpe?g|png|svg|webp)$/i.test(target);
+}
+
 export const obsidianSyntax: MarkdownConfig = {
   defineNodes: [
     'ObsidianHighlight',
@@ -19,6 +24,7 @@ export const obsidianSyntax: MarkdownConfig = {
     'ObsidianComment',
     { name: 'ObsidianCommentBlock', block: true },
     'ObsidianWikilink',
+    'ObsidianEmbed',
   ],
   parseBlock: [{
     name: 'ObsidianCommentBlock',
@@ -67,6 +73,17 @@ export const obsidianSyntax: MarkdownConfig = {
         const close = commentEnd(nextLine < 0 ? cx.text : cx.text.slice(0, nextLine), start);
         if (close === -1) return -1;
         return cx.addElement(cx.elt('ObsidianComment', pos, cx.offset + close + 2));
+      },
+    },
+    {
+      name: 'ObsidianEmbed',
+      before: 'Image',
+      parse(cx, next, pos) {
+        if (next !== 33 || cx.char(pos + 1) !== 91 || cx.char(pos + 2) !== 91) return -1;
+        const embed = /^!\[\[[^\][\r\n]+\]\]/.exec(cx.slice(pos, cx.end));
+        const target = embed?.[0].slice(3, -2).split(/[|#]/, 1)[0]?.trim();
+        if (!embed || !target || !isWikiImageTarget(target)) return -1;
+        return cx.addElement(cx.elt('ObsidianEmbed', pos, pos + embed[0].length));
       },
     },
     {

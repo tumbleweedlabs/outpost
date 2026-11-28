@@ -7,6 +7,7 @@ import { ActionError, PasswordField, SubmitButton, submit, useAction, value } fr
 import { Standalone } from '../account/standalone';
 import { formatSize } from '../drive/views';
 import { SharedFilePreview } from './file-preview';
+import { PublicFolderShare } from './folder';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -56,7 +57,7 @@ export function PublicSharePage({ token }: { token: string }) {
   });
 
   if (query.isPending) {
-    return <Standalone title="Opening shared file…"><p role="status">Loading…</p></Standalone>;
+    return <Standalone title="Opening Share Link…"><p role="status">Loading…</p></Standalone>;
   }
 
   if (query.isError) {
@@ -73,6 +74,9 @@ export function PublicSharePage({ token }: { token: string }) {
     return <PublicShareUnavailable />;
   }
 
+  if (query.data.kind === 'folder') {
+    return <PublicFolderShare token={token} share={query.data} refresh={query.refetch} />;
+  }
   return <PublicShareItem token={token} share={query.data} refresh={query.refetch} />;
 }
 

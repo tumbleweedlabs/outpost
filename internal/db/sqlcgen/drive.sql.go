@@ -392,6 +392,150 @@ func (q *Queries) ListDriveWorkspaces(ctx context.Context, afterID string) ([]Li
 	return items, nil
 }
 
+const listSharedDriveChildren = `-- name: ListSharedDriveChildren :many
+SELECT id, workspace_id, rel_path, parent_id, name, kind, size_bytes, modified_ns, classification, scan_generation, self_write, sort_key, local_identity, local_version, content_hash, missing_since FROM drive_items
+WHERE workspace_id = ? AND parent_id = ? AND classification = 'visible' AND missing_since = 0
+AND (sort_key, name) > (?3, ?4)
+AND (CAST(?5 AS TEXT) = '' OR instr(outpost_filename_key(name), outpost_filename_key(?5)) > 0)
+ORDER BY sort_key, name LIMIT ?6
+`
+
+type ListSharedDriveChildrenParams struct {
+	WorkspaceID  string         `json:"workspace_id"`
+	ParentID     string         `json:"parent_id"`
+	AfterSortKey sql.NullString `json:"after_sort_key"`
+	AfterName    sql.NullString `json:"after_name"`
+	NameFilter   string         `json:"name_filter"`
+	PageSize     int64          `json:"page_size"`
+}
+
+func (q *Queries) ListSharedDriveChildren(ctx context.Context, arg ListSharedDriveChildrenParams) ([]DriveItem, error) {
+	rows, err := q.db.QueryContext(ctx, listSharedDriveChildren,
+		arg.WorkspaceID,
+		arg.ParentID,
+		arg.AfterSortKey,
+		arg.AfterName,
+		arg.NameFilter,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DriveItem{}
+	for rows.Next() {
+		var i DriveItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.RelPath,
+			&i.ParentID,
+			&i.Name,
+			&i.Kind,
+			&i.SizeBytes,
+			&i.ModifiedNs,
+			&i.Classification,
+			&i.ScanGeneration,
+			&i.SelfWrite,
+			&i.SortKey,
+			&i.LocalIdentity,
+			&i.LocalVersion,
+			&i.ContentHash,
+			&i.MissingSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSharedReferenceCandidates = `-- name: ListSharedReferenceCandidates :many
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, parent_id = CAST(?1 AS TEXT) AS same_parent
+FROM drive_items
+WHERE workspace_id = ?2
+AND rel_path >= ?3 AND rel_path < ?4
+AND classification = 'visible' AND missing_since = 0 AND kind = 'file'
+AND outpost_filename_key(name) IN (
+    outpost_filename_key(CAST(?5 AS TEXT)),
+    outpost_filename_key(CAST(?6 AS TEXT)),
+    outpost_filename_key(CAST(?7 AS TEXT)))
+ORDER BY same_parent DESC, rel_path
+LIMIT ?8
+`
+
+type ListSharedReferenceCandidatesParams struct {
+	SourceParent          string `json:"source_parent"`
+	Workspace             string `json:"workspace"`
+	ChildStart            string `json:"child_start"`
+	ChildEnd              string `json:"child_end"`
+	TargetName            string `json:"target_name"`
+	MarkdownName          string `json:"markdown_name"`
+	AlternateMarkdownName string `json:"alternate_markdown_name"`
+	PageSize              int64  `json:"page_size"`
+}
+
+type ListSharedReferenceCandidatesRow struct {
+	DriveItem  DriveItem `json:"drive_item"`
+	SameParent bool      `json:"same_parent"`
+}
+
+func (q *Queries) ListSharedReferenceCandidates(ctx context.Context, arg ListSharedReferenceCandidatesParams) ([]ListSharedReferenceCandidatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSharedReferenceCandidates,
+		arg.SourceParent,
+		arg.Workspace,
+		arg.ChildStart,
+		arg.ChildEnd,
+		arg.TargetName,
+		arg.MarkdownName,
+		arg.AlternateMarkdownName,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSharedReferenceCandidatesRow{}
+	for rows.Next() {
+		var i ListSharedReferenceCandidatesRow
+		if err := rows.Scan(
+			&i.DriveItem.ID,
+			&i.DriveItem.WorkspaceID,
+			&i.DriveItem.RelPath,
+			&i.DriveItem.ParentID,
+			&i.DriveItem.Name,
+			&i.DriveItem.Kind,
+			&i.DriveItem.SizeBytes,
+			&i.DriveItem.ModifiedNs,
+			&i.DriveItem.Classification,
+			&i.DriveItem.ScanGeneration,
+			&i.DriveItem.SelfWrite,
+			&i.DriveItem.SortKey,
+			&i.DriveItem.LocalIdentity,
+			&i.DriveItem.LocalVersion,
+			&i.DriveItem.ContentHash,
+			&i.DriveItem.MissingSince,
+			&i.SameParent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markDriveItemMissing = `-- name: MarkDriveItemMissing :exec
 UPDATE drive_items SET missing_since = ? WHERE workspace_id = ? AND id = ?
 `

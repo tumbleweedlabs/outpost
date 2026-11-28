@@ -26,6 +26,9 @@ const (
 )
 
 const (
+	StorageDefaultThresholdKey = "storage.default_threshold_bytes"
+	MaxStorageThresholdBytes   = 1<<53 - 1 // Exact in the browser JSON client.
+
 	SharesMaxLifetimeHoursKey = "shares.max_lifetime_hours"
 	MaxShareLifetimeHours     = int((1<<63 - 1) / time.Hour)
 )
@@ -47,6 +50,8 @@ const (
 	TypeString     ValueType = "string"
 	TypeBool       ValueType = "bool"
 	TypeInt        ValueType = "int"
+	TypeInt64      ValueType = "int64"
+	TypeInt64Map   ValueType = "int64_map"
 	TypeStringList ValueType = "string_list"
 	TypeStringMap  ValueType = "string_map"
 )
@@ -106,6 +111,22 @@ func Schema() []FieldSpec {
 			Scope:           ScopeRuntime,
 			RestartRequired: true,
 			Description:     "Absolute path to the local Storage Backend. Empty uses storage under the data directory.",
+		},
+		{
+			Key:         StorageDefaultThresholdKey,
+			EnvVar:      "OUTPOST_STORAGE_DEFAULT_THRESHOLD_BYTES",
+			Type:        TypeInt64,
+			Default:     int64(0),
+			Scope:       ScopeRuntime,
+			Description: "Default per-User soft storage threshold in bytes. Zero means unlimited.",
+		},
+		{
+			Key:         workspaceThresholdsKey,
+			EnvVar:      "OUTPOST_STORAGE_WORKSPACE_THRESHOLD_BYTES",
+			Type:        TypeInt64Map,
+			Default:     map[string]int64{},
+			Scope:       ScopeInfra,
+			Description: "Managed soft storage thresholds by storage slug. Use a JSON object or a TOML table of bytes. Zero means unlimited.",
 		},
 		{
 			Key:             "storage.workspace_local_roots",
@@ -443,6 +464,8 @@ type Config struct {
 	AuditRetentionDays         int
 	InstanceName               string
 	SharesEnabled              bool
+	StorageThresholdBytes      int64
+	workspaceThresholds        map[string]WorkspaceThreshold
 	SharesMaxLifetimeHours     int
 	AuthLoginMode              string
 	OIDC                       OIDCSettings
@@ -521,6 +544,17 @@ func Resolve(in Input) (*Config, error) {
 				}
 			}
 			val = summary
+		} else if spec.Key == workspaceThresholdsKey {
+			cfg.workspaceThresholds, err = resolveWorkspaceThresholds(in.Env[spec.EnvVar], tomlValues[spec.Key])
+			thresholds := make(map[string]int64, len(cfg.workspaceThresholds))
+			src = SourceDefault
+			for slug, threshold := range cfg.workspaceThresholds {
+				thresholds[slug] = threshold.Bytes
+				if threshold.Source == SourceEnv || src == SourceDefault {
+					src = threshold.Source
+				}
+			}
+			val = thresholds
 		} else {
 			val, src, err = resolveField(spec, in.Env, tomlValues, in.DBSettings)
 		}
@@ -600,7 +634,7 @@ func flattenTOML(prefix string, m map[string]any, out map[string]any) {
 			fullKey = prefix + "." + k
 		}
 		if sub, ok := v.(map[string]any); ok {
-			if fullKey == "storage.workspace_local_roots" || fullKey == "storage.workspace_s3_overrides" {
+			if fullKey == "storage.workspace_local_roots" || fullKey == "storage.workspace_s3_overrides" || fullKey == workspaceThresholdsKey {
 				out[fullKey] = sub
 				continue
 			}
@@ -674,6 +708,25 @@ func coerceString(typ ValueType, raw string) (any, error) {
 			return nil, fmt.Errorf("invalid int %q", raw)
 		}
 		return n, nil
+	case TypeInt64:
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid integer %q", raw)
+		}
+		return n, nil
+	case TypeInt64Map:
+		var values map[string]*int64
+		if err := json.Unmarshal([]byte(raw), &values); err != nil || values == nil {
+			return nil, errors.New("expected a JSON object of integers")
+		}
+		out := make(map[string]int64, len(values))
+		for slug, value := range values {
+			if value == nil {
+				return nil, fmt.Errorf("expected an integer for storage slug %q", slug)
+			}
+			out[slug] = *value
+		}
+		return out, nil
 	case TypeStringList:
 		parts := strings.Split(raw, ",")
 		out := make([]string, 0, len(parts))
@@ -718,6 +771,26 @@ func coerceTOML(typ ValueType, raw any) (any, error) {
 		default:
 			return nil, fmt.Errorf("expected integer, got %T", raw)
 		}
+	case TypeInt64:
+		n, ok := raw.(int64)
+		if !ok {
+			return nil, fmt.Errorf("expected integer, got %T", raw)
+		}
+		return n, nil
+	case TypeInt64Map:
+		entries, ok := raw.(map[string]any)
+		if !ok {
+			return nil, errors.New("expected a table of integers")
+		}
+		out := make(map[string]int64, len(entries))
+		for slug, entry := range entries {
+			value, ok := entry.(int64)
+			if !ok {
+				return nil, fmt.Errorf("expected an integer for storage slug %q", slug)
+			}
+			out[slug] = value
+		}
+		return out, nil
 	case TypeStringList:
 		switch arr := raw.(type) {
 		case []any:
@@ -774,7 +847,7 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.StorageBackend = strings.ToLower(strings.TrimSpace(val.(string)))
 	case "storage.local_root":
 		cfg.StorageLocalRoot = val.(string)
-	case "storage.workspace_local_roots", "storage.workspace_s3_overrides":
+	case "storage.workspace_local_roots", "storage.workspace_s3_overrides", workspaceThresholdsKey:
 		// Resolved per storage slug, including TOML entries without an env override.
 	case "drive.trash_retention_days":
 		cfg.DriveTrashRetentionDays = val.(int)
@@ -818,6 +891,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.InstanceName = val.(string)
 	case "shares.enabled":
 		cfg.SharesEnabled = val.(bool)
+	case StorageDefaultThresholdKey:
+		cfg.StorageThresholdBytes = val.(int64)
 	case SharesMaxLifetimeHoursKey:
 		cfg.SharesMaxLifetimeHours = val.(int)
 	case "auth.login_mode":
@@ -856,6 +931,9 @@ func (c *Config) LocalStorageRoot() string {
 }
 
 func (c *Config) validate() error {
+	if c.StorageThresholdBytes < 0 || c.StorageThresholdBytes > MaxStorageThresholdBytes {
+		return fmt.Errorf("config %s must be between 0 and %d", StorageDefaultThresholdKey, MaxStorageThresholdBytes)
+	}
 	if c.SharesMaxLifetimeHours < 0 || c.SharesMaxLifetimeHours > MaxShareLifetimeHours {
 		return fmt.Errorf("config %s must be between 0 and %d", SharesMaxLifetimeHoursKey, MaxShareLifetimeHours)
 	}

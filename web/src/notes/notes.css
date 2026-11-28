@@ -852,3 +852,51 @@
 .notes-editor-host .cm-styled-toolbar :is([data-format="code"], [data-format="wikilink"]) {
   font: 0.8rem var(--font-mono);
 }
+
+.cm-note-attachment {
+  display: inline-flex;
+  max-inline-size: 100%;
+  align-items: baseline;
+  gap: 0.5em;
+  vertical-align: middle;
+}
+
+.cm-note-attachment-source {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.cm-note-attachment-source img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  max-block-size: 28rem;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
+.cm-note-attachment a {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.cm-note-file-edit {
+  font-size: 0.8em;
+}
+
+.notes-attachment-destination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 0.75rem;
+  overflow-wrap: anywhere;
+}

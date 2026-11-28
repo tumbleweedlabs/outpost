@@ -116,6 +116,15 @@ check a task to update its source. Select text to open formatting controls
 and press `Alt+F10` to reach them from the keyboard. Type `/` on an empty line
 to insert a block. `Ctrl+E` (`Cmd+E` on macOS) switches between Styled and Raw.
 
+Paste a screenshot or drop a file into the editor to attach it. Outpost saves
+files in the active Note Folder's `attachments/` subfolder by default. For
+standalone Markdown, the default is an `attachments/` folder beside the file.
+Outpost inserts links after each upload completes. **User Settings → Notes → Attachments** lets
+you use the note's own folder or a custom Drive folder, and choose Obsidian or
+relative Markdown image syntax. In Styled mode, click an image to edit its
+source. To embed an image already in Drive, choose **Embed Drive image** from
+the slash menu or start typing `![[` followed by its name.
+
 Pick a **Templates folder** under **User Settings → Notes** and put ordinary
 `.md` files directly in it. Use **New from Template** in the Notes sidebar or
 `/template` in the Styled editor. Templates expand `{{title}}`, `{{date}}`

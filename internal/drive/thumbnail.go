@@ -53,6 +53,7 @@ type thumbnailItem struct {
 	itemID      string
 	showHidden  bool
 	variant     PreviewVariant
+	shared      SharedLocation
 }
 
 type thumbnailSource struct {
@@ -144,7 +145,7 @@ func (s *Service) queueUploadedThumbnail(workspaceID string, item Item) {
 	if item.Kind != "file" || item.SizeBytes <= 0 {
 		return
 	}
-	s.thumbnails.queue(thumbnailItem{workspaceID, item.ID, item.Hidden, ThumbnailVariant}, s.thumbnails.eager, thumbnailProbe{})
+	s.thumbnails.queue(thumbnailItem{workspaceID: workspaceID, itemID: item.ID, showHidden: item.Hidden, variant: ThumbnailVariant}, s.thumbnails.eager, thumbnailProbe{})
 }
 
 func (p *thumbnailPool) queue(item thumbnailItem, queue chan *thumbnailJob, probe thumbnailProbe) *thumbnailJob {
@@ -206,19 +207,39 @@ func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string,
 }
 
 // OpenDerivedPreview returns a cached or newly generated representation of a
-// live Drive item. Callers authorize the item before calling this method. An
-// optional source version pins the result to previously inspected metadata.
+// live Drive item. An optional source version pins the result to previously
+// inspected metadata.
 func (s *Service) OpenDerivedPreview(ctx context.Context, workspaceID, itemID string, showHidden bool, variant PreviewVariant, version string) (*Thumbnail, error) {
-	if variant != ThumbnailVariant && variant != DisplayPreviewVariant {
+	return s.openDerivedPreview(ctx, thumbnailItem{workspaceID: workspaceID, itemID: itemID, showHidden: showHidden, variant: variant}, version)
+}
+
+func (s *Service) OpenSharedDerivedPreview(ctx context.Context, loc SharedLocation, variant PreviewVariant, version string) (*Thumbnail, error) {
+	return s.openDerivedPreview(ctx, thumbnailItem{workspaceID: loc.WorkspaceID, shared: loc, variant: variant}, version)
+}
+
+func (s *Service) openThumbnailInput(ctx context.Context, item thumbnailItem) (*Content, error) {
+	if item.shared.FolderID == "" {
+		return s.OpenBrowsableContent(ctx, item.workspaceID, item.itemID, item.showHidden)
+	}
+	content, err := s.OpenSharedContent(ctx, item.shared)
+	if err == nil && item.itemID != "" && content.ID != item.itemID {
+		_ = content.Reader.Close()
+		return nil, ErrNotFound
+	}
+	return content, err
+}
+
+func (s *Service) openDerivedPreview(ctx context.Context, item thumbnailItem, version string) (*Thumbnail, error) {
+	if item.variant != ThumbnailVariant && item.variant != DisplayPreviewVariant {
 		return nil, ErrThumbnailUnsupported
 	}
-	item := thumbnailItem{workspaceID, itemID, showHidden, variant}
 	waitCtx, cancel := context.WithTimeout(ctx, thumbnailWait)
 	defer cancel()
-	content, err := s.OpenBrowsableContent(waitCtx, workspaceID, itemID, showHidden)
+	content, err := s.openThumbnailInput(waitCtx, item)
 	if err != nil {
 		return nil, err
 	}
+	item.itemID = content.ID
 	defer content.Reader.Close()
 	if version != "" && version != content.ETag {
 		return nil, ErrContentChanged
@@ -268,7 +289,7 @@ func (s *Service) OpenDerivedPreview(ctx context.Context, workspaceID, itemID st
 			return nil, job.err
 		}
 		// The item could have moved, disappeared, or changed while waiting.
-		live, err := s.OpenBrowsableContent(waitCtx, workspaceID, itemID, showHidden)
+		live, err := s.openThumbnailInput(waitCtx, item)
 		if err != nil {
 			if waitCtx.Err() != nil {
 				return nil, ctx.Err()
@@ -276,6 +297,9 @@ func (s *Service) OpenDerivedPreview(ctx context.Context, workspaceID, itemID st
 			return nil, err
 		}
 		_ = live.Reader.Close()
+		if version != "" && live.ETag != version {
+			return nil, ErrContentChanged
+		}
 		if live.thumbnailSource().version != job.source.version {
 			return nil, nil
 		}
@@ -336,7 +360,7 @@ func (s *Service) probeThumbnail(content *Content, variant PreviewVariant) (stri
 func (s *Service) generateThumbnail(ctx context.Context, job *thumbnailJob) (thumbnailSource, *Thumbnail, error) {
 	item, probe := job.item, job.probe
 	eagerThumbnail := job.eager && item.variant == ThumbnailVariant
-	content, err := s.OpenBrowsableContent(ctx, item.workspaceID, item.itemID, item.showHidden)
+	content, err := s.openThumbnailInput(ctx, item)
 	if err != nil {
 		return thumbnailSource{}, nil, err
 	}

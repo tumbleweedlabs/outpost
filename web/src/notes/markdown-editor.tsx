@@ -4,6 +4,9 @@ import { lazy, Suspense, useDeferredValue, useEffect, useId, useRef, useState } 
 import { frontmatterRange } from './frontmatter';
 import { NoteOutline } from './note-outline';
 import type { SourcePatch } from './note-properties';
+import type { NoteDocument } from './api';
+import { AttachmentPicker } from './attachment-picker';
+import { useAttachments } from './use-attachments';
 import {
   createMarkdownEditorState,
   createRawExtension,
@@ -26,6 +29,8 @@ function editorPosition(view: EditorView, source: string, position: number) {
 export interface MarkdownEditorProps {
   /** Changing docKey mounts a fresh single-buffer EditorView (e.g. switching notes or explicit Reload latest). */
   docKey: string;
+  userID: string;
+  note: NoteDocument;
   initialContent: string;
   mode: EditorMode;
   propertiesDisabled?: boolean;
@@ -37,6 +42,8 @@ export interface MarkdownEditorProps {
 
 export function MarkdownEditor({
   docKey,
+  userID,
+  note,
   initialContent,
   mode,
   propertiesDisabled = false,
@@ -49,6 +56,10 @@ export function MarkdownEditor({
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineSource = useDeferredValue(outlineOpen ? source : '');
   const propertiesID = useId();
+  const attachments = useAttachments(userID, note);
+  const scopeCompartment = useRef(new Compartment());
+  const scopeRef = useRef(attachments.scope);
+  scopeRef.current = attachments.scope;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const modeCompartmentRef = useRef<Compartment | null>(null);
@@ -74,6 +85,7 @@ export function MarkdownEditor({
       doc: initialContentRef.current,
       mode: initialModeRef.current,
       modeCompartment,
+      attachmentExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
       onToggleMode: () => onToggleModeRef.current(),
       onDocChange: (nextDoc) => {
         setSource(nextDoc);
@@ -92,7 +104,7 @@ export function MarkdownEditor({
       modeCompartmentRef.current = null;
       if (editorViewRef) editorViewRef.current = null;
     };
-  }, [docKey, editorViewRef]);
+  }, [docKey, editorViewRef, attachments.extensions]);
 
   // Single-buffer Compartment reconfiguration: preserves cursor, selection,
   // viewport scroll anchor, undo/redo history, and untouched document bytes.
@@ -107,6 +119,10 @@ export function MarkdownEditor({
       ),
     });
   }, [mode, openTemplate]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: scopeCompartment.current.reconfigure(attachments.scope) });
+  }, [attachments.scope]);
 
   const frontmatter = frontmatterRange(source);
   const yaml = frontmatter ? source.slice(frontmatter.from, frontmatter.to) : '';
@@ -165,7 +181,13 @@ export function MarkdownEditor({
         <summary>Outline</summary>
         {outlineOpen && <NoteOutline source={outlineSource} onJump={jumpToHeading} />}
       </details>
+      {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
       <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
+      {attachments.picker && (
+        <AttachmentPicker userID={userID} initialQuery={attachments.picker.query}
+          error={attachments.pickerError} pending={attachments.picking}
+          close={attachments.closePicker} pick={(id) => void attachments.pick(id)} />
+      )}
     </div>
   );
 }
