@@ -1016,6 +1016,67 @@ test.describe('Workspace storage', () => {
   });
 });
 
+test('updates storage warnings and shows private folder usage only to its owner', async ({ page, context, browser, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const user = await post<{ username: string }>(context, origin, '/admin/users', regularUser);
+  await page.goto('/admin/storage');
+  const defaults = page.getByRole('form', { name: 'Default storage threshold' });
+  await defaults.getByLabel('Soft storage threshold (bytes)').fill('20');
+  await defaults.getByRole('button', { name: 'Save threshold' }).click();
+  await expect(defaults.getByRole('status')).toHaveText('Threshold saved.');
+
+  const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+  await page.goto('/admin');
+  await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: /Storage usage for/ });
+  await dialog.getByRole('checkbox', { name: 'Use Instance default' }).uncheck();
+  await dialog.getByLabel('Soft storage threshold (bytes)').fill('10');
+  await dialog.getByRole('button', { name: 'Save threshold' }).click();
+  await expect(dialog.getByText('Threshold saved.')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const userContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+  try {
+    await blockExternalRequests(userContext, origin);
+    await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+    const userPage = await userContext.newPage();
+    await userPage.goto('/drive');
+    const storage = userPage.getByTestId('drive-storage-usage');
+    await expect(storage.getByRole('meter')).toHaveAttribute('max', '10');
+
+    const privateFolder = 'Private Ledger';
+    const hiddenFolder = '.Hidden Ledger';
+    const root = join(dataDir, 'storage', 'users', user.username);
+    const source = join(root, privateFolder);
+    await mkdir(source);
+    await mkdir(join(root, hiddenFolder));
+    await writeFile(join(source, 'budget.txt'), '12345678');
+    await writeFile(join(root, hiddenFolder, 'hidden.txt'), 'x');
+    await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('approaching your storage threshold');
+    await expect(page.getByTestId('admin-storage-notice')).toContainText('1 approaching', { timeout: 10_000 });
+    await storage.getByText('Usage by category', { exact: true }).click();
+    await expect(storage.getByText(privateFolder, { exact: true })).toBeVisible();
+    await expect(storage.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
+    await expect(storage.getByText('Other folders', { exact: true })).toBeVisible();
+    await userPage.keyboard.press('ControlOrMeta+.');
+    await expect(storage.getByText(hiddenFolder, { exact: true })).toBeVisible();
+    await storage.getByRole('link', { name: 'Storage usage' }).click();
+    await expect(userPage).toHaveURL(origin + '/settings/storage');
+    await expect(userPage.getByText(privateFolder, { exact: true })).toBeVisible();
+    await expect(userPage.getByText(hiddenFolder, { exact: true })).toBeVisible();
+
+    await writeFile(join(source, 'budget.txt'), '123456789');
+    await expect(userPage.getByTestId('workspace-storage-notice')).toContainText('reached your storage threshold');
+    await expect(page.getByTestId('admin-storage-notice')).toContainText('1 reached', { timeout: 10_000 });
+    await owner.getByRole('button', { name: 'Storage usage', exact: true }).click();
+    await expect(dialog.getByText('Other folders', { exact: true })).toBeVisible();
+    await expect(dialog.getByText(privateFolder, { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText(hiddenFolder, { exact: true })).toHaveCount(0);
+  } finally {
+    await userContext.close();
+  }
+});
+
 test.describe('Resumable Drive uploads', () => {
   test.use({ driveSeed: admin, driveMaxSimpleUploadBytes: 1024, driveTUSChunkBytes: 1024 });
 

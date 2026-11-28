@@ -491,6 +491,20 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			adminOnly: true,
 			allowed:   http.StatusOK,
 		},
+		{http.MethodGet, adminUserPath + "/{id}/storage/usage"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.alice.ID}
+			},
+			adminOnly: true,
+			allowed:   http.StatusOK,
+		},
+		{http.MethodPatch, adminUserPath + "/{id}/storage/usage"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				return isolationTarget{id: f.alice.ID, payload: map[string]int64{"threshold_bytes": 20}}
+			},
+			adminOnly: true,
+			allowed:   http.StatusOK,
+		},
 		{http.MethodDelete, adminUserPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				return isolationTarget{id: f.createUser(t, "spare").ID}
