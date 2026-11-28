@@ -349,7 +349,14 @@ func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
 	// 3. Stalled consumer whose bounded send buffer fills is disconnected cleanly.
 	// Use a blocking ResponseWriter directly via hub.ServeHTTP so the write blocks deterministically.
 	blockWrite := make(chan struct{})
-	inWrite := make(chan struct{})
+	releaseWrite := sync.OnceFunc(func() { close(blockWrite) })
+	stalledCtx, cancelStalled := context.WithCancel(context.Background())
+	defer func() {
+		cancelStalled()
+		releaseWrite()
+	}()
+	// Keep the notification if the writer arrives before the test starts waiting.
+	inWrite := make(chan struct{}, 1)
 	bw := &blockingResponseWriter{
 		header: make(http.Header),
 		onWrite: func() {
@@ -361,11 +368,10 @@ func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
 		},
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(1)
+	handlerDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+		defer close(handlerDone)
+		req := httptest.NewRequestWithContext(stalledCtx, http.MethodGet, "/api/v1/events", nil)
 		req = req.WithContext(authctx.WithPrincipal(req.Context(), &authctx.Principal{
 			UserID:      "usr_stalled",
 			WorkspaceID: "ws_stalled",
@@ -388,13 +394,21 @@ func TestSSEAuthExpiredAndStalledConsumerAndTargetedDisconnect(t *testing.T) {
 			Op:           wsync.OpUpsert,
 		})
 		if i == 1 {
-			<-inWrite
+			select {
+			case <-inWrite:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for the stalled subscriber to enter a write")
+			}
 		}
 	}
 
 	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_stalled") == 0 }, "stalled subscriber evicted on buffer overflow")
-	close(blockWrite)
-	wg.Wait()
+	releaseWrite()
+	select {
+	case <-handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled subscriber handler did not exit after eviction and write release")
+	}
 }
 
 func TestSSERejectsEmptyWorkspaceWithRFC9457AndConcurrentShutdownIsRaceFree(t *testing.T) {
