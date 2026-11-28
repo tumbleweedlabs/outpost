@@ -115,3 +115,16 @@ with `Retry-After`.
 
 `GET /api/v1/drive/items/{id}/metadata` reports dimensions when available
 and includes `thumbnail_supported` for eligible standard raster images.
+
+## S3 Drive jobs
+
+S3 move, copy, rename, Trash, restore, and permanent deletion requests use
+the existing Drive routes and return `202 Accepted`, a `job_id`, and a
+`Location` pointing to `GET /api/v1/jobs/{id}`. Local storage retains the
+synchronous responses. Query `GET /api/v1/drive/jobs` for the 25 latest
+storage jobs, with active jobs first. Subscribe to `job.updated` through
+the Workspace event stream and reload Drive listings when their change
+signals arrive. `POST /api/v1/drive/jobs/{id}/retry` resumes a failed job
+from its durable checkpoint on the same storage binding. A second storage
+mutation returns `409 storage_job_conflict` while the Workspace has an
+active storage job.

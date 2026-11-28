@@ -29,10 +29,19 @@ func (s *Service) WriteFolderCreation(ctx context.Context, workspaceID string, w
 	if m == nil {
 		return err // A replay or request rejected before reaching storage.
 	}
-	defer m.root.Close()
+	defer m.close()
 	if err == nil {
 		s.notifyChanges(creation.changes)
 		return nil
+	}
+	if m.s3 != nil {
+		if len(m.applied) != 0 {
+			if rollbackErr := m.s3.rollbackFolder(ctx, m.applied[0].entries[0].relPath); rollbackErr != nil {
+				s.queueS3Scan(workspaceID)
+				return errors.Join(err, rollbackErr)
+			}
+		}
+		return err
 	}
 	if len(m.applied) != 0 {
 		if rollbackErr := rollbackFolder(m.root, m.applied[0].entries[0]); rollbackErr != nil {

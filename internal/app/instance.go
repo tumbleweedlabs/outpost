@@ -381,11 +381,18 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: init jobs manager: %w", err)
 	}
-	jobsMgr.SetOnJobUpdated(sseHub.PublishJobUpdated)
+	jobsMgr.SetOnJobUpdated(func(job jobs.Job) {
+		sseHub.PublishJobUpdated(job)
+		driveSvc.OnS3JobUpdated(job)
+	})
 
 	if err := jobs.RegisterMaintenanceJobs(jobsMgr, store, syncSvc, i.clock, i.Config, i.logger); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register maintenance jobs: %w", err)
+	}
+	if err := driveSvc.RegisterS3Jobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register S3 Drive jobs: %w", err)
 	}
 	if err := driveSvc.RegisterSearchJobs(jobsMgr); err != nil {
 		_ = i.Close()

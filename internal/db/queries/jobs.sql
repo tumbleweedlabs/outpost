@@ -144,3 +144,44 @@ WHERE pool = ? AND status = 'queued';
 SELECT CAST(COALESCE(MIN(lease_expires_at), '') AS TEXT) AS next_at
 FROM jobs
 WHERE pool = ? AND status = 'running' AND lease_expires_at IS NOT NULL;
+
+-- name: CheckpointDriveS3Job :execrows
+UPDATE jobs
+SET payload_json = ?
+WHERE id = ? AND workspace_id = ? AND kind = 'drive.s3_mutation'
+  AND status = 'running' AND lease_owner = ?;
+
+-- name: ListDriveS3Jobs :many
+SELECT id, status, attempts, progress_json, last_error,
+       CAST(COALESCE(json_extract(payload_json, '$.Action'), '') AS TEXT) AS operation,
+       CAST(COALESCE(json_extract(payload_json, '$.Name'), '') AS TEXT) AS name
+FROM jobs
+WHERE workspace_id = ? AND kind = 'drive.s3_mutation'
+ORDER BY status IN ('queued', 'running') DESC, created_at DESC, id DESC
+LIMIT 25;
+
+-- name: RequeueFailedDriveS3Job :execrows
+UPDATE jobs
+SET status = 'queued', max_attempts = jobs.attempts + sqlc.arg(extra_attempts), run_at = sqlc.arg(run_at), updated_at = sqlc.arg(updated_at), last_error = NULL
+WHERE jobs.id = sqlc.arg(id) AND jobs.workspace_id = sqlc.arg(workspace_id) AND jobs.kind = 'drive.s3_mutation' AND jobs.status = 'failed'
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs AS active
+    WHERE active.workspace_id = jobs.workspace_id AND active.dedupe_key = 'drive.s3_mutation'
+      AND active.status IN ('queued', 'running')
+  );
+
+-- name: ListFailedS3CopyCleanups :many
+SELECT id, payload_json FROM jobs
+WHERE workspace_id = ? AND kind = 'drive.s3_mutation' AND status = 'failed'
+  AND json_extract(payload_json, '$.CleanupPending') = 1;
+
+-- name: FinishFailedS3CopyCleanup :exec
+UPDATE jobs SET payload_json = json_set(payload_json, '$.CleanupPending', json('false'))
+WHERE id = ? AND workspace_id = ? AND kind = 'drive.s3_mutation' AND status = 'failed';
+
+-- name: ListFailedS3RetentionItems :many
+SELECT DISTINCT CAST(json_extract(payload_json, '$.Plans[0].ItemID') AS TEXT) AS item_id
+FROM jobs
+WHERE workspace_id = sqlc.arg(workspace_id) AND kind = 'drive.s3_mutation' AND status = 'failed'
+  AND json_extract(payload_json, '$.Automatic') = 1
+  AND json_extract(payload_json, '$.Binding') = sqlc.arg(binding);

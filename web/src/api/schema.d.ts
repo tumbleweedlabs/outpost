@@ -482,7 +482,7 @@ export interface paths {
         put?: never;
         /**
          * Move or copy Drive items in the authenticated Workspace
-         * @description Validates the selection and destination before committing. If a storage error interrupts publication, already committed items are indexed and the response is 500 with code drive_partial_mutation. Reload the source and destination before retrying.
+         * @description Validates the selection and destination. S3 transfers return a durable job. If local storage interrupts publication, committed items are indexed before returning drive_partial_mutation.
          */
         post: operations["transferDriveItems"];
         delete?: never;
@@ -619,6 +619,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent S3 operations in the authenticated Workspace */
+        get: operations["listDriveJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/drive/jobs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry a failed S3 operation from its checkpoint */
+        post: operations["retryDriveJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/rescan": {
         parameters: {
             query?: never;
@@ -668,7 +702,7 @@ export interface paths {
         put?: never;
         /**
          * Move a Drive selection to Trash
-         * @description Validates the entire selection before moving items. Selected descendants move with their selected ancestor folders. If storage interrupts a batch, reload the source and Trash before retrying.
+         * @description Selected descendants move with their selected ancestor folders. S3 operations return a durable job.
          */
         post: operations["trashDriveItems"];
         /** Permanently delete all items in the authenticated Workspace's Drive Trash */
@@ -1642,6 +1676,13 @@ export interface components {
             /** @description Optional Share Link password, at least 8 characters and at most 1024 bytes. */
             password?: string;
         };
+        DriveAcceptedJob: {
+            /** @description Workspace job ID. Poll the Location URL for progress. */
+            job_id: string;
+        };
+        DriveS3ActivityOutputBody: {
+            jobs: components["schemas"]["S3JobActivity"][] | null;
+        };
         DriveStruct: {
             /** @enum {string} */
             backend: "local" | "s3";
@@ -2433,6 +2474,26 @@ export interface components {
             item: components["schemas"]["Item"];
             /** @description Actual Workspace-relative path, including any collision suffix. */
             path: string;
+        };
+        S3JobActivity: {
+            /** Format: int64 */
+            attempts: number;
+            error?: string;
+            id: string;
+            name?: string;
+            /** @enum {string} */
+            operation: "move" | "copy" | "rename" | "trash" | "restore" | "purge" | "empty";
+            progress?: components["schemas"]["S3JobProgress"];
+            /** @enum {string} */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        };
+        S3JobProgress: {
+            /** Format: int64 */
+            completed: number;
+            /** Format: int64 */
+            skipped?: number;
+            /** Format: int64 */
+            total: number;
         };
         SSEAuthExpiredEvent: {
             /** @description Reason the stream closed due to credential expiration. */
@@ -4713,10 +4774,22 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["TransferResult"];
+                };
+            };
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
                 };
             };
             /** @description Forbidden */
@@ -5019,10 +5092,22 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Item"];
+                };
+            };
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
                 };
             };
             /** @description Forbidden */
@@ -5934,6 +6019,115 @@ export interface operations {
             };
         };
     };
+    listDriveJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveS3ActivityOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    retryDriveJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed job identifier (job_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     rescanDrive: {
         parameters: {
             query?: never;
@@ -6115,12 +6309,27 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
             /** @description No Content */
             204: {
                 headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Forbidden */
             403: {
@@ -6187,12 +6396,27 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
             /** @description No Content */
             204: {
                 headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Forbidden */
             403: {
@@ -6341,12 +6565,27 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
+                };
+            };
             /** @description No Content */
             204: {
                 headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Forbidden */
             403: {
@@ -6420,10 +6659,22 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["RestoreResult"];
+                };
+            };
+            /** @description Accepted as a durable S3 storage job */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DriveAcceptedJob"];
                 };
             };
             /** @description Forbidden */

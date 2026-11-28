@@ -28,6 +28,9 @@ func (e *TransferNameError) Error() string { return e.Cause.Error() }
 func (e *TransferNameError) Unwrap() error { return e.Cause }
 
 func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName string, reuseExisting bool) (*foundItem, error) {
+	if m.s3 != nil {
+		return m.createS3Folder(ctx, parentID, rawName, reuseExisting)
+	}
 	name, err := normalizeName(rawName)
 	if err != nil {
 		return nil, err
