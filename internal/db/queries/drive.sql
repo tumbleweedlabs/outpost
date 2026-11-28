@@ -14,9 +14,6 @@ WHERE workspaces.id = ?;
 -- name: IsDriveProvisioned :one
 SELECT EXISTS(SELECT 1 FROM drive_workspaces WHERE workspace_id = ?);
 
--- name: RegisterNoteFolder :exec
-INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?) ON CONFLICT DO NOTHING;
-
 -- name: GetDriveItemByPath :one
 SELECT * FROM drive_items WHERE workspace_id = ? AND rel_path = ?;
 

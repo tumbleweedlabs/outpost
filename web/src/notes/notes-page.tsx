@@ -11,10 +11,9 @@ import { useDriveUploads } from '../drive/uploads';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
-  createNoteRequest, newIdempotencyKey, useNoteFolders,
+  createNoteRequest, newIdempotencyKey, useNoteFolderStatus,
   type ListedNote, type NoteDocument, type NoteFolder,
 } from './api';
-import { AddNoteFolderDialog, NoteFolderManager } from './folders';
 import { NoteFolderTree, NoteRows, type NoteNavigation } from './navigation';
 import { NoteEditorPane } from './note-editor-pane';
 import { NotesViewControls, useNotesPreferences } from './preferences';
@@ -33,14 +32,14 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<NoteFolder>();
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [newFolderParent, setNewFolderParent] = useState<string>();
   const [templateParent, setTemplateParent] = useState<string>();
   const draggedNote = useRef<ListedNote>(null);
 
-  const foldersQuery = useNoteFolders(userID);
+  const foldersQuery = useNoteFolderStatus(userID);
   const prefs = useNotesPreferences(userID);
-  const folders = foldersQuery.data ?? [];
+  const folders = foldersQuery.data?.items ?? [];
+  const formerFolders = foldersQuery.data?.former_folders ?? [];
   const activeFolder = selectedFolder && folders.some((root) =>
     selectedFolder.id === root.id || selectedFolder.path.startsWith(root.path + '/'))
     ? folders.find((root) => root.id === selectedFolder.id) ?? selectedFolder
@@ -148,10 +147,13 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
       </div>}
       {readOnly && <p role="status">This Workspace is read-only.</p>}
       {error && <p className="drive-error" role="alert">{error instanceof APIError ? error.message : 'The Notes change could not be saved.'}</p>}
-      <details>
-        <summary>Manage Note Folders</summary>
-        <NoteFolderManager userID={userID} canRegister={canWrite} />
-      </details>
+      {formerFolders.length > 0 && (
+        <section>
+          <p>Move these folders into Notes through Drive to include them here.</p>
+          <ul>{formerFolders.map((path) => <li key={path}><bdi>{path}</bdi></li>)}</ul>
+        </section>
+      )}
+      {foldersQuery.data?.unavailable && <p role="status">{foldersQuery.data.unavailable}</p>}
       {indexing && <p className="drive-tree-status" role="status">Indexing notes…</p>}
       {foldersQuery.isPending && <p>Loading Note Folders…</p>}
       {foldersQuery.isError && !indexing && <button type="button" className="secondary-button" onClick={() => void foldersQuery.refetch()}>
@@ -189,17 +191,11 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
         <section className="work-surface pillar-surface" aria-label="Notes">
           <div className="empty-state">
             <span className="empty-icon"><BookOpen aria-hidden="true" size={26} strokeWidth={1.5} /></span>
-            <h2>{empty ? 'No registered Note Folders' : 'Select a note'}</h2>
-            {empty && <p>{readOnly
-              ? 'Open Markdown files as previews in Drive.'
-              : 'Add a Drive folder to browse its Markdown files here.'}</p>}
-            {canWrite && empty && <button type="button" className="primary-button" onClick={() => setPickerOpen(true)}>
-              <FolderPlus size={16} aria-hidden="true" />Add Note Folder
-            </button>}
+            <h2>{empty ? 'Workspace Notes folder unavailable' : 'Select a note'}</h2>
+            {empty && <p>Open standalone Markdown in Drive.</p>}
           </div>
         </section>
       )}
-      {pickerOpen && <AddNoteFolderDialog userID={userID} folders={folders} close={() => setPickerOpen(false)} />}
       {newFolderParent && <DriveOrganizeDialog userID={userID} action={{ kind: 'new-folder', parent: newFolderParent }}
         close={() => setNewFolderParent(undefined)} refresh={refresh}
         submit={async (action, value) => { await runDriveAction(action, value); await refresh(); }} />}

@@ -49,7 +49,7 @@ The underlying plain-file storage location (local filesystem or S3-compatible bu
 _Avoid_: Vault, blob store, filesystem driver
 
 **Note Folder**:
-A Drive folder inside a Workspace registered to appear as a top-level section in Notes.
+The protected `Notes/` folder at the root of a Workspace’s active Storage Backend. Notes shows Markdown in this folder and its descendants.
 _Avoid_: Vault, notebook
 
 **Calendar**:

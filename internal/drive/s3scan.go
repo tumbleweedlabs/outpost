@@ -99,6 +99,7 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		// storage state than this listing. Discard the snapshot and retry.
 		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, nil
 	}
+	seen = s.ensureS3Notes(ctx, workspaceID, target, seen, verifiedPermissions&s3VerifiedWrite != 0)
 	seen, err = s.reconcileFailedS3Copies(ctx, workspaceID, target, seen)
 	if err != nil {
 		return scanOutcome{}, err
@@ -116,6 +117,34 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		err = s.queueS3Retention(ctx, workspaceID, target)
 	}
 	return outcome, err
+}
+
+// The caller holds the Workspace lock and has validated the scan snapshot.
+// Provisioning holds that lock through the conditional write so an assignment
+// change or a user mutation cannot race publication of the new folder.
+func (s *Service) ensureS3Notes(ctx context.Context, workspaceID string, target s3WorkspaceTarget, seen []foundItem, writable bool) []foundItem {
+	location := "s3://" + target.cfg.Bucket + "/" + target.objectKey(notesRoot+"/")
+	for _, item := range seen {
+		if item.relPath == notesRoot {
+			var err error
+			if !item.isDir {
+				err = ErrNameTaken
+			}
+			s.recordNotesAvailability(workspaceID, location, err)
+			return seen
+		}
+	}
+	if !writable {
+		s.recordNotesAvailability(workspaceID, location, ErrReadOnly)
+		return seen
+	}
+	m := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}
+	_, err := m.createS3Folder(ctx, "", notesRoot, false)
+	s.recordNotesAvailability(workspaceID, location, err)
+	if err != nil {
+		return seen
+	}
+	return append(seen, m.applied[0].entries[0])
 }
 
 // prepareS3Scan validates the binding and captures the index sequence under the

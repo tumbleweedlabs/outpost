@@ -174,14 +174,12 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 	t.Parallel()
 	const bucket = "daily-notes-bucket"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.Put(bucket, "ws/Vault/Templates/Starter.md", []byte("# {{title}}\r\n{{date}} {{time}}\r\n"), time.Time{})
+	s3.Put(bucket, "ws/Notes/Templates/Starter.md", []byte("# {{title}}\r\n{{date}} {{time}}\r\n"), time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithStartTime(time.Date(2026, 3, 7, 8, 30, 0, 0, time.UTC)))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	templates := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+vault.ID).Items, "Templates")
 	starter := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+templates.ID).Items, "Starter.md")
-	resp, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 	patchNoteTemplatePreferences(t, f, map[string]string{
 		"notes_templates_folder_id": templates.ID, "notes_daily_folder_id": vault.ID, "notes_daily_template_id": starter.ID,
 	})
@@ -190,7 +188,7 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
 		return decodeIsolation[drive.NoteDocument](t, body)
 	}
-	const key = "ws/Vault/2026-03-07.md"
+	const key = "ws/Notes/2026-03-07.md"
 	s3.BeforeWrite(http.MethodPut, key, func() {
 		s3.Put(bucket, key, []byte("Externally created.\r\n"), time.Time{})
 	})
@@ -205,7 +203,7 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 	if second.Content != seed || second.Name != "2026-03-08.md" || second.ID == first.ID || open().ID != second.ID {
 		t.Fatalf("unexpected new S3 Daily Note: %+v", second)
 	}
-	if raw, _ := s3.Object(bucket, "ws/Vault/2026-03-08.md"); string(raw) != seed {
+	if raw, _ := s3.Object(bucket, "ws/Notes/2026-03-08.md"); string(raw) != seed {
 		t.Fatalf("stored S3 Note bytes differ: %q", raw)
 	}
 
@@ -214,7 +212,7 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 	if created.Content != "# Project\r\n2026-03-08 08:30\r\n" {
 		t.Fatalf("unexpected S3 template expansion: %+v", created)
 	}
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, notesBasePath,
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath,
 		map[string]string{"name": "Project.md", "template_id": starter.ID}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusConflict, "already_exists")
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, notesBasePath,
@@ -223,7 +221,7 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+second.ID,
 		map[string]string{"name": "Project.md"}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusConflict, "already_exists")
-	if data, _ := s3.Object(bucket, "ws/Vault/Project.md"); string(data) != created.Content {
+	if data, _ := s3.Object(bucket, "ws/Notes/Project.md"); string(data) != created.Content {
 		t.Fatalf("a filename collision changed the original object: %q", data)
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, notesBasePath+"/"+first.ID+"/template",
@@ -254,7 +252,7 @@ func TestS3DailyNoteUsesConditionalCreateAndPlainTemplates(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, notesBasePath+"/today", map[string]string{"time_zone": "America/Los_Angeles"},
 		f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusForbidden, "storage_read_only")
-	if _, found := s3.Object(bucket, "ws/Vault/2026-03-09.md"); found {
+	if _, found := s3.Object(bucket, "ws/Notes/2026-03-09.md"); found {
 		t.Fatal("Today wrote to a read-only Storage Backend")
 	}
 }

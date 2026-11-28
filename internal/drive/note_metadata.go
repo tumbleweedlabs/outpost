@@ -343,26 +343,6 @@ func noteMetadataStorageCurrent(ctx context.Context, q *sqlcgen.Queries, workspa
 	return err == nil && sameStorageDirectory(binding, target.binding()), err
 }
 
-func (s *Service) refreshRegisteredNoteMetadata(ctx context.Context, workspaceID string) error {
-	unlock := s.lockWorkspace(workspaceID)
-	target, isS3, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
-	if err != nil {
-		unlock()
-		return err
-	}
-	if isS3 {
-		unlock()
-		return s.refreshS3NoteMetadata(ctx, workspaceID, target)
-	}
-	defer unlock()
-	root, err := s.openWorkspaceStorage(ctx, s.store.Queries(), workspaceID)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	return s.refreshLocalNoteMetadata(ctx, root, workspaceID)
-}
-
 func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string, target s3WorkspaceTarget) error {
 	client := s.newS3Client(target.cfg)
 	return s.refreshNoteMetadata(ctx, workspaceID, &target, func(row sqlcgen.DriveItem) (noteProjection, error) {
@@ -396,14 +376,6 @@ func (s *Service) prepareNoteMetadata(root *os.Root, found *foundItem, folders [
 	if err == nil {
 		found.noteMetadata = &meta
 	}
-}
-
-func pruneUnregisteredNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) error {
-	_, err := q.DB().ExecContext(ctx, `
-		DELETE FROM note_metadata WHERE workspace_id = ? AND NOT EXISTS (
-		  SELECT 1 FROM eligible_notes AS e WHERE e.workspace_id = note_metadata.workspace_id AND e.item_id = note_metadata.item_id
-		)`, workspaceID)
-	return err
 }
 
 var ErrInvalidNoteTag = errors.New("drive: invalid Note tag")

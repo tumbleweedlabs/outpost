@@ -112,13 +112,11 @@ func TestS3IncomingLinkUpdatesUseConditionalWrite(t *testing.T) {
 	t.Parallel()
 	const bucket = "note-link-updates"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.Put(bucket, "ws/Vault/", nil, time.Time{})
+	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	headers := sameOriginHeaders(f.ti)
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
 	asset := successfulUpload(t, f, vault.ID, "Old.png", []byte("image"), nil)
 	makeSource := func(name string) drive.NoteDocument {
 		t.Helper()
@@ -130,7 +128,7 @@ func TestS3IncomingLinkUpdatesUseConditionalWrite(t *testing.T) {
 	stable := makeSource("Stable.md")
 	external := []byte("External edit won.\r\n![[Old.png]]")
 	s3.BeforeWrite(http.MethodPut, "ws/"+source.Path, func() { s3.Put(bucket, "ws/"+source.Path, external, time.Time{}) })
-	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+asset.ID, map[string]string{"name": "New (image).png"}, f.aliceCookie, headers)
+	resp, raw := doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+asset.ID, map[string]string{"name": "New (image).png"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
 	job := awaitS3Job(t, f, resp.Header.Get("Location"), "succeeded")
 	progress := decodeIsolation[rewriteResponse](t, job.Progress)
@@ -196,19 +194,17 @@ func TestS3InlineNoteRenameUpdatesSelfReference(t *testing.T) {
 	t.Parallel()
 	const bucket = "note-self-reference"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.Put(bucket, "ws/Vault/", nil, time.Time{})
+	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	headers := sameOriginHeaders(f.ti)
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
 	source := createNoteHTTP(t, f, map[string]any{
 		"name": "Before.md", "parent_id": vault.ID,
 		"content": "# Heading\r\n[[Before#Heading|Explicit]] [[#Heading|Implicit]]",
 	}, nil)
 	headers["If-Match"] = source.ETag
-	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+source.ID, map[string]string{"name": "After.md"}, f.aliceCookie, headers)
+	resp, raw := doJSONReq(t, f.ti, http.MethodPatch, notesBasePath+"/"+source.ID, map[string]string{"name": "After.md"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
 	result := decodeIsolation[drive.NoteRenameResult](t, raw)
 	want := "# Heading\r\n[[After#Heading|Explicit]] [[#Heading|Implicit]]"
@@ -216,7 +212,7 @@ func TestS3InlineNoteRenameUpdatesSelfReference(t *testing.T) {
 		t.Fatalf("rename did not return rewritten content and summary: %s", raw)
 	}
 	got := getNoteHTTP(t, f.ti, f.aliceCookie, source.ID)
-	if got.Content != want || got.ETag != result.ETag || resp.Header.Get("ETag") != result.ETag || got.Path != "Vault/After.md" {
+	if got.Content != want || got.ETag != result.ETag || resp.Header.Get("ETag") != result.ETag || got.Path != "Notes/After.md" {
 		t.Fatalf("rename did not return the committed Note version: %+v", got)
 	}
 }
@@ -225,13 +221,11 @@ func TestS3PartialMoveUpdatesLinksToPublishedItems(t *testing.T) {
 	t.Parallel()
 	const bucket = "notes-partial-move"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.Put(bucket, "ws/Vault/", nil, time.Time{})
+	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	headers := sameOriginHeaders(f.ti)
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, headers)
-	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
 	dest := driveCreateFolder(t, f, "", "Archive", nil)
 	first := successfulUpload(t, f, vault.ID, "First.png", []byte("first"), nil)
 	second := successfulUpload(t, f, vault.ID, "Second.png", []byte("second"), nil)
@@ -241,7 +235,7 @@ func TestS3PartialMoveUpdatesLinksToPublishedItems(t *testing.T) {
 	s3.BeforeWrite(http.MethodPut, "ws/Archive/Second.png", func() {
 		s3.Put(bucket, "ws/Archive/Second.png", []byte("external destination"), time.Time{})
 	})
-	resp, raw = doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
 		"item_ids": []string{first.ID, second.ID}, "operation": "move", "destination_id": dest.ID,
 	}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")

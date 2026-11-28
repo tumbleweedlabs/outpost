@@ -20,6 +20,13 @@ func (s *Service) runS3Mutation(ctx context.Context, rc jobs.RunContext) error {
 	if err := json.Unmarshal(rc.Job.Payload, &payload); err != nil {
 		return jobs.Permanent(errors.New("Could not load the folder job"))
 	}
+	if payload.Action == S3Rename || payload.Action == S3Move || payload.Action == S3Trash {
+		for _, plan := range payload.Plans {
+			if plan.Folder && plan.Source == notesRoot {
+				return jobs.Permanent(ErrProtectedNotes)
+			}
+		}
+	}
 	ws := rc.Job.WorkspaceID
 	unlock := s.lockWorkspace(ws)
 	target, remote, err := s.resolveS3WorkspaceForRead(ctx, ws)

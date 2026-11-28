@@ -5,22 +5,19 @@ import { requireData } from '../api/result';
 import { Dialog } from '../components/ui/dialog';
 import { useListing } from '../drive/listing';
 import { DriveFolderPicker } from '../drive/organize';
-import { useDriveUploads } from '../drive/uploads';
 import type { AttachmentDestination, AttachmentSyntax } from '../notes/attachment-api';
 import { useNoteFolders } from '../notes/api';
-import { NoteFolderManager } from '../notes/folders';
 import { NotesViewControls, useNotesPreferences } from '../notes/preferences';
 import { TemplateSelect } from '../notes/templates';
 
 export function NotesSettings({ userID }: { userID: string }) {
-  const { canWrite } = useDriveUploads();
   const prefs = useNotesPreferences(userID);
   const links = useNotesPreferences(userID);
   return (
     <>
       <section className="settings-group" aria-labelledby="settings-note-folders">
         <h2 id="settings-note-folders">Note Folders</h2>
-        <NoteFolderManager userID={userID} canRegister={canWrite} />
+        <p>Notes shows Markdown inside the Workspace Notes folder. Move folders into Notes through Drive to include them here.</p>
       </section>
       <section className="settings-group" aria-labelledby="settings-notes-view">
         <h2 id="settings-notes-view">Navigation</h2>

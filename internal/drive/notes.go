@@ -40,7 +40,9 @@ type NoteFolder struct {
 }
 
 type NoteFolderList struct {
-	Items []NoteFolder `json:"items"`
+	Items         []NoteFolder `json:"items"`
+	Unavailable   string       `json:"unavailable,omitempty"`
+	FormerFolders []string     `json:"former_folders,omitempty"`
 }
 
 type NoteSummary struct {
@@ -177,6 +179,13 @@ func (s *Service) ListNoteFolders(ctx context.Context, workspaceID string) (Note
 		rows, err := q.ListRegisteredNoteFolders(ctx, workspaceID)
 		if err != nil {
 			return err
+		}
+		out.FormerFolders, err = q.ListFormerNoteFolders(ctx, workspaceID)
+		if err != nil {
+			return err
+		}
+		if message, ok := s.notesUnavailable.Load(workspaceID); ok && len(rows) == 0 {
+			out.Unavailable = message.(string)
 		}
 		out.Items = make([]NoteFolder, 0, len(rows))
 		for _, row := range rows {

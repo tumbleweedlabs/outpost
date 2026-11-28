@@ -129,6 +129,9 @@ func (m *storageMutation) planTrash(ctx context.Context, ids []string) ([]transf
 		if err != nil {
 			return nil, err
 		}
+		if protectedNotes(row) {
+			return nil, ErrProtectedNotes
+		}
 		if _, duplicate := paths[row.RelPath]; duplicate {
 			return nil, ErrInvalidSelection
 		}

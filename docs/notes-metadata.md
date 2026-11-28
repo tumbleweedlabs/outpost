@@ -27,7 +27,7 @@ sort apply when following `next_cursor`.
 
 Search joins the current Notes metadata and the canonical Workspace in
 addition to matching the authenticated Workspace's token inside FTS5. Only
-active, visible Markdown in registered Note Folders appears. Excerpts are
+active, visible Markdown in the Workspace Notes tree appears. Excerpts are
 plain text with Unicode code point offsets. The index stores up to 256 KiB of
 normalized Markdown text per Note. Drive still searches the Note's filename
 and path.

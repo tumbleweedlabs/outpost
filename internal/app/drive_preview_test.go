@@ -468,6 +468,7 @@ func TestDrivePreviewContentInspectionAndSecurityHeaders(t *testing.T) {
 func TestDrivePreviewTruncationRangesHiddenAndScope(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 
 	// File exceeding the 2 MiB text preview cap
 	large := bytes.Repeat([]byte("abcdefghij\n"), 200_000) // ~2.2 MB
