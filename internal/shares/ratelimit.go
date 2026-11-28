@@ -19,6 +19,7 @@ const (
 	// budget without using the budget for metadata, unlocks, and downloads.
 	maxPreviewRequestsPerIP     = 1_200
 	maxRateLimitBuckets         = 10_000
+	maxPublicArchives           = 2
 	maxPasswordAttemptsPerPair  = 6
 	maxPasswordAttemptsPerShare = 20
 )
@@ -60,6 +61,7 @@ type TokenRateLimiter struct {
 	failures       map[string][]time.Time
 	passwordPairs  map[string][]time.Time
 	passwordShares map[string][]time.Time
+	activeArchives map[string]struct{}
 }
 
 func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter {
@@ -85,6 +87,7 @@ func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter
 		failures:       make(map[string][]time.Time),
 		passwordPairs:  make(map[string][]time.Time),
 		passwordShares: make(map[string][]time.Time),
+		activeArchives: make(map[string]struct{}),
 	}
 }
 
@@ -110,6 +113,22 @@ func (l *TokenRateLimiter) Allow(clientIP string, kind publicRequestKind) error 
 	l.ensureCapacityLocked(requests, key, now)
 	requests[key] = append(requests[key], now)
 	return nil
+}
+
+// reserveArchive limits each client IP to one of the Instance's public ZIP slots.
+func (l *TokenRateLimiter) reserveArchive(clientIP string) (func(), error) {
+	key := clientKey(clientIP)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, busy := l.activeArchives[key]; busy || len(l.activeArchives) >= maxPublicArchives {
+		return nil, &RateLimitedError{RetryAfter: time.Second}
+	}
+	l.activeArchives[key] = struct{}{}
+	return sync.OnceFunc(func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		delete(l.activeArchives, key)
+	}), nil
 }
 
 // RecordFailure records an unavailable/invalid token lookup from clientIP.

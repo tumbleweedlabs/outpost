@@ -302,7 +302,7 @@ export function ShareLinkList({ userID, item }: { userID: string; item?: Item })
       {query.isPending && <p className="muted" role="status">Loading Share Links…</p>}
       {query.isError && <p className="drive-error" role="alert">Could not load Share Links.</p>}
       {query.isSuccess && links.length === 0 && <p className="muted">
-        {item ? 'No Share Links for this file yet.' : 'No Share Links in this Workspace yet.'}
+        {item ? 'No Share Links for this item yet.' : 'No Share Links in this Workspace yet.'}
       </p>}
       {links.length > 0 && (
         <ul className="share-list" aria-label={item ? `Share Links for ${item.name}` : 'Workspace Share Links'}>
@@ -482,7 +482,14 @@ export function DriveShareDialog({ userID, item, close }: {
 }) {
   return (
     <Dialog title={`Share ${item.name}`} testID="drive-share-dialog" variant="account" close={close}>
-      <p className="muted">Anyone with a read-only Share Link can view file details and download this file without an Outpost account.</p>
+      <p className="muted">
+        {item.kind === 'folder'
+          ? 'Anyone with a Share Link can browse and download visible files in this folder without an Outpost account.'
+          : 'Anyone with a Share Link can preview and download this file without an Outpost account.'}
+      </p>
+      {item.kind === 'file' && /\.(md|markdown)$/i.test(item.name) && (
+        <p className="muted">To include local Note attachments, share a folder that contains the Note and its attachments.</p>
+      )}
       <ShareLinkManager userID={userID} item={item} />
     </Dialog>
   );
