@@ -723,6 +723,8 @@ export function NoteEditorPane({
           <MarkdownEditor
             key={`${doc.id}:${reloadEpoch}`}
             docKey={`${doc.id}:${reloadEpoch}`}
+            note={doc}
+            userID={userID}
             initialContent={doc.content}
             mode={mode}
             propertiesDisabled={Boolean(conflict)}

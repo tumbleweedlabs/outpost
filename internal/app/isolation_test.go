@@ -360,6 +360,23 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, notesBasePath + "/{id}/attachment"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Attachment.md"}, nil)
+				file := successfulUpload(t, f, "", "attachment.txt", []byte("private"), nil)
+				return isolationTarget{id: note.ID, query: url.Values{"item_id": {file.ID}}}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPatch, "/api/v1/me/preferences"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := driveCreateFolder(t, f, "", "Attachment destination", nil)
+				return isolationTarget{id: folder.ID, payload: map[string]any{
+					"notes_attachment_destination": map[string]string{"location": "custom", "folder_id": folder.ID},
+				}}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodGet, notesBasePath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Read.md", "content": "# Secret\n"}, nil)
@@ -606,6 +623,17 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			}
 			if _, hasItemID := bodyProps["item_id"]; hasItemID {
 				hasResourceID = true
+			}
+			for _, property := range bodyProps {
+				var nested struct {
+					Ref string `json:"$ref"`
+				}
+				if json.Unmarshal(property, &nested) == nil && nested.Ref != "" {
+					nestedProps := spec.Components.Schemas[strings.TrimPrefix(nested.Ref, "#/components/schemas/")].Properties
+					if _, ok := nestedProps["folder_id"]; ok {
+						hasResourceID = true
+					}
+				}
 			}
 			if !hasResourceID {
 				continue

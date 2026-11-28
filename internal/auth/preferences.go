@@ -16,29 +16,38 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
+type NotesAttachmentDestination struct {
+	Location string `json:"location" enum:"note_folder,same_folder,custom"`
+	FolderID string `json:"folder_id,omitempty" doc:"Visible Drive folder ID for a custom destination. Omit for the Workspace root."`
+}
+
 type Preferences struct {
-	Theme           string            `json:"theme"`
-	Mode            string            `json:"mode"`
-	Surface         string            `json:"surface"`
-	DriveLayout     string            `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
-	DriveRootLayout string            `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
-	NotesLayout     string            `json:"notes_layout" enum:"compact,comfortable"`
-	NotesSort       string            `json:"notes_sort" enum:"modified,name,created"`
-	ShowHiddenFiles bool              `json:"show_hidden_files"`
-	Shortcuts       map[string]string `json:"shortcuts"`
-	ETag            string            `json:"etag"`
-	UpdatedAt       *time.Time        `json:"updated_at,omitempty"`
+	Theme                      string                     `json:"theme"`
+	Mode                       string                     `json:"mode"`
+	Surface                    string                     `json:"surface"`
+	DriveLayout                string                     `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
+	DriveRootLayout            string                     `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
+	NotesLayout                string                     `json:"notes_layout" enum:"compact,comfortable"`
+	NotesSort                  string                     `json:"notes_sort" enum:"modified,name,created"`
+	NotesAttachmentDestination NotesAttachmentDestination `json:"notes_attachment_destination"`
+	NotesAttachmentSyntax      string                     `json:"notes_attachment_syntax" enum:"wiki,markdown"`
+	ShowHiddenFiles            bool                       `json:"show_hidden_files"`
+	Shortcuts                  map[string]string          `json:"shortcuts"`
+	ETag                       string                     `json:"etag"`
+	UpdatedAt                  *time.Time                 `json:"updated_at,omitempty"`
 }
 
 type PreferencePatch struct {
-	Theme           *string `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
-	Mode            *string `json:"mode,omitempty" enum:"system,light,dark"`
-	Surface         *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
-	DriveLayout     *string `json:"drive_layout,omitempty" enum:"list,grid"`
-	DriveRootLayout *string `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
-	NotesLayout     *string `json:"notes_layout,omitempty" enum:"compact,comfortable"`
-	NotesSort       *string `json:"notes_sort,omitempty" enum:"modified,name,created"`
-	ShowHiddenFiles *bool   `json:"show_hidden_files,omitempty"`
+	Theme                      *string                     `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
+	Mode                       *string                     `json:"mode,omitempty" enum:"system,light,dark"`
+	Surface                    *string                     `json:"surface,omitempty" enum:"inset,hybrid,flat"`
+	DriveLayout                *string                     `json:"drive_layout,omitempty" enum:"list,grid"`
+	DriveRootLayout            *string                     `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
+	NotesLayout                *string                     `json:"notes_layout,omitempty" enum:"compact,comfortable"`
+	NotesSort                  *string                     `json:"notes_sort,omitempty" enum:"modified,name,created"`
+	NotesAttachmentDestination *NotesAttachmentDestination `json:"notes_attachment_destination,omitempty"`
+	NotesAttachmentSyntax      *string                     `json:"notes_attachment_syntax,omitempty" enum:"wiki,markdown"`
+	ShowHiddenFiles            *bool                       `json:"show_hidden_files,omitempty"`
 }
 
 type PreferenceConflict struct {
@@ -54,7 +63,9 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 	prefs := Preferences{
 		Theme: "graphite", Mode: "system", Surface: "inset", DriveLayout: "list", DriveRootLayout: "default",
 		NotesLayout: "compact", NotesSort: "modified",
-		Shortcuts: map[string]string{}, ETag: preferenceETag(0),
+		NotesAttachmentDestination: NotesAttachmentDestination{Location: "note_folder"},
+		NotesAttachmentSyntax:      "wiki",
+		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -130,6 +141,30 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.NotesSort != nil {
 			prefs.NotesSort = *patch.NotesSort
+		}
+		if destination := patch.NotesAttachmentDestination; destination != nil {
+			switch destination.Location {
+			case "note_folder", "same_folder":
+				if destination.FolderID != "" {
+					return fmt.Errorf("%w: a folder ID is only allowed for a custom attachment destination", ErrValidation)
+				}
+			case "custom":
+				if destination.FolderID != "" {
+					row, err := q.GetVisibleDriveItem(ctx, sqlcgen.GetVisibleDriveItemParams{WorkspaceID: p.WorkspaceID, ID: destination.FolderID})
+					if errors.Is(err, sql.ErrNoRows) || (err == nil && row.Kind != "folder") {
+						return ErrNotFound
+					}
+					if err != nil {
+						return err
+					}
+				}
+			default:
+				return fmt.Errorf("%w: invalid Notes attachment destination", ErrValidation)
+			}
+			prefs.NotesAttachmentDestination = *destination
+		}
+		if patch.NotesAttachmentSyntax != nil {
+			prefs.NotesAttachmentSyntax = *patch.NotesAttachmentSyntax
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

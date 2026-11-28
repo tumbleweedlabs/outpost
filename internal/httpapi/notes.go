@@ -99,6 +99,7 @@ type noteMetadataOutput struct {
 
 func registerNotes(api huma.API, deps Dependencies) {
 	registerNoteFolderMutations(api, deps)
+	registerNoteAttachments(api, deps)
 
 	tagsOp := accountOperation("listNoteTags", http.MethodGet, notesBasePath+"/tags", "List nested Note tags and counts", "Notes")
 	tagsOp.Errors = append(tagsOp.Errors, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
