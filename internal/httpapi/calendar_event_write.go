@@ -22,9 +22,23 @@ func createCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Qu
 	return row, recordCalendarEventUpsert(ctx, deps, q, row)
 }
 
-func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.CalendarEvent, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
+func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.CalendarEvent, calendarID string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
+	if calendarID != current.CalendarID {
+		if err := requireEventCalendar(ctx, q, current.WorkspaceID, calendarID); err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		taken, err := q.HasDAVCalendarEventName(ctx, sqlcgen.HasDAVCalendarEventNameParams{
+			WorkspaceID: current.WorkspaceID, CalendarID: calendarID, Name: davEventName(current.ID, current.DavName),
+		})
+		if err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+		if taken {
+			return sqlcgen.CalendarEvent{}, NewProblem(409, "duplicate_event_name", "The destination Calendar already contains an event at this DAV URL.")
+		}
+	}
 	row, err := q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{
-		WorkspaceID: current.WorkspaceID, ID: current.ID, Ical: payload.Raw, Summary: payload.Summary,
+		WorkspaceID: current.WorkspaceID, ID: current.ID, CalendarID: calendarID, Ical: payload.Raw, Summary: payload.Summary,
 		StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone, EndsAt: payload.End, UnresolvedEndZone: payload.EndZone,
 		EditableStart: payload.EditableStart, Recurring: payload.Recurring,
 	})

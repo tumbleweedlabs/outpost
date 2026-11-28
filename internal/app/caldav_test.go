@@ -454,6 +454,128 @@ func TestCalDAVCredentialBoundariesHTTP(t *testing.T) {
 	request(http.MethodGet, object, "", setup.Username, ro.Password, nil, 401)
 }
 
+func TestCalDAVEventMoveAndDuplicateHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	source, target := createCalendarHTTP(t, f), createCalendarHTTP(t, f)
+	setup := readDAVSetup(t, f.ti, f.aliceCookie)
+	principal, err := url.Parse(setup.ServerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, _ := f.createAppPassword(t, f.aliceCookie, "Calendar client", "")
+	request := func(method, path, raw, etag string, status int) (*http.Response, string) {
+		t.Helper()
+		resp, body := davRequest(t, f.ti, method, path, raw, setup.Username, credential.Password, map[string]string{"If-Match": etag})
+		assertDAVStatus(t, resp, body, status)
+		return resp, body
+	}
+	sourceDir := principal.Path + "calendars/" + source.Slug + "/"
+	targetDir := principal.Path + "calendars/" + target.Slug + "/"
+	const member = "native%20event.ics"
+	created, _ := request(http.MethodPut, sourceDir+member, gardenEvent, "", 201)
+	etag := created.Header.Get("ETag")
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"?calendar_id="+source.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	list := decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource
+	}](t, body)
+	if len(list.Items) != 1 || list.Items[0].ETag != etag {
+		t.Fatalf("expected one native event in the source Calendar: %s", body)
+	}
+	event := list.Items[0]
+	jsonPath := calendarEventsPath + "/" + event.ID
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = etag
+	move := map[string]string{"calendar_id": target.ID}
+
+	other := strings.Replace(gardenEvent, "UID:fixture@example.test", "UID:other@example.test", 1)
+	occupant, _ := request(http.MethodPut, targetDir+member, other, "", 201)
+	since := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, jsonPath, move, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 409, "duplicate_event_name")
+	if unchanged, raw := request(http.MethodGet, targetDir+member, "", "", 200); raw != other || unchanged.Header.Get("ETag") != occupant.Header.Get("ETag") {
+		t.Fatal("failed move changed the destination member")
+	}
+	if latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID) != since {
+		t.Fatal("failed move emitted a Workspace change")
+	}
+	request(http.MethodDelete, targetDir+member, "", occupant.Header.Get("ETag"), 204)
+
+	occupant, _ = request(http.MethodPut, targetDir+"other.ics", gardenEvent, "", 201)
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, jsonPath, move, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 409, "duplicate_event_uid")
+	if unchanged, raw := request(http.MethodGet, sourceDir+member, "", "", 200); raw != gardenEvent || unchanged.Header.Get("ETag") != etag {
+		t.Fatal("failed move changed the source member")
+	}
+	request(http.MethodDelete, targetDir+"other.ics", "", occupant.Header.Get("ETag"), 204)
+
+	since = latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, jsonPath, move, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	moved := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if moved.ID != event.ID || moved.CalendarID != target.ID || moved.ETag == etag || moved.ICalendar != gardenEvent {
+		t.Fatalf("move changed more than the collection and ETag: %s", body)
+	}
+	request(http.MethodGet, sourceDir+member, "", "", 404)
+	native, raw := request(http.MethodGet, targetDir+member, "", "", 200)
+	if native.Header.Get("ETag") != moved.ETag || raw != gardenEvent {
+		t.Fatal("move lost the native member name or changed its representation")
+	}
+	request(http.MethodPut, targetDir+member, gardenEvent, etag, 412)
+	deltaPath := "/api/v1/sync/changes?pillars=calendar&since=" + strconv.FormatInt(since, 10)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, deltaPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	changes := decodeIsolation[httpapi.SyncChangesResponseBody](t, body)
+	if len(changes.Items) != 1 || changes.Items[0].Op != "upsert" || changes.Items[0].ResourceID != event.ID ||
+		changes.Items[0].ParentID == nil || *changes.Items[0].ParentID != target.ID {
+		t.Fatalf("expected one Workspace upsert in the new Calendar: %s", body)
+	}
+
+	headers["If-Match"] = moved.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, jsonPath+"/duplicate", map[string]string{"calendar_id": source.ID}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	copy := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	native, raw = request(http.MethodGet, sourceDir+copy.ID+".ics", "", "", 200)
+	if native.Header.Get("ETag") != copy.ETag || raw != strings.Replace(gardenEvent, "UID:fixture@example.test", "UID:"+copy.ID, 1) {
+		t.Fatal("duplicate did not get its own DAV member and UID")
+	}
+	request(http.MethodGet, sourceDir+member, "", "", 404)
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, jsonPath, map[string]string{
+		"start": "2027-03-14T01:30", "end": "2027-03-14T03:30", "timezone": "America/New_York",
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	zoned := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if zoned.Start != "2027-03-14T06:30:00Z" || zoned.End != "2027-03-14T07:30:00Z" {
+		t.Fatalf("unexpected DST projection: %s", body)
+	}
+	_, raw = request(http.MethodGet, targetDir+member, "", "", 200)
+	if raw != zoned.ICalendar || !strings.Contains(raw, "TZID:America/New_York\r\n") ||
+		!strings.Contains(raw, "TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\n") {
+		t.Fatal("DAV and browser representations must carry the same DST observances")
+	}
+	// A native client can move the event while keeping the old observances
+	// and rewriting the iCalendar line endings.
+	nativeEdit := strings.NewReplacer("20270314T013000", "20271201T090000", "20270314T033000", "20271201T100000", "\r\n", "\n").Replace(raw)
+	externalZone := "BEGIN:VTIMEZONE\nTZID:Custom/Fixed\nBEGIN:STANDARD\n" +
+		"DTSTART:20000101T000000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0100\nEND:STANDARD\nEND:VTIMEZONE\n"
+	nativeEdit = strings.Replace(nativeEdit, "END:VCALENDAR", externalZone+"END:VCALENDAR", 1)
+	replaced, _ := request(http.MethodPut, targetDir+member, nativeEdit, zoned.ETag, 204)
+	headers["If-Match"] = replaced.Header.Get("ETag")
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, jsonPath, map[string]string{
+		"start": "2027-11-07T00:30", "end": "2027-11-07T02:30",
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	movedDate := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if movedDate.Start != "2027-11-07T04:30:00Z" || movedDate.End != "2027-11-07T07:30:00Z" ||
+		strings.Count(movedDate.ICalendar, "TZID:America/New_York\r\n") != 1 ||
+		!strings.Contains(movedDate.ICalendar, "TZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\n") ||
+		!strings.Contains(movedDate.ICalendar, externalZone) {
+		t.Fatalf("editing the date must update the generated observances: %s", body)
+	}
+}
+
 func TestCalDAVEventValidationHTTP(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
