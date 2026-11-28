@@ -396,6 +396,16 @@
           "parent_id": {
             "description": "Optional destination folder inside a registered Note Folder. Defaults to the first registered Note Folder.",
             "type": "string"
+          },
+          "template_id": {
+            "description": "Optional Markdown template ID in the configured Templates folder. Use in place of content.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "time_zone": {
+            "description": "IANA time zone for template placeholders. Defaults to UTC.",
+            "maxLength": 128,
+            "type": "string"
           }
         },
         "type": "object"
@@ -840,6 +850,39 @@
         "required": [
           "text",
           "spans"
+        ],
+        "type": "object"
+      },
+      "InsertNoteTemplateInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "template_id": {
+            "description": "Markdown template ID in the configured Templates folder.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "time_zone": {
+            "description": "IANA time zone for template placeholders. Defaults to UTC.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_id"
+        ],
+        "type": "object"
+      },
+      "InsertNoteTemplateOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Expanded Markdown ready to insert into the editor.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
         ],
         "type": "object"
       },
@@ -1940,6 +1983,17 @@
         ],
         "type": "object"
       },
+      "OpenTodayInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "time_zone": {
+            "description": "IANA time zone for the local calendar day. Defaults to UTC.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "PageAdminUserRepresentation": {
         "additionalProperties": false,
         "properties": {
@@ -2158,6 +2212,16 @@
             ],
             "type": "string"
           },
+          "notes_daily_folder_id": {
+            "description": "Daily Note destination ID. An empty string restores the default.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "notes_daily_template_id": {
+            "description": "Starter template ID. An empty string clears the starter.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "notes_layout": {
             "enum": [
               "compact",
@@ -2171,6 +2235,11 @@
               "name",
               "created"
             ],
+            "type": "string"
+          },
+          "notes_templates_folder_id": {
+            "description": "Drive folder ID. An empty string clears the folder.",
+            "maxLength": 64,
             "type": "string"
           },
           "show_hidden_files": {
@@ -2226,6 +2295,14 @@
           "mode": {
             "type": "string"
           },
+          "notes_daily_folder_id": {
+            "description": "Destination inside a registered Note Folder. Defaults to the first registered Note Folder.",
+            "type": "string"
+          },
+          "notes_daily_template_id": {
+            "description": "Markdown template used to start a new Daily Note.",
+            "type": "string"
+          },
           "notes_layout": {
             "enum": [
               "compact",
@@ -2239,6 +2316,10 @@
               "name",
               "created"
             ],
+            "type": "string"
+          },
+          "notes_templates_folder_id": {
+            "description": "Drive folder holding Markdown templates.",
             "type": "string"
           },
           "shortcuts": {
@@ -12568,6 +12649,117 @@
         ]
       }
     },
+    "/api/v1/notes/today": {
+      "post": {
+        "operationId": "openTodayNote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenTodayInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteDocument"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Open or create the Note for the current local date",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
     "/api/v1/notes/{id}": {
       "get": {
         "operationId": "getNote",
@@ -13118,6 +13310,124 @@
           }
         ],
         "summary": "Set the pin state of a registered note",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/{id}/template": {
+      "post": {
+        "operationId": "renderNoteTemplate",
+        "parameters": [
+          {
+            "description": "Note whose title is used in the expanded template.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Note whose title is used in the expanded template.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InsertNoteTemplateInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsertNoteTemplateOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Expand a Markdown template for insertion without changing the Note",
         "tags": [
           "Notes"
         ]

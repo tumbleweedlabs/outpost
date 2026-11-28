@@ -1234,6 +1234,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes/today": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open or create the Note for the current local date */
+        post: operations["openTodayNote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/{id}": {
         parameters: {
             query?: never;
@@ -1281,6 +1298,23 @@ export interface paths {
         /** Set the pin state of a registered note */
         put: operations["setNotePinned"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notes/{id}/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Expand a Markdown template for insertion without changing the Note */
+        post: operations["renderNoteTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1695,6 +1729,10 @@ export interface components {
             name?: string;
             /** @description Optional destination folder inside a registered Note Folder. Defaults to the first registered Note Folder. */
             parent_id?: string;
+            /** @description Optional Markdown template ID in the configured Templates folder. Use in place of content. */
+            template_id?: string;
+            /** @description IANA time zone for template placeholders. Defaults to UTC. */
+            time_zone?: string;
         };
         CreateResetLinkInputBody: {
             /** @enum {string} */
@@ -1843,6 +1881,16 @@ export interface components {
             spans: components["schemas"]["HighlightSpan"][] | null;
             /** @description Plain unescaped text. */
             text: string;
+        };
+        InsertNoteTemplateInputBody: {
+            /** @description Markdown template ID in the configured Templates folder. */
+            template_id: string;
+            /** @description IANA time zone for template placeholders. Defaults to UTC. */
+            time_zone?: string;
+        };
+        InsertNoteTemplateOutputBody: {
+            /** @description Expanded Markdown ready to insert into the editor. */
+            content: string;
         };
         InviteCreatedOutputBody: {
             /** Format: date-time */
@@ -2206,6 +2254,10 @@ export interface components {
         OidcStartOutputBody: {
             authorization_url: string;
         };
+        OpenTodayInputBody: {
+            /** @description IANA time zone for the local calendar day. Defaults to UTC. */
+            time_zone?: string;
+        };
         PageAdminUserRepresentation: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -2261,10 +2313,16 @@ export interface components {
             drive_root_layout?: "default" | "list" | "grid";
             /** @enum {string} */
             mode?: "system" | "light" | "dark";
+            /** @description Daily Note destination ID. An empty string restores the default. */
+            notes_daily_folder_id?: string;
+            /** @description Starter template ID. An empty string clears the starter. */
+            notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout?: "compact" | "comfortable";
             /** @enum {string} */
             notes_sort?: "modified" | "name" | "created";
+            /** @description Drive folder ID. An empty string clears the folder. */
+            notes_templates_folder_id?: string;
             show_hidden_files?: boolean;
             /** @enum {string} */
             surface?: "inset" | "hybrid" | "flat";
@@ -2284,10 +2342,16 @@ export interface components {
             drive_root_layout: "default" | "list" | "grid";
             etag: string;
             mode: string;
+            /** @description Destination inside a registered Note Folder. Defaults to the first registered Note Folder. */
+            notes_daily_folder_id?: string;
+            /** @description Markdown template used to start a new Daily Note. */
+            notes_daily_template_id?: string;
             /** @enum {string} */
             notes_layout: "compact" | "comfortable";
             /** @enum {string} */
             notes_sort: "modified" | "name" | "created";
+            /** @description Drive folder holding Markdown templates. */
+            notes_templates_folder_id?: string;
             shortcuts: {
                 [key: string]: string;
             };
@@ -8316,6 +8380,86 @@ export interface operations {
             };
         };
     };
+    openTodayNote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenTodayInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteDocument"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getNote: {
         parameters: {
             query?: never;
@@ -8661,6 +8805,88 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renderNoteTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Note whose title is used in the expanded template. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InsertNoteTemplateInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InsertNoteTemplateOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

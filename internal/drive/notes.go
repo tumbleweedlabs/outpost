@@ -78,9 +78,11 @@ type NoteSaveResult struct {
 }
 
 type NoteCreateOptions struct {
-	AutoNumber bool
-	Before     func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
-	Remember   func(context.Context, *sqlcgen.Queries, NoteDocument) error
+	AutoNumber   bool
+	Template     NoteTemplate
+	Before       func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
+	Remember     func(context.Context, *sqlcgen.Queries, NoteDocument) error
+	openExisting bool
 }
 
 // IsMarkdownName reports whether a filename represents a Markdown note.
@@ -374,6 +376,10 @@ func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (Note
 		return NoteDocument{}, err
 	}
 
+	return readLocalNote(root, row, folders)
+}
+
+func readLocalNote(root *os.Root, row sqlcgen.DriveItem, folders []sqlcgen.DriveItem) (NoteDocument, error) {
 	for range 2 {
 		file, info, err := openIndexedFile(root, row)
 		if err != nil {
@@ -403,7 +409,7 @@ func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (Note
 		summary.ModifiedAt = info.ModTime().UTC()
 		return NoteDocument{
 			NoteSummary:  summary,
-			ETag:         uploadETag(workspaceID, row.RelPath, info),
+			ETag:         uploadETag(row.WorkspaceID, row.RelPath, info),
 			InNoteFolder: inFolder,
 			Content:      string(raw),
 		}, nil
@@ -433,16 +439,29 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 		return NoteDocument{}, err
 	}
 
-	staging, err := s.openUploadStaging()
-	if err != nil {
-		return NoteDocument{}, err
-	}
-	defer staging.Close()
 	stage := s.uploadStagePrefix() + uuid.NewString() + ".tmp"
-	if err := stageBytes(staging, stage, bytes.NewReader(content)); err != nil {
-		return NoteDocument{}, err
+	var staging *os.Root
+	stageContent := func() error {
+		if staging == nil {
+			var err error
+			staging, err = s.openUploadStaging()
+			if err != nil {
+				return err
+			}
+		}
+		return stageBytes(staging, stage, bytes.NewReader(content))
 	}
-	defer staging.Remove(stage)
+	defer func() {
+		if staging != nil {
+			_ = staging.Remove(stage)
+			_ = staging.Close()
+		}
+	}()
+	if !options.openExisting && options.Template.ID == "" {
+		if err := stageContent(); err != nil {
+			return NoteDocument{}, err
+		}
+	}
 
 	var replay *NoteDocument
 	var etag string
@@ -455,35 +474,46 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 				return err
 			}
 		}
-		var err error
-		folders, err = m.queries.ListRegisteredNoteFolders(ctx, workspaceID)
+		destination, registered, err := noteDestination(ctx, m.queries, workspaceID, parentID, options.openExisting)
 		if err != nil {
 			return err
 		}
-		var targetFolder sqlcgen.DriveItem
-		if parentID == "" {
-			if len(folders) == 0 {
-				return ErrNoNoteFolder
-			}
-			targetFolder = folders[0]
-		} else {
-			targetFolder, err = findVisibleItem(ctx, m.queries, workspaceID, parentID)
-			if err != nil {
+		folders = registered
+		if options.openExisting {
+			replay, err = s.findDailyNote(ctx, m, destination, name, folders)
+			if err != nil || replay != nil {
 				return err
 			}
-			if targetFolder.Kind != "folder" {
-				return ErrNotFound
-			}
-			if _, ok := isWithinNoteFolder(targetFolder.RelPath, folders); !ok {
-				return ErrNotFound
+		}
+
+		var template string
+		if options.Template.ID != "" {
+			template, err = m.readNoteTemplate(ctx, options.Template)
+			if options.openExisting && errors.Is(err, ErrNoteTemplateNotFound) {
+				options.Template.ID = ""
+			} else if err != nil {
+				return err
 			}
 		}
+
 		for n := 1; n <= maxAutoNumberAttempts; n++ {
 			candidate := name
 			if n > 1 {
 				candidate = numberedNoteName(name, n)
 			}
-			etag, err = m.commitStagedAt(ctx, staging, stage, stage, targetFolder.RelPath, candidate, FileCommitOptions{})
+			if options.Template.ID != "" {
+				rendered, err := expandNoteTemplate(template, noteTitle(candidate), options.Template.At)
+				if err != nil {
+					return err
+				}
+				content = []byte(rendered)
+			}
+			if staging == nil || options.Template.ID != "" {
+				if err := stageContent(); err != nil {
+					return err
+				}
+			}
+			etag, err = m.commitStagedAt(ctx, staging, stage, stage, destination, candidate, FileCommitOptions{})
 			if etag != "" {
 				if options.Remember != nil {
 					m.finalize = func(ctx context.Context, q *sqlcgen.Queries, committed []Item) error {
@@ -501,8 +531,23 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 			if errors.Is(err, ErrPartialMutation) {
 				m.needsScan = true
 			}
+			if options.openExisting && errors.Is(err, ErrNotFound) {
+				return ErrDailyNoteFolderUnavailable
+			}
+			if options.openExisting && errors.Is(err, ErrNameTaken) {
+				var openErr error
+				replay, openErr = s.findDailyNote(ctx, m, destination, name, folders)
+				if openErr != nil || replay != nil {
+					return openErr
+				}
+			}
 			if !errors.Is(err, ErrNameTaken) || !options.AutoNumber {
 				return err
+			}
+			if options.Template.ID != "" {
+				if err := staging.Remove(stage); err != nil {
+					return err
+				}
 			}
 		}
 		return ErrNameTaken

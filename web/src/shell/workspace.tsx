@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
-import { Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
+import { CalendarDays, Keyboard, PanelLeft, PanelLeftClose, Settings, Shield, WifiOff } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
 import { applyAppearance } from '../appearance/use-appearance';
-import { DriveUploads } from '../drive/uploads';
+import { DriveUploads, useDriveCapabilities } from '../drive/uploads';
+import { useToday } from '../notes/today';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
 import { configuredShortcuts, shortcutBinding, type ShortcutActionId } from '../shortcuts/registry';
@@ -44,6 +45,8 @@ function WorkspaceChrome({ user }: { user: User }) {
   const path = useLocation({ select: (location) => location.pathname });
   const currentPillar = pillars.find((pillar) => path === pillar.path || path.startsWith(pillar.path + '/'));
   const status = useWorkspaceEvents(user.id);
+  const { data: capabilities } = useDriveCapabilities(user.id);
+  const today = useToday(user.id);
   const { data: prefs } = useQuery(preferencesQuery(user.id));
   const shortcuts = useMemo(() => configuredShortcuts(prefs?.shortcuts), [prefs?.shortcuts]);
   const sidebarOpen = useShellState((s) => s.sidebarOpen);
@@ -117,6 +120,9 @@ function WorkspaceChrome({ user }: { user: User }) {
   if (user.is_admin) {
     entries.push({ id: 'admin', label: 'Admin', icon: Shield, kind: 'navigation', run: () => { void navigate({ to: '/admin' }); } });
   }
+  if (capabilities?.features.drive && !today.isPending) {
+    entries.push({ id: 'notes-today', label: 'Today', icon: CalendarDays, kind: 'command', run: () => today.mutate() });
+  }
   if (currentPillar) {
     entries.push({
       id: 'sidebar', label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', icon: PanelLeft, kind: 'command', binding: shortcutBinding('shell.toggleSidebar', shortcuts),
@@ -140,6 +146,7 @@ function WorkspaceChrome({ user }: { user: User }) {
             {user.is_admin && <AdminNotices userID={user.id} />}
             <Outlet />
             {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
+            {today.error && <p className="connection-notice" role="alert">{today.error.message}</p>}
             <div role="status" className="connection-notice" data-testid="connection-status">
               {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
             </div>

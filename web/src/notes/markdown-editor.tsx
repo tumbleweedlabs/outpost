@@ -12,6 +12,7 @@ import {
   serializeEditorDoc,
   type EditorMode,
 } from './editor-buffer';
+import type { OpenTemplatePicker } from './styled-actions';
 
 const NoteProperties = lazy(() => import('./note-properties').then((module) => ({ default: module.NoteProperties })));
 
@@ -31,6 +32,7 @@ export interface MarkdownEditorProps {
   onChange: (nextContent: string) => void;
   onToggleMode: () => void;
   editorViewRef?: React.MutableRefObject<EditorView | null>;
+  openTemplate?: OpenTemplatePicker;
 }
 
 export function MarkdownEditor({
@@ -41,6 +43,7 @@ export function MarkdownEditor({
   onChange,
   onToggleMode,
   editorViewRef,
+  openTemplate,
 }: MarkdownEditorProps) {
   const [source, setSource] = useState(initialContent);
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -53,11 +56,13 @@ export function MarkdownEditor({
   const initialContentRef = useRef(initialContent);
   const onChangeRef = useRef(onChange);
   const onToggleModeRef = useRef(onToggleMode);
+  const openTemplateRef = useRef(openTemplate);
 
   initialModeRef.current = mode;
   initialContentRef.current = initialContent;
   onChangeRef.current = onChange;
   onToggleModeRef.current = onToggleMode;
+  openTemplateRef.current = openTemplate;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -74,6 +79,7 @@ export function MarkdownEditor({
         setSource(nextDoc);
         onChangeRef.current(nextDoc);
       },
+      openTemplate: openTemplateRef.current,
     });
 
     const view = new EditorView({ state, parent: host });
@@ -97,10 +103,10 @@ export function MarkdownEditor({
 
     view.dispatch({
       effects: compartment.reconfigure(
-        mode === 'styled' ? createStyledExtension() : createRawExtension(),
+        mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension(),
       ),
     });
-  }, [mode]);
+  }, [mode, openTemplate]);
 
   const frontmatter = frontmatterRange(source);
   const yaml = frontmatter ? source.slice(frontmatter.from, frontmatter.to) : '';
