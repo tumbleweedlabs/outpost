@@ -258,6 +258,15 @@ func (s *Store) Queries() *sqlcgen.Queries { return sqlcgen.New(s.reader) }
 // WriteQueries returns sqlc queries backed by the single-connection writer pool.
 func (s *Store) WriteQueries() *sqlcgen.Queries { return sqlcgen.New(s.writer) }
 
+type afterCommitKey struct{}
+
+// AfterCommit registers a callback on the current WriteTx. Callbacks run
+// after the writer connection has been released and only on successful commit.
+func AfterCommit(ctx context.Context, fn func()) {
+	callbacks := ctx.Value(afterCommitKey{}).(*[]func())
+	*callbacks = append(*callbacks, fn)
+}
+
 // WriteTx executes fn inside a SQLite transaction on the dedicated writer pool.
 func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, q *sqlcgen.Queries) error) error {
 	tx, err := s.writer.BeginTx(ctx, nil)
@@ -266,11 +275,16 @@ func (s *Store) WriteTx(ctx context.Context, fn func(ctx context.Context, q *sql
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var callbacks []func()
+	ctx = context.WithValue(ctx, afterCommitKey{}, &callbacks)
 	if err := fn(ctx, sqlcgen.New(tx)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("db: commit tx: %w", err)
+	}
+	for _, callback := range callbacks {
+		callback()
 	}
 	return nil
 }

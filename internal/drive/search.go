@@ -39,22 +39,23 @@ type HighlightedText struct {
 
 // SearchHit represents a single Workspace-scoped Drive search match.
 type SearchHit struct {
-	ID            string          `json:"id"`
-	ParentID      string          `json:"parent_id,omitempty"`
-	Name          string          `json:"name"`
-	Kind          string          `json:"kind" enum:"folder,file"`
-	SizeBytes     int64           `json:"size_bytes"`
-	ModifiedAt    *time.Time      `json:"modified_at,omitempty"`
-	Path          string          `json:"path"`
-	Extension     string          `json:"extension,omitempty"`
-	MediaCategory string          `json:"media_category"`
-	MediaType     string          `json:"media_type,omitempty"`
-	Starred       bool            `json:"starred"`
-	Hidden        bool            `json:"hidden"`
-	InTrash       bool            `json:"in_trash"`
-	ExpiresAt     *time.Time      `json:"expires_at,omitempty"`
-	NameHighlight HighlightedText `json:"name_highlight"`
-	PathHighlight HighlightedText `json:"path_highlight"`
+	ID            string           `json:"id"`
+	ParentID      string           `json:"parent_id,omitempty"`
+	Name          string           `json:"name"`
+	Kind          string           `json:"kind" enum:"folder,file"`
+	SizeBytes     int64            `json:"size_bytes"`
+	ModifiedAt    *time.Time       `json:"modified_at,omitempty"`
+	Path          string           `json:"path"`
+	Extension     string           `json:"extension,omitempty"`
+	MediaCategory string           `json:"media_category"`
+	MediaType     string           `json:"media_type,omitempty"`
+	Starred       bool             `json:"starred"`
+	Hidden        bool             `json:"hidden"`
+	InTrash       bool             `json:"in_trash"`
+	ExpiresAt     *time.Time       `json:"expires_at,omitempty"`
+	NameHighlight HighlightedText  `json:"name_highlight"`
+	PathHighlight HighlightedText  `json:"path_highlight"`
+	BodySnippet   *HighlightedText `json:"body_snippet,omitempty" doc:"Plain-text excerpt and code point highlights when the file body matches."`
 }
 
 // SearchResults is the paginated response envelope for Drive search.
@@ -63,7 +64,7 @@ type SearchResults struct {
 	TotalCount int `json:"total_count" doc:"Total matching items in the authenticated Workspace for this search."`
 }
 
-// SearchOptions configures a Workspace-scoped Drive metadata search.
+// SearchOptions configures a Workspace-scoped Drive search.
 type SearchOptions struct {
 	Query         string
 	Type          string
@@ -326,18 +327,21 @@ func queryDriveSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, bas
 	di.modified_ns, (ds.item_id IS NOT NULL) AS starred, dt.expires_at,
 	CASE WHEN ? THEN bm25(drive_fts, 0.0, 0.0, 10.0, 4.0, 6.0, 3.0, 1.0) ELSE 0.0 END AS rank_score,
 	highlight(drive_fts, 2, ?, ?) AS hl_name,
-	highlight(drive_fts, 3, ?, ?) AS hl_path `
+	highlight(drive_fts, 3, ?, ?) AS hl_path,
+	CASE WHEN ? THEN COALESCE(snippet(drive_fts, 6, ?, ?, '…', 24), '') ELSE '' END AS hl_body `
 	} else {
 		selectCols = `SELECT di.id AS item_id, di.parent_id, di.rel_path, di.kind, di.size_bytes,
 	di.modified_ns, (ds.item_id IS NOT NULL) AS starred, 0 AS expires_at,
 	CASE WHEN ? THEN bm25(drive_fts, 0.0, 0.0, 10.0, 4.0, 6.0, 3.0, 1.0) ELSE 0.0 END AS rank_score,
 	highlight(drive_fts, 2, ?, ?) AS hl_name,
-	highlight(drive_fts, 3, ?, ?) AS hl_path `
+	highlight(drive_fts, 3, ?, ?) AS hl_path,
+	CASE WHEN ? THEN COALESCE(snippet(drive_fts, 6, ?, ?, '…', 24), '') ELSE '' END AS hl_body `
 	}
 
 	hasTextRank := len(parsed.positiveTerms) > 0
-	args := make([]any, 0, len(baseArgs)+12)
-	args = append(args, hasTextRank, highlightStartSentinel, highlightEndSentinel, highlightStartSentinel, highlightEndSentinel)
+	args := make([]any, 0, len(baseArgs)+15)
+	args = append(args, hasTextRank, highlightStartSentinel, highlightEndSentinel, highlightStartSentinel, highlightEndSentinel,
+		hasTextRank, highlightStartSentinel, highlightEndSentinel)
 	args = append(args, baseArgs...)
 
 	var q strings.Builder
@@ -345,7 +349,7 @@ func queryDriveSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, bas
 	q.WriteString(selectCols)
 	q.WriteString(fromWhere)
 	q.WriteString(`)
-SELECT item_id, parent_id, rel_path, kind, size_bytes, modified_ns, starred, expires_at, rank_score, hl_name, hl_path,
+SELECT item_id, parent_id, rel_path, kind, size_bytes, modified_ns, starred, expires_at, rank_score, hl_name, hl_path, hl_body,
 	lower(CASE WHEN instr(rel_path, '/') > 0 THEN substr(rel_path, length(rtrim(rel_path, replace(rel_path, '/', ''))) + 1) ELSE rel_path END) AS sort_name
 FROM matched `)
 
@@ -393,17 +397,17 @@ FROM matched `)
 	rows := make([]driveSearchRow, 0, limit+1)
 	for sqlRows.Next() {
 		var (
-			itemID, parentID, relPath, kind string
-			sizeBytes, modifiedNs           int64
-			starredInt                      int64
-			expiresAtUnix                   int64
-			rankScore                       float64
-			hlName, hlPath, sortName        string
+			itemID, parentID, relPath, kind  string
+			sizeBytes, modifiedNs            int64
+			starredInt                       int64
+			expiresAtUnix                    int64
+			rankScore                        float64
+			hlName, hlPath, hlBody, sortName string
 		)
 		if err := sqlRows.Scan(
 			&itemID, &parentID, &relPath, &kind, &sizeBytes,
 			&modifiedNs, &starredInt, &expiresAtUnix,
-			&rankScore, &hlName, &hlPath, &sortName,
+			&rankScore, &hlName, &hlPath, &hlBody, &sortName,
 		); err != nil {
 			return nil, fmt.Errorf("drive search: scan row: %w", err)
 		}
@@ -425,6 +429,7 @@ FROM matched `)
 			InTrash:       parsed.inTrash,
 			NameHighlight: extractHighlights(hlName, name),
 			PathHighlight: extractHighlights(hlPath, relPath),
+			BodySnippet:   driveBodySnippet(hlBody),
 		}
 		if kind == "file" && modifiedNs != 0 {
 			mod := time.Unix(0, modifiedNs).UTC()
@@ -494,6 +499,44 @@ func extractHighlights(marked, canonical string) HighlightedText {
 		return HighlightedText{Text: canonical, Spans: make([]HighlightSpan, 0)}
 	}
 	return HighlightedText{Text: canonical, Spans: spans}
+}
+
+var snippetMarkers = strings.NewReplacer(highlightStartSentinel, "", highlightEndSentinel, "")
+
+func driveBodySnippet(marked string) *HighlightedText {
+	if !strings.Contains(marked, highlightStartSentinel) {
+		return nil
+	}
+	snippet := extractHighlights(marked, snippetMarkers.Replace(marked))
+	if len(snippet.Spans) == 0 {
+		return nil
+	}
+	// FTS5 bounds the token count, but a single token can be very long.
+	// Bound the returned excerpt around the first match in code points.
+	const maxRunes = 320
+	text := []rune(snippet.Text)
+	if len(text) <= maxRunes {
+		return &snippet
+	}
+	start := min(max(0, snippet.Spans[0].Start-maxRunes/4), len(text)-maxRunes)
+	end := start + maxRunes
+	snippet.Text = string(text[start:end])
+	offset := 0
+	if start > 0 {
+		snippet.Text = "…" + snippet.Text
+		offset = 1
+	}
+	if end < len(text) {
+		snippet.Text += "…"
+	}
+	spans := snippet.Spans[:0]
+	for _, span := range snippet.Spans {
+		if lo, hi := max(span.Start, start), min(span.End, end); lo < hi {
+			spans = append(spans, HighlightSpan{Start: lo - start + offset, End: hi - start + offset})
+		}
+	}
+	snippet.Spans = spans
+	return &snippet
 }
 
 func encodeSearchCursor(fingerprint, sortBy string, row driveSearchRow) pagination.Cursor {
