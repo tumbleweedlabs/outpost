@@ -33,7 +33,7 @@ func (s *Service) reconcileFailedS3Copies(ctx context.Context, workspaceID strin
 		plan := payload.Plans[payload.Next]
 		removed := make(map[string]bool)
 		var cleanupErr error
-		if s.cachedS3Writable(target) {
+		if s.cachedS3Permissions(target)&s3VerifiedDelete != 0 {
 			removed, cleanupErr = m.rollbackS3Copy(ctx, plan, row.ID)
 		} else {
 			cleanupErr = ErrReadOnly

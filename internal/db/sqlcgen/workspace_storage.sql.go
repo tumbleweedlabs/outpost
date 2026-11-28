@@ -72,7 +72,7 @@ func (q *Queries) GetDriveStorageBinding(ctx context.Context, workspaceID string
 }
 
 const getWorkspaceS3Override = `-- name: GetWorkspaceS3Override :one
-SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at
+SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at, w.permissions
 FROM workspace_s3_overrides AS w
 JOIN workspaces AS ws ON ws.id = w.workspace_id
 JOIN users AS u ON u.id = ws.user_id
@@ -91,6 +91,7 @@ type GetWorkspaceS3OverrideRow struct {
 	AccessKeyIDEnc     string `json:"access_key_id_enc"`
 	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
 	UpdatedAt          string `json:"updated_at"`
+	Permissions        int64  `json:"permissions"`
 }
 
 func (q *Queries) GetWorkspaceS3Override(ctx context.Context, workspaceID string) (GetWorkspaceS3OverrideRow, error) {
@@ -108,6 +109,7 @@ func (q *Queries) GetWorkspaceS3Override(ctx context.Context, workspaceID string
 		&i.AccessKeyIDEnc,
 		&i.SecretAccessKeyEnc,
 		&i.UpdatedAt,
+		&i.Permissions,
 	)
 	return i, err
 }
@@ -138,7 +140,7 @@ func (q *Queries) GetWorkspaceStorage(ctx context.Context, id string) (GetWorksp
 }
 
 const listWorkspaceS3Overrides = `-- name: ListWorkspaceS3Overrides :many
-SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at
+SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at, w.permissions
 FROM workspace_s3_overrides AS w
 JOIN workspaces AS ws ON ws.id = w.workspace_id
 JOIN users AS u ON u.id = ws.user_id
@@ -157,6 +159,7 @@ type ListWorkspaceS3OverridesRow struct {
 	AccessKeyIDEnc     string `json:"access_key_id_enc"`
 	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
 	UpdatedAt          string `json:"updated_at"`
+	Permissions        int64  `json:"permissions"`
 }
 
 func (q *Queries) ListWorkspaceS3Overrides(ctx context.Context) ([]ListWorkspaceS3OverridesRow, error) {
@@ -180,6 +183,7 @@ func (q *Queries) ListWorkspaceS3Overrides(ctx context.Context) ([]ListWorkspace
 			&i.AccessKeyIDEnc,
 			&i.SecretAccessKeyEnc,
 			&i.UpdatedAt,
+			&i.Permissions,
 		); err != nil {
 			return nil, err
 		}
@@ -271,8 +275,8 @@ func (q *Queries) SetWorkspaceStorageOverride(ctx context.Context, arg SetWorksp
 
 const upsertWorkspaceS3Override = `-- name: UpsertWorkspaceS3Override :exec
 INSERT INTO workspace_s3_overrides (
-    workspace_id, endpoint, region, bucket, prefix, path_style, access_key_id_enc, secret_access_key_enc, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    workspace_id, endpoint, region, bucket, prefix, path_style, access_key_id_enc, secret_access_key_enc, updated_at, permissions
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (workspace_id) DO UPDATE SET
     endpoint = excluded.endpoint,
     region = excluded.region,
@@ -281,7 +285,8 @@ ON CONFLICT (workspace_id) DO UPDATE SET
     path_style = excluded.path_style,
     access_key_id_enc = excluded.access_key_id_enc,
     secret_access_key_enc = excluded.secret_access_key_enc,
-    updated_at = excluded.updated_at
+    updated_at = excluded.updated_at,
+    permissions = excluded.permissions
 `
 
 type UpsertWorkspaceS3OverrideParams struct {
@@ -294,6 +299,7 @@ type UpsertWorkspaceS3OverrideParams struct {
 	AccessKeyIDEnc     string `json:"access_key_id_enc"`
 	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
 	UpdatedAt          string `json:"updated_at"`
+	Permissions        int64  `json:"permissions"`
 }
 
 func (q *Queries) UpsertWorkspaceS3Override(ctx context.Context, arg UpsertWorkspaceS3OverrideParams) error {
@@ -307,6 +313,7 @@ func (q *Queries) UpsertWorkspaceS3Override(ctx context.Context, arg UpsertWorks
 		arg.AccessKeyIDEnc,
 		arg.SecretAccessKeyEnc,
 		arg.UpdatedAt,
+		arg.Permissions,
 	)
 	return err
 }

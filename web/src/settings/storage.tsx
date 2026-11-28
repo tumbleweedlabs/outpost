@@ -1,3 +1,4 @@
+import { useDriveCapabilities } from '../drive/uploads';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { TriangleAlert } from 'lucide-react';
@@ -95,10 +96,12 @@ export function DriveStorageUsage({ userID, showHidden }: { userID: string; show
 
 export function UserStorageSettings({ userID }: { userID: string }) {
   const query = useStorageUsage(userID);
+  const { data: capabilities } = useDriveCapabilities(userID);
   const { data: preferences } = useQuery(preferencesQuery(userID));
   return (
     <section className="settings-group" aria-labelledby="user-storage-title">
       <h2 id="user-storage-title">Storage usage</h2>
+      {capabilities && <p>{capabilities.drive.backend === 's3' ? 'S3-compatible storage' : 'Local directory'} · Managed by your Admin</p>}
       <ActionError error={query.error} />
       {query.data && (
         <>

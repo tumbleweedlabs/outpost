@@ -132,19 +132,21 @@ func (c *s3Client) readMultipartResponse(req *http.Request, result any) error {
 
 // Compatible services can honor object PUT conditions while ignoring them
 // on CompleteMultipartUpload. Verify both forms against a private probe key.
-func (c *s3Client) verifyMultipartConditions(ctx context.Context, key string) error {
+func (c *s3Client) verifyMultipartConditions(ctx context.Context, key string, cleanupEnabled bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := c.putObject(ctx, key, nil, 0, "", "", ""); err != nil {
+	if err := c.putObject(ctx, key, nil, 0, "", "", ""); err != nil && (cleanupEnabled || !errors.Is(err, errS3Condition)) {
 		return err
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if meta, err := c.HeadObject(cleanup, key); err == nil && meta.ETag != "" {
-			_ = c.deleteObject(cleanup, key, meta.ETag)
-		}
-	}()
+	if cleanupEnabled {
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if meta, err := c.HeadObject(cleanup, key); err == nil && meta.ETag != "" {
+				_ = c.deleteObject(cleanup, key, meta.ETag)
+			}
+		}()
+	}
 	data := bytes.NewReader([]byte("outpost"))
 	for _, match := range []string{"", "outpost-condition-probe-nonexistent"} {
 		if err := c.putMultipart(ctx, key, data, data.Size(), match, nil); !errors.Is(err, errS3Condition) {
