@@ -172,6 +172,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 		return nil
 	}))
 	root.Use(recoverMiddleware(deps.Logger))
+	root.Use(calDAVMiddleware(deps))
 
 	// Unauthenticated health probes with minimal JSON and zero internal details.
 	root.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -287,6 +288,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerShares(authedAPI, deps)
 	registerPublicShares(root, api, deps)
 	registerAppPasswords(authedAPI, deps)
+	registerDAVSetup(authedAPI, deps)
 	registerPublicAccountRoutes(api, deps)
 	adminAPI := huma.NewGroup(authedAPI)
 	adminAPI.UseMiddleware(adminMiddleware)

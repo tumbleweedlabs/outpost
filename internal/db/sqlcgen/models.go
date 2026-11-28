@@ -58,19 +58,20 @@ type Calendar struct {
 }
 
 type CalendarEvent struct {
-	ID                  string `json:"id"`
-	WorkspaceID         string `json:"workspace_id"`
-	CalendarID          string `json:"calendar_id"`
-	Uid                 string `json:"uid"`
-	Ical                string `json:"ical"`
-	Summary             string `json:"summary"`
-	StartsAt            string `json:"starts_at"`
-	UnresolvedStartZone string `json:"unresolved_start_zone"`
-	EditableStart       bool   `json:"editable_start"`
-	Recurring           bool   `json:"recurring"`
-	Version             int64  `json:"version"`
-	EndsAt              string `json:"ends_at"`
-	UnresolvedEndZone   string `json:"unresolved_end_zone"`
+	ID                  string         `json:"id"`
+	WorkspaceID         string         `json:"workspace_id"`
+	CalendarID          string         `json:"calendar_id"`
+	Uid                 string         `json:"uid"`
+	Ical                string         `json:"ical"`
+	Summary             string         `json:"summary"`
+	StartsAt            string         `json:"starts_at"`
+	UnresolvedStartZone string         `json:"unresolved_start_zone"`
+	EditableStart       bool           `json:"editable_start"`
+	Recurring           bool           `json:"recurring"`
+	Version             int64          `json:"version"`
+	EndsAt              string         `json:"ends_at"`
+	UnresolvedEndZone   string         `json:"unresolved_end_zone"`
+	DavName             sql.NullString `json:"dav_name"`
 }
 
 type Contact struct {
@@ -82,6 +83,11 @@ type Contact struct {
 	Organization  string `json:"organization"`
 	Card          string `json:"card"`
 	Version       int64  `json:"version"`
+}
+
+type DavPrincipal struct {
+	UserID string `json:"user_id"`
+	Handle string `json:"handle"`
 }
 
 type DriveFolderLayout struct {

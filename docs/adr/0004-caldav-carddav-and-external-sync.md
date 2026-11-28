@@ -8,11 +8,13 @@ Outpost will embed a **pure-Go CalDAV/CardDAV server** directly inside its singl
 
 ## Summary of Architecture
 
-- **Embedded Go CalDAV/CardDAV server (`emersion/go-webdav` over `outpost.db`)**:
+- **Embedded Go CalDAV/CardDAV server over `outpost.db`**:
   - Mounted directly as raw `net/http` handlers on Outpost's `chi` router ([ADR-0003](0003-core-tech-stack-and-packaging.md)) backed by `outpost.db`, eliminating secondary PHP/Python runtimes, dual storage, and local sync echo loops.
   - Extends/forks `emersion/go-webdav` (MIT) alongside `emersion/go-ical` and `emersion/go-vcard` (MIT) to add server-side **RFC 6578 `sync-collection`**, **`CS:getctag`**, CalDAV **`PROPPATCH`**, and Apple properties (`apple:calendar-color`, `apple:calendar-order`).
   - Stores **lossless raw `.ics` / `.vcf` payloads** alongside parsed, indexed SQLite + FTS5 columns and monotonic per-collection sync revisions, preserving vCard 3.0 & 4.0 fields including Apple separate-card contact groups (`X-ADDRESSBOOKSERVER-KIND:group`) and custom labels (`X-ABLABEL`) verbatim.
   - Gated early by an automated protocol-conformance test suite covering `/.well-known` discovery, `sync-collection` + `403 valid-sync-token`, `multiget`, `If-Match`/`If-None-Match`, and Apple Calendar/Contacts, DAVx⁵, and Thunderbird fixtures.
+  - The embedded server adapts `emersion/go-webdav`'s MIT-licensed property response code and owns request routing and object storage. The upstream CalDAV backend passes parsed Calendar objects and re-encodes them for reads. The Outpost adapter commits and serves the original bytes so a DAV ETag and a browser ETag identify the same version of an object.
+  - Collection reports and incremental sync extend this adapter. The Apple Calendar and Thunderbird request fixtures and the applicable DAVx⁵ traces must cover any unconditional PUT/DELETE and WebDAV `If` headers. Existing object replacement and deletion require a matching ETag to protect edits from other clients.
 - **MVP protocol scope**:
   - **Events (`VEVENT`) only** in MVP (`supported-calendar-component-set`); `VTODO` tasks/reminders are deferred post-MVP, and any `VTODO` items present on external CalDAV calendars are ignored non-destructively (never deleted remotely).
   - **Server-side CalDAV Scheduling (RFC 6638)** is deferred post-MVP: external synced calendars keep delegating invite/RSVP delivery to their upstream provider (Google, iCloud, Fastmail), while Outpost-native calendars handle invites/RSVPs through Outpost's Email pillar (`.ics` attachments), preserving [ADR-0002](0002-multi-user-auth-and-credential-encryption.md)'s zero-SMTP-required default.
@@ -23,7 +25,7 @@ Outpost will embed a **pure-Go CalDAV/CardDAV server** directly inside its singl
     - Calendar: `/dav/<handle>/calendars/<slug>/`
     - Address Book: `/dav/<handle>/contacts/<slug>/`
   - `<handle>` is distinct from mutable `email` and `display_name`, and `<slug>` is generated once at creation and never mutated when `DAV:displayname` is renamed — keeping URLs human-readable without breaking already-configured native clients or requiring DAV redirect tables.
-  - Internal `calendar_id` / `addressbook_id` is embedded inside `DAV:sync-token` and `CS:getctag` so deleting and recreating a collection with the same slug cleanly invalidates stale client tokens (`403 valid-sync-token` / changed CTag) and forces a clean client resync.
+  - Internal `calendar_id` / `addressbook_id` is embedded inside `DAV:sync-token` and `CS:getctag` so deleting and recreating a collection with the same slug cleanly invalidates stale client tokens (`403 valid-sync-token` / changed CTag) and forces a clean client resync. The DAV revision tracks collection changes visible to DAV clients. Calendar visibility in the Outpost UI does not advance it.
   - **External OAuth & credential encryption**: Instance-level BYO OAuth 2.0 Client ID/Secret (Google, optional Fastmail OAuth) are configured by the `Admin` and encrypted at rest under the **Instance DEK**, while each `User`'s connected OAuth access/refresh tokens and external DAV app passwords are encrypted under their **per-User DEK** via XChaCha20-Poly1305 AEAD bound to `(user_id, record_id, purpose)` ([ADR-0002](0002-multi-user-auth-and-credential-encryption.md)).
 - **Hub model & external provider connectors**:
   - External **Sync Connections** sync **two-way (read-write) by default** with a per-connection or per-collection read-only toggle (plus automatic read-only enforcement when the remote provider forbids writes).

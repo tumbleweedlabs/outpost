@@ -216,3 +216,21 @@ func appPasswordAudit(p *authctx.Principal, action, passwordID, clientIP string)
 		Action: action, TargetType: "app_password", TargetID: passwordID, ClientIP: clientIP,
 	}
 }
+
+// AuthorizeDAVPasswordWrite checks that a verified App Password can still
+// mutate its Workspace. The caller must use the same transaction for the write.
+func (s *Service) AuthorizeDAVPasswordWrite(ctx context.Context, q *sqlcgen.Queries, cred DAVCredential) (bool, error) {
+	access, err := q.GetActiveDAVAppPasswordAccess(ctx, sqlcgen.GetActiveDAVAppPasswordAccessParams{
+		ID: cred.AppPasswordID, UserID: cred.UserID, WorkspaceID: cred.WorkspaceID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, authctx.ErrUnauthenticated
+	}
+	return access == AppPasswordReadWrite, err
+}
+
+func (s *Service) DAVHandle(ctx context.Context, userID, workspaceID string) (string, error) {
+	return s.store.Queries().GetDAVPrincipal(ctx, sqlcgen.GetDAVPrincipalParams{
+		UserID: userID, WorkspaceID: workspaceID,
+	})
+}
