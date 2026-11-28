@@ -73,13 +73,19 @@ function useShareLinks(userID: string, itemID?: string) {
   });
 }
 
-function useSharingEnabled(userID: string) {
+function useSharePolicy(userID: string) {
   const { data } = useQuery({
     queryKey: ['capabilities', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
   });
-  return data ? data.features.share_links : true;
+  return { enabled: data?.features.share_links ?? true, maxHours: data?.limits.share_max_lifetime_hours ?? 0 };
 }
+
+function maximumLifetimeLabel(hours: number) {
+  return `Instance maximum (${shareLifetime(hours)})`;
+}
+
+function shareLifetime(hours: number) { return `${hours} ${hours === 1 ? 'hour' : 'hours'}`; }
 
 export function ShareLinkCopyButton({ url, label }: { url: string; label: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
@@ -130,7 +136,7 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
   openDialog?: () => void;
 }) {
   const queryClient = useQueryClient();
-  const sharingEnabled = useSharingEnabled(userID);
+  const { enabled: sharingEnabled, maxHours } = useSharePolicy(userID);
 
   const [label, setLabel] = useState('');
   const [preset, setPreset] = useState<ExpiryPreset>('never');
@@ -211,13 +217,15 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
         </div>
         <div className="account-field">
           <label htmlFor={presetID}>Expiration</label>
+          {maxHours > 0 && <small id={`${presetID}-policy`}>Links expire within {shareLifetime(maxHours)}.</small>}
           <select id={presetID} name="expiration_preset" value={preset}
             disabled={creating || !sharingEnabled}
+            aria-describedby={maxHours ? `${presetID}-policy` : undefined}
             onChange={(e) => {
               setPreset(e.currentTarget.value as ExpiryPreset);
               setCustomError('');
             }}>
-            <option value="never">Never expires</option>
+            <option value="never">{maxHours ? maximumLifetimeLabel(maxHours) : 'Never expires'}</option>
             <option value="1h">1 hour</option>
             <option value="24h">24 hours</option>
             <option value="7d">7 days</option>
@@ -258,6 +266,7 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
 
 export function ShareLinkList({ userID, item }: { userID: string; item?: Item }) {
   const query = useShareLinks(userID, item?.id);
+  const { maxHours } = useSharePolicy(userID);
   const queryClient = useQueryClient();
   const links = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const [editingID, setEditingID] = useState<string>();
@@ -325,7 +334,7 @@ export function ShareLinkList({ userID, item }: { userID: string; item?: Item })
                   <p className="muted">Link URL unavailable to copy.</p>
                 ) : null}
                 {editingID === link.id ? (
-                  <ShareLinkEditForm link={link} onCancel={() => setEditingID(undefined)} onSaved={async (updated) => {
+                  <ShareLinkEditForm link={link} maxHours={maxHours} onCancel={() => setEditingID(undefined)} onSaved={async (updated) => {
                     setEditingID(undefined);
                     setNotice(updated.label ? `Updated Share Link “${updated.label}”.` : 'Updated Share Link.');
                     await refresh();
@@ -359,8 +368,9 @@ export function ShareLinkList({ userID, item }: { userID: string; item?: Item })
   );
 }
 
-function ShareLinkEditForm({ link, onCancel, onSaved }: {
+function ShareLinkEditForm({ link, maxHours, onCancel, onSaved }: {
   link: ShareLink;
+  maxHours: number;
   onCancel: () => void;
   onSaved: (updated: ShareLink) => Promise<void>;
 }) {
@@ -424,10 +434,12 @@ function ShareLinkEditForm({ link, onCancel, onSaved }: {
       </div>
       <div className="account-field">
         <label htmlFor={expiryID}>Expiration</label>
+        {maxHours > 0 && <small id={`${expiryID}-policy`}>Saving caps expiration at {shareLifetime(maxHours)} from now.</small>}
         <select id={expiryID} name="edit_expiration" value={expiryChoice} disabled={saving}
+          aria-describedby={maxHours ? `${expiryID}-policy` : undefined}
           onChange={(e) => { setExpiryChoice(e.currentTarget.value as EditExpiryChoice); setError(''); }}>
           <option value="keep">Keep current</option>
-          <option value="never">Never expires</option>
+          <option value="never">{maxHours ? maximumLifetimeLabel(maxHours) : 'Never expires'}</option>
           <option value="1h">1 hour from now</option>
           <option value="24h">24 hours from now</option>
           <option value="7d">7 days from now</option>

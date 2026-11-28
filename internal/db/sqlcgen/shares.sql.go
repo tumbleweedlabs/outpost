@@ -565,6 +565,54 @@ func (q *Queries) RevokeShareLinkForWorkspace(ctx context.Context, arg RevokeSha
 	return result.RowsAffected()
 }
 
+const revokeUserShareLinks = `-- name: RevokeUserShareLinks :many
+UPDATE share_links
+SET revoked_at = ?, revoked_reason = 'admin_revoked', token_ciphertext = NULL,
+    password_version = password_version + 1, updated_at = ?
+WHERE user_id = ? AND workspace_id = ? AND revoked_at IS NULL
+RETURNING id, item_id
+`
+
+type RevokeUserShareLinksParams struct {
+	RevokedAt   sql.NullString `json:"revoked_at"`
+	UpdatedAt   string         `json:"updated_at"`
+	UserID      string         `json:"user_id"`
+	WorkspaceID string         `json:"workspace_id"`
+}
+
+type RevokeUserShareLinksRow struct {
+	ID     string `json:"id"`
+	ItemID string `json:"item_id"`
+}
+
+func (q *Queries) RevokeUserShareLinks(ctx context.Context, arg RevokeUserShareLinksParams) ([]RevokeUserShareLinksRow, error) {
+	rows, err := q.db.QueryContext(ctx, revokeUserShareLinks,
+		arg.RevokedAt,
+		arg.UpdatedAt,
+		arg.UserID,
+		arg.WorkspaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RevokeUserShareLinksRow{}
+	for rows.Next() {
+		var i RevokeUserShareLinksRow
+		if err := rows.Scan(&i.ID, &i.ItemID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateShareLinkForWorkspace = `-- name: UpdateShareLinkForWorkspace :execrows
 UPDATE share_links
 SET label = ?, expires_at = ?, password_hash = ?, password_version = ?, updated_at = ?

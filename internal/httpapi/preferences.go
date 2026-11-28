@@ -31,8 +31,9 @@ type capabilityOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         struct {
 		Limits struct {
-			MaxSimpleUploadBytes int `json:"max_simple_upload_bytes"`
-			TUSChunkBytes        int `json:"tus_chunk_bytes"`
+			MaxSimpleUploadBytes  int `json:"max_simple_upload_bytes"`
+			TUSChunkBytes         int `json:"tus_chunk_bytes"`
+			ShareMaxLifetimeHours int `json:"share_max_lifetime_hours" doc:"Maximum Share Link lifetime from creation or edit, or zero if uncapped."`
 		} `json:"limits"`
 		Features struct {
 			AppPasswords bool `json:"app_passwords"`
@@ -101,6 +102,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		if deps.Config != nil {
 			if cfg := deps.Config(); cfg != nil {
 				sharesEnabled = cfg.SharesEnabled
+				out.Body.Limits.ShareMaxLifetimeHours = cfg.SharesMaxLifetimeHours
 			}
 		}
 		out.Body.Features.ShareLinks = out.Body.Features.Drive && deps.Shares != nil && deps.Shares() != nil && sharesEnabled

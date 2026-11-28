@@ -155,8 +155,8 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		})
 		return err
 	})
-	if err == nil && s.onPreferenceChanged != nil {
-		s.onPreferenceChanged(change)
+	if err == nil && s.onWorkspaceChange != nil {
+		s.onWorkspaceChange(change)
 	}
 	return prefs, err
 }

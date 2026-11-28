@@ -165,6 +165,21 @@ func registerAdminUsers(adminAPI, stepUpAPI huma.API, deps Dependencies) {
 		return nil, nil
 	})
 
+	revokeShares := accountOperation("revokeAdminUserShareLinks", http.MethodPost, path+"/{id}/share-links/revoke", "Permanently revoke a User's Share Links", adminTag)
+	revokeShares.Description = "Requires recent Step-up Re-authentication. Revokes the User's existing links and unlocks without exposing Share Link or Workspace contents."
+	revokeShares.DefaultStatus = http.StatusNoContent
+	revokeShares.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+	huma.Register(stepUpAPI, revokeShares, func(ctx context.Context, input *resourceIDInput) (*struct{}, error) {
+		svc, p, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.RevokeUserShareLinks(ctx, p, input.ID, ClientInfoFromContext(ctx).IP); err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		return nil, nil
+	})
+
 	reset := accountOperation("createAdminUserResetLink", http.MethodPost, path+"/{id}/reset-links", "Issue a single-use password or TOTP reset link", adminTag)
 	reset.DefaultStatus = http.StatusCreated
 	huma.Register(stepUpAPI, reset, func(ctx context.Context, input *createResetLinkInput) (*resetLinkOutput, error) {
