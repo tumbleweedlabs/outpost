@@ -222,6 +222,10 @@ func TestDriveUploadLiveCollisionAndVersion(t *testing.T) {
 	}
 	assertDriveBytes(t, target, []byte("edited"))
 
+	// Record the external edit before measuring events from the replacement.
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	headers["If-Match"] = fresh
 	before := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	replacement := successfulUpload(t, f, folder.ID, "CAFE\u0301.txt", []byte("upload"), headers)
