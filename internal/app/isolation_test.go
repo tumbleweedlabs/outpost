@@ -76,6 +76,8 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{"PATCH", contactGroupsPath + "/{id}"}:        {target: contactGroupIsolationTarget(true), allowed: 200},
 		{"DELETE", contactGroupsPath + "/{id}"}:       {target: contactGroupIsolationTarget(true), allowed: 204},
 
+		{"POST", addressBooksPath + "/{id}/contacts/bulk"}: {target: bulkContactIsolationTarget, allowed: 200},
+
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{

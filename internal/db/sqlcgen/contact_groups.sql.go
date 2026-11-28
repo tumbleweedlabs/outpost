@@ -8,6 +8,7 @@ package sqlcgen
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 const addressObjectUIDInUse = `-- name: AddressObjectUIDInUse :one
@@ -157,37 +158,41 @@ func (q *Queries) GetContactUIDInBook(ctx context.Context, arg GetContactUIDInBo
 	return uid, err
 }
 
-const groupsContainingContact = `-- name: GroupsContainingContact :many
-SELECT g.id, g.workspace_id, g.address_book_id, g.uid, g.name, g.card, g.version FROM contact_group_members m
+const groupMembershipsForContacts = `-- name: GroupMembershipsForContacts :many
+SELECT m.group_id, m.member_uid FROM contact_group_members m
 JOIN contact_groups g ON g.id = m.group_id
 WHERE g.workspace_id = ?1 AND g.address_book_id = ?2
-AND m.member_uid = ?3 ORDER BY g.id
+AND m.member_uid IN (/*SLICE:member_uids*/?) ORDER BY m.group_id, m.member_uid
 `
 
-type GroupsContainingContactParams struct {
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	MemberUid     string `json:"member_uid"`
+type GroupMembershipsForContactsParams struct {
+	WorkspaceID   string   `json:"workspace_id"`
+	AddressBookID string   `json:"address_book_id"`
+	MemberUids    []string `json:"member_uids"`
 }
 
-func (q *Queries) GroupsContainingContact(ctx context.Context, arg GroupsContainingContactParams) ([]ContactGroup, error) {
-	rows, err := q.db.QueryContext(ctx, groupsContainingContact, arg.WorkspaceID, arg.AddressBookID, arg.MemberUid)
+func (q *Queries) GroupMembershipsForContacts(ctx context.Context, arg GroupMembershipsForContactsParams) ([]ContactGroupMember, error) {
+	query := groupMembershipsForContacts
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.WorkspaceID)
+	queryParams = append(queryParams, arg.AddressBookID)
+	if len(arg.MemberUids) > 0 {
+		for _, v := range arg.MemberUids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:member_uids*/?", strings.Repeat(",?", len(arg.MemberUids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:member_uids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ContactGroup{}
+	items := []ContactGroupMember{}
 	for rows.Next() {
-		var i ContactGroup
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.AddressBookID,
-			&i.Uid,
-			&i.Name,
-			&i.Card,
-			&i.Version,
-		); err != nil {
+		var i ContactGroupMember
+		if err := rows.Scan(&i.GroupID, &i.MemberUid); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
