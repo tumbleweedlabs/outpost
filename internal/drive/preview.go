@@ -104,6 +104,19 @@ func (s *Service) openPreview(ctx context.Context, workspaceID, itemID string, s
 	if err != nil {
 		return nil, PreviewMetadata{}, err
 	}
+	return previewOpenedContent(content, withDetails)
+}
+
+// OpenSharedPreview applies the Drive preview pipeline to a scoped file.
+func (s *Service) OpenSharedPreview(ctx context.Context, loc SharedLocation, withDetails bool) (*Content, PreviewMetadata, error) {
+	content, err := s.OpenSharedContent(ctx, loc)
+	if err != nil {
+		return nil, PreviewMetadata{}, err
+	}
+	return previewOpenedContent(content, withDetails)
+}
+
+func previewOpenedContent(content *Content, withDetails bool) (*Content, PreviewMetadata, error) {
 	ra, ok := content.Reader.(io.ReaderAt)
 	if !ok {
 		_ = content.Reader.Close()
