@@ -38,11 +38,15 @@ func (s *Service) RevealPassword(ctx context.Context, p *authctx.Principal, shar
 	if err != nil {
 		return "", err
 	}
-	if p.AuthKind != authctx.AuthKindSession || !auth.IsStepUpValidAt(p, s.clock.Now()) {
+	now := s.clock.Now()
+	if p.AuthKind != authctx.AuthKindSession || !auth.IsStepUpValidAt(p, now) {
 		return "", auth.ErrStepUpRequired
 	}
 	if row.RevokedAt.Valid || !row.PasswordHash.Valid || !row.PasswordCiphertext.Valid {
 		return "", ErrPasswordCopyUnavailable
+	}
+	if shareHasExpired(row.ExpiresAt, now) {
+		return "", ErrShareExpired
 	}
 	password, err := s.crypto.DecryptForUser(ctx, p.UserID, shareID, sharePasswordPurpose, row.PasswordCiphertext.String)
 	if err != nil {

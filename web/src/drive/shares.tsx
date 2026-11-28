@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Link2, Pencil, Trash2 } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { PasswordField, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -61,17 +61,21 @@ function resolveExpiryISO(preset: ExpiryPreset, customValue: string): { iso?: st
   }
 }
 
-function useShareLinks(userID: string, itemID?: string) {
+function useShareLinks(userID: string, lifecycle: 'current' | 'archived', itemID?: string) {
   return useInfiniteQuery({
-    queryKey: ['shares', userID, itemID],
+    queryKey: ['shares', userID, itemID, lifecycle],
     initialPageParam: '',
     refetchInterval: 5_000,
     queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/shares', {
       signal,
-      params: { query: { item_id: itemID, include_revoked: true, cursor: pageParam || undefined } },
+      params: { query: { item_id: itemID, lifecycle, cursor: pageParam || undefined } },
     })),
     getNextPageParam: (page) => page.next_cursor || undefined,
   });
+}
+
+function shareLinkName(link: ShareLink) {
+  return link.label || link.item_name || 'Unavailable item';
 }
 
 function useSharePolicy(userID: string) {
@@ -281,7 +285,7 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
       if (password && created.url) setCreatedPassword({ link: created, password });
       setPreset('never');
       setCustomExpiry('');
-      setNotice(created.label ? `Created Share Link “${created.label}”.` : 'Created Share Link.');
+      setNotice(`Created Share Link “${shareLinkName(created)}”.`);
       await refresh();
     } catch (reason) {
       setFormError(reason instanceof APIError ? reason.message : 'Could not create Share Link.');
@@ -357,8 +361,8 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
 
       {createdPassword?.link.url && (
         <div className="account-actions" role="group" aria-label="New Share Link">
-          <ShareLinkCopyButton url={createdPassword.link.url} label={createdPassword.link.label || 'new Share Link'} />
-          <CopyButton text={createdPassword.password} kind="password" label={createdPassword.link.label || 'new Share Link'} />
+          <ShareLinkCopyButton url={createdPassword.link.url} label={shareLinkName(createdPassword.link)} />
+          <CopyButton text={createdPassword.password} kind="password" label={shareLinkName(createdPassword.link)} />
           <button type="button" className="secondary-button" onClick={() => setCreatedPassword(undefined)}>Done</button>
         </div>
       )}
@@ -368,10 +372,11 @@ export function ShareLinkManager({ userID, item, compact = false, openDialog }: 
 }
 
 export function ShareLinkList({ userID, item, onManage }: { userID: string; item?: Item; onManage?: () => void }) {
-  const query = useShareLinks(userID, item?.id);
+  const current = useShareLinks(userID, 'current', item?.id);
+  const archive = useShareLinks(userID, 'archived', item?.id);
+  const archiveHeadingID = useId();
   const { maxHours } = useSharePolicy(userID);
   const queryClient = useQueryClient();
-  const links = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
   const [editingID, setEditingID] = useState<string>();
   const [revokingID, setRevokingID] = useState<string>();
   const [error, setError] = useState('');
@@ -389,7 +394,7 @@ export function ShareLinkList({ userID, item, onManage }: { userID: string; item
         params: { path: { id: link.id } },
       }));
       if (editingID === link.id) setEditingID(undefined);
-      setNotice(link.label ? `Revoked Share Link “${link.label}”.` : 'Revoked Share Link.');
+      setNotice(`Revoked Share Link “${shareLinkName(link)}”.`);
       await refresh();
     } catch (reason) {
       setError(reason instanceof APIError ? reason.message : 'Could not revoke Share Link.');
@@ -403,75 +408,109 @@ export function ShareLinkList({ userID, item, onManage }: { userID: string; item
       {item && <h4>Share Links</h4>}
       <p className="share-notice" role="status">{notice}</p>
       {error && <p className="drive-error" role="alert">{error}</p>}
-      {query.isPending && <p className="muted" role="status">Loading Share Links…</p>}
-      {query.isError && <p className="drive-error" role="alert">Could not load Share Links.</p>}
-      {query.isSuccess && links.length === 0 && <p className="muted">
-        {item ? 'No Share Links for this item yet.' : 'No Share Links in this Workspace yet.'}
-      </p>}
-      {links.length > 0 && (
-        <ul className="share-list" aria-label={item ? `Share Links for ${item.name}` : 'Workspace Share Links'}>
-          {links.map((link) => {
-            const displayName = link.label || 'Untitled link';
-            return (
-              <li key={link.id} className="share-row" data-testid="share-link-row">
-                <div className="share-row-header">
-                  <strong className="share-row-label"><bdi>{displayName}</bdi></strong>
-                  <span className="share-status" data-status={link.status}>{statusLabels[link.status]}</span>
+      <ShareLinkRows query={current} label="Current Share Links" empty="No current Share Links.">
+        {(link) => {
+          const displayName = shareLinkName(link);
+          return (
+            <ShareLinkRow key={link.id} link={link} showTarget={!item}>
+              {link.can_copy && link.url
+                ? <p className="share-row-url"><code>{link.url}</code></p>
+                : <p className="muted">Link URL unavailable to copy.</p>}
+              {editingID === link.id ? (
+                <ShareLinkEditForm link={link} maxHours={maxHours} onCancel={() => setEditingID(undefined)} onSaved={async (updated) => {
+                  setEditingID(undefined);
+                  setNotice(`Updated Share Link “${shareLinkName(updated)}”.`);
+                  await refresh();
+                }} />
+              ) : (
+                <div className="share-row-actions">
+                  {link.can_copy && link.url && <ShareLinkCopyButton url={link.url} label={displayName} />}
+                  {link.password_protected && (link.can_reveal_password
+                    ? <RevealSharePassword key={`${link.updated_at}:${link.status}`} link={link} label={displayName} />
+                    : <p className="muted">Set a new password to enable reveal for this link.</p>)}
+                  <button type="button" className="secondary-button"
+                    aria-label={`Edit ${displayName}`} onClick={() => { onManage?.(); setEditingID(link.id); }}>
+                    <Pencil size={14} aria-hidden="true" />Edit
+                  </button>
+                  <button type="button" className="secondary-button"
+                    aria-label={`Revoke ${displayName}`} disabled={revokingID === link.id}
+                    onClick={() => void handleRevoke(link)}>
+                    <Trash2 size={14} aria-hidden="true" />{revokingID === link.id ? 'Revoking…' : 'Revoke'}
+                  </button>
                 </div>
-                {!item && <p className="share-row-label"><bdi>{link.item_path ?? link.item_name ?? 'Unavailable item'}</bdi></p>}
-                <p className="share-row-meta">
-                  {link.expires_at
-                    ? <>Expires <time dateTime={link.expires_at}>{dateFormat.format(new Date(link.expires_at))}</time></>
-                    : 'Never expires'}
-                  {link.password_protected && ' · Password protected'}
-                </p>
-                <p className="share-row-meta">
-                  {link.view_count} {link.view_count === 1 ? 'view' : 'views'} · {link.download_count}{' '}
-                  {link.download_count === 1 ? 'download' : 'downloads'} · Last access{' '}
-                  {link.last_accessed_at
-                    ? <time dateTime={link.last_accessed_at}>{dateFormat.format(new Date(link.last_accessed_at))}</time>
-                    : '—'}
-                </p>
-                {link.can_copy && link.url ? (
-                  <p className="share-row-url"><code>{link.url}</code></p>
-                ) : link.status !== 'revoked' ? (
-                  <p className="muted">Link URL unavailable to copy.</p>
-                ) : null}
-                {editingID === link.id ? (
-                  <ShareLinkEditForm link={link} maxHours={maxHours} onCancel={() => setEditingID(undefined)} onSaved={async (updated) => {
-                    setEditingID(undefined);
-                    setNotice(updated.label ? `Updated Share Link “${updated.label}”.` : 'Updated Share Link.');
-                    await refresh();
-                  }} />
-                ) : (
-                  <div className="share-row-actions">
-                    {link.can_copy && link.url && <ShareLinkCopyButton url={link.url} label={displayName} />}
-                    {link.password_protected && link.status !== 'revoked' && (link.can_reveal_password
-                      ? <RevealSharePassword key={`${link.updated_at}:${link.status}`} link={link} label={displayName} />
-                      : <p className="muted">Set a new password to enable reveal for this link.</p>)}
-                    {link.status !== 'revoked' && (
-                      <>
-                        <button type="button" className="secondary-button"
-                          aria-label={`Edit ${displayName}`} onClick={() => { onManage?.(); setEditingID(link.id); }}>
-                          <Pencil size={14} aria-hidden="true" />Edit
-                        </button>
-                        <button type="button" className="secondary-button"
-                          aria-label={`Revoke ${displayName}`} disabled={revokingID === link.id}
-                          onClick={() => void handleRevoke(link)}>
-                          <Trash2 size={14} aria-hidden="true" />{revokingID === link.id ? 'Revoking…' : 'Revoke'}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
-        onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
+              )}
+            </ShareLinkRow>
+          );
+        }}
+      </ShareLinkRows>
+      <section className="share-list-section" aria-labelledby={archiveHeadingID}>
+        <h4 id={archiveHeadingID}>Archive</h4>
+        <ShareLinkRows query={archive} label="Archived Share Links" empty="No expired or revoked Share Links.">
+          {(link) => <ShareLinkRow key={link.id} link={link} showTarget={!item} />}
+        </ShareLinkRows>
+      </section>
     </div>
+  );
+}
+
+function ShareLinkRows({ query, label, empty, children }: {
+  query: ReturnType<typeof useShareLinks>;
+  label: string;
+  empty: string;
+  children: (link: ShareLink) => ReactNode;
+}) {
+  const links = query.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+  return (
+    <>
+      {query.isPending && <p className="muted" role="status">Loading {label.toLowerCase()}…</p>}
+      {query.isError && <p className="drive-error" role="alert">Could not load {label.toLowerCase()}.</p>}
+      {query.isSuccess && links.length === 0 && <p className="muted">{empty}</p>}
+      {links.length > 0 && <ul className="share-list" aria-label={label}>{links.map(children)}</ul>}
+      {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
+        aria-label={`Load more ${label.toLowerCase()}`}
+        onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
+    </>
+  );
+}
+
+function ShareLinkRow({ link, showTarget, children }: {
+  link: ShareLink;
+  showTarget: boolean;
+  children?: ReactNode;
+}) {
+  const revoked = link.status === 'revoked';
+  const date = revoked ? link.revoked_at : link.expires_at;
+  const dateLabel = revoked ? 'Revoked' : link.status === 'expired' ? 'Expired' : 'Expires';
+  const earlierExpiry = revoked && link.expires_at && link.revoked_at &&
+    Date.parse(link.expires_at) < Date.parse(link.revoked_at) ? link.expires_at : undefined;
+  const target = link.item_path ?? link.item_name;
+  return (
+    <li className="share-row" data-testid="share-link-row">
+      <div className="share-row-header">
+        <strong className="share-row-label"><bdi>{shareLinkName(link)}</bdi></strong>
+        <span className="share-status" data-status={link.status}>{statusLabels[link.status]}</span>
+      </div>
+      {showTarget && target && target !== shareLinkName(link) && (
+        <p className="share-row-label"><bdi>{target}</bdi></p>
+      )}
+      <p className="share-row-meta">
+        {earlierExpiry && (
+          <>Expired <time dateTime={earlierExpiry}>{dateFormat.format(new Date(earlierExpiry))}</time> · </>
+        )}
+        {date
+          ? <>{dateLabel} <time dateTime={date}>{dateFormat.format(new Date(date))}</time></>
+          : !revoked && 'Never expires'}
+        {link.password_protected && ' · Password protected'}
+      </p>
+      <p className="share-row-meta">
+        {link.view_count} {link.view_count === 1 ? 'view' : 'views'} · {link.download_count}{' '}
+        {link.download_count === 1 ? 'download' : 'downloads'} · Last access{' '}
+        {link.last_accessed_at
+          ? <time dateTime={link.last_accessed_at}>{dateFormat.format(new Date(link.last_accessed_at))}</time>
+          : '—'}
+      </p>
+      {children}
+    </li>
   );
 }
 
@@ -534,7 +573,7 @@ function ShareLinkEditForm({ link, maxHours, onCancel, onSaved }: {
   }
 
   return (
-    <form className="share-edit-form" method="post" aria-label={`Edit ${link.label || 'Untitled link'}`} onSubmit={(e) => void handleSubmit(e)}>
+    <form className="share-edit-form" method="post" aria-label={`Edit ${shareLinkName(link)}`} onSubmit={(e) => void handleSubmit(e)}>
       <div className="account-field">
         <label htmlFor={labelID}>Link name</label>
         <input id={labelID} name="edit_label" maxLength={128} autoComplete="off"
