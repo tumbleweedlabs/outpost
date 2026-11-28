@@ -12,18 +12,35 @@ func (s *Service) InspectPublicPreview(ctx context.Context, token, clientIP, unl
 	if err != nil {
 		return drive.PreviewDetails{}, err
 	}
-	if target.Share.Kind == "folder" {
-		content, meta, err := s.drive.OpenSharedPreview(ctx, target.location(relative), true)
-		if err == nil {
-			_ = content.Reader.Close()
-		}
-		return meta.PreviewDetails, s.publicItemError(target, clientIP, err)
-	}
-	if relative != "" {
+	var meta drive.PreviewMetadata
+	switch {
+	case target.Share.Kind == "folder":
+		meta, err = s.drive.InspectSharedPreview(ctx, target.location(relative))
+	case relative != "":
 		return drive.PreviewDetails{}, ErrUnavailable
+	default:
+		meta, err = s.drive.InspectPreview(ctx, target.WorkspaceID, target.ItemID, false)
 	}
-	meta, err := s.drive.InspectPreview(ctx, target.WorkspaceID, target.ItemID, false)
-	return meta.PreviewDetails, s.publicItemError(target, clientIP, err)
+	if err != nil {
+		return drive.PreviewDetails{}, s.publicItemError(target, clientIP, err)
+	}
+	if meta.Handler == "video" {
+		current, err := s.recheckPreviewGrant(ctx, token, unlock)
+		if err != nil {
+			return drive.PreviewDetails{}, err
+		}
+		if current.Share.Kind == "folder" {
+			content, err := s.openPublicFile(ctx, current, relative)
+			if err != nil {
+				return drive.PreviewDetails{}, s.publicItemError(current, clientIP, err)
+			}
+			_ = content.Reader.Close()
+			if content.ID != meta.ItemID {
+				return drive.PreviewDetails{}, ErrUnavailable
+			}
+		}
+	}
+	return meta.PreviewDetails, nil
 }
 
 // OpenPublicPreviewContent streams the content-inspected representation used
@@ -37,7 +54,7 @@ func (s *Service) OpenPublicPreviewContent(ctx context.Context, token, clientIP,
 	var meta drive.PreviewMetadata
 	switch {
 	case target.Share.Kind == "folder":
-		content, meta, err = s.drive.OpenSharedPreview(ctx, target.location(relative), false)
+		content, meta, err = s.drive.OpenSharedPreview(ctx, target.location(relative))
 	case relative != "":
 		return nil, drive.PreviewDetails{}, ErrUnavailable
 	default:
@@ -46,8 +63,8 @@ func (s *Service) OpenPublicPreviewContent(ctx context.Context, token, clientIP,
 	return content, meta.PreviewDetails, s.publicItemError(target, clientIP, err)
 }
 
-// OpenPublicThumbnail uses Drive's live-file check before any cache lookup.
-func (s *Service) OpenPublicThumbnail(ctx context.Context, token, clientIP, unlock, relative string) (*drive.Thumbnail, error) {
+// OpenPublicDerivedPreview checks the Share Link and its live file before serving a derivative.
+func (s *Service) OpenPublicDerivedPreview(ctx context.Context, token, clientIP, unlock, relative string, variant drive.PreviewVariant, version string) (*drive.Thumbnail, error) {
 	target, err := s.authorizePublic(ctx, token, clientIP, unlock, previewStreamRequest)
 	if err != nil {
 		return nil, err
@@ -55,23 +72,20 @@ func (s *Service) OpenPublicThumbnail(ctx context.Context, token, clientIP, unlo
 	var thumb *drive.Thumbnail
 	switch {
 	case target.Share.Kind == "folder":
-		thumb, err = s.drive.OpenSharedThumbnail(ctx, target.location(relative))
+		thumb, err = s.drive.OpenSharedDerivedPreview(ctx, target.location(relative), variant, version)
 	case relative != "":
 		return nil, ErrUnavailable
 	default:
-		thumb, err = s.drive.OpenThumbnail(ctx, target.WorkspaceID, target.ItemID, false)
-	}
-	if err != nil {
-		return nil, s.publicItemError(target, clientIP, err)
+		thumb, err = s.drive.OpenDerivedPreview(ctx, target.WorkspaceID, target.ItemID, false, variant, version)
 	}
 	// Generation may wait. Recheck policy and the unlock grant before
-	// returning bytes or telling the recipient to retry.
-	current, err := s.lookupPublic(ctx, token)
-	if err != nil {
-		return nil, err
+	// returning bytes, a failure, or a retry response.
+	current, grantErr := s.recheckPreviewGrant(ctx, token, unlock)
+	if grantErr != nil {
+		return nil, grantErr
 	}
-	if current.PasswordProtected && !s.validUnlock(current, unlock) {
-		return nil, ErrLocked
+	if err != nil {
+		return nil, s.publicItemError(current, clientIP, err)
 	}
 	if thumb == nil {
 		// The worker's wait can expire before Drive rechecks the scoped file.
@@ -80,6 +94,22 @@ func (s *Service) OpenPublicThumbnail(ctx context.Context, token, clientIP, unlo
 			return nil, s.publicItemError(current, clientIP, err)
 		}
 		_ = content.Reader.Close()
+		if version != "" && content.ETag != version {
+			return nil, drive.ErrContentChanged
+		}
+	} else if len(thumb.Bytes) == 0 {
+		return nil, drive.ErrThumbnailUnsupported
 	}
 	return thumb, nil
+}
+
+func (s *Service) recheckPreviewGrant(ctx context.Context, token, unlock string) (ResolvedPublic, error) {
+	current, err := s.lookupPublic(ctx, token)
+	if err != nil {
+		return ResolvedPublic{}, err
+	}
+	if current.PasswordProtected && !s.validUnlock(current, unlock) {
+		return ResolvedPublic{}, ErrLocked
+	}
+	return current, nil
 }

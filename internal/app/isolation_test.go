@@ -130,6 +130,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodGet, driveItemsPath + "/{id}/preview"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				data := append(makeTestPNG(t, 24, 12), make([]byte, 10_000_001)...)
+				return isolationTarget{id: seedPreviewBytes(t, f, "isolation-large.png", data).ID}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodGet, driveItemsPath + "/{id}/content"}: {
 			target:  driveDownloadIsolationTarget,
 			allowed: http.StatusOK,

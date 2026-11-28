@@ -36,8 +36,10 @@ RUN apt-get update \
     && install -d -m 0700 -o outpost -g outpost /var/lib/outpost
 
 COPY LICENSE NOTICE /usr/share/doc/outpost/
+# The Debian base supplies prlimit through its Essential util-linux package.
 # Record the exact Debian source versions for the CLI tools and their dependencies.
-RUN dpkg-query -W -f='${source:Package}\t${source:Version}\n' > /tmp/outpost-sources \
+RUN test -x /usr/bin/prlimit \
+    && dpkg-query -W -f='${source:Package}\t${source:Version}\n' > /tmp/outpost-sources \
     && sort -u /tmp/outpost-sources > /tmp/outpost-sources-sorted \
     && awk '{ gsub(/:/, "%3A", $2); gsub(/[+]/, "%2B", $2); \
               print "https://snapshot.debian.org/package/" $1 "/" $2 "/" }' \

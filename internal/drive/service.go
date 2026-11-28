@@ -62,6 +62,7 @@ type Service struct {
 	sync           *wsync.Service
 	jobs           *jobs.Manager
 	thumbnails     *thumbnailPool
+	previewTools   previewTools
 	searchEnabled  bool
 	logger         *slog.Logger
 
@@ -186,6 +187,7 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		}
 		return nil, fmt.Errorf("clean up upload staging: %w", err)
 	}
+	s.previewTools = detectPreviewTools()
 	s.startThumbnailPool(cfg.DrivePreviewWorkers, cfg.DrivePreviewCacheBytes)
 	return s, nil
 }

@@ -60,8 +60,9 @@ type SyncStatusEvent struct {
 
 // PreviewReadyEvent tells a Workspace client which derived representation is ready.
 type PreviewReadyEvent struct {
-	ItemID  string `json:"item_id" doc:"Stable Drive item ID."`
-	Variant string `json:"variant" enum:"thumb" doc:"Generated preview variant."`
+	ItemID         string `json:"item_id" doc:"Stable Drive item ID."`
+	Variant        string `json:"variant" enum:"thumb" doc:"Legacy preview variant discriminator."`
+	DisplayPreview bool   `json:"display_preview,omitempty" doc:"True when the 1920 px display preview is ready. Otherwise the grid thumbnail is ready."`
 }
 
 // AuthExpiredEvent is emitted right before closing an SSE stream whose Bearer
@@ -391,13 +392,13 @@ func (h *Hub) PublishSyncStatus(workspaceID string, ev SyncStatusEvent) {
 	})
 }
 
-// PublishThumbnailReady sends a transient notification to the owning Workspace.
-func (h *Hub) PublishThumbnailReady(workspaceID, itemID string) {
+// PublishPreviewReady sends a transient notification to the owning Workspace.
+func (h *Hub) PublishPreviewReady(workspaceID, itemID, variant string) {
 	if workspaceID == "" {
 		return
 	}
 	h.deliver(workspaceID, "drive", outboundMessage{
-		frame: formatEvent("", EventPreviewReady, PreviewReadyEvent{ItemID: itemID, Variant: "thumb"}),
+		frame: formatEvent("", EventPreviewReady, PreviewReadyEvent{ItemID: itemID, Variant: "thumb", DisplayPreview: variant == "preview"}),
 	})
 }
 

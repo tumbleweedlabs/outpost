@@ -609,6 +609,9 @@
             ],
             "type": "string"
           },
+          "preview_tools": {
+            "$ref": "#/components/schemas/PreviewToolCapabilities"
+          },
           "read_only": {
             "type": "boolean"
           }
@@ -2740,6 +2743,10 @@
             ],
             "type": "string"
           },
+          "display_preview_supported": {
+            "description": "True when this file is eligible for a generated display preview.",
+            "type": "boolean"
+          },
           "etag": {
             "description": "Strong validator for the live file version.",
             "type": "string"
@@ -2797,16 +2804,28 @@
           "name": {
             "type": "string"
           },
+          "preserve_animation": {
+            "description": "Use the original for playback of GIF or animated WebP in native image viewers.",
+            "type": "boolean"
+          },
           "size_bytes": {
             "format": "int64",
             "type": "integer"
           },
           "thumbnail_supported": {
-            "description": "True for standard raster images within thumbnail input limits.",
+            "description": "True when this file is eligible for a generated thumbnail under the current preview capabilities.",
             "type": "boolean"
           },
           "truncated": {
             "description": "True when the live file exceeds the bounded preview byte cap.",
+            "type": "boolean"
+          },
+          "video": {
+            "$ref": "#/components/schemas/VideoPreviewMetadata",
+            "description": "Video dimensions, duration and codecs when available."
+          },
+          "video_metadata_pending": {
+            "description": "True while the video metadata worker is still running.",
             "type": "boolean"
           },
           "width": {
@@ -2856,6 +2875,10 @@
               "tab"
             ],
             "type": "string"
+          },
+          "display_preview_supported": {
+            "description": "True when this file is eligible for a generated display preview.",
+            "type": "boolean"
           },
           "etag": {
             "description": "Strong validator for the live file version.",
@@ -2922,16 +2945,28 @@
             "description": "Workspace-relative item path.",
             "type": "string"
           },
+          "preserve_animation": {
+            "description": "Use the original for playback of GIF or animated WebP in native image viewers.",
+            "type": "boolean"
+          },
           "size_bytes": {
             "format": "int64",
             "type": "integer"
           },
           "thumbnail_supported": {
-            "description": "True for standard raster images within thumbnail input limits.",
+            "description": "True when this file is eligible for a generated thumbnail under the current preview capabilities.",
             "type": "boolean"
           },
           "truncated": {
             "description": "True when the live file exceeds the bounded preview byte cap.",
+            "type": "boolean"
+          },
+          "video": {
+            "$ref": "#/components/schemas/VideoPreviewMetadata",
+            "description": "Video dimensions, duration and codecs when available."
+          },
+          "video_metadata_pending": {
+            "description": "True while the video metadata worker is still running.",
             "type": "boolean"
           },
           "width": {
@@ -2951,6 +2986,34 @@
           "category",
           "handler",
           "truncated"
+        ],
+        "type": "object"
+      },
+      "PreviewToolCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "heic_tiff": {
+            "description": "Isolated HEIC and TIFF rendering tools are installed.",
+            "type": "boolean"
+          },
+          "pdf_cover": {
+            "description": "The isolated PDF cover renderer is installed.",
+            "type": "boolean"
+          },
+          "video_metadata": {
+            "description": "The isolated video metadata reader is installed.",
+            "type": "boolean"
+          },
+          "video_poster": {
+            "description": "The isolated video poster renderer is installed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "heic_tiff",
+          "pdf_cover",
+          "video_poster",
+          "video_metadata"
         ],
         "type": "object"
       },
@@ -3448,12 +3511,16 @@
       "SSEPreviewReadyEvent": {
         "additionalProperties": false,
         "properties": {
+          "display_preview": {
+            "description": "True when the 1920 px display preview is ready. Otherwise the grid thumbnail is ready.",
+            "type": "boolean"
+          },
           "item_id": {
             "description": "Stable Drive item ID.",
             "type": "string"
           },
           "variant": {
-            "description": "Generated preview variant.",
+            "description": "Legacy preview variant discriminator.",
             "enum": [
               "thumb"
             ],
@@ -4720,6 +4787,32 @@
         "required": [
           "threshold_bytes"
         ],
+        "type": "object"
+      },
+      "VideoPreviewMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "audio_codec": {
+            "type": "string"
+          },
+          "duration_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "height": {
+            "description": "Encoded video height in pixels.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "video_codec": {
+            "type": "string"
+          },
+          "width": {
+            "description": "Encoded video width in pixels.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "WatchStatus": {
@@ -9602,10 +9695,10 @@
         ]
       }
     },
-    "/api/v1/drive/items/{id}/thumbnail": {
+    "/api/v1/drive/items/{id}/preview": {
       "get": {
-        "description": "Returns a thumbnail up to 400 pixels on its longest edge. Retry after a 202 response or when a preview.ready signal arrives for this item.",
-        "operationId": "getDriveItemThumbnail",
+        "description": "Returns a display image up to 1920 pixels on its longest edge for oversized or non-browser photos. Retry after a 202 response or a preview.ready signal.",
+        "operationId": "getDriveItemDisplayPreview",
         "parameters": [
           {
             "in": "path",
@@ -9621,6 +9714,14 @@
             "name": "show_hidden",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional source file ETag from the metadata response.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -9655,14 +9756,7 @@
         "responses": {
           "200": {
             "content": {
-              "image/jpeg": {
-                "schema": {
-                  "contentMediaType": "application/octet-stream",
-                  "format": "binary",
-                  "type": "string"
-                }
-              },
-              "image/png": {
+              "image/webp": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
                   "format": "binary",
@@ -9729,14 +9823,7 @@
           },
           "206": {
             "content": {
-              "image/jpeg": {
-                "schema": {
-                  "contentMediaType": "application/octet-stream",
-                  "format": "binary",
-                  "type": "string"
-                }
-              },
-              "image/png": {
+              "image/webp": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
                   "format": "binary",
@@ -9899,7 +9986,332 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Get a metadata-stripped standard image thumbnail",
+        "summary": "Get a selective metadata-stripped display preview",
+        "tags": [
+          "Drive"
+        ]
+      }
+    },
+    "/api/v1/drive/items/{id}/thumbnail": {
+      "get": {
+        "description": "Returns a thumbnail up to 400 pixels on its longest edge. Retry after a 202 response or when a preview.ready signal arrives for this item.",
+        "operationId": "getDriveItemThumbnail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Allow reading an indexed hidden item when hidden files are enabled.",
+            "in": "query",
+            "name": "show_hidden",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional source file ETag from the metadata response.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Orientation-correct thumbnail pixels.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes for range-addressable thumbnail content.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Inline.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Thumbnail generation is pending.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the next polling attempt.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "multipart/byteranges": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial thumbnail content.",
+            "headers": {
+              "Content-Range": {
+                "description": "Returned byte interval for a single range.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The thumbnail still matches the supplied ETag.",
+            "headers": {
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable",
+            "headers": {
+              "Content-Range": {
+                "description": "Total size in the form bytes */\u003csize\u003e.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the next attempt when the queue is full or Drive is indexing.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get a metadata-stripped thumbnail or poster",
         "tags": [
           "Drive"
         ]
@@ -16259,6 +16671,370 @@
         ]
       }
     },
+    "/api/v1/public/shares/{token}/preview": {
+      "get": {
+        "operationId": "getPublicShareDisplayPreview",
+        "parameters": [
+          {
+            "description": "Opaque 128-bit Share Link token.",
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unlock cookie for a password-protected Share Link.",
+            "in": "cookie",
+            "name": "outpost_share_unlock",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "File path relative to the shared folder. Omit for a single-file Share Link.",
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Require this strong ETag on requests from native media players.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Live preview representation.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Inline for safe previews or attachment for active and unsupported files.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin for inline previews.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Robots-Tag": {
+                "description": "noindex, nofollow.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Preview generation is pending.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the next polling attempt.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "multipart/byteranges": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial preview bytes.",
+            "headers": {
+              "Content-Range": {
+                "description": "Returned byte interval.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The authorized representation still matches the supplied ETag.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Inline for safe previews or attachment for active and unsupported files.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin for inline previews.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Referrer-Policy": {
+                "description": "no-referrer.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Robots-Tag": {
+                "description": "noindex, nofollow.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Requested byte range is unavailable.",
+            "headers": {
+              "Content-Range": {
+                "description": "Total size as bytes */\u003csize\u003e.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the next polling attempt.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [],
+        "summary": "Get a selective metadata-stripped shared display preview",
+        "tags": [
+          "Public Shares"
+        ]
+      }
+    },
     "/api/v1/public/shares/{token}/reference": {
       "get": {
         "operationId": "resolvePublicShareReference",
@@ -16451,6 +17227,14 @@
             }
           },
           {
+            "description": "Require this strong ETag on requests from native media players.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "in": "header",
             "name": "Range",
             "schema": {
@@ -16476,6 +17260,13 @@
                 }
               },
               "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
                   "format": "binary",
@@ -16548,7 +17339,7 @@
             }
           },
           "202": {
-            "description": "Thumbnail generation is pending.",
+            "description": "Preview generation is pending.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds until the next polling attempt.",
@@ -16568,6 +17359,13 @@
                 }
               },
               "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/webp": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
                   "format": "binary",

@@ -12,25 +12,33 @@ const SharedMarkdown = lazy(() => import('./markdown').then((module) => ({ defau
 type PreviewDetails = components['schemas']['PreviewDetails'];
 type FolderNote = { token: string; relative: string };
 
-export function SharedFilePreview({ contentURL, thumbnailURL, metadata, reload, folderNote }: {
+export function SharedFilePreview({ contentURL, thumbnailURL, displayURL, metadata, reload, folderNote }: {
   contentURL: string;
   thumbnailURL: string;
+  displayURL?: string;
   metadata: PreviewDetails;
   reload: () => void;
   folderNote?: FolderNote;
 }) {
-  const versioned = contentURL + (contentURL.includes('?') ? '&' : '?') + 'version=' + encodeURIComponent(metadata.etag);
+  const version = 'version=' + encodeURIComponent(metadata.etag);
+  const withVersion = (href: string) => href + (href.includes('?') ? '&' : '?') + version;
+  const versioned = withVersion(contentURL);
+  const thumb = metadata.thumbnail_supported ? withVersion(thumbnailURL) : undefined;
+  const display = metadata.display_preview_supported && !metadata.preserve_animation && displayURL
+    ? withVersion(displayURL) : undefined;
+  const poster = useScopedPreview(metadata.handler === 'video' ? thumb : undefined);
   const fallback = <p role="status">Preview unavailable. Download the file to open it.</p>;
   switch (metadata.handler) {
     case 'pdf':
       return <PDFPreview href={versioned} etag={metadata.etag} fallback={fallback} />;
     case 'audio':
     case 'video':
-      return <MediaPreview href={versioned} metadata={metadata} fallback={fallback} />;
+      return <MediaPreview href={versioned} metadata={metadata} poster={poster.url} fallback={fallback} />;
     case 'image':
     case 'svg':
-      return <SharedImage href={versioned} thumbnailURL={metadata.thumbnail_supported ? thumbnailURL : undefined}
-        name={metadata.name} />;
+      return <SharedImage href={versioned} displayURL={display} thumbnailURL={thumb} name={metadata.name} />;
+    case 'fallback':
+      return display || thumb ? <SharedImage displayURL={display} thumbnailURL={thumb} name={metadata.name} /> : fallback;
     case 'text':
     case 'table':
       return <SharedText href={versioned} metadata={metadata} reload={reload} folderNote={folderNote} />;
@@ -39,26 +47,36 @@ export function SharedFilePreview({ contentURL, thumbnailURL, metadata, reload, 
   }
 }
 
-function SharedImage({ href, thumbnailURL, name }: { href: string; thumbnailURL?: string; name: string }) {
-  const [state, setState] = useState<'loading' | 'loaded' | 'failed'>('loading');
-  const thumb = useQuery({
-    queryKey: ['share-thumbnail', thumbnailURL, href],
-    enabled: !!thumbnailURL && state !== 'loaded',
-    queryFn: ({ signal }) => fetchThumbnail(thumbnailURL!, signal),
+function useScopedPreview(href?: string) {
+  const query = useQuery({
+    queryKey: ['share-derived-preview', href],
+    enabled: !!href,
+    queryFn: ({ signal }) => fetchThumbnail(href!, signal),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchInterval: ({ state }) => thumbnailRetryInterval(state.data),
   });
-  const thumbnail = useThumbnailURL(state === 'loaded' ? undefined : thumb.data);
+  const url = useThumbnailURL(query.data);
+  return { url, pending: !!href && (query.isPending || (!!query.data && !url)) };
+}
+
+function SharedImage({ href, displayURL, thumbnailURL, name }: {
+  href?: string; displayURL?: string; thumbnailURL?: string; name: string;
+}) {
+  const [state, setState] = useState<'loading' | 'loaded' | 'failed'>(href ? 'loading' : 'failed');
+  const display = useScopedPreview(displayURL);
+  const thumbnail = useScopedPreview(state !== 'loaded' && !display.pending && !display.url ? thumbnailURL : undefined);
+  if (display.pending) return <p role="status">Preparing image preview…</p>;
+  if (display.url) return <img className="share-preview-image" src={display.url} alt={name} />;
   return (
     <>
-      <img className="share-preview-image" src={href} alt={name} hidden={state !== 'loaded'}
-        onLoad={() => setState('loaded')} onError={() => setState('failed')} />
-      {thumbnail && <img className="share-preview-image" src={thumbnail} alt={name} />}
-      {state === 'loading' && !thumbnail && <p role="status">Loading image…</p>}
-      {state === 'failed' && !thumbnail && <p role="status">Could not display this image. Download the file to open it.</p>}
+      {href && <img className="share-preview-image" src={href} alt={name} hidden={state !== 'loaded'}
+        onLoad={() => setState('loaded')} onError={() => setState('failed')} />}
+      {thumbnail.url && <img className="share-preview-image" src={thumbnail.url} alt={name} />}
+      {state !== 'loaded' && !thumbnail.url && (state === 'loading' || thumbnail.pending) && <p role="status">Loading image…</p>}
+      {state === 'failed' && !thumbnail.url && !thumbnail.pending && <p role="status">Could not display this image. Download the file to open it.</p>}
     </>
   );
 }

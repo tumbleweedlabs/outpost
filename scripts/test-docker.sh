@@ -60,7 +60,9 @@ echo "Checking the non-root runtime, media tools, and source attributions"
     ffmpeg -version > /tmp/ffmpeg-version
     ! grep -q -- --enable-nonfree /tmp/ffmpeg-version || exit 1
     ffprobe -version >/dev/null
-    vipsthumbnail --version
+    prlimit --version >/dev/null
+    vipsheader --version
+    vips --version
     vips -l foreign | grep -q heifload
     test "$(dpkg-query -W -f="\${db:Status-Status}" libheif-plugin-libde265)" = installed
     pdftoppm -v
@@ -68,6 +70,11 @@ echo "Checking the non-root runtime, media tools, and source attributions"
     test -s /usr/share/doc/outpost/LICENSE
     test -s /usr/share/doc/outpost/NOTICE
     grep -q "/package/ffmpeg/[^/]*%3A" /usr/share/doc/outpost/debian-sources.txt
+    for package in ffmpeg libvips-tools poppler-utils libheif-plugin-libde265 libde265-0 util-linux; do
+        source=$(dpkg-query -W -f="\${source:Package}" "$package")
+        grep -q "/package/$source/" /usr/share/doc/outpost/debian-sources.txt
+        test -s "/usr/share/doc/$package/copyright"
+    done
     test -s /usr/share/doc/outpost/go-notices/dependencies.csv
     test -s /usr/share/doc/outpost/go-notices/github.com/go-chi/chi/v5/LICENSE
     test -s /usr/share/doc/outpost/go-toolchain/LICENSE
@@ -104,6 +111,73 @@ until request -b "$scratch/cookies" "$OUTPOST_PUBLIC_URL/api/v1/drive/search?q=m
         exit 1
     fi
     sleep 1
+done
+
+echo "Checking real HEIC, TIFF, PDF, and video previews through Drive"
+request -b "$scratch/cookies" "$OUTPOST_PUBLIC_URL/api/v1/me/capabilities" |
+    jq -e '.drive.preview_tools | .heic_tiff and .pdf_cover and .video_poster and .video_metadata'
+upload_preview_fixture() {
+    local file=$1
+    request -b "$scratch/cookies" -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$file" "$drive_items/upload?parent_id=$files_id&name=${file##*/}" | jq -er '.id'
+}
+assert_picture() {
+    local id=$1 variant=$2 type=$3 width=$4 height=$5
+    local deadline=$((SECONDS + 35)) status
+    while true; do
+        status=$(request -b "$scratch/cookies" -D "$scratch/preview.headers" -o "$scratch/preview.img" \
+            -w '%{http_code}' "$drive_items/$id/$variant")
+        if [[ $status == 200 ]]; then
+            break
+        fi
+        if [[ $status != 202 ]] || ((SECONDS >= deadline)); then
+            echo "Expected a generated $variant for $id, got HTTP $status" >&2
+            return 1
+        fi
+        sleep 1
+    done
+    grep -qi "^content-type: $type" "$scratch/preview.headers"
+    if grep -aq 'Outpost fixture private description' "$scratch/preview.img"; then
+        echo "Preview retained private image metadata" >&2
+        return 1
+    fi
+    "${compose[@]}" exec -T outpost sh -eu -c '
+        sample=$(mktemp)
+        trap "rm -f -- \"$sample\"" EXIT
+        cat > "$sample"
+        test "$(vipsheader -f width "$sample")" = "$1"
+        test "$(vipsheader -f height "$sample")" = "$2"
+    ' sh "$width" "$height" < "$scratch/preview.img"
+}
+for format in heic tiff; do
+    photo_id=$(upload_preview_fixture "testdata/previews/oriented.$format")
+    assert_picture "$photo_id" thumbnail image/webp 200 400
+    assert_picture "$photo_id" preview image/webp 960 1920
+done
+assert_picture "$pdf_id" thumbnail image/png 310 400
+video_id=$(upload_preview_fixture testdata/previews/seek.webm)
+assert_picture "$video_id" thumbnail image/png 96 64
+request -b "$scratch/cookies" "$drive_items/$video_id/metadata" |
+    jq -e '.handler == "video" and .video.width == 96 and .video.height == 64 and .video.duration_seconds == 6 and .video.video_codec == "vp9"'
+
+echo "Checking real FFmpeg seeks on large MP4s with leading and trailing movie headers"
+"${compose[@]}" exec -T outpost sh -eu -c '
+    fixtures=$(mktemp -d)
+    trap "rm -rf -- \"$fixtures\"" EXIT
+    cd "$fixtures"
+    ffmpeg -nostdin -v error -f lavfi -i color=c=blue:s=640x360:r=24 -t 8 -threads 1 \
+        -c:v libx264 -b:v 12M -minrate 12M -maxrate 12M -bufsize 12M \
+        -x264-params nal-hrd=cbr:filler=1 tail.mp4
+    ffmpeg -nostdin -v error -i tail.mp4 -c copy -movflags +faststart front.mp4
+    tar -cf - tail.mp4 front.mp4
+' | tar -xf - -C "$scratch"
+for layout in tail front; do
+    movie="$scratch/$layout.mp4"
+    test "$(wc -c < "$movie")" -gt 8388608
+    movie_id=$(upload_preview_fixture "$movie")
+    assert_picture "$movie_id" thumbnail image/png 400 225
+    request -b "$scratch/cookies" "$drive_items/$movie_id/metadata" |
+        jq -e '.video.width == 640 and .video.height == 360 and .video.duration_seconds == 8 and .video.video_codec == "h264"'
 done
 
 echo "Checking persistence after container replacement"

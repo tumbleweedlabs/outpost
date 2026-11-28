@@ -328,7 +328,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 	})
 	syncSvc.SetOnChange(sseHub.PublishChange)
-	driveSvc.SetOnThumbnailReady(sseHub.PublishThumbnailReady)
+	driveSvc.SetOnPreviewReady(sseHub.PublishPreviewReady)
 	driveSvc.SetHasActiveSession(func(workspaceID string) bool {
 		return sseHub.WorkspaceConnections(workspaceID) > 0
 	})

@@ -85,8 +85,9 @@ function PublicShareItem({ token, share, refresh }: {
   share: components['schemas']['PublicShare'];
   refresh: () => Promise<unknown>;
 }) {
-  const preview = useQuery({
+  const preview = useQuery<components['schemas']['PreviewDetails']>({
     queryKey: ['public-share-preview', token],
+    refetchInterval: ({ state }) => state.error ? false : state.data?.video_metadata_pending ? 1000 : false,
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -119,7 +120,7 @@ function PublicShareItem({ token, share, refresh }: {
           )}
           {preview.isSuccess && (
             <SharedFilePreview key={token + preview.data.etag} contentURL={base + '/content'}
-              thumbnailURL={base + '/thumbnail'} metadata={preview.data} reload={() => void preview.refetch()} />
+              thumbnailURL={base + '/thumbnail'} displayURL={base + '/preview'} metadata={preview.data} reload={() => void preview.refetch()} />
           )}
         </section>
         <dl className="profile-details public-share-details">
