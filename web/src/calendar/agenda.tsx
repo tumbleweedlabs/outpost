@@ -132,21 +132,56 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
-  const [eventForm, setEventForm] = useState<Event | 'new'>();
+  const [localEvent, setEventForm] = useState<Event | 'new'>();
+  const linkedEvent = search.event && events.data?.items.find((item) =>
+    item.id === search.event && item.recurrence_id === search.occurrence);
+  const eventForm = search.event ? linkedEvent || undefined : localEvent;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
   const newEventButton = useRef<HTMLButtonElement>(null);
   const retry = useRef<{ body: string; key: string } | undefined>(undefined);
   const busy = useRef(false);
+  const savedDay = useRef<string | undefined>(undefined);
+  const openedLink = useRef<string | undefined>(undefined);
+
+  const restoreCalendarFocus = useCallback(() => {
+    const target = returnFocus.current;
+    returnFocus.current = null;
+    requestAnimationFrame(() => {
+      if (target?.isConnected && target !== document.body) target.focus();
+      else newEventButton.current?.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    const link = search.event ? JSON.stringify([search.event, search.occurrence]) : undefined;
+    if (linkedEvent) {
+      openedLink.current = link;
+    } else if (events.isSuccess && link && openedLink.current === link) {
+      openedLink.current = undefined;
+      restoreCalendarFocus();
+    } else if (openedLink.current !== link) {
+      openedLink.current = undefined;
+    }
+  }, [events.isSuccess, linkedEvent, restoreCalendarFocus, search.event, search.occurrence]);
+
+  useEffect(() => {
+    if (search.event) {
+      setEventForm(undefined);
+      setCalendarForm(undefined);
+      setError('');
+    }
+  }, [search.event, search.occurrence]);
 
   const openEvent = useCallback((event: Event | 'new') => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     retry.current = undefined;
     setEventForm(event);
     setCalendarForm(undefined);
+    if (search.event) onNavigate({ view: search.view, date: search.date });
     setError('');
-  }, []);
+  }, [onNavigate, search.event, search.view, search.date]);
 
   function openCalendar(calendar: Calendar | 'new') {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -159,13 +194,12 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   function closeForms() {
     setCalendarForm(undefined);
     setEventForm(undefined);
+    if (search.event || savedDay.current) {
+      onNavigate({ view: search.view, date: savedDay.current ?? search.date });
+      savedDay.current = undefined;
+    }
     setError('');
-    const target = returnFocus.current;
-    returnFocus.current = null;
-    requestAnimationFrame(() => {
-      if (target?.isConnected && target !== document.body) target.focus();
-      else newEventButton.current?.focus();
-    });
+    restoreCalendarFocus();
   }
 
   const canCreate = !!calendars.data?.length;
@@ -275,8 +309,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }
 
   function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
-    const savedDay = clock.project(saved.start).slice(0, 10);
-    if (!days.includes(savedDay)) goToDate(savedDay);
+    const day = clock.project(saved.start).slice(0, 10);
+    if (!days.includes(day)) savedDay.current = day;
   }
 
   const scheduled = useMemo(() => scheduleEvents(
@@ -375,6 +409,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
         {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
         {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
+        {search.event && events.isSuccess && !linkedEvent && <p role="status">This event occurrence is no longer available.</p>}
         {error && !eventForm && <p role="alert">{error}</p>}
         {calendarForm && (
           <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color])} onSubmit={submitCalendar}>
@@ -392,7 +427,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             </fieldset>
           </form>
         )}
-        {eventForm && <EventDialog selection={eventForm} userID={userID} calendars={calendars.data ?? []}
+        {eventForm && <EventDialog key={eventForm === 'new' ? 'new' : JSON.stringify([eventForm.id, eventForm.recurrence_id])} selection={eventForm} userID={userID} calendars={calendars.data ?? []}
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
           onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
         {calendars.isSuccess && events.isSuccess && (

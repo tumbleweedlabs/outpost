@@ -6,6 +6,7 @@ import { AdminNotices } from '../admin/notices';
 import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
+import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyAppearance } from '../appearance/use-appearance';
 import { AdminStorageNotice } from '../admin/storage-usage';
 import { DriveUploads, useDriveCapabilities } from '../drive/uploads';
@@ -163,6 +164,9 @@ function WorkspaceChrome({ user }: { user: User }) {
               {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
             </div>
           </main>
+          {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
+            timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
+            desktop={prefs.calendar_desktop_notifications} />}
           {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
             canSearch={!!capabilities?.features.drive} close={() => setOverlay(null)} />}
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
