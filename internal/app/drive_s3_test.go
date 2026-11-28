@@ -1212,8 +1212,12 @@ func TestDriveS3CopyTrashRestorePurgeAndRetention(t *testing.T) {
 	res, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, body, http.StatusAccepted, "")
 	driveUploadEventually(t, "expired S3 Trash bytes are removed", func() bool {
-		_, ok := s3.Object(bucket, stash+"/Keep.md")
-		return !ok
+		_, exists := s3.Object(bucket, stash+"/Keep.md")
+		if exists {
+			// A scan superseded by a Workspace change retries on the Instance clock.
+			f.ti.Clock.Advance(100 * time.Millisecond)
+		}
+		return !exists
 	})
 }
 
@@ -1438,6 +1442,8 @@ func TestDriveS3FailedRetentionDoesNotBlockOtherWrites(t *testing.T) {
 				return true
 			}
 		}
+		// A scan superseded by a Workspace change retries on the Instance clock.
+		f.ti.Clock.Advance(100 * time.Millisecond)
 		return false
 	})
 	res, raw = uploadBytes(t, f.ti, uploadURL("", "Unrelated.txt", ""), []byte("new file"), f.aliceCookie, sameOriginHeaders(f.ti))
