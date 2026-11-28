@@ -256,13 +256,13 @@ func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, st
 	// The verified S3 publication uses these same staged bytes. Prepare its
 	// projection before remote I/O, then publish it with the Drive row.
 	var projection *noteProjection
-	if rel := itemPath(parent, name); m.indexNoteSearch && IsMarkdownName(name) && s3Class(rel, false) == visible {
+	if rel := itemPath(parent, name); (m.noteProjections.search || m.noteProjections.links) && IsMarkdownName(name) && s3Class(rel, false) == visible {
 		folders, err := m.queries.ListRegisteredNoteFolders(ctx, m.workspaceID)
 		if err != nil {
 			return "", err
 		}
 		if _, ok := owningNoteFolder(rel, folders); ok {
-			parsed, err := readNoteMetadata(io.NewSectionReader(file, 0, info.Size()), info.Size(), true)
+			parsed, err := readNoteMetadata(io.NewSectionReader(file, 0, info.Size()), info.Size(), m.noteProjections)
 			if err != nil {
 				return "", err
 			}

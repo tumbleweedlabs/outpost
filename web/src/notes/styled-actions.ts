@@ -2,6 +2,7 @@ import { autocompletion, pickedCompletion, type Completion, type CompletionSourc
 import { isolateHistory } from '@codemirror/commands';
 import { EditorSelection, StateEffect, StateField, Text, type EditorState, type StateCommand } from '@codemirror/state';
 import { EditorView, getTooltip, keymap, showTooltip, type Tooltip } from '@codemirror/view';
+import { completeWikilink } from './wikilink-editor';
 import { attachmentActions, canCompleteInMarkdown, completeAttachment, openAttachmentPicker } from './attachment-actions';
 
 const formats = {
@@ -226,7 +227,7 @@ const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => (
 
 export const styledActions = (openTemplate?: OpenTemplatePicker) => [
   formatting,
-  autocompletion({ override: [completeSlash(openTemplate), completeAttachment], interactionDelay: 0 }),
+  autocompletion({ override: [completeSlash(openTemplate), completeAttachment, completeWikilink], interactionDelay: 0 }),
   EditorView.contentAttributes.of({ 'aria-keyshortcuts': 'Alt+F10' }),
   keymap.of([
     {

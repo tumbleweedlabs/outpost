@@ -104,6 +104,24 @@ WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAS
 ORDER BY drive_items.id
 LIMIT sqlc.arg(page_size);
 
+-- name: ListUnindexedNoteProjections :many
+SELECT sqlc.embed(drive_items), CAST(e.content_version AS TEXT) AS content_version
+FROM drive_items
+JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item_id = drive_items.id
+LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
+LEFT JOIN notes_fts_entries AS f ON f.workspace_id = e.workspace_id AND f.item_id = e.item_id
+LEFT JOIN note_link_sources AS links ON links.workspace_id = e.workspace_id AND links.item_id = e.item_id
+WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAST(sqlc.arg(after_id) AS TEXT)
+  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = sqlc.arg(workspace_id))
+  AND (CAST(sqlc.arg(s3_binding_path) AS TEXT) = '' OR EXISTS (
+      SELECT 1 FROM drive_workspaces WHERE workspace_id = sqlc.arg(workspace_id)
+        AND local_root_path = sqlc.arg(s3_binding_path) AND local_root_inode = 's3'
+  ))
+  AND (m.item_id IS NULL OR m.content_version <> e.content_version OR f.fts_rowid IS NULL
+       OR links.item_id IS NULL OR links.content_version <> e.content_version)
+ORDER BY drive_items.id
+LIMIT sqlc.arg(page_size);
+
 -- name: FindWikiAttachmentMatches :many
 SELECT *
 FROM drive_items
