@@ -59,7 +59,10 @@ func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName st
 		if !info.IsDir() {
 			return nil, ErrNameTaken
 		}
-		return &foundItem{relPath: itemPath(parentPath, existing), info: info, class: classify(existing, true, visible)}, nil
+		return &foundItem{
+			relPath: itemPath(parentPath, existing), info: info, class: classify(existing, true, visible),
+			localID: localIdentityIn(parent, existing, info),
+		}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -76,7 +79,10 @@ func (m *storageMutation) createFolder(ctx context.Context, parentID, rawName st
 	if !info.IsDir() {
 		return nil, ErrUnsafePath
 	}
-	m.recordNew(parentPath, name, info)
+	m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
+		relPath: itemPath(parentPath, name), info: info, class: classify(name, true, visible),
+		localID: localIdentityIn(parent, name, info),
+	}}})
 	return nil, syncDirectory(parent)
 }
 
@@ -260,21 +266,21 @@ func (m *storageMutation) moveObservedItem(ctx context.Context, source, dest *os
 		m.needsScan = true
 		return errors.Join(ErrUnsafePath, err)
 	}
-	m.recordMove(row, itemPath(destPath, name), committed, trashTransition)
+	m.recordMove(row, itemPath(destPath, name), committed, localIdentityIn(dest, name, committed), trashTransition)
 	if sameParent {
 		return syncDirectory(dest)
 	}
 	return errors.Join(syncDirectory(dest), syncDirectory(source))
 }
 
-func (m *storageMutation) recordMove(row sqlcgen.DriveItem, target string, info fs.FileInfo, trashTransition string) {
+func (m *storageMutation) recordMove(row sqlcgen.DriveItem, target string, info fs.FileInfo, localID, trashTransition string) {
 	class := classify(path.Base(target), info.IsDir(), visible)
 	if trashTransition == trashMoving {
 		class = hidden
 	}
 	m.applied = append(m.applied, appliedMutation{
 		move: &row, trashTransition: trashTransition,
-		entries: []foundItem{{relPath: target, info: info, class: class}},
+		entries: []foundItem{{relPath: target, info: info, class: class, localID: localID}},
 	})
 }
 

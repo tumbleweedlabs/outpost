@@ -65,7 +65,7 @@ func (s *Service) purgeTrashItem(ctx context.Context, root *os.Root, row sqlcgen
 	}
 	ctx = context.WithoutCancel(ctx)
 	if trash != nil {
-		info, err := inspectTrashPath(trash, row.ItemID, row)
+		info, _, err := inspectTrashPath(trash, row.ItemID, row)
 		if err != nil {
 			return err
 		}
@@ -175,7 +175,7 @@ func (s *Service) recoverTrashMove(ctx context.Context, m *storageMutation, row 
 	if row.State == trashRestoring {
 		target = row.RestorePath
 	}
-	info, err := inspectTrashAt(m.root, target, row)
+	info, identity, err := inspectTrashAt(m.root, target, row)
 	if err != nil {
 		return err
 	}
@@ -189,14 +189,14 @@ func (s *Service) recoverTrashMove(ctx context.Context, m *storageMutation, row 
 				return err
 			}
 		}
-		m.recordMove(old, target, info, row.State)
+		m.recordMove(old, target, info, identity, row.State)
 		_, err = s.commitMutation(ctx, m)
 		return err
 	}
 	if row.State == trashMoving {
 		return resetTrashMove(ctx, s.store.WriteQueries(), row.WorkspaceID, row.ItemID, row.State)
 	}
-	stashed, err := inspectTrashAt(m.root, itemPath(trashDirectory, row.ItemID), row)
+	stashed, _, err := inspectTrashAt(m.root, itemPath(trashDirectory, row.ItemID), row)
 	if err != nil {
 		return err
 	}
@@ -206,13 +206,13 @@ func (s *Service) recoverTrashMove(ctx context.Context, m *storageMutation, row 
 	return resetTrashMove(ctx, s.store.WriteQueries(), row.WorkspaceID, row.ItemID, row.State)
 }
 
-func inspectTrashAt(root *os.Root, rel string, row sqlcgen.DriveTrashItem) (fs.FileInfo, error) {
+func inspectTrashAt(root *os.Root, rel string, row sqlcgen.DriveTrashItem) (fs.FileInfo, string, error) {
 	parent, err := openRelativeDirectory(root, path.Dir(rel))
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrUnsafePath) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer parent.Close()
 	return inspectTrashPath(parent, path.Base(rel), row)

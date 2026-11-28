@@ -660,6 +660,7 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 		if info != nil {
 			m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
 				relPath: row.RelPath, info: info, class: classify(row.Name, false, visible), preserveIdentity: true,
+				localID: localIdentityIn(parent, row.Name, info),
 			}}})
 			etag = uploadETag(workspaceID, row.RelPath, info)
 			return err

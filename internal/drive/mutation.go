@@ -461,12 +461,6 @@ func (s *Service) notifyChanges(changes []wsync.Change) {
 	}
 }
 
-func (m *storageMutation) recordNew(parentPath, name string, info fs.FileInfo) {
-	m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
-		relPath: itemPath(parentPath, name), info: info, class: classify(name, info.IsDir(), visible),
-	}}})
-}
-
 func firstItem(items []Item) Item {
 	if len(items) == 0 {
 		return Item{}
