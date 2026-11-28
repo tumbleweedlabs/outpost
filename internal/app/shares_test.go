@@ -110,13 +110,6 @@ func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T)
 	f := newIsolationFixture(t)
 	filesFolder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 
-	// Folders are rejected in #76 read-only file Share Links core.
-	res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]any{
-		"item_id": filesFolder.ID,
-		"label":   "Folder attempt",
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "unsupported_share_target")
-
 	// Seed a scriptable HTML file to verify safe download headers and text-only unfurls.
 	report, err := f.ti.Instance.Drive().CreateFile(t.Context(), f.alice.WorkspaceID, filesFolder.ID, "Quarterly & Report.html", strings.NewReader("<script>alert('xss')</script>secret-body-excerpt"))
 	if err != nil {
@@ -186,7 +179,7 @@ func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T)
 	// Edit link2 label (including multibyte Unicode > 128 bytes but <= 128 chars) and expiration in place without rotating its URL.
 	exp2 := f.ti.Clock.Now().Add(48 * time.Hour).UTC()
 	unicodeLabel := strings.Repeat("共有", 40) // 80 chars, 240 UTF-8 bytes
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, sharesAPIPath+"/"+link2.ID, map[string]any{
+	res, raw := doJSONReq(t, f.ti, http.MethodPatch, sharesAPIPath+"/"+link2.ID, map[string]any{
 		"label":      unicodeLabel,
 		"expires_at": exp2.Format(time.RFC3339),
 	}, f.aliceCookie, sameOriginHeaders(f.ti))

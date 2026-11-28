@@ -10,6 +10,14 @@ export function useWorkspaceEvents(userID: string) {
   useEffect(() => {
     const refresh = () => void queryClient.invalidateQueries({ refetchType: 'active' });
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
+    let usageRefresh: ReturnType<typeof setTimeout> | undefined;
+    function invalidateStorageUsage() {
+      // Reconciliation and folder operations can emit batches of item changes.
+      usageRefresh ??= setTimeout(() => {
+        usageRefresh = undefined;
+        void queryClient.invalidateQueries({ queryKey: ['storage-usage', userID] });
+      }, 200);
+    }
     setStatus('connecting');
     const stop = startEventStream(connectEvents, {
       status: setStatus,
@@ -63,20 +71,22 @@ export function useWorkspaceEvents(userID: string) {
             if (pillar === 'notes') void queryClient.invalidateQueries({ queryKey: ['drive'] });
           }
           if (event === 'item.changed' && pillar === 'drive') {
+            invalidateStorageUsage();
             void queryClient.invalidateQueries({
               queryKey: ['note-attachments', userID],
               // A note's own autosave does not change the files it links to.
               predicate: ({ queryKey }) => queryKey[2] !== payload?.resource_id,
             });
-          }
-          if (event === 'item.changed' && pillar === 'drive' && payload?.resource_type === 'storage') {
-            void queryClient.invalidateQueries({ queryKey: ['capabilities'] });
+            if (payload?.resource_type === 'storage') {
+              void queryClient.invalidateQueries({ queryKey: ['capabilities'] });
+            }
           }
         }
       },
     });
     return () => {
       clearTimeout(searchRefresh);
+      clearTimeout(usageRefresh);
       stop();
     };
   }, [queryClient, userID]);

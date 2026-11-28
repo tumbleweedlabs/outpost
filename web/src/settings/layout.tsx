@@ -8,6 +8,7 @@ export function SettingsLayout() {
       <header className="workspace-heading"><h1>User Settings</h1></header>
       <nav className="account-nav" aria-label="User Settings sections">
         <Link to="/settings" activeOptions={{ exact: true }}>Profile &amp; Appearance</Link>
+        <Link to="/settings/storage">Storage</Link>
         <Link to="/settings/notes">Notes</Link>
         <Link to="/settings/security" activeOptions={{ exact: true }}>Security</Link>
         <Link to="/settings/security/activity">Security Activity</Link>

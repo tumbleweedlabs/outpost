@@ -44,7 +44,7 @@ var (
 	ErrUnavailable       = errors.New("shares: share link unavailable")
 	ErrLocked            = errors.New("shares: share link is locked")
 	ErrSharingPaused     = errors.New("shares: sharing is paused by an Instance Admin")
-	ErrUnsupportedTarget = errors.New("shares: only Drive files can be shared")
+	ErrUnsupportedTarget = errors.New("shares: only Drive files and folders can be shared")
 	ErrShareRevoked      = errors.New("shares: revoked share link cannot be edited")
 	ErrValidation        = errors.New("shares: validation failed")
 )
@@ -80,11 +80,11 @@ type ShareLink struct {
 	UpdatedAt         time.Time  `json:"updated_at" doc:"Last update timestamp (UTC RFC 3339)."`
 }
 
-// PublicShare is the unauthenticated recipient-facing metadata for a file Share Link.
+// PublicShare is the unauthenticated recipient-facing metadata for a Share Link.
 type PublicShare struct {
 	InstanceName string     `json:"instance_name" doc:"Display name of the Outpost Instance."`
-	Kind         string     `json:"kind" enum:"file" doc:"Kind of the shared item."`
-	Name         string     `json:"name" doc:"Filename of the shared item."`
+	Kind         string     `json:"kind" enum:"file,folder" doc:"Kind of the shared item."`
+	Name         string     `json:"name" doc:"Name of the shared item."`
 	SizeBytes    int64      `json:"size_bytes" doc:"Live file size in bytes."`
 	ContentType  string     `json:"content_type" doc:"Detected or extension-derived MIME type."`
 	ModifiedAt   time.Time  `json:"modified_at" doc:"Live file modification timestamp (UTC RFC 3339)."`
@@ -104,7 +104,7 @@ type ResolvedPublic struct {
 	unlockEpoch       uint64
 }
 
-// CreateInput holds parameters for creating a read-only file Share Link.
+// CreateInput holds parameters for creating a read-only Share Link.
 type CreateInput struct {
 	ItemID    string
 	Label     string
@@ -256,7 +256,7 @@ func (s *Service) CreateTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.P
 	if err != nil {
 		return zero, err
 	}
-	if item.Kind != "file" {
+	if item.Kind != "file" && item.Kind != "folder" {
 		return zero, ErrUnsupportedTarget
 	}
 
@@ -784,27 +784,49 @@ func (s *Service) resolveLivePublic(ctx context.Context, rawToken, clientIP stri
 	if err != nil {
 		return ResolvedPublic{}, err
 	}
+	if err := s.inspectLiveTarget(ctx, &resolved); err != nil {
+		return ResolvedPublic{}, s.publicFileError(clientIP, err)
+	}
+	return resolved, nil
+}
+
+func (s *Service) inspectLiveTarget(ctx context.Context, resolved *ResolvedPublic) error {
+	if resolved.Share.Kind == "folder" {
+		name, modified, err := s.drive.InspectSharedFolder(ctx, resolved.location(""))
+		if err != nil {
+			return err
+		}
+		resolved.Share.Name = name
+		resolved.Share.ModifiedAt = modified
+		resolved.Share.ContentType = "application/zip"
+		resolved.Share.SizeBytes = 0
+		return nil
+	}
 	live, err := s.drive.InspectLiveFile(ctx, resolved.WorkspaceID, resolved.ItemID)
 	if err != nil {
-		return ResolvedPublic{}, s.publicFileError(clientIP, err)
+		return err
 	}
 	resolved.Share.Name = live.Name
 	resolved.Share.SizeBytes = live.Size
 	resolved.Share.ModifiedAt = live.ModifiedAt
 	resolved.Share.ContentType = detectContentType(live.Name)
-	return resolved, nil
+	return nil
 }
 
 // OpenPublicDownload validates an anonymous token and opens the live file
 // stream on the Storage Backend.
-func (s *Service) OpenPublicDownload(ctx context.Context, rawToken, clientIP, unlockCookie string) (ResolvedPublic, *drive.Content, error) {
-	resolved, err := s.authorizePublicFile(ctx, rawToken, clientIP, unlockCookie, shareRequest)
+func (s *Service) OpenPublicDownload(ctx context.Context, rawToken, clientIP, unlockCookie, relative string, headersOnly bool) (ResolvedPublic, *drive.Content, error) {
+	kind := shareRequest
+	if headersOnly && relative != "" {
+		kind = previewStreamRequest // Shared Markdown checks links without reading file bytes.
+	}
+	resolved, err := s.authorizePublic(ctx, rawToken, clientIP, unlockCookie, kind)
 	if err != nil {
 		return ResolvedPublic{}, nil, err
 	}
-	content, err := s.drive.OpenContent(ctx, resolved.WorkspaceID, resolved.ItemID)
+	content, err := s.openPublicFile(ctx, resolved, relative)
 	if err != nil {
-		return ResolvedPublic{}, nil, s.publicFileError(clientIP, err)
+		return ResolvedPublic{}, nil, s.publicItemError(resolved, clientIP, err)
 	}
 	resolved.Share.Name = content.Name
 	resolved.Share.SizeBytes = content.Size
@@ -812,16 +834,16 @@ func (s *Service) OpenPublicDownload(ctx context.Context, rawToken, clientIP, un
 	return resolved, content, nil
 }
 
-// authorizePublicFile checks the Share Link and unlock grant. The caller must
-// use a Drive operation that validates the live file before returning data.
-func (s *Service) authorizePublicFile(ctx context.Context, token, clientIP, unlock string, kind publicRequestKind) (ResolvedPublic, error) {
+// authorizePublic checks the Share Link and unlock grant. The caller must
+// use a Drive operation that validates live storage before returning data.
+func (s *Service) authorizePublic(ctx context.Context, token, clientIP, unlock string, kind publicRequestKind) (ResolvedPublic, error) {
 	resolved, err := s.lookupLimited(ctx, token, clientIP, kind)
 	if err != nil {
 		return ResolvedPublic{}, err
 	}
 	if resolved.PasswordProtected && !s.validUnlock(resolved, unlock) {
 		// Missing targets are unavailable even without a cookie.
-		if _, err := s.drive.InspectLiveFile(ctx, resolved.WorkspaceID, resolved.ItemID); err != nil {
+		if err := s.inspectLiveTarget(ctx, &resolved); err != nil {
 			return ResolvedPublic{}, s.publicFileError(clientIP, err)
 		}
 		if kind == previewStreamRequest {
@@ -882,7 +904,7 @@ func (s *Service) lookupPublic(ctx context.Context, rawToken string) (ResolvedPu
 		expiresAt = &exp
 	}
 	if !row.DriveItemID.Valid ||
-		row.DriveItemKind.String != "file" ||
+		(row.DriveItemKind.String != "file" && row.DriveItemKind.String != "folder") ||
 		row.DriveItemClassification.String != "visible" ||
 		row.DriveItemMissingSince.Int64 != 0 ||
 		isTrashedPath(row.DriveItemPath.String) {
@@ -891,6 +913,10 @@ func (s *Service) lookupPublic(ctx context.Context, rawToken string) (ResolvedPu
 	instanceName := "Outpost"
 	if cfg != nil && strings.TrimSpace(cfg.InstanceName) != "" {
 		instanceName = cfg.InstanceName
+	}
+	download := "/api/v1/public/shares/" + rawToken + "/download"
+	if row.DriveItemKind.String == "folder" {
+		download = "/api/v1/public/shares/" + rawToken + "/archive"
 	}
 	return ResolvedPublic{
 		ShareID:           row.ID,
@@ -902,13 +928,13 @@ func (s *Service) lookupPublic(ctx context.Context, rawToken string) (ResolvedPu
 		unlockEpoch:       epoch,
 		Share: PublicShare{
 			InstanceName: instanceName,
-			Kind:         "file",
+			Kind:         row.DriveItemKind.String,
 			Name:         row.DriveItemName.String,
 			SizeBytes:    row.DriveItemSizeBytes.Int64,
 			ContentType:  detectContentType(row.DriveItemName.String),
 			ModifiedAt:   time.Unix(0, row.DriveItemModifiedNs.Int64).UTC(),
 			ExpiresAt:    expiresAt,
-			DownloadURL:  "/api/v1/public/shares/" + rawToken + "/download",
+			DownloadURL:  download,
 		},
 	}, nil
 }

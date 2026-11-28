@@ -127,6 +127,41 @@ export interface paths {
         patch: operations["patchStorageSettings"];
         trace?: never;
     };
+    "/api/v1/admin/settings/storage/threshold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the Instance default soft storage threshold and config lock */
+        get: operations["getDefaultStorageThreshold"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Set the Instance default soft storage threshold */
+        patch: operations["patchDefaultStorageThreshold"];
+        trace?: never;
+    };
+    "/api/v1/admin/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Instance storage totals and threshold warning counts */
+        get: operations["getInstanceStorageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users": {
         parameters: {
             query?: never;
@@ -216,6 +251,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{id}/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a User's aggregate storage usage and soft threshold */
+        get: operations["getUserStorageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Set or clear a User's soft storage threshold */
+        patch: operations["patchUserStorageThreshold"];
         trace?: never;
     };
     "/api/v1/auth/login": {
@@ -1123,6 +1176,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the Workspace's indexed storage usage */
+        get: operations["getMyStorageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/meta": {
         parameters: {
             query?: never;
@@ -1390,6 +1460,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/shares/{token}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream a bounded ZIP of a shared folder */
+        get: operations["downloadPublicShareArchive"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/shares/{token}/content": {
         parameters: {
             query?: never;
@@ -1426,6 +1513,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/shares/{token}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List visible entries in a shared folder */
+        get: operations["listPublicShareEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/shares/{token}/metadata": {
         parameters: {
             query?: never;
@@ -1435,6 +1539,23 @@ export interface paths {
         };
         /** Inspect preview metadata for a shared file */
         get: operations["getPublicSharePreviewMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/shares/{token}/reference": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve a bare wikilink within a shared folder */
+        get: operations["resolvePublicShareReference"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1490,7 +1611,7 @@ export interface paths {
         /** List Share Links in the authenticated Workspace */
         get: operations["listShareLinks"];
         put?: never;
-        /** Create a read-only Share Link for a Drive file */
+        /** Create a read-only Share Link for a Drive file or folder */
         post: operations["createShareLink"];
         delete?: never;
         options?: never;
@@ -1593,6 +1714,26 @@ export interface components {
         AdminSettingsOutputBody: {
             etag: string;
             settings: components["schemas"]["GeneralSetting"][] | null;
+        };
+        AdminStorageUsage: {
+            categories: components["schemas"]["StorageCategory"][] | null;
+            /**
+             * Format: int64
+             * @description Null inherits the Instance default. Zero explicitly means unlimited.
+             */
+            override_bytes: number | null;
+            override_locked: boolean;
+            /** @enum {string} */
+            override_source: "env" | "toml" | "db" | "default";
+            /** @enum {string} */
+            status: "unlimited" | "normal" | "warning" | "exceeded";
+            /**
+             * Format: int64
+             * @description Effective threshold. Zero means unlimited.
+             */
+            threshold_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
         };
         AdminUserPatch: {
             is_admin?: boolean;
@@ -1730,6 +1871,20 @@ export interface components {
             label?: string;
             /** @description Optional Share Link password, at least 8 characters and at most 1024 bytes. */
             password?: string;
+        };
+        DefaultStorageThreshold: {
+            locked: boolean;
+            /** @enum {string} */
+            source: "env" | "toml" | "db" | "default";
+            /** Format: int64 */
+            threshold_bytes: number;
+        };
+        DefaultThresholdInputBody: {
+            /**
+             * Format: int64
+             * @description Zero means unlimited.
+             */
+            threshold_bytes: number;
         };
         DriveAcceptedJob: {
             /** @description Workspace job ID. Poll the Location URL for progress. */
@@ -1870,6 +2025,15 @@ export interface components {
         InsertNoteTemplateOutputBody: {
             /** @description Expanded Markdown ready to insert into the editor. */
             content: string;
+        };
+        InstanceStorageUsage: {
+            categories: components["schemas"]["StorageCategory"][] | null;
+            /** Format: int64 */
+            exceeded_workspaces: number;
+            /** Format: int64 */
+            total_bytes: number;
+            /** Format: int64 */
+            warning_workspaces: number;
         };
         InviteCreatedOutputBody: {
             /** Format: date-time */
@@ -2311,6 +2475,14 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        PageSharedEntry: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["SharedEntry"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
         PreferencePatch: {
             /** @enum {string} */
             drive_layout?: "list" | "grid";
@@ -2523,19 +2695,23 @@ export interface components {
              * @description Kind of the shared item.
              * @enum {string}
              */
-            kind: "file";
+            kind: "file" | "folder";
             /**
              * Format: date-time
              * @description Live file modification timestamp (UTC RFC 3339).
              */
             modified_at: string;
-            /** @description Filename of the shared item. */
+            /** @description Name of the shared item. */
             name: string;
             /**
              * Format: int64
              * @description Live file size in bytes.
              */
             size_bytes: number;
+        };
+        PublicShareReferenceOutputBody: {
+            /** @description Resolved file path relative to the shared folder. */
+            path: string;
         };
         RecoveryCodesResponseBody: {
             /** @description Newly generated single-use recovery codes shown once. */
@@ -2886,6 +3062,15 @@ export interface components {
              */
             view_count: number;
         };
+        SharedEntry: {
+            /** @enum {string} */
+            kind: "file" | "folder";
+            name: string;
+            /** @description Path relative to the shared folder. */
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
         StepUpRequestBody: {
             /** @description Current User password. */
             password: string;
@@ -2905,6 +3090,14 @@ export interface components {
              * @description Timestamp when the 15-minute step-up window expires (UTC RFC 3339).
              */
             step_up_expires_at: string;
+        };
+        StorageCategory: {
+            /** Format: int64 */
+            bytes: number;
+            /** @enum {string} */
+            category: "files" | "photos" | "music" | "videos" | "notes" | "trash" | "root" | "custom";
+            /** @description Custom top-level folder name, returned only to the Workspace owner. */
+            folder_name?: string;
         };
         StorageSettingsPatch: {
             access_key_id?: string;
@@ -2931,6 +3124,18 @@ export interface components {
             region: string;
             restart_required: boolean;
             secret_access_key_set: boolean;
+        };
+        StorageUsage: {
+            categories: components["schemas"]["StorageCategory"][] | null;
+            /** @enum {string} */
+            status: "unlimited" | "normal" | "warning" | "exceeded";
+            /**
+             * Format: int64
+             * @description Effective threshold. Zero means unlimited.
+             */
+            threshold_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
         };
         SyncChangeItem: {
             /**
@@ -3131,6 +3336,13 @@ export interface components {
             username: string;
             /** @description Auth-derived Workspace identifier. */
             workspace_id: string;
+        };
+        UserThresholdInputBody: {
+            /**
+             * Format: int64
+             * @description Use -1 to inherit the Instance default or zero for unlimited.
+             */
+            threshold_bytes: number;
         };
         WatchStatus: {
             /** Format: date-time */
@@ -3632,6 +3844,118 @@ export interface operations {
             };
         };
     };
+    getDefaultStorageThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultStorageThreshold"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchDefaultStorageThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultThresholdInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultStorageThreshold"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getInstanceStorageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceStorageUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listAdminUsers: {
         parameters: {
             query?: {
@@ -4050,6 +4374,119 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getUserStorageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStorageUsage"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchUserStorageThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserThresholdInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStorageUsage"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7702,6 +8139,36 @@ export interface operations {
             };
         };
     };
+    getMyStorageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getMeta: {
         parameters: {
             query?: never;
@@ -9148,9 +9615,119 @@ export interface operations {
             };
         };
     };
+    downloadPublicShareArchive: {
+        parameters: {
+            query?: {
+                /** @description Folder path relative to the shared root. Omit for the root. */
+                path?: string;
+                /** @description Validate the ZIP without streaming it. */
+                check?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streamed folder ZIP. */
+            200: {
+                headers: {
+                    /** @description none. */
+                    "Accept-Ranges"?: string;
+                    /** @description private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Attachment filename. */
+                    "Content-Disposition"?: string;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description no-referrer. */
+                    "Referrer-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    /** @description noindex, nofollow. */
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description The ZIP can be streamed. Returned when check is true. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    /** @description Seconds until another attempt is allowed. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getPublicSharePreviewContent: {
         parameters: {
             query?: {
+                /** @description File path relative to the shared folder. Omit for a single-file Share Link. */
+                path?: string;
                 /** @description Require this strong ETag on requests from native media players. */
                 version?: string;
             };
@@ -9310,6 +9887,8 @@ export interface operations {
     headPublicSharePreviewContent: {
         parameters: {
             query?: {
+                /** @description File path relative to the shared folder. Omit for a single-file Share Link. */
+                path?: string;
                 /** @description Require this strong ETag on requests from native media players. */
                 version?: string;
             };
@@ -9419,7 +9998,10 @@ export interface operations {
     };
     downloadPublicShare: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description File path relative to the shared folder. Omit for a single-file Share Link. */
+                path?: string;
+            };
             header?: {
                 /** @description Optional byte ranges. */
                 Range?: string;
@@ -9563,7 +10145,10 @@ export interface operations {
     };
     headPublicShareDownload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description File path relative to the shared folder. Omit for a single-file Share Link. */
+                path?: string;
+            };
             header?: {
                 /** @description Return 304 if the file ETag matches. */
                 "If-None-Match"?: string;
@@ -9652,9 +10237,105 @@ export interface operations {
             };
         };
     };
+    listPublicShareEntries: {
+        parameters: {
+            query?: {
+                /** @description Path relative to the shared root. Omit to list the root. */
+                path?: string;
+                /** @description Filename substring within this folder. */
+                filter?: string;
+                /** @description Opaque cursor from the previous page. */
+                cursor?: string;
+                /** @description Page size. Defaults to 50. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Referrer-Policy"?: string;
+                    "X-Content-Type-Options"?: string;
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageSharedEntry"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getPublicSharePreviewMetadata: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description File path relative to the shared folder. Omit for a single-file Share Link. */
+                path?: string;
+            };
             header?: never;
             path: {
                 /** @description Opaque 128-bit Share Link token. */
@@ -9727,9 +10408,94 @@ export interface operations {
             };
         };
     };
+    resolvePublicShareReference: {
+        parameters: {
+            query: {
+                /** @description Markdown file path relative to the shared folder. */
+                note: string;
+                /** @description Unqualified wikilink name. */
+                name: string;
+                /** @description Resolve the explicit attachment filename. */
+                embed?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Opaque 128-bit Share Link token. */
+                token: string;
+            };
+            cookie?: {
+                /** @description Unlock cookie for a password-protected Share Link. */
+                outpost_share_unlock?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Referrer-Policy"?: string;
+                    "X-Content-Type-Options"?: string;
+                    "X-Robots-Tag"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicShareReferenceOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getPublicShareThumbnail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description File path relative to the shared folder. Omit for a single-file Share Link. */
+                path?: string;
+            };
             header?: {
                 "If-Match"?: string;
                 "If-None-Match"?: string;
