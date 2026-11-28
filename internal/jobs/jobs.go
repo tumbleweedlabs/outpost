@@ -95,6 +95,9 @@ type EnqueueInput struct {
 type RunContext struct {
 	Job            Job
 	UpdateProgress func(ctx context.Context, progress json.RawMessage) error
+	// CompleteTx marks the job succeeded and clears its input payload in the
+	// same Store.WriteTx that commits the operation. Call it last in that transaction.
+	CompleteTx func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error
 }
 
 // Permanent marks a handler error that another automatic attempt cannot fix.
@@ -870,6 +873,7 @@ func (m *Manager) executeJob(job Job) {
 		}()
 	}
 
+	var completedInTx bool
 	rc := RunContext{
 		Job: job,
 		UpdateProgress: func(ctx context.Context, progress json.RawMessage) error {
@@ -895,11 +899,42 @@ func (m *Manager) executeJob(job Job) {
 			m.notifyUpdated(updated)
 			return nil
 		},
+		CompleteTx: func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error {
+			now := m.clock.Now().UTC()
+			affected, err := q.CompleteJobAndClearPayload(ctx, sqlcgen.CompleteJobAndClearPayloadParams{
+				UpdatedAt: db.FormatTime(now), ID: job.ID,
+				LeaseOwner:   sql.NullString{String: job.LeaseOwner, Valid: true},
+				ProgressJson: sql.NullString{String: string(progress), Valid: len(progress) > 0},
+			})
+			if err != nil {
+				return err
+			}
+			if affected == 0 {
+				return ErrLeaseLost
+			}
+			db.AfterCommit(ctx, func() {
+				completedInTx = true
+				completed := job
+				completed.Status = StatusSucceeded
+				completed.Progress = progress
+				completed.Payload = nil
+				completed.LastError = nil
+				completed.LeaseOwner = ""
+				completed.LeaseExpiresAt = nil
+				completed.UpdatedAt = now
+				m.notifyUpdated(completed)
+				m.reschedulePeriodicIfRegistered(completed)
+			})
+			return nil
+		},
 	}
 
 	runErr := m.invokeHandlerSafely(entry.fn, rc)
 	close(hbDone)
 	hbWG.Wait()
+	if completedInTx {
+		return
+	}
 
 	// If the Manager was forcibly aborted (shutdown drain timed out / simulated
 	// crash), exit without updating the DB row so the lease remains for recovery.
