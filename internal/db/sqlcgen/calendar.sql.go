@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const createCalendar = `-- name: CreateCalendar :one
@@ -42,23 +43,24 @@ func (q *Queries) CreateCalendar(ctx context.Context, arg CreateCalendarParams) 
 }
 
 const createCalendarEvent = `-- name: CreateCalendarEvent :one
-INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone
+INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, dav_name)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name
 `
 
 type CreateCalendarEventParams struct {
-	ID                  string `json:"id"`
-	WorkspaceID         string `json:"workspace_id"`
-	CalendarID          string `json:"calendar_id"`
-	Uid                 string `json:"uid"`
-	Ical                string `json:"ical"`
-	Summary             string `json:"summary"`
-	StartsAt            string `json:"starts_at"`
-	UnresolvedStartZone string `json:"unresolved_start_zone"`
-	EndsAt              string `json:"ends_at"`
-	UnresolvedEndZone   string `json:"unresolved_end_zone"`
-	EditableStart       bool   `json:"editable_start"`
-	Recurring           bool   `json:"recurring"`
+	ID                  string         `json:"id"`
+	WorkspaceID         string         `json:"workspace_id"`
+	CalendarID          string         `json:"calendar_id"`
+	Uid                 string         `json:"uid"`
+	Ical                string         `json:"ical"`
+	Summary             string         `json:"summary"`
+	StartsAt            string         `json:"starts_at"`
+	UnresolvedStartZone string         `json:"unresolved_start_zone"`
+	EndsAt              string         `json:"ends_at"`
+	UnresolvedEndZone   string         `json:"unresolved_end_zone"`
+	EditableStart       bool           `json:"editable_start"`
+	Recurring           bool           `json:"recurring"`
+	DavName             sql.NullString `json:"dav_name"`
 }
 
 func (q *Queries) CreateCalendarEvent(ctx context.Context, arg CreateCalendarEventParams) (CalendarEvent, error) {
@@ -75,6 +77,7 @@ func (q *Queries) CreateCalendarEvent(ctx context.Context, arg CreateCalendarEve
 		arg.UnresolvedEndZone,
 		arg.EditableStart,
 		arg.Recurring,
+		arg.DavName,
 	)
 	var i CalendarEvent
 	err := row.Scan(
@@ -91,6 +94,7 @@ func (q *Queries) CreateCalendarEvent(ctx context.Context, arg CreateCalendarEve
 		&i.Version,
 		&i.EndsAt,
 		&i.UnresolvedEndZone,
+		&i.DavName,
 	)
 	return i, err
 }
@@ -110,8 +114,8 @@ func (q *Queries) DeleteCalendarEvent(ctx context.Context, arg DeleteCalendarEve
 }
 
 const editCalendarEvent = `-- name: EditCalendarEvent :one
-UPDATE calendar_events SET ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone
+UPDATE calendar_events SET ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, recurring = ?, version = version + 1
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name
 `
 
 type EditCalendarEventParams struct {
@@ -122,6 +126,7 @@ type EditCalendarEventParams struct {
 	EndsAt              string `json:"ends_at"`
 	UnresolvedEndZone   string `json:"unresolved_end_zone"`
 	EditableStart       bool   `json:"editable_start"`
+	Recurring           bool   `json:"recurring"`
 	WorkspaceID         string `json:"workspace_id"`
 	ID                  string `json:"id"`
 }
@@ -135,6 +140,7 @@ func (q *Queries) EditCalendarEvent(ctx context.Context, arg EditCalendarEventPa
 		arg.EndsAt,
 		arg.UnresolvedEndZone,
 		arg.EditableStart,
+		arg.Recurring,
 		arg.WorkspaceID,
 		arg.ID,
 	)
@@ -153,6 +159,7 @@ func (q *Queries) EditCalendarEvent(ctx context.Context, arg EditCalendarEventPa
 		&i.Version,
 		&i.EndsAt,
 		&i.UnresolvedEndZone,
+		&i.DavName,
 	)
 	return i, err
 }
@@ -182,7 +189,7 @@ func (q *Queries) GetCalendar(ctx context.Context, arg GetCalendarParams) (Calen
 }
 
 const getCalendarEvent = `-- name: GetCalendarEvent :one
-SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone FROM calendar_events WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events WHERE workspace_id = ? AND id = ?
 `
 
 type GetCalendarEventParams struct {
@@ -207,6 +214,7 @@ func (q *Queries) GetCalendarEvent(ctx context.Context, arg GetCalendarEventPara
 		&i.Version,
 		&i.EndsAt,
 		&i.UnresolvedEndZone,
+		&i.DavName,
 	)
 	return i, err
 }

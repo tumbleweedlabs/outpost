@@ -28,7 +28,8 @@ DELETE FROM app_passwords WHERE user_id = ?;
 -- name: GetDAVCredential :one
 SELECT a.id, a.user_id, w.id AS workspace_id, a.access, a.secret_mac, a.key_id
 FROM app_passwords a JOIN users u ON u.id = a.user_id JOIN workspaces w ON w.user_id = u.id
-WHERE a.prefix = ? AND (u.email = sqlc.arg(identifier) OR u.username = sqlc.arg(identifier))
+JOIN dav_principals d ON d.user_id = u.id
+WHERE a.prefix = ? AND (u.email = sqlc.arg(identifier) OR u.username = sqlc.arg(identifier) OR d.handle = sqlc.arg(identifier))
 AND u.status = 'active';
 
 -- name: TouchAppPassword :exec

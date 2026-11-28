@@ -3036,3 +3036,35 @@ test('reloads a stale Contact before saving or deleting it', async ({ page, cont
   await page.getByRole('button', { name: 'Confirm deletion' }).click();
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
 });
+
+test('CalDAV settings provide copyable credentials for live discovery', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Calendar client' });
+
+  await page.goto('/settings/security');
+  const settings = page.getByRole('region', { name: 'App Passwords' });
+  const urlField = settings.getByRole('textbox', { name: 'CalDAV server URL' });
+  const usernameField = settings.getByRole('textbox', { name: 'CalDAV username' });
+  await expect(urlField).toHaveValue(/^http:\/\/127\.0\.0\.1\/dav\/admin-[a-f0-9]{12}\/$/);
+  const serverURL = new URL(await urlField.inputValue());
+  const username = await usernameField.inputValue();
+  expect(serverURL.pathname).toBe('/dav/' + username + '/');
+
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await urlField.locator('..').getByRole('button', { name: 'Copy' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(serverURL.href);
+  await usernameField.locator('..').getByRole('button', { name: 'Copy' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(username);
+
+  // The fixture's configured public URL has no port. Use the ephemeral
+  // listener for the HTTP request while checking the advertised principal.
+  const response = await context.request.fetch(origin + serverURL.pathname, {
+    method: 'PROPFIND',
+    headers: {
+      Authorization: 'Basic ' + Buffer.from(username + ':' + credential.password).toString('base64'),
+      Depth: '0',
+    },
+  });
+  expect(response.status()).toBe(207);
+  expect(await response.text()).toContain(serverURL.pathname + 'calendars/');
+});
