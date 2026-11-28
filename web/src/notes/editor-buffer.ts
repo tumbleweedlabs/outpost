@@ -17,7 +17,7 @@ import { tags as t } from '@lezer/highlight';
 import { selectionTouches } from './idle-source';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
-import { formattingKeys, styledActions } from './styled-actions';
+import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
@@ -104,10 +104,10 @@ const protectHiddenFrontmatter = EditorState.changeFilter.of((transaction) => {
   return !touchesFrontmatter;
 });
 
-export function createStyledExtension(): Extension {
+export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extension {
   return [
     styledMarkdown,
-    styledActions,
+    styledActions(openTemplate),
     styledFrontmatter,
     protectHiddenFrontmatter,
     EditorView.atomicRanges.of((view) => view.state.field(styledFrontmatter)),
@@ -127,6 +127,7 @@ export interface EditorBufferConfig {
   modeCompartment: Compartment;
   onToggleMode?: () => void;
   onDocChange?: (nextDoc: string) => void;
+  openTemplate?: OpenTemplatePicker;
 }
 
 export function createMarkdownEditorState({
@@ -135,6 +136,7 @@ export function createMarkdownEditorState({
   modeCompartment,
   onToggleMode,
   onDocChange,
+  openTemplate,
 }: EditorBufferConfig): EditorState {
   const lineSeparator = detectLineSeparator(doc);
   const extensions: Extension[] = [
@@ -171,7 +173,7 @@ export function createMarkdownEditorState({
       ...searchKeymap,
       indentWithTab,
     ]),
-    modeCompartment.of(mode === 'styled' ? createStyledExtension() : createRawExtension()),
+    modeCompartment.of(mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension()),
   ];
 
   if (onDocChange) {
