@@ -498,3 +498,49 @@ func checkAccountPages(t *testing.T, ti *testutil.TestInstance, cookie *http.Coo
 		t.Fatalf("expected %d distinct results, seen %d, final cursor %q", want, len(seen), cursor)
 	}
 }
+
+func TestMasterKeyBackupDownload(t *testing.T) {
+	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32"}))
+	const password = "long admin password"
+	owner, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)
+	other := loginAccount(t, ti, "admin", password)
+	const backup = "/api/v1/admin/master-key/backup-notice"
+	const download = backup + "/download"
+	headers := sameOriginHeaders(ti)
+	headers["X-Forwarded-Proto"] = "https"
+	headers["Origin"] = strings.Replace(headers["Origin"], "http://", "https://", 1)
+	res, body := doJSONReq(t, ti, http.MethodGet, download, nil, nil, headers)
+	assertAccountStatus(t, res, body, http.StatusUnauthorized, "")
+	res, body = doJSONReq(t, ti, http.MethodGet, download, nil, admin, headers)
+	assertAccountStatus(t, res, body, http.StatusForbidden, "step_up_required")
+	stepUpAccount(t, ti, admin, password)
+	res, body = doJSONReq(t, ti, http.MethodGet, download, nil, admin, headers)
+	assertAccountStatus(t, res, body, http.StatusForbidden, "step_up_required")
+	res, body = doJSONReq(t, ti, http.MethodPost, "/api/v1/auth/step-up", map[string]any{"password": password, "master_key_download": true}, admin, headers)
+	assertAccountStatus(t, res, body, http.StatusOK, "")
+	for range 2 {
+		res, body = doJSONReq(t, ti, http.MethodGet, download, nil, admin, headers)
+		if res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Content-Type") != "application/octet-stream" || res.Header.Get("Content-Disposition") != `attachment; filename="master.key"` {
+			t.Fatalf("invalid download response: status %d", res.StatusCode)
+		}
+		if _, err := crypto.ParseKeyRing(string(body)); err != nil {
+			t.Fatal("download cannot be restored as a key file")
+		}
+	}
+	res, body = doJSONReq(t, ti, http.MethodGet, download, nil, other, headers)
+	assertAccountStatus(t, res, body, http.StatusForbidden, "step_up_required")
+	res, body = doJSONReq(t, ti, http.MethodGet, download, nil, admin, nil)
+	assertAccountStatus(t, res, body, http.StatusForbidden, "https_required")
+	res, body = doJSONReq(t, ti, http.MethodPost, backup+"/confirm", nil, admin, headers)
+	assertAccountStatus(t, res, body, http.StatusOK, "")
+	res, body = doJSONReq(t, ti, http.MethodGet, download, nil, admin, headers)
+	assertAccountStatus(t, res, body, http.StatusNotFound, "")
+
+	var total, matching int
+	err := ti.DB.Reader().QueryRowContext(t.Context(), `SELECT COUNT(*),
+   COUNT(CASE WHEN actor_id = ? AND target_type = 'instance' AND target_id IS NULL AND metadata_json = '{}' THEN 1 END)
+   FROM audit_logs WHERE action = 'admin.master_key_exported'`, owner.ID).Scan(&total, &matching)
+	if err != nil || total != 2 || matching != total {
+		t.Fatalf("expected two Master Key export audit entries with empty metadata, got %d entries and %d matching: %v", total, matching, err)
+	}
+}

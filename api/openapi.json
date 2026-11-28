@@ -1518,6 +1518,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "download_available": {
+            "type": "boolean"
+          },
           "etag": {
             "type": "string"
           },
@@ -1529,6 +1532,7 @@
           }
         },
         "required": [
+          "download_available",
           "etag",
           "auto_generated",
           "confirmed",
@@ -4353,6 +4357,10 @@
       "StepUpRequestBody": {
         "additionalProperties": false,
         "properties": {
+          "master_key_download": {
+            "description": "Authorize download of the pending generated Master Key after verification over HTTPS.",
+            "type": "boolean"
+          },
           "password": {
             "description": "Current User password.",
             "type": "string"
@@ -5702,6 +5710,133 @@
           }
         ],
         "summary": "Confirm Master Key backup and dismiss notice",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/master-key/backup-notice/download": {
+      "get": {
+        "operationId": "downloadMasterKey",
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Generated Master Key attachment",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Download generated Master Key",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "post": {
+        "operationId": "checkMasterKeyDownload",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Check Master Key download authorization",
         "tags": [
           "Administration"
         ]
@@ -7491,6 +7626,67 @@
           }
         ],
         "summary": "Start fresh OIDC re-authentication",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/step-up/master-key-download": {
+      "post": {
+        "operationId": "startOIDCMasterKeyDownload",
+        "parameters": [
+          {
+            "description": "Same-origin path to return to after OIDC authentication.",
+            "explode": false,
+            "in": "query",
+            "name": "next",
+            "schema": {
+              "description": "Same-origin path to return to after OIDC authentication.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcStartOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Verify with OIDC for Master Key download",
         "tags": [
           "Auth"
         ]

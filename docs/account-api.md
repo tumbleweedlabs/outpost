@@ -130,6 +130,8 @@ Pass `--config outpost.toml` to the relevant command when using a config file. `
 
 ## Instance Master Key recovery
 
+While the generated Master Key backup prompt is pending, an Admin can download `master.key` over HTTPS after verifying their identity for the download. Move the downloaded file to secure storage separate from database backups, then confirm the backup in Outpost. For HTTP and other unavailable downloads, use the file path shown in the prompt.
+
 Outpost refuses to start if it cannot unwrap its stored data encryption keys (DEKs). Restore the original `master.key` or add the missing key to the configured key ring if you have a backup. That recovers the encrypted credentials.
 
 If the key is permanently lost, stop Outpost and back up `outpost.db`. Make every surviving key available in the key ring. Replace a missing or damaged explicitly configured key source with a valid one, or remove its configuration to use the `master.key` fallback. Assign a fresh key ID to any manually configured replacement key. Move a damaged fallback file aside before using that fallback. Run the recovery command with the same data directory and configuration you will use for `outpost serve`.
