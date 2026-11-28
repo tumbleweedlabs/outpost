@@ -176,7 +176,31 @@ const slashCommands = [
   slashCommand('Divider', '---'),
 ];
 
-const completeSlash: CompletionSource = ({ state, pos }) => {
+export type OpenTemplatePicker = (insert: (source: string) => void) => void;
+
+function templateCommand(open: OpenTemplatePicker): Completion {
+  return {
+    label: 'Template',
+    apply(view, completion, from, to) {
+      const { doc } = view.state;
+      open((source) => {
+        if (!view.dom.isConnected || view.state.doc !== doc || view.state.readOnly) {
+          throw new Error('The note changed. Close the picker and type /template again.');
+        }
+        const insert = Text.of(source.split(/\r?\n/));
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + insert.length },
+          annotations: [pickedCompletion.of(completion), isolateHistory.of('full')],
+          userEvent: 'input.complete',
+          scrollIntoView: true,
+        });
+      });
+    },
+  };
+}
+
+const completeSlash = (openTemplate?: OpenTemplatePicker): CompletionSource => ({ state, pos }) => {
   if (!canCompleteInMarkdown(state, pos)) return null;
   const line = state.doc.lineAt(pos);
   const text = line.text.replace(/\r$/, '');
@@ -184,8 +208,10 @@ const completeSlash: CompletionSource = ({ state, pos }) => {
   if (!match || pos !== line.from + text.length) return null;
   const indent = match[1]!.length;
   const query = text.slice(indent + 1).toLowerCase();
-  const available = state.facet(attachmentActions) ? [...slashCommands, openAttachmentPicker] : slashCommands;
-  const options = available.filter(({ label }) => label.toLowerCase().includes(query));
+  const commands = [...slashCommands];
+  if (openTemplate) commands.push(templateCommand(openTemplate));
+  if (state.facet(attachmentActions)) commands.push(openAttachmentPicker);
+  const options = commands.filter(({ label }) => label.toLowerCase().includes(query));
   if (!options.length) return null;
   return {
     from: line.from + indent,
@@ -198,9 +224,9 @@ const completeSlash: CompletionSource = ({ state, pos }) => {
   };
 };
 
-export const styledActions = [
+export const styledActions = (openTemplate?: OpenTemplatePicker) => [
   formatting,
-  autocompletion({ override: [completeSlash, completeAttachment], interactionDelay: 0 }),
+  autocompletion({ override: [completeSlash(openTemplate), completeAttachment], interactionDelay: 0 }),
   EditorView.contentAttributes.of({ 'aria-keyshortcuts': 'Alt+F10' }),
   keymap.of([
     {

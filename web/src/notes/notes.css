@@ -12,6 +12,14 @@
     @apply flex-1 gap-1.5;
   }
 
+  .notes-template-actions {
+    @apply flex flex-wrap gap-1;
+  }
+
+  .notes-template-actions .secondary-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
   .notes-sidebar summary {
     @apply min-h-7 cursor-pointer text-sm font-medium;
   }
