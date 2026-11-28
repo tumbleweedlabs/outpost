@@ -15,6 +15,9 @@ const (
 	DefaultMaxRequestsPerIP       = 120
 	DefaultRateLimitWindow        = time.Minute
 
+	// PDF.js, media seeks, and thumbnail polling share a larger request
+	// budget without using the budget for metadata, unlocks, and downloads.
+	maxPreviewRequestsPerIP     = 1_200
 	maxRateLimitBuckets         = 10_000
 	maxPasswordAttemptsPerPair  = 6
 	maxPasswordAttemptsPerShare = 20
@@ -36,6 +39,13 @@ func (e *RateLimitedError) Error() string {
 	return fmt.Sprintf("too many requests; try again in %d seconds", max(1, int(math.Ceil(e.RetryAfter.Seconds()))))
 }
 
+type publicRequestKind int
+
+const (
+	shareRequest publicRequestKind = iota
+	previewStreamRequest
+)
+
 // TokenRateLimiter tracks public share request and token-probing bursts in
 // memory using an injectable clock, avoiding SQLite write contention.
 type TokenRateLimiter struct {
@@ -46,6 +56,7 @@ type TokenRateLimiter struct {
 
 	mu             sync.Mutex
 	requests       map[string][]time.Time
+	previewStreams map[string][]time.Time
 	failures       map[string][]time.Time
 	passwordPairs  map[string][]time.Time
 	passwordShares map[string][]time.Time
@@ -70,6 +81,7 @@ func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter
 		maxRequests:    cfg.MaxRequestsPerIP,
 		window:         cfg.Window,
 		requests:       make(map[string][]time.Time),
+		previewStreams: make(map[string][]time.Time),
 		failures:       make(map[string][]time.Time),
 		passwordPairs:  make(map[string][]time.Time),
 		passwordShares: make(map[string][]time.Time),
@@ -78,7 +90,7 @@ func NewTokenRateLimiter(clk clock.Clock, cfg RateLimitConfig) *TokenRateLimiter
 
 // Allow checks both the per-IP request budget and failed-lookup budget and
 // records a request hit if allowed.
-func (l *TokenRateLimiter) Allow(clientIP string) error {
+func (l *TokenRateLimiter) Allow(clientIP string, kind publicRequestKind) error {
 	now := l.clk.Now().UTC()
 	key := clientKey(clientIP)
 
@@ -88,12 +100,15 @@ func (l *TokenRateLimiter) Allow(clientIP string) error {
 	if retry := l.checkBucketLocked(l.failures, key, l.maxFailures, now); retry > 0 {
 		return &RateLimitedError{RetryAfter: retry}
 	}
-	if retry := l.checkBucketLocked(l.requests, key, l.maxRequests, now); retry > 0 {
+	requests, limit := l.requests, l.maxRequests
+	if kind == previewStreamRequest {
+		requests, limit = l.previewStreams, maxPreviewRequestsPerIP
+	}
+	if retry := l.checkBucketLocked(requests, key, limit, now); retry > 0 {
 		return &RateLimitedError{RetryAfter: retry}
 	}
-	l.ensureCapacityLocked(l.requests, key, now)
-	entries := l.pruneBucketLocked(l.requests, key, now)
-	l.requests[key] = append(entries, now)
+	l.ensureCapacityLocked(requests, key, now)
+	requests[key] = append(requests[key], now)
 	return nil
 }
 
