@@ -63,6 +63,13 @@ type contactOutput struct {
 		Details       []contacts.Detail `json:"details"`
 	}
 }
+type contactVCardOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		VCard string `json:"vcard"`
+	}
+}
 type createContactInput struct {
 	ContactIDInput
 	Key  string `header:"Idempotency-Key"`
@@ -172,6 +179,21 @@ func registerContacts(api huma.API, deps Dependencies) {
 		}
 		return contactResponse(row), nil
 	})
+	huma.Register(api, contactsOperation("getContactVCard", "GET", cardsPath+"/vcard", "Inspect a Contact's canonical vCard"), func(ctx context.Context, in *ContactIDInput) (*contactVCardOutput, error) {
+		p, store, err := contactsStore(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		row, err := getContact(ctx, store.Queries(), p.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		out := &contactVCardOutput{ETag: contactETag(row), CacheControl: "no-store"}
+		// The JSON representation preserves UTF-8. Raw ingest paths must
+		// validate card encoding before storing canonical source.
+		out.Body.VCard = row.Card
+		return out, nil
+	})
 	edit := contactsOperation("editContact", "PATCH", cardsPath, "Edit a Contact")
 	edit.Errors = append(edit.Errors, 412, 428)
 	edit.MaxBodyBytes = 5 << 20
@@ -266,8 +288,8 @@ func editCard(card string, edit contacts.Edit) (string, error) {
 		return "", NewProblem(422, "contact_too_large", "The Contact exceeds 5 MiB")
 	}
 	fields, _ := contacts.Project(result)
-	if fields.FirstName == "" && fields.LastName == "" && fields.Organization == "" {
-		return "", NewProblem(422, "invalid_contact", "Enter a name or organization")
+	if strings.TrimSpace(fields.DisplayName) == "" {
+		return "", NewProblem(422, "invalid_contact", "Enter a name, nickname, or organization")
 	}
 	return result, nil
 }
@@ -397,7 +419,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 			return nil, err
 		}
 		for _, r := range rows {
-			items = append(items, ContactSummary{ID: r.ID, Fields: contacts.Fields{FirstName: r.FirstName, LastName: r.LastName, Organization: r.Organization}})
+			items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
 		}
 	} else {
 		rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
@@ -407,7 +429,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 			return nil, err
 		}
 		for _, r := range rows {
-			items = append(items, ContactSummary{ID: r.ID, Fields: contacts.Fields{FirstName: r.FirstName, LastName: r.LastName, Organization: r.Organization}})
+			items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader))
 		}
 	}
 	page, err := contactPage(items, in.Limit, func(r ContactSummary) (pagination.Cursor, error) {
@@ -425,4 +447,11 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 		return pagination.Cursor{Timestamp: scope + string(raw), ID: r.ID}, err
 	})
 	return &contactPageOutput{Body: page}, err
+}
+
+func contactListSummary(id, firstName, lastName, organization, cardHeader string) ContactSummary {
+	return ContactSummary{ID: id, Fields: contacts.Fields{
+		FirstName: firstName, LastName: lastName, Organization: organization,
+		DisplayName: contacts.FormattedName(cardHeader),
+	}}
 }

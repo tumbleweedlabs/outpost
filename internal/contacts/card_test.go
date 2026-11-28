@@ -128,12 +128,15 @@ func TestPatchWritesDatesInTheCardsFormat(t *testing.T) {
 		{"v4 basic date", v4, "BDAY", "1996-04-15", "BDAY:19960415"},
 		{"v4 year omitted", v4, "ANNIVERSARY", "--0213", "ANNIVERSARY:--0213"},
 		{"v3 extended date", v3, "BDAY", "19960415", "BDAY:1996-04-15"},
-		{"v3 anniversary", v3, "ANNIVERSARY", "1996-04-15", ""},
+		{"v3 anniversary", v3, "ANNIVERSARY", "1996-04-15", "X-ANNIVERSARY:1996-04-15"},
+		{"v3 Apple date", v3, "ANNIVERSARY", "19960415", "X-ABDATE:1996-04-15"},
+		{"v4 Apple date", v4, "ANNIVERSARY", "19960415", "X-ABDATE:1996-04-15"},
 		{"non-leap February 29", v4, "BDAY", "2025-02-29", ""},
 		{"untyped text", v4, "BDAY", "First day of spring", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			patched, err := Patch(test.card, Edit{Details: []Detail{{Line: -1, Kind: test.kind, Value: test.value}}})
+			otherDate := strings.HasPrefix(test.want, "X-ABDATE:")
+			patched, err := Patch(test.card, Edit{Details: []Detail{{Line: -1, Kind: test.kind, Value: test.value, OtherDate: otherDate}}})
 			if test.want == "" {
 				if err == nil {
 					t.Fatalf("accepted %s: %q", test.name, patched)
@@ -143,7 +146,24 @@ func TestPatchWritesDatesInTheCardsFormat(t *testing.T) {
 			if err != nil || !strings.Contains(patched, "\r\n"+test.want+"\r\n") {
 				t.Fatalf("expected %s, got %q, error %v", test.want, patched, err)
 			}
+			_, details := Project(patched)
+			if len(details) != 1 || details[0].Kind != test.kind || details[0].OtherDate != otherDate {
+				t.Fatalf("expected the saved date to be editable as %s, got %+v", test.kind, details)
+			}
 		})
+	}
+}
+
+func TestPatchPreservesTelephoneValueType(t *testing.T) {
+	card := strings.Replace(NewCard("fixture"), "END:VCARD", "TEL;VALUE=uri;PREF=1:tel:+15550100\r\nEND:VCARD", 1)
+	_, details := Project(card)
+	details[0].Value = "+1 555 0123"
+	patched, err := Patch(card, Edit{Details: details})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(card, "tel:+15550100", "tel:+15550123", 1); patched != want {
+		t.Fatalf("phone edit changed its representation: %q", patched)
 	}
 }
 
