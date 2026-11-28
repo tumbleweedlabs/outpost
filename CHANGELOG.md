@@ -51,6 +51,13 @@
   appear as labels. The authenticated API exposes Groups at
   `/api/v1/address-books/{id}/groups` and `/api/v1/contact-groups/{id}`.
   Use `group_id` to filter an Address Book’s Contacts.
+- Select duplicate Contacts in one Address Book, choose which card to keep,
+  and confirm the merge. The survivor keeps its name and UID and inherits
+  distinct details and Group memberships. When other single-value fields
+  conflict, the survivor keeps its value. Alternate birthdays and anniversaries
+  are retained as labeled dates. The API accepts the survivor ID,
+  confirmation, and each Contact's ETag at
+  `POST /api/v1/address-books/{id}/contacts/merge`.
 
 ## v0.1.0-alpha
 

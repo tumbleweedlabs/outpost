@@ -180,7 +180,7 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 }
 
 const listContactsFirstName = `-- name: ListContactsFirstName :many
-SELECT id, first_name, last_name, organization,
+SELECT id, version, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (?3 = '' OR EXISTS (
@@ -202,6 +202,7 @@ type ListContactsFirstNameParams struct {
 
 type ListContactsFirstNameRow struct {
 	ID           string `json:"id"`
+	Version      int64  `json:"version"`
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
@@ -228,6 +229,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 		var i ListContactsFirstNameRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Version,
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
@@ -247,7 +249,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 }
 
 const listContactsLastName = `-- name: ListContactsLastName :many
-SELECT id, first_name, last_name, organization,
+SELECT id, version, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
 AND (?3 = '' OR EXISTS (
@@ -269,6 +271,7 @@ type ListContactsLastNameParams struct {
 
 type ListContactsLastNameRow struct {
 	ID           string `json:"id"`
+	Version      int64  `json:"version"`
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
@@ -294,6 +297,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 		var i ListContactsLastNameRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Version,
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,

@@ -66,7 +66,8 @@
   color: var(--accent-text);
   text-decoration: underline;
 }
-.contact-vcard-dialog:modal {
+.contact-vcard-dialog:modal,
+.contact-merge-dialog:modal {
   margin: auto;
   inline-size: min(44rem, calc(100% - 2rem));
   padding: 1rem;
@@ -77,7 +78,8 @@
   box-shadow: var(--shadow-overlay);
   overscroll-behavior: contain;
 }
-.contact-vcard-dialog::backdrop {
+.contact-vcard-dialog::backdrop,
+.contact-merge-dialog::backdrop {
   background: var(--overlay-scrim);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -94,6 +96,33 @@
   padding: .75rem;
   overflow: auto;
   background: var(--bg-canvas);
+}
+.contact-merge-dialog:modal {
+  inline-size: min(31rem, calc(100% - 2rem));
+  max-block-size: calc(100dvh - 2rem);
+  overflow: auto;
+}
+.contact-merge-dialog h1 {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.contact-merge-dialog form {
+  display: grid;
+  gap: .5rem;
+  margin-block-start: 1rem;
+}
+.contact-merge-dialog select {
+  inline-size: 100%;
+}
+.contact-merge-preview {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.contact-merge-actions {
+  display: flex;
+  justify-content: end;
+  gap: .5rem;
+  margin-block-start: .5rem;
 }
 .contacts-back {
   display: none;
