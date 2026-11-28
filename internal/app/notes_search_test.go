@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -50,13 +51,13 @@ func TestNotesSearchMatchesMetadataAndBody(t *testing.T) {
 		"content":   "---\ntitle: Café Atlas\naliases: [Explorer's Log]\ntags: [terrain/hills]\nprivate: frontmattersecret\n---\n# Summit bearings\n\n🌲 Basalt **outcrop** with `<img src=x>` #field/rocks.\n\n[Chart](https://destinationsecret.example)\n",
 	}, nil)
 
-	for _, query := range []string{"cafe", "summit", "terrain", "rocks", "explor", "Observ", "Research", "\"basalt outcrop\""} {
+	for _, query := range []string{"cafe", "summit", "terrain", "rocks", "explor", "private", "frontmattersecret", "Observ", "Research", "\"basalt outcrop\""} {
 		got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {query}})
 		if got.TotalCount != 1 || len(got.Items) != 1 || got.Items[0].ID != note.ID {
 			t.Fatalf("query %q = %+v", query, got)
 		}
 	}
-	for _, query := range []string{"frontmattersecret", "destinationsecret", "\"basalt outcrop\" -summit"} {
+	for _, query := range []string{"destinationsecret", "\"basalt outcrop\" -summit"} {
 		if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {query}}); got.TotalCount != 0 || len(got.Items) != 0 {
 			t.Fatalf("query %q = %+v", query, got)
 		}
@@ -72,6 +73,42 @@ func TestNotesSearchMatchesMetadataAndBody(t *testing.T) {
 	match := snippet.Spans[0]
 	if got := string([]rune(snippet.Text)[match.Start:match.End]); got != "outcrop" {
 		t.Fatalf("span selected %q", got)
+	}
+}
+
+func notePropertySuggestionsHTTP(t *testing.T, f isolationFixture, cookie *http.Cookie, prefix string) []string {
+	t.Helper()
+	query := url.Values{"q": {prefix}}
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/property-suggestions?"+query.Encode(), nil, cookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	return decodeIsolation[struct{ Names []string }](t, body).Names
+}
+
+func TestNotesSearchPropertyFilter(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	note := createNoteHTTP(t, f, map[string]any{
+		"name": "Properties.md", "content": "---\nStatus: Draft\nReview: In progress\ntags: [draft, work, {secret: buried}]\ncustom: {secret: buried}\n---\n",
+	}, nil)
+	createNoteHTTP(t, f, map[string]any{"name": "Body.md", "content": "Status = draft, tags = draft"}, nil)
+	if names := notePropertySuggestionsHTTP(t, f, f.aliceCookie, "sTa"); !slices.Equal(names, []string{"Status"}) {
+		t.Fatalf("Alice's suggestions = %v", names)
+	}
+	if names := notePropertySuggestionsHTTP(t, f, f.bobCookie, "sTa"); len(names) != 0 {
+		t.Fatalf("Alice's property leaked into Bob's suggestions: %v", names)
+	}
+	if got := searchNotesHTTP(t, f.ti, f.bobCookie, nil, url.Values{"q": {"status = draft"}}); got.TotalCount != 0 {
+		t.Fatalf("Alice's property leaked into Bob's search: %+v", got)
+	}
+	for _, query := range []string{"status = draft", "tags = draft", `review = "in progress"`, "work", "buried", "custom = buried", "status = dra"} {
+		got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {query}})
+		if query == "status = draft" || query == "tags = draft" || query == `review = "in progress"` || query == "work" {
+			if got.TotalCount != 1 || got.Items[0].ID != note.ID {
+				t.Fatalf("%q = %+v", query, got)
+			}
+		} else if got.TotalCount != 0 {
+			t.Fatalf("%q = %+v", query, got)
+		}
 	}
 }
 
@@ -267,9 +304,16 @@ func TestNotesSearchDualWorkspaceIsolation(t *testing.T) {
 
 func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 	t.Parallel()
+	for _, cutoff := range []string{"00018_", "00024_"} {
+		t.Run(cutoff, func(t *testing.T) { testNotesSearchUpgrade(t, cutoff) })
+	}
+}
+
+func testNotesSearchUpgrade(t *testing.T, cutoff string) {
+	t.Helper()
 	migrations := fstest.MapFS{}
 	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00018_" {
+		if entry.Name() >= cutoff {
 			continue
 		}
 		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
@@ -286,7 +330,7 @@ func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
 		t.Fatal(err)
 	}
-	const source = "---\ntitle: Indexed title\ntags: [migration]\n---\nA heliotropeseed."
+	const source = "---\ntitle: Indexed title\nUpgradeCode: quartz\ntags: [migration]\n---\nA heliotropeseed."
 	doc := createNoteHTTP(t, isolationFixture{ti: older, aliceCookie: cookie}, map[string]any{"name": "Existing.md", "content": source}, nil)
 	resp, body := doJSONReq(t, older, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, cookie, nil)
 	assertAccountStatus(t, resp, body, http.StatusOK, "")
@@ -295,7 +339,7 @@ func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
 	eventuallyDrive(t, 10*time.Second, "existing Note search backfill", func() bool {
-		resp, raw := doJSONReq(t, upgraded, http.MethodGet, notesSearchPath+"?q=heliotropeseed&tag=migration", nil, cookie, nil)
+		resp, raw := doJSONReq(t, upgraded, http.MethodGet, notesSearchPath+"?q=heliotropeseed+quartz&tag=migration", nil, cookie, nil)
 		if resp.StatusCode == http.StatusServiceUnavailable {
 			return false
 		}

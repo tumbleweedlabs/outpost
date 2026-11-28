@@ -305,6 +305,13 @@ type NotePin struct {
 	ItemID      string `json:"item_id"`
 }
 
+type NoteSearchProperty struct {
+	FtsRowid   int64  `json:"fts_rowid"`
+	Name       string `json:"name"`
+	NameKey    string `json:"name_key"`
+	ValuesJson string `json:"values_json"`
+}
+
 type NoteTagPath struct {
 	WorkspaceID string `json:"workspace_id"`
 	ItemID      string `json:"item_id"`
@@ -312,15 +319,16 @@ type NoteTagPath struct {
 }
 
 type NotesFt struct {
-	WsToken  string `json:"ws_token"`
-	ItemID   string `json:"item_id"`
-	Title    string `json:"title"`
-	Name     string `json:"name"`
-	Headings string `json:"headings"`
-	Tags     string `json:"tags"`
-	Aliases  string `json:"aliases"`
-	RelPath  string `json:"rel_path"`
-	BodyText string `json:"body_text"`
+	WsToken    string `json:"ws_token"`
+	ItemID     string `json:"item_id"`
+	Title      string `json:"title"`
+	Name       string `json:"name"`
+	Headings   string `json:"headings"`
+	Tags       string `json:"tags"`
+	Aliases    string `json:"aliases"`
+	RelPath    string `json:"rel_path"`
+	BodyText   string `json:"body_text"`
+	Properties string `json:"properties"`
 }
 
 type NotesFtsEntry struct {
