@@ -344,6 +344,134 @@
     color: var(--status-err);
   }
 
+  .notes-tag-tree {
+    @apply grid gap-0.5;
+  }
+
+  .notes-tag-tree .notes-tag-tree {
+    padding-inline-start: 0.75rem;
+  }
+
+  .notes-tag-tree button,
+  .notes-outline-list button {
+    @apply flex w-full items-baseline justify-between gap-2 rounded-md px-2 py-1 text-start text-sm;
+    overflow-wrap: anywhere;
+  }
+
+  .notes-tag-tree button:hover,
+  .notes-tag-tree button[aria-pressed="true"],
+  .notes-outline-list button:hover {
+    background: var(--bg-subtle);
+  }
+
+  .notes-tag-tree button[aria-pressed="true"] {
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  .notes-tag-tree button > span {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  .notes-clear-tag {
+    @apply justify-self-start;
+  }
+
+  .notes-editor-column {
+    container-type: inline-size;
+  }
+
+  .notes-document-editing {
+    @apply grid min-h-0 flex-1 gap-x-3;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .notes-properties,
+  .notes-outline {
+    @apply text-sm;
+    color: var(--text-secondary);
+  }
+
+  .notes-properties > summary,
+  .notes-outline > summary {
+    @apply min-h-8 cursor-pointer rounded-md px-2 py-1 font-medium;
+  }
+
+  .notes-outline {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .notes-outline[open] {
+    inline-size: 12rem;
+    max-block-size: 100%;
+    overflow: auto;
+    border-inline-start: 1px solid var(--border-hairline);
+    padding-inline-start: 0.4rem;
+  }
+
+  .notes-outline-list {
+    @apply grid gap-0.5;
+  }
+
+  .notes-outline-list [data-level="2"] { padding-inline-start: 0.4rem; }
+  .notes-outline-list [data-level="3"] { padding-inline-start: 0.8rem; }
+  .notes-outline-list [data-level="4"] { padding-inline-start: 1.2rem; }
+  .notes-outline-list [data-level="5"] { padding-inline-start: 1.6rem; }
+  .notes-outline-list [data-level="6"] { padding-inline-start: 2rem; }
+
+  .notes-properties-content,
+  .notes-properties-content form,
+  .notes-property-new {
+    @apply grid min-w-0 justify-items-start gap-2;
+  }
+
+  .notes-properties-content {
+    @apply mb-2 rounded-md p-2;
+    max-block-size: 35dvh;
+    overflow: auto;
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-properties-content form {
+    @apply w-full;
+  }
+
+  .notes-properties-content input[type="text"] {
+    @apply w-full min-w-0 rounded-md px-2 py-1;
+    color: var(--text-primary);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .notes-property-checkbox {
+    @apply flex items-center gap-2;
+  }
+
+  .notes-property-new {
+    @apply w-full p-2;
+    border: 1px solid var(--border-hairline);
+  }
+
+  @container (inline-size < 33rem) {
+    .notes-document-editing {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto minmax(0, 1fr);
+    }
+
+    .notes-outline,
+    .notes-outline[open] {
+      grid-column: auto;
+      grid-row: auto;
+      inline-size: auto;
+      max-block-size: 25dvh;
+      padding-inline-start: 0;
+      border-inline-start: 0;
+    }
+  }
+
   .notes-editor-host {
     @apply flex min-h-0 flex-1 flex-col;
     min-block-size: 20rem;

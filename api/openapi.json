@@ -701,6 +701,28 @@
         },
         "type": "object"
       },
+      "Heading": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "level",
+          "line"
+        ],
+        "type": "object"
+      },
       "HighlightSpan": {
         "additionalProperties": false,
         "properties": {
@@ -1276,6 +1298,50 @@
         ],
         "type": "object"
       },
+      "Metadata": {
+        "additionalProperties": false,
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/Heading"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Normalized explicit tags without a leading hash. Parent paths are derived separately.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "YAML title when provided, otherwise the current filename without its extension.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "headings",
+          "tags",
+          "aliases"
+        ],
+        "type": "object"
+      },
       "NewAccount": {
         "additionalProperties": false,
         "properties": {
@@ -1498,6 +1564,56 @@
           "path",
           "size_bytes",
           "modified_at"
+        ],
+        "type": "object"
+      },
+      "NoteTag": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "Distinct Notes with this tag or one of its descendants.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "count"
+        ],
+        "type": "object"
+      },
+      "NoteTagList": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/NoteTag"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
         ],
         "type": "object"
       },
@@ -10664,6 +10780,17 @@
         "operationId": "listNotes",
         "parameters": [
           {
+            "description": "Match an inline or YAML tag and its descendants. Case-insensitive.",
+            "explode": false,
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "description": "Match an inline or YAML tag and its descendants. Case-insensitive.",
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional registered Note Folder or subfolder ID.",
             "explode": false,
             "in": "query",
@@ -11250,6 +11377,97 @@
         ]
       }
     },
+    "/api/v1/notes/tags": {
+      "get": {
+        "operationId": "listNoteTags",
+        "parameters": [
+          {
+            "description": "Opaque pagination cursor.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque pagination cursor.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteTagList"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List nested Note tags and counts",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
     "/api/v1/notes/{id}": {
       "get": {
         "operationId": "getNote",
@@ -11618,6 +11836,94 @@
           }
         ],
         "summary": "Conditionally save Markdown note content against the live Storage Backend version",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/{id}/metadata": {
+      "get": {
+        "operationId": "getNoteMetadata",
+        "parameters": [
+          {
+            "description": "Shared Drive/Notes item ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Shared Drive/Notes item ID.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Metadata"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read indexed Note metadata",
         "tags": [
           "Notes"
         ]

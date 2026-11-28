@@ -89,6 +89,9 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	}
 	outcome, err := s.reconcileItems(ctx, workspaceID, rows, seen, nil, started, s.clock.Now().UTC(), s3MissingGrace)
 	s.indexing.Delete(workspaceID)
+	if err == nil && s.noteMetadataEnabled {
+		outcome.s3NoteTarget = &target
+	}
 	return outcome, err
 }
 

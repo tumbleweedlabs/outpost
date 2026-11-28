@@ -23,6 +23,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -607,6 +608,87 @@ func TestDriveBackendReadConformance(t *testing.T) {
 			res, raw = get(http.MethodGet, nil)
 			assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
 		})
+	}
+}
+
+func TestS3NotesMetadataBackfillAllowsConcurrentDriveRead(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "notes-bucket", "ws/Notebook/Entry.md"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	now := time.Date(2026, 4, 5, 9, 0, 0, 0, time.UTC)
+	s3.Put(bucket, key, []byte("# Old version\n\n#old-tag\n"), now)
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithStartTime(now))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	waitDriveWatch(t, f.ti, f.aliceCookie, "polling", "ready", time.Time{})
+	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notebook")
+	note := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+folder.ID).Items, "Entry.md")
+
+	// The current API restricts registration on read-only S3. Seed an
+	// existing registration to exercise the remote metadata backfill.
+	if err := f.ti.DB.WriteQueries().AppendNoteFolderRegistration(t.Context(), sqlcgen.AppendNoteFolderRegistrationParams{
+		WorkspaceID: f.alice.WorkspaceID, ItemID: folder.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started, release := s3.HoldNextObjectGet()
+	defer release()
+	scanned := make(chan error, 1)
+	go func() { scanned <- f.ti.Instance.Drive().ScanExisting(t.Context()) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("metadata refresh did not request the remote Note bytes")
+	}
+
+	updated := []byte("# New version\n\n#new-tag\n")
+	s3.Put(bucket, key, updated, now.Add(time.Second))
+	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, f.ti.URL+driveItemsPath+"/"+note.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(f.aliceCookie)
+	resp, err := f.ti.Client.Do(req)
+	if err != nil {
+		t.Fatalf("Drive read blocked behind the S3 Notes GET: %v", err)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	release()
+	select {
+	case err := <-scanned:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("metadata refresh did not finish after the remote response was released")
+	}
+	metadataPath := notesBasePath + "/" + note.ID + "/metadata"
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, metadataPath, nil, f.aliceCookie, nil)
+	// The read-through can wake the monitor and publish the newer version
+	// before our manual scan returns. The old tags must never be current.
+	if resp.StatusCode == http.StatusOK {
+		got := decodeIsolation[struct{ Tags []string }](t, raw)
+		if !slices.Equal(got.Tags, []string{"new-tag"}) {
+			t.Fatalf("stale remote Note metadata became current: %+v", got)
+		}
+	} else {
+		assertAccountStatus(t, resp, raw, http.StatusNotFound, "not_found")
+	}
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"?tag=new-tag", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	items := decodeIsolation[drive.NoteList](t, raw).Items
+	if len(items) != 1 || items[0].ID != note.ID {
+		t.Fatalf("latest remote Note did not contribute its tags: %+v", items)
 	}
 }
 

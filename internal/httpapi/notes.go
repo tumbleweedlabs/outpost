@@ -15,6 +15,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 )
 
 const notesBasePath = "/api/v1/notes"
@@ -25,6 +26,7 @@ type noteFoldersOutput struct {
 }
 
 type listNotesInput struct {
+	Tag      string `query:"tag" maxLength:"256" doc:"Match an inline or YAML tag and its descendants. Case-insensitive."`
 	ParentID string `query:"parent_id" doc:"Optional registered Note Folder or subfolder ID."`
 	Preview  bool   `query:"preview" doc:"Include a bounded Markdown prefix for each available note."`
 	Direct   bool   `query:"direct" doc:"List only notes directly in the selected folder."`
@@ -80,8 +82,51 @@ type noteSaveOutput struct {
 	Body         drive.NoteSaveResult
 }
 
+type listNoteTagsInput struct {
+	Cursor string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
+	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
+}
+
+type noteTagsOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         drive.NoteTagList
+}
+
+type noteMetadataOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         notemeta.Metadata
+}
+
 func registerNotes(api huma.API, deps Dependencies) {
 	registerNoteFolderMutations(api, deps)
+
+	tagsOp := accountOperation("listNoteTags", http.MethodGet, notesBasePath+"/tags", "List nested Note tags and counts", "Notes")
+	tagsOp.Errors = append(tagsOp.Errors, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
+	huma.Register(api, tagsOp, func(ctx context.Context, input *listNoteTagsInput) (*noteTagsOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		tags, err := svc.ListNoteTags(ctx, principal.WorkspaceID, input.Cursor, input.Limit)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteTagsOutput{CacheControl: "private, no-store", Body: tags}, nil
+	})
+
+	metadataOp := accountOperation("getNoteMetadata", http.MethodGet, notesBasePath+"/{id}/metadata", "Read indexed Note metadata", "Notes")
+	metadataOp.Errors = append(metadataOp.Errors, http.StatusNotFound, http.StatusServiceUnavailable)
+	huma.Register(api, metadataOp, func(ctx context.Context, input *getNoteInput) (*noteMetadataOutput, error) {
+		svc, principal, err := driveRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		metadata, err := svc.GetNoteMetadata(ctx, principal.WorkspaceID, input.ID)
+		if err != nil {
+			return nil, mapNoteError(ctx, deps, err)
+		}
+		return &noteMetadataOutput{CacheControl: "private, no-store", Body: metadata}, nil
+	})
 
 	foldersOp := accountOperation("listNoteFolders", http.MethodGet, notesBasePath+"/folders", "List registered Note Folders", "Notes")
 	foldersOp.Errors = append(foldersOp.Errors, http.StatusServiceUnavailable)
@@ -105,7 +150,7 @@ func registerNotes(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		listing, err := svc.ListNotes(ctx, principal.WorkspaceID, drive.NoteListOptions{
-			ParentID: input.ParentID, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
+			ParentID: input.ParentID, Tag: input.Tag, Direct: input.Direct, Preview: input.Preview, Sort: input.Sort, Cursor: input.Cursor, Limit: input.Limit,
 		})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
@@ -268,6 +313,10 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 				WithExtension("updated_at", conflict.ModifiedAt).
 				WithHeader("ETag", conflict.ETag)
 		}
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrInvalidNoteTag):
+		p := NewProblem(http.StatusUnprocessableEntity, "invalid_note_tag", "Supply a valid Note tag.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
 	case errors.Is(err, drive.ErrNoteTooLarge):
