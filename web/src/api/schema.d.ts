@@ -6719,9 +6719,9 @@ export interface operations {
     downloadDriveSelection: {
         parameters: {
             query: {
-                /** @description Repeat for distinct Workspace item IDs. Omit descendants of selected folders. */
+                /** @description Repeat for distinct Workspace item IDs. Omit descendants of selected folders. A multi-item selection cannot include every visible top-level item. */
                 item_id: string[];
-                /** @description Check live availability and archive limits. Returns 204 without starting the download. */
+                /** @description Check live availability, selection rules, and archive limits. Returns 204 without starting the download. */
                 check?: boolean;
             };
             header?: never;
@@ -7735,7 +7735,7 @@ export interface operations {
     downloadDriveItem: {
         parameters: {
             query?: {
-                /** @description Check live availability and archive limits. Returns 204 without starting the download. */
+                /** @description Check live availability, selection rules, and archive limits. Returns 204 without starting the download. */
                 check?: boolean;
                 /** @description Allow downloading an indexed hidden file when hidden files are enabled. */
                 show_hidden?: boolean;
@@ -7757,7 +7757,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description File bytes or a bounded ZIP containing the selected folder. */
+            /** @description File bytes or a bounded ZIP of the named folder’s contents, with paths relative to that folder. */
             200: {
                 headers: {
                     /** @description Bytes for a file, none for an archive. */
