@@ -248,6 +248,7 @@ func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendars(api, deps)
 	registerCalendarEvents(api, deps)
 	registerCalendarEventDuplicate(api, deps)
+	registerBirthdayOccurrences(api, deps)
 }
 
 func registerCalendars(api huma.API, deps Dependencies) {
