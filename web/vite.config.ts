@@ -1,12 +1,53 @@
-import { defineConfig } from 'vite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { appearanceKey, bootstrapAppearance, schemeQuery, themeIDs } from './src/appearance/theme.ts';
+
+function pdfResources(): Plugin {
+  const require = createRequire(import.meta.url);
+  const manifest = require.resolve('pdfjs-dist/package.json');
+  const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
+  const base = `assets/pdfjs-${version}/`;
+  const directories = ['cmaps', 'standard_fonts', 'iccs', 'wasm'];
+  const files = new Map<string, string>();
+  for (const directory of directories) {
+    const dir = join(dirname(manifest), directory);
+    for (const name of readdirSync(dir)) {
+      // Keep upstream notices with each resource. Helvetica uses Chromium's
+      // system fallback in place of the legacy GPL Liberation font bundle.
+      if (name.startsWith('Liberation') || name === 'LICENSE_LIBERATION' || /quickjs/i.test(name)) continue;
+      files.set(`${base}${directory}/${name}`, join(dir, name));
+    }
+  }
+  return {
+    name: 'outpost-pdf-resources',
+    config: () => ({ define: { __PDF_RESOURCE_BASE__: JSON.stringify('/' + base) } }),
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const asset = request.url?.slice(1) ?? '';
+        const file = files.get(asset);
+        if (!file) return next();
+        response.setHeader('Content-Type', asset.endsWith('.wasm') ? 'application/wasm' :
+          asset.endsWith('.js') ? 'text/javascript' : 'application/octet-stream');
+        response.end(readFileSync(file));
+      });
+    },
+    generateBundle() {
+      for (const [fileName, file] of files) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(file) });
+      }
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    pdfResources(),
     {
       name: 'outpost-appearance-bootstrap',
       transformIndexHtml(html) {

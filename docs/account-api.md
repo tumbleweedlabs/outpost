@@ -22,6 +22,14 @@ Creation of an App Password or invite accepts an optional `Idempotency-Key`. Sup
 
 Links use the configured public URL and carry tokens in URL fragments. Browser forms are tracked in #35. An API client reads the fragment and sends the token in the JSON request body. Invites and resets require no SMTP configuration.
 
+## Drive PDF and media previews
+
+The Drive lightbox opens PDFs with a locally bundled PDF.js worker. Audio and video use Chromium's native controls and codec support. Files that cannot play keep their metadata and original download action.
+
+`GET /api/v1/drive/items/{id}/metadata` can report `pdf`, `audio`, and `video` preview handlers and an optional `audio` object with track tags and base64-encoded raster cover art. Tag reads are bounded and require no media tools. Cover art is limited to 512 KiB.
+
+Use the metadata ETag as `If-Match` when reading PDF ranges through `GET /api/v1/drive/items/{id}/content`. Native media elements can use the equivalent `version` query parameter because they cannot set request headers. Outpost returns `412` for a stale version. Unpinned requests with a stale `If-Range` still receive the live file in full.
+
 ## Share Link protection and activity
 
 Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
