@@ -103,3 +103,14 @@ WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAS
   AND (m.item_id IS NULL OR m.content_version <> e.content_version)
 ORDER BY drive_items.id
 LIMIT sqlc.arg(page_size);
+
+-- name: FindWikiAttachmentMatches :many
+SELECT *
+FROM drive_items
+WHERE workspace_id = sqlc.arg(workspace_id) AND kind = 'file'
+  AND classification = 'visible' AND missing_since = 0
+  AND name = sqlc.arg(name) COLLATE NOCASE
+  AND (rel_path = sqlc.arg(target) COLLATE NOCASE OR
+       substr(rel_path, -length(CAST(sqlc.arg(target) AS TEXT)) - 1) = '/' || sqlc.arg(target) COLLATE NOCASE)
+  AND (CAST(sqlc.arg(folder_start) AS TEXT) = '' OR (rel_path >= sqlc.arg(folder_start) AND rel_path < sqlc.arg(folder_end)))
+LIMIT 2;

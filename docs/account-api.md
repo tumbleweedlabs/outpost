@@ -143,3 +143,20 @@ signals arrive. `POST /api/v1/drive/jobs/{id}/retry` resumes a failed job
 from its durable checkpoint on the same storage binding. A second storage
 mutation returns `409 storage_job_conflict` while the Workspace has an
 active storage job.
+
+## Note attachments
+
+`GET /api/v1/notes/{id}/attachment` resolves a link in the context of a Markdown
+file. Send `target` with `syntax=relative` (the default) or `syntax=wiki`. Relative
+paths start at the Markdown file's parent. Wiki paths prefer a unique match in
+its registered Note Folder, then a unique match across the Workspace.
+
+Send `item_id` instead of `target` to look up a file for insertion. The response
+includes the Drive item and, when available, its shortest unambiguous
+`wiki_target`. Both IDs are scoped to the authenticated Workspace. Use the
+existing Drive endpoints for file bytes, downloads, and uploads.
+
+`PATCH /api/v1/me/preferences` accepts `notes_attachment_syntax` (`wiki` or
+`markdown`) and `notes_attachment_destination`. The destination's `location`
+is `note_folder` by default, `same_folder`, or `custom`. Custom destinations
+accept a visible `folder_id` in the Workspace. Omit it to use the root.
