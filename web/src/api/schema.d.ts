@@ -645,7 +645,7 @@ export interface paths {
         };
         /**
          * Search Drive items in the authenticated Workspace
-         * @description Searches Drive filenames, paths, extensions, and media types inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely.
+         * @description Searches Drive filenames, paths, extensions, media types, and available file contents inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely.
          */
         get: operations["searchDriveItems"];
         put?: never;
@@ -1490,6 +1490,18 @@ export interface components {
             /** @enum {string} */
             scope: "dav";
         };
+        AudioCoverArt: {
+            /** @description Base64-encoded embedded raster artwork, up to 512 KiB. */
+            data: string;
+            /** @enum {string} */
+            media_type: "image/jpeg" | "image/png" | "image/gif";
+        };
+        AudioPreviewMetadata: {
+            album?: string;
+            artist?: string;
+            cover_art?: components["schemas"]["AudioCoverArt"];
+            title?: string;
+        };
         Breadcrumb: {
             hidden: boolean;
             id: string;
@@ -2155,6 +2167,8 @@ export interface components {
             updated_at?: string;
         };
         PreviewMetadata: {
+            /** @description Basic audio tags and embedded cover art when available. */
+            audio?: components["schemas"]["AudioPreviewMetadata"];
             /** @enum {string} */
             category: "image" | "text" | "code" | "table" | "document" | "office" | "archive" | "audio" | "video" | "binary";
             /**
@@ -2173,7 +2187,7 @@ export interface components {
              * @description Lightbox preview handler selected by content inspection.
              * @enum {string}
              */
-            handler: "image" | "svg" | "text" | "table" | "fallback";
+            handler: "image" | "svg" | "text" | "table" | "pdf" | "audio" | "video" | "fallback";
             /**
              * Format: int64
              * @description Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
@@ -2391,6 +2405,8 @@ export interface components {
             content: string;
         };
         SearchHit: {
+            /** @description Plain-text excerpt and code point highlights when the file body matches. */
+            body_snippet?: components["schemas"]["HighlightedText"];
             /** Format: date-time */
             expires_at?: string;
             extension?: string;
@@ -4962,6 +4978,8 @@ export interface operations {
             query?: {
                 /** @description Allow reading an indexed hidden item when hidden files are enabled. */
                 show_hidden?: boolean;
+                /** @description Require this strong ETag on requests from native media players. */
+                version?: string;
             };
             header?: {
                 /** @description Byte ranges for bounded preview reads or media seeking. */
@@ -5003,8 +5021,11 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                    "application/pdf": string;
+                    "audio/*": string;
                     "image/*": string;
                     "text/plain": string;
+                    "video/*": string;
                 };
             };
             /** @description Partial file content. */
@@ -5032,9 +5053,12 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                    "application/pdf": string;
+                    "audio/*": string;
                     "image/*": string;
                     "multipart/byteranges": string;
                     "text/plain": string;
+                    "video/*": string;
                 };
             };
             /** @description The file still matches the supplied ETag. */
@@ -5120,6 +5144,8 @@ export interface operations {
             query?: {
                 /** @description Allow reading an indexed hidden item when hidden files are enabled. */
                 show_hidden?: boolean;
+                /** @description Require this strong ETag on requests from native media players. */
+                version?: string;
             };
             header?: {
                 /** @description Return 304 if the file ETag matches. */

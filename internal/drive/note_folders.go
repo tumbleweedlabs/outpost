@@ -2,6 +2,7 @@ package drive
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -43,7 +44,10 @@ func (s *Service) RegisterNoteFolder(ctx context.Context, workspaceID, itemID st
 		if overlaps {
 			return false, ErrNoteFolderOverlap
 		}
-		return true, q.AppendNoteFolderRegistration(ctx, sqlcgen.AppendNoteFolderRegistrationParams{WorkspaceID: workspaceID, ItemID: itemID})
+		if err := q.AppendNoteFolderRegistration(ctx, sqlcgen.AppendNoteFolderRegistrationParams{WorkspaceID: workspaceID, ItemID: itemID}); err != nil {
+			return false, err
+		}
+		return true, s.syncDriveNoteFolderBodiesTx(ctx, q, workspaceID, folder.RelPath)
 	})
 }
 
@@ -85,16 +89,28 @@ func (s *Service) ReorderNoteFolder(ctx context.Context, workspaceID, itemID str
 
 func (s *Service) UnregisterNoteFolder(ctx context.Context, workspaceID, itemID string, authorize func(context.Context, *sqlcgen.Queries) error) error {
 	return s.changeNoteMetadata(ctx, workspaceID, "note_folder", itemID, wsync.OpDelete, authorize, func(ctx context.Context, q *sqlcgen.Queries) (bool, error) {
+		folder, lookupErr := q.GetDriveItemForSearch(ctx, sqlcgen.GetDriveItemForSearchParams{WorkspaceID: workspaceID, ID: itemID})
+		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+			return false, lookupErr
+		}
 		deleted, err := q.DeleteNoteFolderRegistration(ctx, sqlcgen.DeleteNoteFolderRegistrationParams{
 			WorkspaceID: workspaceID, ItemID: itemID,
 		})
-		if err == nil && deleted == 0 {
+		if err != nil {
+			return false, err
+		}
+		if deleted == 0 {
 			return false, ErrNotFound
 		}
-		if err == nil && deleted != 0 && s.noteMetadataEnabled {
-			err = pruneUnregisteredNoteMetadataTx(ctx, q, workspaceID)
+		if s.noteMetadataEnabled {
+			if err := pruneUnregisteredNoteMetadataTx(ctx, q, workspaceID); err != nil {
+				return false, err
+			}
 		}
-		return deleted != 0, err
+		if lookupErr != nil || strings.HasPrefix(folder.RelPath, trashDirectory+"/") {
+			return true, nil
+		}
+		return true, s.syncDriveNoteFolderBodiesTx(ctx, q, workspaceID, folder.RelPath)
 	})
 }
 

@@ -10,6 +10,28 @@ import type { components } from '../src/api/schema';
 const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
 const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
 
+function previewPDF(): Buffer {
+  const page = (contents: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 120] /Resources << /Font << /F1 8 0 R >> >> /Contents ${contents} 0 R >>`;
+  const stream = (commands: string) => `<< /Length ${commands.length} >>\nstream\n${commands}\nendstream`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+    page(5), page(7),
+    stream('0 0 1 rg 0 0 160 120 re f 1 1 1 rg BT /F1 14 Tf 40 40 Td (a) Tj ET'),
+    stream('% Padding keeps the cross-reference table outside the first byte range.\n'.repeat(7500)),
+    stream('1 0 0 rg 0 0 160 120 re f'),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>',
+  ];
+  let pdf = '%PDF-1.7\n';
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset.toString().padStart(10, '0') + ' 00000 n \n';
+  });
+  const size = objects.length + 1;
+  return Buffer.from(pdf + `xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
+
 // Outpost accepts the adjacent time steps. Use the next step for login so the
 // enrollment code isn't reused and the smoke never has to wait for a rollover.
 const timeStep = () => Math.floor(Date.now() / 30_000);
@@ -758,12 +780,98 @@ test.describe('Drive', () => {
     await expect(photoTrigger).toBeFocused();
   });
 
+  test('loads a PDF on demand, seeks native audio and video, and downloads unplayable media', async ({ page, context, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Files');
+    const pdf = previewPDF();
+    await writeFile(join(root, 'pages.pdf'), pdf);
+    for (const name of ['seek.mp3', 'seek.webm']) {
+      await writeFile(join(root, name), await readFile(new URL(`../../testdata/previews/${name}`, import.meta.url)));
+    }
+    const videoBytes = await readFile(join(root, 'seek.webm'));
+    await writeFile(join(root, 'replace.webm'), videoBytes);
+    await writeFile(join(root, 'legacy.avi'), Buffer.from([82, 73, 70, 70, 4, 0, 0, 0, 65, 86, 73, 32]));
+
+    const pdfAssets: string[] = [];
+    page.on('request', (request) => {
+      if (/\/assets\/pdf(?:\.|-|js)/.test(new URL(request.url()).pathname)) pdfAssets.push(request.url());
+    });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    const files = page.getByRole('table', { name: 'Files list' });
+    const lightbox = page.getByTestId('drive-lightbox');
+    const openFile = (name: string) => files.getByRole('button', { name, exact: true }).click();
+    const closePreview = () => lightbox.getByRole('button', { name: 'Close preview' }).click();
+    expect(pdfAssets).toEqual([]);
+
+    const pdfRangePromise = page.waitForResponse((response) =>
+      response.url().includes('/content') && response.status() === 206 && response.headers()['content-type'] === 'application/pdf');
+    await openFile('pages.pdf');
+    const pdfRange = await pdfRangePromise;
+    expect(pdfRange.request().headers()['if-match']).toBe(pdfRange.headers()['etag']);
+    expect(Number(pdfRange.headers()['content-length'])).toBeLessThan(pdf.length);
+    const pagePixel = (number: number) => lightbox.getByRole('img', { name: `PDF page ${number}`, exact: true })
+      .evaluate((canvas: HTMLCanvasElement) => Array.from(canvas.getContext('2d')!.getImageData(4, 4, 1, 1).data));
+    expect(await pagePixel(1)).toEqual([0, 0, 255, 255]);
+    await lightbox.getByRole('button', { name: 'Next page' }).click();
+    await expect(lightbox.getByText('Page 2 of 2', { exact: true })).toBeVisible();
+    expect(await pagePixel(2)).toEqual([255, 0, 0, 255]);
+    expect(pdfAssets.some((url) => url.includes('pdf.worker'))).toBe(true);
+    expect(pdfAssets.some((url) => url.endsWith('/standard_fonts/FoxitSymbol.pfb'))).toBe(true);
+    await closePreview();
+
+    for (const [name, selector, contentType] of [
+      ['seek.mp3', 'audio', 'audio/mpeg'],
+      ['seek.webm', 'video', 'video/webm'],
+    ] as const) {
+      const rangePromise = page.waitForResponse((response) =>
+        response.url().includes('/content') && response.status() === 206 && response.headers()['content-type'] === contentType);
+      await openFile(name);
+      const range = await rangePromise;
+      expect(new URL(range.url()).searchParams.get('version')).toBe(range.headers()['etag']);
+      const player = lightbox.locator(selector);
+      await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
+      expect(await player.evaluate(async (el: HTMLMediaElement) => {
+        const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
+        el.currentTime = 4;
+        await sought;
+        return el.currentTime;
+      })).toBeCloseTo(4);
+      if (selector === 'audio') {
+        for (const label of ['Blue Tone', 'Outpost Test', 'Preview Samples']) {
+          await expect(lightbox.getByText(label, { exact: true })).toBeVisible();
+        }
+        expect(await lightbox.getByRole('img', { name: 'Embedded cover art' }).evaluate((el: HTMLImageElement) => el.decode().then(() => el.naturalWidth))).toBe(32);
+      }
+      await closePreview();
+    }
+
+    // Replace a real file between metadata inspection and the player's first
+    // read. This avoids dependence on how much Chromium has buffered.
+    await page.route((url) => url.origin === origin && url.pathname.endsWith('/content') && url.searchParams.has('version'), async (route) => {
+      await writeFile(join(root, 'replace.webm'), Buffer.concat([videoBytes, Buffer.from([0])]));
+      await route.continue();
+    }, { times: 1 });
+    await openFile('replace.webm');
+    await expect(lightbox.getByRole('heading', { name: 'This file changed' })).toBeVisible();
+    await lightbox.getByRole('button', { name: 'Reload preview' }).click();
+    await expect.poll(() => lightbox.locator('video').evaluate((el: HTMLVideoElement) => el.seekable.length)).toBe(1);
+    await closePreview();
+
+    await openFile('legacy.avi');
+    await expect(lightbox.getByRole('heading', { name: 'Cannot play this file in the browser' })).toBeVisible();
+    await expect(lightbox.getByText('video/x-msvideo', { exact: true }).first()).toBeVisible();
+    const download = page.waitForEvent('download');
+    await lightbox.getByRole('button', { name: 'Download original' }).last().click();
+    expect((await download).suggestedFilename()).toBe('legacy.avi');
+  });
+
   test('searches Drive with slash focus, filters, sorting, safe highlights, and editor guards', async ({ page, context, origin, dataDir }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(root, 'Files', 'Reports', 'Café Quarterly Report.pdf'), 'pdf bytes');
     await writeFile(join(root, 'Files', 'Reports', 'Quarterly Draft.txt'), 'draft bytes');
-    await writeFile(join(root, 'Files', 'Reports', '<img src=x> Memo.txt'), 'memo bytes');
+    await writeFile(join(root, 'Files', 'Reports', '<img src=x> Memo.txt'), 'Notes on <img src=x> citrusatlas.');
     await mkdir(join(root, '.git'), { recursive: true });
     await writeFile(join(root, '.git', 'Quarterly-internal.txt'), 'tool dir');
 
@@ -812,6 +920,12 @@ test.describe('Drive', () => {
     await expect(results.getByRole('rowheader', { name: '<img src=x> Memo.txt' })).toBeVisible();
     await expect(results.locator('img')).toHaveCount(0);
     await expect(results.locator('mark').first()).toHaveText('Memo');
+
+    await searchBox.fill('citrusatlas');
+    const bodyMatch = results.getByRole('row').filter({ has: page.getByRole('link', { name: '<img src=x> Memo.txt' }) });
+    await expect(bodyMatch).toContainText('Notes on <img src=x> citrusatlas.');
+    await expect(bodyMatch.locator('mark')).toHaveText('citrusatlas');
+    await expect(bodyMatch.locator('img')).toHaveCount(0);
 
     // Exclusions + sorting + filter chips + dotfile/tool-dir rules.
     await searchBox.fill('quarterly -draft');
