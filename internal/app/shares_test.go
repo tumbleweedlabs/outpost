@@ -266,11 +266,21 @@ func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T)
 	}
 	assertPublicSharePrivacyHeaders(t, res)
 
-	// Advance clock past link1 expiration: link1 returns generic 404, link2 stays active.
-	f.ti.Clock.Advance(3 * time.Hour)
+	// At the exact deadline, expiry is final even if an owner tries to edit it.
+	f.ti.Clock.Advance(2 * time.Hour)
 	assertPublicUnavailable(t, f.ti, token1)
-	if got := getShareLinkForTest(t, f.ti, f.aliceCookie, link1.ID); got.Status != shares.StatusExpired {
-		t.Fatalf("expired link owner status = %q, want expired", got.Status)
+	for _, patch := range []map[string]any{
+		{"expires_at": exp1.Add(time.Hour)},
+		{"clear_expiration": true},
+		{"label": "After expiry"},
+	} {
+		res, raw = doJSONReq(t, f.ti, http.MethodPatch, sharesAPIPath+"/"+link1.ID, patch, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, raw, http.StatusConflict, "share_expired")
+		assertPublicUnavailable(t, f.ti, token1)
+	}
+	if got := getShareLinkForTest(t, f.ti, f.aliceCookie, link1.ID); got.Status != shares.StatusExpired ||
+		got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp1) || got.Label != link1.Label || got.CanCopy || got.URL != "" {
+		t.Fatalf("expired link changed or is still copyable: %+v", got)
 	}
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token2, nil, nil, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
@@ -281,6 +291,21 @@ func TestShareLinksMultipleNamedEditCopyRevokeAndAnonymousDownload(t *testing.T)
 	assertPublicUnavailable(t, f.ti, token2)
 	res, raw = doJSONReq(t, f.ti, http.MethodPatch, sharesAPIPath+"/"+link2.ID, map[string]string{"label": "Nope"}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, raw, http.StatusConflict, "share_revoked")
+
+	archived := listShareLinksForTest(t, f.ti, f.aliceCookie, "?lifecycle=archived&item_id="+report.ID)
+	byID := make(map[string]shares.ShareLink)
+	for _, item := range archived.Items {
+		byID[item.ID] = item
+	}
+	revoked, expired := byID[link2.ID], byID[link1.ID]
+	if len(archived.Items) != 2 || revoked.Status != shares.StatusRevoked ||
+		revoked.RevokedAt == nil || !revoked.RevokedAt.Equal(exp1) ||
+		expired.Status != shares.StatusExpired || expired.ExpiresAt == nil || !expired.ExpiresAt.Equal(exp1) {
+		t.Fatalf("archive lacks effective dates: %+v", archived)
+	}
+	if got := listShareLinksForTest(t, f.ti, f.aliceCookie, "?lifecycle=current&include_revoked=true&item_id="+report.ID); len(got.Items) != 0 {
+		t.Fatalf("current listing includes archived links: %+v", got)
+	}
 
 	// Metadata-only audit logs record share lifecycle without leaking filenames, labels, or tokens.
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/security/activity", nil, f.aliceCookie, nil)
@@ -328,7 +353,7 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 		ID string `json:"id"`
 	}](t, raw)
 
-	link := createShareLinkForTest(t, f, spec.ID, "Spec link")
+	link := createShareLinkForTest(t, f, spec.ID, "")
 	token := extractShareToken(t, link.URL)
 
 	replaceHeaders := sameOriginHeaders(f.ti)
@@ -353,6 +378,9 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	if pub := decodeIsolation[shares.PublicShare](t, raw); pub.Name != "Spec-v2.txt" {
 		t.Fatalf("renamed file public name = %q, want Spec-v2.txt", pub.Name)
+	}
+	if got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID); got.Label != "" || got.ItemName != "Spec-v2.txt" {
+		t.Fatalf("unnamed link did not retain a blank label and current target name: %+v", got)
 	}
 
 	// External move with temporary disappearance: immediately returns 404 while missing,
@@ -406,7 +434,7 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	doomedLink := createShareLinkForTest(t, f, doomed.ID, "Ephemeral link")
+	doomedLink := createShareLinkForTest(t, f, doomed.ID, "")
 	doomedToken := extractShareToken(t, doomedLink.URL)
 	if err := os.Remove(filepath.Join(root, "Files", "Ephemeral.txt")); err != nil {
 		t.Fatal(err)
@@ -414,7 +442,7 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 	assertPublicUnavailable(t, f.ti, doomedToken)
 	eventuallyDrive(t, 6*time.Second, "final external deletion permanently revokes share link", func() bool {
 		got := getShareLinkForTest(t, f.ti, f.aliceCookie, doomedLink.ID)
-		return got.Status == shares.StatusRevoked && got.RevokedReason == "target_deleted"
+		return got.Status == shares.StatusRevoked && got.RevokedReason == "target_deleted" && got.ItemName == ""
 	})
 	driveFixtureFile(t, filepath.Join(root, "Files", "Ephemeral.txt"), []byte("brand new file at same path"))
 	scanDriveDownloads(t, f.ti)

@@ -2299,6 +2299,70 @@ test.describe('Read-only Share Links', () => {
     }
   });
 
+  test('unnamed Share Links follow renames and expire into the read-only Archive', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Original.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Archive fixture'),
+    });
+    await page.getByRole('checkbox', { name: 'Select Original.txt', exact: true }).check();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    const dialog = page.getByTestId('drive-share-dialog');
+    await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const row = dialog.getByTestId('share-link-row');
+    await row.getByRole('button', { name: 'Edit Original.txt', exact: true }).click();
+    const form = dialog.getByRole('form', { name: 'Edit Original.txt', exact: true });
+    await expect(form.getByLabel('Link name', { exact: true })).toHaveValue('');
+    await form.getByLabel('Expiration', { exact: true }).selectOption('1h');
+    await form.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(row).toContainText('Expires');
+    await page.keyboard.press('Escape');
+
+    const response = await context.request.get(origin + '/api/v1/shares?lifecycle=current');
+    await expect(response).toBeOK();
+    const { items: [link] } = await response.json() as { items: components['schemas']['ShareLink'][] };
+    if (!link?.url) throw new Error('Expected a current Share Link with a URL');
+    const ownerURL = origin + '/api/v1/shares/' + link.id;
+    const headers = { Origin: origin };
+    await expect(await context.request.patch(origin + '/api/v1/drive/items/' + link.item_id, {
+      headers, data: { name: 'Renamed.txt' },
+    })).toBeOK();
+    await page.getByRole('link', { name: 'Shared', exact: true }).click();
+    const current = page.getByRole('list', { name: 'Current Share Links' });
+    await expect(current.getByRole('button', { name: 'Copy link for Renamed.txt' })).toBeVisible();
+
+    const recipientPath = new URL(link.url).pathname;
+    const recipient = await browser.newContext({ baseURL: origin });
+    try {
+      expect((await recipient.request.get(recipientPath)).status()).toBe(200);
+      const deadline = new Date(Math.ceil(Date.now() / 1000) * 1000 + 6_000).toISOString().replace('.000Z', 'Z');
+      await expect(await context.request.patch(ownerURL, { headers, data: { expires_at: deadline } })).toBeOK();
+
+      const archive = page.getByRole('region', { name: 'Archive', exact: true });
+      const expired = archive.getByTestId('share-link-row');
+      await expect(expired).toContainText('Renamed.txt', { timeout: 15_000 });
+      await expect(expired).toContainText('Expired');
+      await expect(expired.locator('time').first()).toHaveAttribute('datetime', deadline);
+      await expect(expired.getByRole('button')).toHaveCount(0);
+      await expect(current.getByTestId('share-link-row')).toHaveCount(0);
+      expect((await recipient.request.get(recipientPath)).status()).toBe(404);
+      const revive = await context.request.patch(ownerURL, { headers, data: { clear_expiration: true } });
+      expect(revive.status()).toBe(409);
+      expect((await recipient.request.get(recipientPath)).status()).toBe(404);
+
+      // A later revocation records both events and preserves the original expiry date.
+      expect((await context.request.delete(ownerURL, { headers })).status()).toBe(204);
+      await expect(expired.locator('time')).toHaveCount(2, { timeout: 10_000 });
+      await expect(expired.locator('time').first()).toHaveAttribute('datetime', deadline);
+      await expect(expired).toContainText(/Expired .* · Revoked /);
+    } finally {
+      await recipient.close();
+    }
+  });
+
   test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
@@ -2342,9 +2406,8 @@ test.describe('Read-only Share Links', () => {
     // Create a second independent link directly from the Details inspector.
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     const details = page.getByRole('complementary', { name: 'Details', exact: true });
-    await details.getByLabel('Link name (optional)').fill('Press copy');
     await details.getByRole('button', { name: 'Create Share Link', exact: true }).click();
-    const secondRow = details.getByTestId('share-link-row').filter({ hasText: 'Press copy' });
+    const secondRow = details.getByTestId('share-link-row').filter({ has: page.getByRole('button', { name: 'Copy link for Release notes.txt' }) });
     await expect(secondRow).toBeVisible();
     const secondURL = (await secondRow.locator('code').textContent())?.trim() ?? '';
     expect(secondURL).not.toBe(firstURL);
@@ -2385,8 +2448,10 @@ test.describe('Read-only Share Links', () => {
       await details.getByRole('button', { name: 'Revoke Partner review' }).click();
       await expect(details.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
       await page.getByRole('link', { name: 'Shared', exact: true }).click();
-      const revokedRow = page.getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+      const revokedRow = page.getByRole('region', { name: 'Archive', exact: true }).getByTestId('share-link-row').filter({ hasText: 'Partner review' });
       await expect(revokedRow).toContainText('Revoked');
+      await expect(revokedRow.locator('time').first()).toHaveAttribute('datetime', /T.*Z$/);
+      await expect(revokedRow.getByRole('button')).toHaveCount(0);
       await expect(revokedRow).toContainText('2 views · 2 downloads', { timeout: 12_000 });
       await expect(revokedRow).toContainText('Last access');
       const revokedResponse = await recipientPage.goto(firstPath);
@@ -2424,6 +2489,11 @@ test.describe('Read-only Share Links', () => {
       await warning.getByRole('button', { name: 'Move to Trash', exact: true }).click();
       await expect(warning).toHaveCount(0);
       await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toHaveCount(0);
+
+      // The unnamed archived link falls back when its target is in Trash.
+      await page.getByRole('link', { name: 'Shared', exact: true }).click();
+      const archive = page.getByRole('region', { name: 'Archive', exact: true });
+      await expect(archive.getByText('Unavailable item', { exact: true })).toBeVisible();
 
       // Restore from Trash: file returns private and old link stays unavailable.
       await page.getByRole('link', { name: 'Trash', exact: true }).click();
