@@ -3,18 +3,23 @@ package app_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
 
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 )
 
 const unifiedSearchPath = "/api/v1/search"
 
 type unifiedSearchResponse struct {
-	Drive []drive.SearchHit     `json:"drive"`
-	Notes []drive.NoteSearchHit `json:"notes"`
+	Drive    []drive.SearchHit     `json:"drive"`
+	Notes    []drive.NoteSearchHit `json:"notes"`
+	Contacts []contactSearchHit    `json:"contacts"`
 }
 
 func searchWorkspace(t *testing.T, f isolationFixture, cookie *http.Cookie, headers map[string]string, query url.Values) unifiedSearchResponse {
@@ -34,19 +39,74 @@ func TestUnifiedSearchGroupsMatchesAndDeduplicatesNotes(t *testing.T) {
 	note := createNoteHTTP(t, f, map[string]any{
 		"name": "Café.md", "content": "🌲 Café with `<img src=x>`.",
 	}, nil)
+	book := groupBook(t, f, "Local Contacts")
+	contactID, _ := groupContact(t, f, book, "Café Baker")
 	query := url.Values{"q": {"caf"}, "limit": {"1"}}
 	if got := searchDrive(t, f.ti, f.aliceCookie, nil, query); got.TotalCount != 2 || len(got.Items) != 1 || got.Items[0].ID != note.ID {
 		t.Fatalf("expected the Note to rank first among two Drive matches: %+v", got)
 	}
 	got := searchWorkspace(t, f, f.aliceCookie, nil, query)
-	if len(got.Drive) != 1 || got.Drive[0].ID != file.ID || len(got.Notes) != 1 || got.Notes[0].ID != note.ID {
-		t.Fatalf("grouped matches = %+v, want Drive %s and Notes %s", got, file.ID, note.ID)
+	if len(got.Drive) != 1 || got.Drive[0].ID != file.ID || len(got.Notes) != 1 || got.Notes[0].ID != note.ID ||
+		len(got.Contacts) != 1 || got.Contacts[0].ID != contactID {
+		t.Fatalf("grouped matches = %+v, want Drive %s, Notes %s and Contacts %s", got, file.ID, note.ID, contactID)
 	}
 	if name := got.Drive[0].NameHighlight; name.Text != "Café Budget.txt" || len(name.Spans) != 1 || name.Spans[0] != (drive.HighlightSpan{Start: 0, End: 4}) {
 		t.Fatalf("Drive name highlight = %+v", name)
 	}
 	if snippet := got.Notes[0].Snippet; snippet == nil || snippet.Text != "🌲 Café with <img src=x>." || len(snippet.Spans) != 1 || snippet.Spans[0] != (drive.HighlightSpan{Start: 2, End: 6}) {
 		t.Fatalf("plain-text Note excerpt and code point highlight = %+v", snippet)
+	}
+}
+
+func TestUnifiedSearchWithOnlyOneServiceAvailable(t *testing.T) {
+	f := newIsolationFixture(t)
+	book := groupBook(t, f, "Local Contacts")
+	contactID, _ := groupContact(t, f, book, "Quartz Baker")
+	file := successfulUpload(t, f, "", "Quartz Budget.txt", []byte("Annual budget"), nil)
+	auth := testHeaderAuthenticator(map[string]*authctx.Principal{
+		"alice": {UserID: f.alice.ID, WorkspaceID: f.alice.WorkspaceID, AuthKind: authctx.AuthKindSession},
+	})
+
+	for _, tc := range []struct {
+		name        string
+		deps        httpapi.Dependencies
+		available   string
+		unavailable string
+	}{
+		{"Contacts only", httpapi.Dependencies{Store: func() *db.Store { return f.ti.DB }}, "contacts", "drive"},
+		{"Drive only", httpapi.Dependencies{Drive: f.ti.Instance.Drive}, "drive", "contacts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.deps.Authenticator = func() authctx.Authenticator { return auth }
+			router, err := httpapi.NewRouter(tc.deps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(query string, wantStatus int) unifiedSearchResponse {
+				t.Helper()
+				req := httptest.NewRequest("GET", unifiedSearchPath+"?"+url.Values{"q": {query}}.Encode(), nil)
+				req.Header.Set("X-Test-Token", "alice")
+				rec := httptest.NewRecorder()
+				router.Handler.ServeHTTP(rec, req)
+				if rec.Code != wantStatus {
+					t.Fatalf("search for %q: got %d, want %d: %s", query, rec.Code, wantStatus, rec.Body)
+				}
+				if wantStatus != 200 {
+					return unifiedSearchResponse{}
+				}
+				return decodeIsolation[unifiedSearchResponse](t, rec.Body.Bytes())
+			}
+			for _, query := range []string{"quartz", tc.available + ":quartz"} {
+				got := check(query, 200)
+				if tc.available == "contacts" && (len(got.Contacts) != 1 || got.Contacts[0].ID != contactID || len(got.Drive)+len(got.Notes) != 0) {
+					t.Fatalf("Contacts results with no Drive service: %+v", got)
+				}
+				if tc.available == "drive" && (len(got.Drive) != 1 || got.Drive[0].ID != file.ID || len(got.Contacts) != 0) {
+					t.Fatalf("Drive results with no Contacts service: %+v", got)
+				}
+			}
+			check(tc.unavailable+":quartz", 503)
+		})
 	}
 }
 
@@ -77,9 +137,9 @@ func TestUnifiedSearchPrefixesAndLimits(t *testing.T) {
 		t.Fatalf("plain-text Drive excerpt and code point highlight = %+v", snippet)
 	}
 
-	for _, query := range []string{"", " \t ", "notes:", "drive: "} {
-		if got := search(query); got.Notes == nil || got.Drive == nil || len(got.Notes) != 0 || len(got.Drive) != 0 {
-			t.Fatalf("blank term %q should return two empty arrays: %+v", query, got)
+	for _, query := range []string{"", " \t ", "notes:", "drive: ", "contacts:"} {
+		if got := search(query); got.Notes == nil || got.Drive == nil || got.Contacts == nil || len(got.Notes)+len(got.Drive)+len(got.Contacts) != 0 {
+			t.Fatalf("blank term %q should return empty arrays: %+v", query, got)
 		}
 	}
 	for i := range 6 {

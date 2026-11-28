@@ -15,6 +15,7 @@ import { NotesPage } from '../notes/notes-page';
 import { CalendarPage } from '../calendar/agenda';
 import { validateCalendarSearch } from '../calendar/dates';
 import { ContactsPage } from '../contacts/contacts-page';
+import { validateContactSearch } from '../contacts/search';
 import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
@@ -96,7 +97,18 @@ const calendar = createRoute({
 const contacts = createRoute({
   getParentRoute: () => workspace,
   path: '/contacts',
-  component: () => <ContactsPage userID={contacts.useRouteContext().user.id} />,
+  validateSearch: validateContactSearch,
+  component: () => {
+    const navigate = contacts.useNavigate();
+    const { contact, q } = contacts.useSearch();
+    return <ContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
+      onSelectContact={(id) => {
+        void navigate({ search: (current) => ({ ...current, contact: id || undefined }), replace: true, resetScroll: false });
+      }}
+      onQueryChange={(query) => {
+        void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
+      }} />;
+  },
 });
 
 const notes = createRoute({
