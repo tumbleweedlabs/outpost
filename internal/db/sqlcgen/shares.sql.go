@@ -41,8 +41,8 @@ func (q *Queries) AddShareActivity(ctx context.Context, arg AddShareActivityPara
 
 const clearUserShareLinkTokenCiphertext = `-- name: ClearUserShareLinkTokenCiphertext :execrows
 UPDATE share_links
-SET token_ciphertext = NULL
-WHERE user_id = ? AND token_ciphertext IS NOT NULL
+SET token_ciphertext = NULL, password_ciphertext = NULL
+WHERE user_id = ? AND (token_ciphertext IS NOT NULL OR password_ciphertext IS NOT NULL)
 `
 
 func (q *Queries) ClearUserShareLinkTokenCiphertext(ctx context.Context, userID string) (int64, error) {
@@ -88,7 +88,7 @@ func (q *Queries) GetDriveItemByIDForWorkspace(ctx context.Context, arg GetDrive
 
 const getShareLinkForWorkspace = `-- name: GetShareLinkForWorkspace :one
 SELECT s.id, s.workspace_id, s.user_id, s.item_id, s.token_hash, s.token_ciphertext,
-    s.label, s.permission, s.password_hash, s.password_version, s.expires_at,
+    s.label, s.permission, s.password_hash, s.password_ciphertext, s.password_version, s.expires_at,
     s.revoked_at, s.revoked_reason, s.view_count, s.download_count, s.last_accessed_at,
     s.created_at, s.updated_at,
     u.status AS owner_status,
@@ -119,6 +119,7 @@ type GetShareLinkForWorkspaceRow struct {
 	Label                   string         `json:"label"`
 	Permission              string         `json:"permission"`
 	PasswordHash            sql.NullString `json:"password_hash"`
+	PasswordCiphertext      sql.NullString `json:"password_ciphertext"`
 	PasswordVersion         int64          `json:"password_version"`
 	ExpiresAt               sql.NullString `json:"expires_at"`
 	RevokedAt               sql.NullString `json:"revoked_at"`
@@ -150,6 +151,7 @@ func (q *Queries) GetShareLinkForWorkspace(ctx context.Context, arg GetShareLink
 		&i.Label,
 		&i.Permission,
 		&i.PasswordHash,
+		&i.PasswordCiphertext,
 		&i.PasswordVersion,
 		&i.ExpiresAt,
 		&i.RevokedAt,
@@ -173,26 +175,27 @@ func (q *Queries) GetShareLinkForWorkspace(ctx context.Context, arg GetShareLink
 const insertShareLink = `-- name: InsertShareLink :one
 INSERT INTO share_links (
     id, workspace_id, user_id, item_id, token_hash, token_ciphertext,
-    label, permission, password_hash, expires_at, created_at, updated_at
+    label, permission, password_hash, password_ciphertext, expires_at, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
-    ?, 'read', ?, ?, ?, ?
+    ?, 'read', ?, ?, ?, ?, ?
 )
-RETURNING id, workspace_id, user_id, item_id, token_hash, token_ciphertext, label, permission, password_hash, password_version, expires_at, revoked_at, revoked_reason, view_count, download_count, last_accessed_at, created_at, updated_at
+RETURNING id, workspace_id, user_id, item_id, token_hash, token_ciphertext, label, permission, password_hash, password_version, expires_at, revoked_at, revoked_reason, view_count, download_count, last_accessed_at, created_at, updated_at, password_ciphertext
 `
 
 type InsertShareLinkParams struct {
-	ID              string         `json:"id"`
-	WorkspaceID     string         `json:"workspace_id"`
-	UserID          string         `json:"user_id"`
-	ItemID          string         `json:"item_id"`
-	TokenHash       string         `json:"token_hash"`
-	TokenCiphertext sql.NullString `json:"token_ciphertext"`
-	Label           string         `json:"label"`
-	PasswordHash    sql.NullString `json:"password_hash"`
-	ExpiresAt       sql.NullString `json:"expires_at"`
-	CreatedAt       string         `json:"created_at"`
-	UpdatedAt       string         `json:"updated_at"`
+	ID                 string         `json:"id"`
+	WorkspaceID        string         `json:"workspace_id"`
+	UserID             string         `json:"user_id"`
+	ItemID             string         `json:"item_id"`
+	TokenHash          string         `json:"token_hash"`
+	TokenCiphertext    sql.NullString `json:"token_ciphertext"`
+	Label              string         `json:"label"`
+	PasswordHash       sql.NullString `json:"password_hash"`
+	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
+	ExpiresAt          sql.NullString `json:"expires_at"`
+	CreatedAt          string         `json:"created_at"`
+	UpdatedAt          string         `json:"updated_at"`
 }
 
 func (q *Queries) InsertShareLink(ctx context.Context, arg InsertShareLinkParams) (ShareLink, error) {
@@ -205,6 +208,7 @@ func (q *Queries) InsertShareLink(ctx context.Context, arg InsertShareLinkParams
 		arg.TokenCiphertext,
 		arg.Label,
 		arg.PasswordHash,
+		arg.PasswordCiphertext,
 		arg.ExpiresAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -229,6 +233,7 @@ func (q *Queries) InsertShareLink(ctx context.Context, arg InsertShareLinkParams
 		&i.LastAccessedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PasswordCiphertext,
 	)
 	return i, err
 }
@@ -330,7 +335,7 @@ func (q *Queries) ListActiveShareLinkIDsInSubtree(ctx context.Context, arg ListA
 
 const listShareLinksForWorkspace = `-- name: ListShareLinksForWorkspace :many
 SELECT s.id, s.workspace_id, s.user_id, s.item_id, s.token_hash, s.token_ciphertext,
-    s.label, s.permission, s.password_hash, s.password_version, s.expires_at,
+    s.label, s.permission, s.password_hash, CAST(s.password_ciphertext IS NOT NULL AS INTEGER) AS has_password_copy, s.expires_at,
     s.revoked_at, s.revoked_reason, s.view_count, s.download_count, s.last_accessed_at,
     s.created_at, s.updated_at,
     u.status AS owner_status,
@@ -376,7 +381,7 @@ type ListShareLinksForWorkspaceRow struct {
 	Label                   string         `json:"label"`
 	Permission              string         `json:"permission"`
 	PasswordHash            sql.NullString `json:"password_hash"`
-	PasswordVersion         int64          `json:"password_version"`
+	HasPasswordCopy         int64          `json:"has_password_copy"`
 	ExpiresAt               sql.NullString `json:"expires_at"`
 	RevokedAt               sql.NullString `json:"revoked_at"`
 	RevokedReason           string         `json:"revoked_reason"`
@@ -422,7 +427,7 @@ func (q *Queries) ListShareLinksForWorkspace(ctx context.Context, arg ListShareL
 			&i.Label,
 			&i.Permission,
 			&i.PasswordHash,
-			&i.PasswordVersion,
+			&i.HasPasswordCopy,
 			&i.ExpiresAt,
 			&i.RevokedAt,
 			&i.RevokedReason,
@@ -519,7 +524,7 @@ func (q *Queries) ResolvePublicShareLinkByTokenHash(ctx context.Context, tokenHa
 
 const revokeActiveShareLinksForItem = `-- name: RevokeActiveShareLinksForItem :execrows
 UPDATE share_links
-SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, updated_at = ?
+SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, password_ciphertext = NULL, updated_at = ?
 WHERE workspace_id = ? AND item_id = ? AND revoked_at IS NULL
 `
 
@@ -547,7 +552,7 @@ func (q *Queries) RevokeActiveShareLinksForItem(ctx context.Context, arg RevokeA
 
 const revokeShareLinkForWorkspace = `-- name: RevokeShareLinkForWorkspace :execrows
 UPDATE share_links
-SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, updated_at = ?
+SET revoked_at = ?, revoked_reason = ?, token_ciphertext = NULL, password_ciphertext = NULL, updated_at = ?
 WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL
 `
 
@@ -575,7 +580,7 @@ func (q *Queries) RevokeShareLinkForWorkspace(ctx context.Context, arg RevokeSha
 
 const revokeUserShareLinks = `-- name: RevokeUserShareLinks :many
 UPDATE share_links
-SET revoked_at = ?, revoked_reason = 'admin_revoked', token_ciphertext = NULL,
+SET revoked_at = ?, revoked_reason = 'admin_revoked', token_ciphertext = NULL, password_ciphertext = NULL,
     password_version = password_version + 1, updated_at = ?
 WHERE user_id = ? AND workspace_id = ? AND revoked_at IS NULL
 RETURNING id, item_id
@@ -623,18 +628,19 @@ func (q *Queries) RevokeUserShareLinks(ctx context.Context, arg RevokeUserShareL
 
 const updateShareLinkForWorkspace = `-- name: UpdateShareLinkForWorkspace :execrows
 UPDATE share_links
-SET label = ?, expires_at = ?, password_hash = ?, password_version = ?, updated_at = ?
+SET label = ?, expires_at = ?, password_hash = ?, password_ciphertext = ?, password_version = ?, updated_at = ?
 WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL
 `
 
 type UpdateShareLinkForWorkspaceParams struct {
-	Label           string         `json:"label"`
-	ExpiresAt       sql.NullString `json:"expires_at"`
-	PasswordHash    sql.NullString `json:"password_hash"`
-	PasswordVersion int64          `json:"password_version"`
-	UpdatedAt       string         `json:"updated_at"`
-	WorkspaceID     string         `json:"workspace_id"`
-	ID              string         `json:"id"`
+	Label              string         `json:"label"`
+	ExpiresAt          sql.NullString `json:"expires_at"`
+	PasswordHash       sql.NullString `json:"password_hash"`
+	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
+	PasswordVersion    int64          `json:"password_version"`
+	UpdatedAt          string         `json:"updated_at"`
+	WorkspaceID        string         `json:"workspace_id"`
+	ID                 string         `json:"id"`
 }
 
 func (q *Queries) UpdateShareLinkForWorkspace(ctx context.Context, arg UpdateShareLinkForWorkspaceParams) (int64, error) {
@@ -642,6 +648,7 @@ func (q *Queries) UpdateShareLinkForWorkspace(ctx context.Context, arg UpdateSha
 		arg.Label,
 		arg.ExpiresAt,
 		arg.PasswordHash,
+		arg.PasswordCiphertext,
 		arg.PasswordVersion,
 		arg.UpdatedAt,
 		arg.WorkspaceID,

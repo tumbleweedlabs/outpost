@@ -1985,6 +1985,23 @@ export interface paths {
         patch: operations["updateShareLink"];
         trace?: never;
     };
+    "/api/v1/shares/{id}/password/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reveal the saved Share Link password after owner Step-up Re-authentication */
+        post: operations["revealShareLinkPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/changes": {
         parameters: {
             query?: never;
@@ -3485,6 +3502,9 @@ export interface components {
             /** @description Actual Workspace-relative path, including any collision suffix. */
             path: string;
         };
+        RevealSharePasswordOutputBody: {
+            password: string;
+        };
         S3JobActivity: {
             /** Format: int64 */
             attempts: number;
@@ -3719,6 +3739,8 @@ export interface components {
         ShareLink: {
             /** @description True when the full share URL can be re-copied from the Workspace. */
             can_copy: boolean;
+            /** @description True when the owner can reveal an unexpired Share Link password after Step-up Re-authentication. */
+            can_reveal_password?: boolean;
             /**
              * Format: date-time
              * @description Creation timestamp (UTC RFC 3339).
@@ -14631,6 +14653,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ShareLink"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revealShareLinkPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Type-prefixed Share Link identifier (shr_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevealSharePasswordOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Not Found */
