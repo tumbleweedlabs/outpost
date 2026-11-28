@@ -13,6 +13,7 @@ import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
 import { Agenda } from '../calendar/agenda';
+import { ContactsPage } from '../contacts/contacts-page';
 import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
@@ -73,13 +74,19 @@ const home = createRoute({
   beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
 });
 
-const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes').map((pillar) => createRoute({
+const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes' && pillar.path !== '/contacts').map((pillar) => createRoute({
   getParentRoute: () => workspace,
   path: pillar.path,
   component: () => pillar.path === "/calendar"
     ? <Agenda pillar={pillar} userID={workspace.useRouteContext().user.id} />
     : <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
+
+const contacts = createRoute({
+  getParentRoute: () => workspace,
+  path: '/contacts',
+  component: () => <ContactsPage userID={contacts.useRouteContext().user.id} />,
+});
 
 const notes = createRoute({
   getParentRoute: () => workspace,
@@ -322,7 +329,7 @@ const publicShareCatchAll = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, drive, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
+    home, drive, contacts, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
     settings.addChildren([appearance, storageSettings, notesSettings, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
