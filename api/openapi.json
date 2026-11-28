@@ -300,6 +300,29 @@
         },
         "type": "object"
       },
+      "BirthdayOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "contact_id": {
+            "description": "Contact that owns this birthday.",
+            "type": "string"
+          },
+          "date": {
+            "description": "All-day civil date.",
+            "format": "date",
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contact_id",
+          "summary",
+          "date"
+        ],
+        "type": "object"
+      },
       "BookInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3323,6 +3346,38 @@
         ],
         "type": "object"
       },
+      "PageBirthdayOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/BirthdayOccurrence"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "PageCalendarEventResource": {
         "additionalProperties": false,
         "properties": {
@@ -3614,6 +3669,9 @@
       "PreferencePatch": {
         "additionalProperties": false,
         "properties": {
+          "calendar_birthdays_hidden": {
+            "type": "boolean"
+          },
           "calendar_time_format": {
             "enum": [
               "12h",
@@ -3729,6 +3787,10 @@
       "Preferences": {
         "additionalProperties": false,
         "properties": {
+          "calendar_birthdays_hidden": {
+            "description": "Hide the local read-only Birthdays Calendar.",
+            "type": "boolean"
+          },
           "calendar_time_format": {
             "enum": [
               "12h",
@@ -3845,6 +3907,7 @@
           "calendar_week_start",
           "calendar_time_format",
           "calendar_timezone",
+          "calendar_birthdays_hidden",
           "show_hidden_files",
           "shortcuts",
           "etag"
@@ -9743,6 +9806,200 @@
         "summary": "Re-authenticate to refresh the 15-minute step-up window",
         "tags": [
           "Auth"
+        ]
+      }
+    },
+    "/api/v1/calendar/birthdays": {
+      "get": {
+        "description": "Projects annual all-day occurrences from Contacts in this Workspace. Entries are local to Outpost and excluded from DAV and provider sync. Follow next_cursor even if a page has no matching birthdays.",
+        "operationId": "listBirthdayOccurrences",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "First civil date (inclusive).",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "description": "First civil date (inclusive).",
+              "format": "date",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last civil date (inclusive), at most 61 days after from.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "description": "Last civil date (inclusive), at most 61 days after from.",
+              "format": "date",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageBirthdayOccurrence"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List read-only Birthdays Calendar occurrences",
+        "tags": [
+          "Calendar"
         ]
       }
     },

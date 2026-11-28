@@ -40,6 +40,13 @@
   other vCard fields. The authenticated API serves embedded photos at
   `GET /api/v1/contacts/{id}/photo`.
 
+- Calendar's read-only Birthdays toggle shows annual all-day birthdays from
+  Contacts across the Workspace. It starts visible for new and existing users.
+  February 29 entries appear in leap years.
+  Open an entry to jump to its Contact. The local-only
+  `GET /api/v1/calendar/birthdays` endpoint serves occurrences by civil date
+  range. The `calendar_birthdays_hidden` preference saves visibility.
+
 - Settings → Security → App Passwords provides a copyable CalDAV server URL
   and username. `GET /api/v1/me/dav` returns those details to authenticated
   clients. CalDAV discovery starts at `/.well-known/caldav`. Native clients use
