@@ -24,6 +24,7 @@ const indexBatchSize = 128
 type foundItem struct {
 	relPath          string
 	info             fs.FileInfo
+	localID          string
 	isDir            bool
 	explicitFolder   bool // S3 stores a physical placeholder for this folder.
 	sizeBytes        int64
@@ -90,7 +91,7 @@ func (d discovery) discover(ctx context.Context, root *os.Root, rel, inherited s
 			if class == protected || class == transient {
 				continue
 			}
-			found := foundItem{relPath: childPath, info: info, class: class}
+			found := foundItem{relPath: childPath, info: info, class: class, localID: localIdentityAt(dir, name, info)}
 			if info.IsDir() {
 				err = d.discoverChild(ctx, root, found)
 			} else {

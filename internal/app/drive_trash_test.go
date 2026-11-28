@@ -300,9 +300,17 @@ func TestDriveTrashReplaysInterruptedRenames(t *testing.T) {
 	file := seedDownloadFile(t, f, "Interrupted.txt", "recover after a crash")
 	start := f.ti.Clock.Now()
 	stash := filepath.Join(root, ".trash", file.ID)
+	var observed string
 	// Leave the durable intent and the committed rename, with no index
-	// commit. Start a real Instance on the same DB and directory.
+	// commit. Use the old identity encoding for both rows.
 	writeInterruptedTrash(t, f, func(store *db.Store) {
+		if err := store.Reader().QueryRowContext(t.Context(), "SELECT local_identity FROM drive_items WHERE id = ?", file.ID).Scan(&observed); err != nil {
+			t.Fatal(err)
+		}
+		legacy, _, _ := strings.Cut(observed, "@")
+		if _, err := store.Writer().ExecContext(t.Context(), "UPDATE drive_items SET local_identity = ? WHERE id = ?", legacy, file.ID); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := store.Writer().ExecContext(t.Context(), `INSERT INTO drive_trash_items
 			(workspace_id,item_id,original_path,kind,size_bytes,expires_at,storage_identity,state)
 			SELECT workspace_id,id,rel_path,kind,size_bytes,?,local_identity,'moving' FROM drive_items WHERE id = ?`,
@@ -320,6 +328,13 @@ func TestDriveTrashReplaysInterruptedRenames(t *testing.T) {
 	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", time.Time{})
 	if items := listDriveTrash(t, f, "").Items; len(items) != 1 || items[0].ID != file.ID || items[0].OriginalPath != file.Name {
 		t.Fatalf("startup did not recover the interrupted trash: %+v", items)
+	}
+	var recovered string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT local_identity FROM drive_items WHERE id = ?", file.ID).Scan(&recovered); err != nil {
+		t.Fatal(err)
+	}
+	if recovered != observed {
+		t.Fatalf("recovered Trash identity = %q, want observed identity %q", recovered, observed)
 	}
 
 	target := filepath.Join(root, "Recreated", file.Name)

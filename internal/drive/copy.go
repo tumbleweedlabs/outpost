@@ -186,6 +186,7 @@ func (c *stagedCopy) copyEntry(ctx context.Context, source *os.Root, old string,
 			return err
 		}
 		c.entries[index].info = info
+		c.entries[index].localID = localIdentityIn(target, ".", info)
 		return syncDirectory(target)
 	}
 
@@ -193,7 +194,7 @@ func (c *stagedCopy) copyEntry(ctx context.Context, source *os.Root, old string,
 	if err != nil {
 		return err
 	}
-	c.entries = append(c.entries, foundItem{relPath: rel, class: class, info: info})
+	c.entries = append(c.entries, foundItem{relPath: rel, class: class, info: info, localID: localIdentityIn(dest, name, info)})
 	return nil
 }
 
