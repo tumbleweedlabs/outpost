@@ -77,24 +77,12 @@ func TestCalendarAgendaHTTP(t *testing.T) {
 	if stream.StatusCode != http.StatusOK {
 		t.Fatalf("Calendar event stream status = %d", stream.StatusCode)
 	}
-	reader := bufio.NewReader(stream.Body)
+	reader := bufio.NewScanner(stream.Body)
 	readChange := func(expected httpapi.CalendarEventDocument) {
 		t.Helper()
-		var frame strings.Builder
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				t.Fatalf("read Calendar change: %v", err)
-			}
-			if strings.TrimSpace(line) == "" {
-				break
-			}
-			frame.WriteString(line)
-		}
-		raw := frame.String()
-		if !strings.Contains(raw, "event: item.changed") || !strings.Contains(raw, `"resource_id":"`+expected.ID+`"`) ||
-			!strings.Contains(raw, strings.Trim(expected.ETag, `"`)) {
-			t.Fatalf("unexpected Calendar change: %q", raw)
+		change := readWorkspaceEvent(t, reader)
+		if change.Pillar != "calendar" || change.ResourceID != expected.ID || change.ETag == nil || *change.ETag != expected.ETag {
+			t.Fatalf("unexpected Calendar change: %+v", change)
 		}
 	}
 

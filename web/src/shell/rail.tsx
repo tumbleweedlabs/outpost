@@ -42,7 +42,7 @@ export function Rail({ paletteBinding, userName, email, isAdmin, signingOut, sig
       </button>
       <nav className="rail-pillars" aria-label="Workspace navigation">
         {pillars.map(({ path, title, icon: Icon }) => (
-          <Link key={path} to={path} className="rail-entry pillar-link" title={title} aria-label={title}
+          <Link key={path} to={path} search={path === '/drive' ? {} : undefined} className="rail-entry pillar-link" title={title} aria-label={title}
             activeProps={{ 'aria-current': 'page' }} data-testid={'nav-' + path.slice(1)}>
             <Icon size={18} aria-hidden="true" /><span className="rail-label">{title}</span>
           </Link>
