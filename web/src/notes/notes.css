@@ -582,9 +582,105 @@
     text-underline-offset: 2px;
   }
 
-  .notes-editor-host .cm-styled-comment {
-    color: var(--text-muted);
-    font-style: italic;
+  .notes-editor-host .cm-styled-comment-widget,
+  .notes-editor-host .cm-styled-table-edit {
+    color: var(--text-secondary);
+    border-radius: 0.25rem;
+    cursor: pointer;
+  }
+
+  .notes-editor-host .cm-styled-comment-widget {
+    min-inline-size: 1.5rem;
+    font-weight: 700;
+  }
+
+  .notes-editor-host .cm-styled-task {
+    inline-size: 1rem;
+    block-size: 1rem;
+    margin-inline: 0.125rem;
+    vertical-align: -0.125em;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .notes-editor-host .cm-styled-callout {
+    --callout-accent: var(--accent);
+    border-inline-start: 1px solid var(--callout-accent);
+    padding-inline: 0.75rem;
+    background: color-mix(in srgb, var(--callout-accent) 8%, var(--bg-canvas));
+  }
+
+  .notes-editor-host .cm-styled-callout[data-kind="tip"] {
+    --callout-accent: var(--status-ok);
+  }
+
+  .notes-editor-host .cm-styled-callout[data-kind="warning"] {
+    --callout-accent: var(--status-warn);
+  }
+
+  .notes-editor-host .cm-styled-callout[data-kind="danger"] {
+    --callout-accent: var(--status-err);
+  }
+
+  .notes-editor-host .cm-styled-callout-header {
+    padding-block-start: 0.45rem;
+    border-start-end-radius: 0.4rem;
+    font-weight: 650;
+  }
+
+  .notes-editor-host .cm-styled-callout-footer {
+    padding-block-end: 0.45rem;
+    border-end-end-radius: 0.4rem;
+  }
+
+  .notes-editor-host .cm-styled-divider {
+    background: linear-gradient(var(--border-strong), var(--border-strong)) center / 100% 1px no-repeat;
+  }
+
+  .notes-editor-host .cm-styled-table-widget {
+    max-inline-size: 100%;
+    padding-block: 0.25rem;
+    white-space: normal;
+  }
+
+  .notes-editor-host .cm-styled-table-widget table {
+    inline-size: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+    cursor: text;
+  }
+
+  .notes-editor-host .cm-styled-table-widget :is(th, td) {
+    border: 1px solid var(--border-hairline);
+    padding: 0.3rem 0.5rem;
+    overflow-wrap: anywhere;
+  }
+
+  .notes-editor-host .cm-styled-table-widget th {
+    background: var(--bg-subtle);
+    font-weight: 650;
+  }
+
+  .notes-editor-host .cm-styled-table-widget code {
+    font-family: var(--font-mono);
+    background: var(--bg-code);
+  }
+
+  .notes-editor-host .cm-styled-table-edit {
+    min-block-size: 1.5rem;
+    padding-inline: 0.25rem;
+    font-size: 0.75rem;
+  }
+
+  .notes-editor-host :is(.cm-styled-comment-widget, .cm-styled-table-edit):hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .notes-editor-host :is(.cm-styled-comment-widget, .cm-styled-task, .cm-styled-table-edit):focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
   }
 
   .notes-editor-host .cm-styled-frontmatter-line {
@@ -675,4 +771,76 @@
       border: 1px solid CanvasText;
     }
   }
+}
+
+/* Match the editor's floating controls to the shell theme in both color schemes. */
+.notes-editor-host .cm-editor .cm-tooltip {
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sheet);
+}
+
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete ul {
+  padding: 0.2rem;
+  font: 0.875rem/1.5 var(--font-sans);
+}
+
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete ul li[role="option"] {
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.25rem;
+}
+
+.notes-editor-host .cm-editor .cm-tooltip-autocomplete ul li[aria-selected="true"] {
+  background: var(--selection-bg);
+  color: var(--accent-text);
+}
+
+.notes-editor-host .cm-styled-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.2rem;
+}
+
+.notes-editor-host .cm-editor:not(:focus-within) .cm-styled-toolbar {
+  visibility: hidden;
+}
+
+.notes-editor-host .cm-styled-toolbar button {
+  min-inline-size: 1.75rem;
+  min-block-size: 1.75rem;
+  padding-inline: 0.25rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.notes-editor-host .cm-styled-toolbar button:hover {
+  background: var(--bg-hover);
+}
+
+.notes-editor-host .cm-styled-toolbar button:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: -2px;
+}
+
+.notes-editor-host .cm-styled-toolbar [data-format="bold"] {
+  font-weight: 700;
+}
+
+.notes-editor-host .cm-styled-toolbar [data-format="italic"] {
+  font-style: italic;
+}
+
+.notes-editor-host .cm-styled-toolbar [data-format="strike"] {
+  text-decoration: line-through;
+}
+
+.notes-editor-host .cm-styled-toolbar [data-format="highlight"] {
+  background: var(--accent-soft);
+}
+
+.notes-editor-host .cm-styled-toolbar :is([data-format="code"], [data-format="wikilink"]) {
+  font: 0.8rem var(--font-mono);
 }
