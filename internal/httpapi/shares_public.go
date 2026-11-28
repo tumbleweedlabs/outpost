@@ -140,11 +140,7 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 			writePublicShareProblem(w, r, publicUnavailableProblem(r.Context()))
 			return
 		}
-		var unlock string
-		if cookie, err := r.Cookie(publicShareUnlockCookie); err == nil {
-			unlock = cookie.Value
-		}
-		resolved, content, err := svc.OpenPublicDownload(r.Context(), chi.URLParam(r, "token"), ClientInfoFromContext(r.Context()).IP, unlock)
+		resolved, content, err := svc.OpenPublicDownload(r.Context(), chi.URLParam(r, "token"), ClientInfoFromContext(r.Context()).IP, publicUnlockCookie(r))
 		if err != nil {
 			writePublicShareProblem(w, r, mapPublicShareProblem(r.Context(), deps, err))
 			return
@@ -159,6 +155,7 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 	root.Get(publicShareDownloadPath, downloadHandler)
 	root.Head(publicShareDownloadPath, downloadHandler)
 	documentPublicShareDownload(api)
+	registerPublicSharePreview(root, api, deps)
 
 	// Standalone /s/<token> shell entry with conservative server-side text unfurls.
 	sharePageHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +172,13 @@ func registerPublicShares(root chi.Router, api huma.API, deps Dependencies) {
 	root.Head("/s/", shareUnavailableHandler)
 	root.Get("/s/*", shareUnavailableHandler)
 	root.Head("/s/*", shareUnavailableHandler)
+}
+
+func publicUnlockCookie(r *http.Request) string {
+	if cookie, err := r.Cookie(publicShareUnlockCookie); err == nil {
+		return cookie.Value
+	}
+	return ""
 }
 
 func resolveSharesService(deps Dependencies) *shares.Service {
