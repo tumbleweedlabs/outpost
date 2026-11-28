@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"strconv"
@@ -75,6 +76,12 @@ type NoteSaveResult struct {
 	NoteSummary
 	ETag         string `json:"etag" doc:"Updated strong ETag from live storage."`
 	InNoteFolder bool   `json:"in_note_folder" doc:"True when the Markdown file belongs to a registered Note Folder."`
+}
+
+type NoteRenameResult struct {
+	NoteSaveResult
+	LinkUpdates *LinkUpdateSummary `json:"link_updates,omitempty"`
+	Content     *string            `json:"content,omitempty" doc:"Updated Markdown bytes when the renamed Note linked to itself."`
 }
 
 type NoteCreateOptions struct {
@@ -632,55 +639,7 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 			etag, err = m.commitS3File(ctx, staging, stage, parentPath, row.Name, FileCommitOptions{IfMatch: ifMatch, exactName: true})
 			return err
 		}
-		parent, err := m.openFolder(parentPath)
-		if err != nil {
-			return err
-		}
-		defer parent.Close()
-
-		var targetMode os.FileMode
-		validateLive := func() error {
-			// Local storage checks the live fingerprint immediately before atomic
-			// rename. Outpost writes serialize under the Workspace mutation lock;
-			// external tools write to the filesystem directly (see ADR-0013).
-			info, err := liveItem(parent, row)
-			if err != nil {
-				return err
-			}
-			currentETag := uploadETag(workspaceID, row.RelPath, info)
-			if currentETag != ifMatch {
-				return &UploadConflict{
-					Stale:      true,
-					Name:       row.Name,
-					ETag:       currentETag,
-					ModifiedAt: info.ModTime().UTC(),
-				}
-			}
-			targetMode = info.Mode().Perm()
-			return nil
-		}
-		if err := validateLive(); err != nil {
-			return err
-		}
-		// Preserve the existing file's permission bits across atomic replacement
-		// so external sync tools (such as Syncthing) do not observe mode churn.
-		if targetMode != 0 {
-			if err := setStagedFileMode(staging, stage, targetMode); err != nil {
-				return err
-			}
-		}
-		info, err := commitStagedFile(ctx, staging, parent, stage, row.Name, stage, validateLive)
-		if info != nil {
-			m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
-				relPath: row.RelPath, info: info, class: classify(row.Name, false, visible), preserveIdentity: true,
-				localID: localIdentityIn(parent, row.Name, info),
-			}}})
-			etag = uploadETag(workspaceID, row.RelPath, info)
-			return err
-		}
-		if errors.Is(err, ErrPartialMutation) {
-			m.needsScan = true
-		}
+		etag, err = m.commitLocalNote(ctx, row, ifMatch, staging, stage, nil)
 		return err
 	})
 	if err != nil {
@@ -694,12 +653,69 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 	}, nil
 }
 
-func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, ifMatch string, authorize func(context.Context, *sqlcgen.Queries) error) (NoteSaveResult, error) {
+func (m *storageMutation) commitLocalNote(ctx context.Context, row sqlcgen.DriveItem, ifMatch string, staging *os.Root, stage string, rewrite *localLinkRewrite) (string, error) {
+	parent, err := m.openFolder(path.Dir(row.RelPath))
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+
+	var observed fs.FileInfo
+	validateLive := func() error {
+		// Local storage checks the live fingerprint immediately before atomic
+		// rename. Outpost writes serialize under the Workspace mutation lock;
+		// external tools write to the filesystem directly (see ADR-0013).
+		info, err := liveItem(parent, row)
+		if err != nil {
+			return err
+		}
+		currentETag := uploadETag(m.workspaceID, row.RelPath, info)
+		if currentETag != ifMatch {
+			return &UploadConflict{
+				Stale:      true,
+				Name:       row.Name,
+				ETag:       currentETag,
+				ModifiedAt: info.ModTime().UTC(),
+			}
+		}
+		observed = info
+		return nil
+	}
+	if err := validateLive(); err != nil {
+		return "", err
+	}
+	var info fs.FileInfo
+	if rewrite != nil {
+		info, err = commitLocalLinkRewrite(ctx, parent, row.Name, observed, *rewrite, validateLive)
+	} else {
+		// Preserve permission bits across atomic replacement for external sync tools.
+		if mode := observed.Mode().Perm(); mode != 0 {
+			if err := setStagedFileMode(staging, stage, mode); err != nil {
+				return "", err
+			}
+		}
+		info, err = commitStagedFile(ctx, staging, parent, stage, row.Name, stage, validateLive)
+	}
+	if info != nil {
+		m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
+			relPath: row.RelPath, info: info, class: classify(row.Name, false, visible), preserveIdentity: true,
+			localID: localIdentityIn(parent, row.Name, info),
+		}}})
+		return uploadETag(m.workspaceID, row.RelPath, info), err
+	}
+	if errors.Is(err, ErrPartialMutation) {
+		m.needsScan = true
+	}
+	return "", err
+}
+
+func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, ifMatch string, updateLinks bool, authorize func(context.Context, *sqlcgen.Queries) error) (NoteRenameResult, error) {
 	name, err := normalizeName(rawName)
 	if err != nil || !IsMarkdownName(name) {
-		return NoteSaveResult{}, ErrInvalidName
+		return NoteRenameResult{}, ErrInvalidName
 	}
 	var unchanged *NoteSaveResult
+	var links moveLinkReport
 	var etag string
 	var folders []sqlcgen.DriveItem
 	items, err := s.mutate(ctx, workspaceID, func(m *storageMutation) error {
@@ -723,6 +739,12 @@ func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, 
 			return err
 		}
 		parentPath := path.Dir(row.RelPath)
+		if updateLinks && row.Name != name {
+			m.linkReport, m.linkResultItemID = &links, itemID
+			if err := s.collectLinkUpdates(ctx, m, row, itemPath(parentPath, name)); err != nil {
+				return err
+			}
+		}
 		if m.s3 != nil {
 			meta, err := m.s3.liveFile(ctx, row)
 			if err != nil {
@@ -778,15 +800,18 @@ func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, 
 		return err
 	})
 	if unchanged != nil {
-		return *unchanged, err
+		return NoteRenameResult{NoteSaveResult: *unchanged}, err
 	}
 	if err != nil {
-		return NoteSaveResult{}, err
+		return NoteRenameResult{}, err
 	}
-	summary, inFolder := noteSummaryFromItem(firstItem(items), folders)
-	return NoteSaveResult{
-		NoteSummary:  summary,
-		ETag:         etag,
-		InNoteFolder: inFolder,
-	}, nil
+	item := firstItem(items)
+	result := NoteRenameResult{LinkUpdates: links.result()}
+	if links.rewritten != nil {
+		item, etag = links.rewritten.Item, links.rewritten.ETag
+		result.Content = &links.rewritten.Content
+	}
+	summary, inFolder := noteSummaryFromItem(item, folders)
+	result.NoteSaveResult = NoteSaveResult{NoteSummary: summary, ETag: etag, InNoteFolder: inFolder}
+	return result, nil
 }

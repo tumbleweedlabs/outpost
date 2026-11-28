@@ -23,6 +23,7 @@ export function useNotesPreferences(userID: string) {
     sort: preferences?.notes_sort ?? 'modified',
     attachmentDestination: preferences?.notes_attachment_destination ?? { location: 'note_folder' as const },
     attachmentSyntax: preferences?.notes_attachment_syntax ?? 'wiki',
+    autoUpdateLinks: preferences?.notes_auto_update_links ?? true,
     attachmentPending: save.isPending,
     setAttachmentDestination: (destination: AttachmentDestination) =>
       save.mutateAsync({ notes_attachment_destination: destination }),

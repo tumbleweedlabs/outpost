@@ -15,6 +15,7 @@ import { TemplateSelect } from '../notes/templates';
 export function NotesSettings({ userID }: { userID: string }) {
   const { canWrite } = useDriveUploads();
   const prefs = useNotesPreferences(userID);
+  const links = useNotesPreferences(userID);
   return (
     <>
       <section className="settings-group" aria-labelledby="settings-note-folders">
@@ -28,6 +29,15 @@ export function NotesSettings({ userID }: { userID: string }) {
       <section className="settings-group" aria-labelledby="settings-notes-attachments">
         <h2 id="settings-notes-attachments">Attachments</h2>
         <AttachmentSettings userID={userID} />
+      </section>
+      <section className="settings-group" aria-labelledby="settings-note-links">
+        <h2 id="settings-note-links">Links</h2>
+        <label className="check-field">
+          <input type="checkbox" checked={links.autoUpdateLinks} disabled={links.disabled}
+            onChange={(event) => links.save({ notes_auto_update_links: event.currentTarget.checked })} />
+          Auto-update internal links on rename/move
+        </label>
+        {links.error && <p className="drive-error" role="alert">{links.error.message}</p>}
       </section>
       <NoteTemplateSettings userID={userID} />
     </>

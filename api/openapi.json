@@ -1308,6 +1308,26 @@
         ],
         "type": "object"
       },
+      "LinkUpdateSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "skipped": {
+            "description": "Link occurrences left unchanged because they could not be safely updated.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated": {
+            "description": "Link occurrences updated, including uses of a shared Markdown definition.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "updated",
+          "skipped"
+        ],
+        "type": "object"
+      },
       "ListedNote": {
         "additionalProperties": false,
         "properties": {
@@ -1866,6 +1886,73 @@
           "items",
           "next_cursor",
           "has_more"
+        ],
+        "type": "object"
+      },
+      "NoteRenameResult": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Updated Markdown bytes when the renamed Note linked to itself.",
+            "type": "string"
+          },
+          "etag": {
+            "description": "Updated strong ETag from live storage.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Shared Drive/Notes item ID.",
+            "type": "string"
+          },
+          "in_note_folder": {
+            "description": "True when the Markdown file belongs to a registered Note Folder.",
+            "type": "boolean"
+          },
+          "link_updates": {
+            "$ref": "#/components/schemas/LinkUpdateSummary"
+          },
+          "modified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "description": "Filename including the .md extension.",
+            "type": "string"
+          },
+          "note_folder_id": {
+            "description": "Owning registered Note Folder ID, if inside one.",
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Immediate parent folder ID.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Workspace-relative item path.",
+            "type": "string"
+          },
+          "rel_path": {
+            "description": "Path relative to the owning Note Folder.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "description": "Display title without the .md extension.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "etag",
+          "in_note_folder",
+          "id",
+          "name",
+          "title",
+          "path",
+          "size_bytes",
+          "modified_at"
         ],
         "type": "object"
       },
@@ -2596,6 +2683,9 @@
             ],
             "type": "string"
           },
+          "notes_auto_update_links": {
+            "type": "boolean"
+          },
           "notes_daily_folder_id": {
             "description": "Daily Note destination ID. An empty string restores the default.",
             "maxLength": 64,
@@ -2689,6 +2779,10 @@
             ],
             "type": "string"
           },
+          "notes_auto_update_links": {
+            "description": "Update incoming links when renaming or moving items in Outpost.",
+            "type": "boolean"
+          },
           "notes_daily_folder_id": {
             "description": "Destination inside a registered Note Folder. Defaults to the first registered Note Folder.",
             "type": "string"
@@ -2745,6 +2839,7 @@
           "notes_layout",
           "notes_sort",
           "notes_attachment_destination",
+          "notes_auto_update_links",
           "notes_attachment_syntax",
           "show_hidden_files",
           "shortcuts",
@@ -3362,6 +3457,61 @@
         ],
         "type": "object"
       },
+      "RenameResult": {
+        "additionalProperties": false,
+        "properties": {
+          "hidden": {
+            "description": "Item is shown only when hidden files are included.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Stable type-prefixed Drive item ID.",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "folder",
+              "file"
+            ],
+            "type": "string"
+          },
+          "link_updates": {
+            "$ref": "#/components/schemas/LinkUpdateSummary"
+          },
+          "modified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "description": "Parent folder ID. Omitted for items at the root.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Workspace-relative item path.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "starred": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "size_bytes",
+          "path",
+          "starred",
+          "hidden"
+        ],
+        "type": "object"
+      },
       "ReorderNoteFolderInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3494,6 +3644,9 @@
           "completed": {
             "format": "int64",
             "type": "integer"
+          },
+          "link_updates": {
+            "$ref": "#/components/schemas/LinkUpdateSummary"
           },
           "skipped": {
             "format": "int64",
@@ -4655,6 +4808,9 @@
               "array",
               "null"
             ]
+          },
+          "link_updates": {
+            "$ref": "#/components/schemas/LinkUpdateSummary"
           },
           "skipped_entries": {
             "description": "Entries omitted while copying, including ignored subdirectories counted once each.",
@@ -8586,7 +8742,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Item"
+                  "$ref": "#/components/schemas/RenameResult"
                 }
               }
             },
@@ -14135,7 +14291,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NoteSaveResult"
+                  "$ref": "#/components/schemas/NoteRenameResult"
                 }
               }
             },
@@ -14222,7 +14378,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Rename a Markdown note inline without rewriting its body",
+        "summary": "Rename a Markdown note and update incoming links",
         "tags": [
           "Notes"
         ]

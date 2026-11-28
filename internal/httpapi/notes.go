@@ -85,6 +85,12 @@ type noteSaveOutput struct {
 	Body         drive.NoteSaveResult
 }
 
+type noteRenameOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	ETag         string `header:"ETag"`
+	Body         drive.NoteRenameResult
+}
+
 type listNoteTagsInput struct {
 	Cursor string `query:"cursor" maxLength:"4096" doc:"Opaque pagination cursor."`
 	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
@@ -289,9 +295,9 @@ func registerNotes(api huma.API, deps Dependencies) {
 		return &noteSaveOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
 	})
 
-	renameOp := accountOperation("renameNote", http.MethodPatch, notesBasePath+"/{id}", "Rename a Markdown note inline without rewriting its body", "Notes")
+	renameOp := accountOperation("renameNote", http.MethodPatch, notesBasePath+"/{id}", "Rename a Markdown note and update incoming links", "Notes")
 	renameOp.Errors = append(renameOp.Errors, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	huma.Register(api, renameOp, func(ctx context.Context, input *renameNoteInput) (*noteSaveOutput, error) {
+	huma.Register(api, renameOp, func(ctx context.Context, input *renameNoteInput) (*noteRenameOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -305,14 +311,18 @@ func registerNotes(api huma.API, deps Dependencies) {
 			p.RequestID = logging.RequestIDFromContext(ctx)
 			return nil, p
 		}
-		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch,
+		prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		result, err := svc.RenameNote(ctx, principal.WorkspaceID, input.ID, input.Body.Name, input.IfMatch, prefs.NotesAutoUpdateLinks,
 			func(ctx context.Context, q *sqlcgen.Queries) error {
 				return accounts.AuthorizeMutation(ctx, q, principal, false, false)
 			})
 		if err != nil {
 			return nil, mapNoteError(ctx, deps, err)
 		}
-		return &noteSaveOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
+		return &noteRenameOutput{CacheControl: "private, no-store", ETag: result.ETag, Body: result}, nil
 	})
 }
 

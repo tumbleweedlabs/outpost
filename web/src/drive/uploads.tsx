@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { formatLinkUpdates } from '../notes/link-updates';
 import { sendTusUpload, terminateTusUpload } from './tus-upload';
 import { resolveUploadFolder, type UploadSelectionEntry, type UploadSource } from './upload-folders';
 import { sendUpload, uploadAttempt, type Collision, type CollisionChoice, type UploadAttempt, type UploadOutcome, type UploadProgress } from './upload-request';
@@ -406,6 +407,9 @@ function StorageJobRow({ job, canRetry, refresh }: {
       )}
       {job.status === 'succeeded' && Boolean(job.progress?.skipped) && (
         <small>Ignored entries skipped: {job.progress?.skipped}</small>
+      )}
+      {(job.status === 'succeeded' || job.status === 'failed') && job.progress?.link_updates && (
+        <small>{formatLinkUpdates(job.progress.link_updates)}</small>
       )}
       {(error || job.error) && <p className="upload-error" role={error ? 'alert' : undefined}>{error || job.error}</p>}
       {job.status === 'failed' && (

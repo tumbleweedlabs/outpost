@@ -56,3 +56,41 @@ The Styled editor follows resolved wikilinks and creates missing Notes on click 
 - `IncomingNoteReferencesTx(ctx, q, workspaceID, targetID, visit)` takes a Workspace-scoped transaction snapshot and yields matching occurrences for a Note or attachment. Call it before mutating canonical paths. It returns the source Note identity and path, content version, syntax, fragment, label, and byte span through `IndexedNoteReference`. Fragment-only self references need no path update.
 - Resolution uses current folder membership and item paths even when an unchanged source keeps its existing projection. Collect matches before a move, deduplicate shared definition spans, validate the live source and version, and use the existing conditional write path for each source. Reconciliation updates resolution after external moves through the same canonical joins.
 - Migration `00019_note_links.sql` follows `00017` from #116 and `00018` from #83. The Notes backfill checks the link and search projections together. Both use the same parsed document and staged S3 bytes.
+
+### Automatic link updates
+
+Outpost updates indexed incoming links when a User moves or renames a Note
+or attachment in Notes or Drive. Notes Settings exposes **Auto-update
+internal links on rename/move**. The preference defaults to on and is saved
+per User as `notes_auto_update_links`. External storage reconciliation
+updates the index without changing source files.
+
+The rewrite uses the targets resolved before the move and checks the new
+paths after publication. It patches only destination path spans, preserving
+fragments, aliases, labels, optional titles, and all other bytes. Repeated
+uses of a Markdown reference definition count as separate links and share
+one edit to the definition. References that still resolve to their original
+items keep their existing spelling.
+
+Each source is checked against the indexed version before patching. S3
+publication uses the object's ETag in `If-Match`. Local storage atomically
+exchanges the staged Note with the live directory entry and verifies the
+displaced file. Filesystems that cannot exchange entries safely skip the
+rewrite. When an external edit wins, the move stays in place and the
+conflicting links are counted as skipped.
+
+Local Drive mutations and inline Note renames return `link_updates` when
+there are updated or skipped occurrences. Durable S3 Drive moves and renames
+report the same summary in job progress and Activity & Uploads. An inline
+rename that rewrites the renamed Note's own body also returns the committed
+`content` and its new ETag.
+
+A rooted wikilink such as `[[/Notes/Manual]]` can address an extensionless
+attachment when no Note matches the path. Local exchange staging uses a
+hidden sibling file. An interruption can leave the displaced bytes in that
+file. If a second editor races restoration, the displaced version is
+preserved as a sibling named `(link update recovery <uuid>)` when possible.
+
+When an S3 batch ends after publishing only part of its selection, the
+job reports updates for the published items. A manual retry retains the
+remaining references and validates their source versions again.
