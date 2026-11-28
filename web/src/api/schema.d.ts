@@ -1379,6 +1379,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notes/property-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Suggest property names in the authenticated Workspace Notes tree */
+        get: operations["suggestNoteProperties"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/search": {
         parameters: {
             query?: never;
@@ -1388,7 +1405,7 @@ export interface paths {
         };
         /**
          * Search registered Notes in the authenticated Workspace
-         * @description Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.
+         * @description Searches Note titles, filenames, headings, tags, aliases, paths, top-level property names and scalar values, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.
          */
         get: operations["searchNotes"];
         put?: never;
@@ -3580,6 +3597,10 @@ export interface components {
             threshold_bytes: number;
             /** Format: int64 */
             total_bytes: number;
+        };
+        SuggestNotePropertiesOutputBody: {
+            /** @description Up to 20 matching names with their existing spelling. */
+            names: string[] | null;
         };
         SyncChangeItem: {
             /**
@@ -10313,10 +10334,61 @@ export interface operations {
             };
         };
     };
+    suggestNoteProperties: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive prefix of a top-level property name. */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestNotePropertiesOutputBody"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     searchNotes: {
         parameters: {
             query?: {
-                /** @description Prefix/accent-insensitive terms, quoted phrases, exclusions, and folder: or tag: filters. */
+                /** @description Prefix/accent-insensitive terms, quoted phrases, exclusions, folder: or tag: filters, or a standalone property equality such as status = draft. */
                 q?: string;
                 /** @description Match a tag and its descendants. Case-insensitive. */
                 tag?: string;

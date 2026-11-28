@@ -108,6 +108,7 @@ type noteMetadataOutput struct {
 
 func registerNotes(api huma.API, deps Dependencies) {
 	registerNotesSearch(api, deps)
+	registerNotePropertySuggestions(api, deps)
 	registerNoteFolderMutations(api, deps)
 	registerNoteAttachments(api, deps)
 	registerNoteLinks(api, deps)

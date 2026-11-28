@@ -1055,8 +1055,16 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
 	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	createNoteHTTP(t, f, map[string]any{"name": "Old storage.md", "content": "---\nOldStorage: local\n---\n"}, nil)
+	if names := notePropertySuggestionsHTTP(t, f, f.aliceCookie, "old"); !slices.Equal(names, []string{"OldStorage"}) {
+		t.Fatalf("local storage suggestions = %v", names)
+	}
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
 	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
+
+	if names := notePropertySuggestionsHTTP(t, f, f.aliceCookie, "old"); len(names) != 0 {
+		t.Fatalf("storage reassignment left stale suggestions: %v", names)
+	}
 
 	markdown := "---\r\nstatus: draft\r\n---\r\n![[Attachment.bin]]\r\n[[Previous title]]\r\n\r\nparchmentrose\r\n"
 	note := createNoteHTTP(t, f, map[string]any{"parent_id": vault.ID, "name": "Links.md", "content": markdown}, nil)
@@ -1069,7 +1077,7 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	if got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID); got.Content != markdown || got.ETag != note.ETag {
 		t.Fatalf("Note read disagrees with committed version: %+v", got)
 	}
-	rewritten := strings.NewReplacer("[[Previous title]]", "[[New title]]", "parchmentrose", "paperbloom").Replace(markdown)
+	rewritten := strings.NewReplacer("[[Previous title]]", "[[New title]]", "parchmentrose", "paperbloom", "status: draft", "status: published").Replace(markdown)
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = note.ETag
 	res, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": rewritten}, f.aliceCookie, headers)
@@ -1082,6 +1090,12 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	}
 	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"parchmentrose"}}); got.TotalCount != 0 {
 		t.Fatalf("S3 autosave left stale search results: %+v", got)
+	}
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"status = published"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
+		t.Fatalf("S3 autosave did not update the property: %+v", got)
+	}
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"status = draft"}}); got.TotalCount != 0 {
+		t.Fatalf("S3 autosave left a stale property: %+v", got)
 	}
 	saved := decodeIsolation[drive.NoteSaveResult](t, body)
 	s3.Rename(bucket, "ws/Notes/Links.md", "ws/Notes/links.md")
@@ -1101,11 +1115,11 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 		t.Fatalf("recovery changed Markdown bytes: %q", data)
 	}
 
-	s3.Put(bucket, "ws/Notes/External.md", []byte("# Remotewillow\n"), time.Time{})
+	s3.Put(bucket, "ws/Notes/External.md", []byte("---\nRemoteStatus: Remotewillow\n---\n"), time.Time{})
 	res, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, body, http.StatusAccepted, "")
 	eventuallyDrive(t, 10*time.Second, "S3 external Note search", func() bool {
-		return searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"remotewillow"}}).TotalCount == 1
+		return searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"remotestatus = remotewillow"}}).TotalCount == 1
 	})
 
 	attachment := []byte{0x00, 0xff, 0x01, 0x80, 0x09, 0x04}
