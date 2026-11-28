@@ -18,6 +18,11 @@ const (
 	publicShareThumbnailPath = publicSharesBasePath + "/thumbnail"
 )
 
+type publicShareFileInput struct {
+	PublicShareInput
+	Path string `query:"path" doc:"File path relative to the shared folder. Omit for a single-file Share Link."`
+}
+
 type publicPreviewMetadataOutput struct {
 	CacheControl        string `header:"Cache-Control"`
 	ReferrerPolicy      string `header:"Referrer-Policy"`
@@ -35,12 +40,12 @@ func registerPublicSharePreview(root chi.Router, api huma.API, deps Dependencies
 		Tags:        []string{publicSharesTag},
 		Security:    []map[string][]string{},
 		Errors:      []int{401, 404, 429, 500},
-	}, func(ctx context.Context, input *publicShareInput) (*publicPreviewMetadataOutput, error) {
+	}, func(ctx context.Context, input *publicShareFileInput) (*publicPreviewMetadataOutput, error) {
 		svc := resolveSharesService(deps)
 		if svc == nil {
 			return nil, publicUnavailableProblem(ctx)
 		}
-		meta, err := svc.InspectPublicPreview(ctx, input.Token, ClientInfoFromContext(ctx).IP, input.Unlock)
+		meta, err := svc.InspectPublicPreview(ctx, input.Token, ClientInfoFromContext(ctx).IP, input.Unlock, input.Path)
 		if errors.Is(err, context.Canceled) {
 			return nil, nil
 		}
@@ -64,7 +69,7 @@ func registerPublicSharePreview(root chi.Router, api huma.API, deps Dependencies
 			writePublicShareProblem(w, r, publicUnavailableProblem(ctx))
 			return
 		}
-		content, meta, err := svc.OpenPublicPreviewContent(ctx, chi.URLParam(r, "token"), ClientInfoFromContext(ctx).IP, publicUnlockCookie(r))
+		content, meta, err := svc.OpenPublicPreviewContent(ctx, chi.URLParam(r, "token"), ClientInfoFromContext(ctx).IP, publicUnlockCookie(r), r.URL.Query().Get("path"))
 		if errors.Is(err, context.Canceled) {
 			return
 		}
@@ -85,7 +90,7 @@ func registerPublicSharePreview(root chi.Router, api huma.API, deps Dependencies
 			writePublicShareProblem(w, r, publicUnavailableProblem(ctx))
 			return
 		}
-		thumb, err := svc.OpenPublicThumbnail(ctx, chi.URLParam(r, "token"), ClientInfoFromContext(ctx).IP, publicUnlockCookie(r))
+		thumb, err := svc.OpenPublicThumbnail(ctx, chi.URLParam(r, "token"), ClientInfoFromContext(ctx).IP, publicUnlockCookie(r), r.URL.Query().Get("path"))
 		if errors.Is(err, context.Canceled) {
 			return
 		}
@@ -100,6 +105,11 @@ func registerPublicSharePreview(root chi.Router, api huma.API, deps Dependencies
 		servePreviewThumbnail(w, r, thumb)
 	})
 	documentPublicSharePreviewStreams(api)
+}
+
+func publicShareRelativeFileParam() *huma.Param {
+	return &huma.Param{Name: "path", In: "query", Schema: &huma.Schema{Type: huma.TypeString},
+		Description: "File path relative to the shared folder. Omit for a single-file Share Link."}
 }
 
 func documentPublicSharePreviewStreams(api huma.API) {
@@ -122,6 +132,7 @@ func documentPublicSharePreviewStreams(api huma.API) {
 	scope := []*huma.Param{
 		{Name: "token", In: "path", Required: true, Schema: stringType, Description: "Opaque 128-bit Share Link token."},
 		{Name: publicShareUnlockCookie, In: "cookie", Schema: stringType, Description: "Unlock cookie for a password-protected Share Link."},
+		publicShareRelativeFileParam(),
 		{Name: "If-Match", In: "header", Schema: stringType},
 		{Name: "If-None-Match", In: "header", Schema: stringType},
 	}
