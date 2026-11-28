@@ -12,6 +12,7 @@ import { PillarFrame } from '../shell/pillar-frame';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
+import { Agenda } from '../calendar/agenda';
 import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
@@ -75,7 +76,9 @@ const home = createRoute({
 const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes').map((pillar) => createRoute({
   getParentRoute: () => workspace,
   path: pillar.path,
-  component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
+  component: () => pillar.path === "/calendar"
+    ? <Agenda pillar={pillar} userID={workspace.useRouteContext().user.id} />
+    : <PillarFrame pillar={pillar} key={pillar.path} />,
 }));
 
 const notes = createRoute({

@@ -88,7 +88,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       case 'nav.settings': void navigate({ to: '/settings' }); break;
     }
   }, [currentPillar, navigate, setOverlay, setSidebarOpen, sidebarOpen, toggleRail]);
-  const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive'), [shortcuts]);
+  const shellShortcuts = useMemo(() => shortcuts.filter(({ scope }) => scope !== 'Drive' && scope !== 'Calendar'), [shortcuts]);
   useShortcuts(onAction, overlay !== null, shellShortcuts);
 
   const signOutForm = useRef<HTMLFormElement>(null);
