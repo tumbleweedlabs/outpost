@@ -23,6 +23,70 @@
         ],
         "type": "object"
       },
+      "AdminStorageUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/StorageCategory"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "override_bytes": {
+            "description": "Null inherits the Instance default. Zero explicitly means unlimited.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "override_locked": {
+            "type": "boolean"
+          },
+          "override_source": {
+            "enum": [
+              "env",
+              "toml",
+              "db",
+              "default"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unlimited",
+              "normal",
+              "warning",
+              "exceeded"
+            ],
+            "type": "string"
+          },
+          "threshold_bytes": {
+            "description": "Effective threshold. Zero means unlimited.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "override_bytes",
+          "override_source",
+          "override_locked",
+          "threshold_bytes",
+          "status",
+          "total_bytes",
+          "categories"
+        ],
+        "type": "object"
+      },
       "AdminUserPatch": {
         "additionalProperties": false,
         "properties": {
@@ -455,6 +519,50 @@
         ],
         "type": "object"
       },
+      "DefaultStorageThreshold": {
+        "additionalProperties": false,
+        "properties": {
+          "locked": {
+            "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "env",
+              "toml",
+              "db",
+              "default"
+            ],
+            "type": "string"
+          },
+          "threshold_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "threshold_bytes",
+          "source",
+          "locked"
+        ],
+        "type": "object"
+      },
+      "DefaultThresholdInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "threshold_bytes": {
+            "description": "Zero means unlimited.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "threshold_bytes"
+        ],
+        "type": "object"
+      },
       "DriveAcceptedJob": {
         "additionalProperties": false,
         "properties": {
@@ -880,6 +988,42 @@
         },
         "required": [
           "content"
+        ],
+        "type": "object"
+      },
+      "InstanceStorageUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/StorageCategory"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "exceeded_workspaces": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "warning_workspaces": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "warning_workspaces",
+          "exceeded_workspaces",
+          "total_bytes",
+          "categories"
         ],
         "type": "object"
       },
@@ -3743,6 +3887,38 @@
         ],
         "type": "object"
       },
+      "StorageCategory": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "category": {
+            "enum": [
+              "files",
+              "photos",
+              "music",
+              "videos",
+              "notes",
+              "trash",
+              "root",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "folder_name": {
+            "description": "Custom top-level folder name, returned only to the Workspace owner.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "bytes"
+        ],
+        "type": "object"
+      },
       "StorageSettingsPatch": {
         "additionalProperties": false,
         "properties": {
@@ -3848,6 +4024,47 @@
           "secret_access_key_set",
           "managed_fields",
           "restart_required"
+        ],
+        "type": "object"
+      },
+      "StorageUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/StorageCategory"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "unlimited",
+              "normal",
+              "warning",
+              "exceeded"
+            ],
+            "type": "string"
+          },
+          "threshold_bytes": {
+            "description": "Effective threshold. Zero means unlimited.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "threshold_bytes",
+          "status",
+          "total_bytes",
+          "categories"
         ],
         "type": "object"
       },
@@ -4328,6 +4545,22 @@
           "totp_enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "UserThresholdInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "threshold_bytes": {
+            "description": "Use -1 to inherit the Instance default or zero for unlimited.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "threshold_bytes"
         ],
         "type": "object"
       },
@@ -5188,6 +5421,172 @@
         ]
       }
     },
+    "/api/v1/admin/settings/storage/threshold": {
+      "get": {
+        "operationId": "getDefaultStorageThreshold",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultStorageThreshold"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get the Instance default soft storage threshold and config lock",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchDefaultStorageThreshold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefaultThresholdInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultStorageThreshold"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set the Instance default soft storage threshold",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/storage/usage": {
+      "get": {
+        "operationId": "getInstanceStorageUsage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceStorageUsage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get Instance storage totals and threshold warning counts",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
     "/api/v1/admin/users": {
       "get": {
         "operationId": "listAdminUsers",
@@ -5822,6 +6221,176 @@
           }
         ],
         "summary": "Set or clear a Workspace storage override",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{id}/storage/usage": {
+      "get": {
+        "operationId": "getUserStorageUsage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminStorageUsage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get a User's aggregate storage usage and soft threshold",
+        "tags": [
+          "Administration"
+        ]
+      },
+      "patch": {
+        "operationId": "patchUserStorageThreshold",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserThresholdInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminStorageUsage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Set or clear a User's soft storage threshold",
         "tags": [
           "Administration"
         ]
@@ -11618,6 +12187,52 @@
         "summary": "Revoke one of the authenticated User's active web sessions",
         "tags": [
           "Security"
+        ]
+      }
+    },
+    "/api/v1/me/storage/usage": {
+      "get": {
+        "operationId": "getMyStorageUsage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageUsage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get the Workspace's indexed storage usage",
+        "tags": [
+          "Drive"
         ]
       }
     },

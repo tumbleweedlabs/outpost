@@ -10,6 +10,7 @@ import { Dialog } from '../components/ui/dialog';
 import { DateTime, ListStatus, useCursorList } from '../account/pagination';
 import { CopyValue } from '../account/secret';
 import { useStepUp } from '../account/step-up';
+import { UserStorageUsageDialog } from './storage-usage';
 import { WorkspaceStorageDialog } from './workspace-storage';
 
 type User = components['schemas']['AdminUserRepresentation'];
@@ -74,6 +75,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
   const queryClient = useQueryClient();
   const [reset, setReset] = useState<ResetLink>();
   const [storageOpen, setStorageOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const path = { id: user.id };
   const endpoint = '/api/v1/admin/users/{id}' as const;
@@ -99,6 +101,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
       </div>
       <div className="account-actions">
         <button type="button" className="secondary-button" onClick={() => setStorageOpen(true)}>Workspace storage</button>
+        <button type="button" className="secondary-button" onClick={() => setUsageOpen(true)}>Storage usage</button>
         <ConfirmButton title="Revoke all Share Links?"
           description={`All current Share Links owned by ${label} will stop working permanently.`}
           disabled={action.pending} confirm={() => {
@@ -134,6 +137,7 @@ function UserRow({ user, currentUserID, refresh }: { user: User; currentUserID: 
             }))}>{kind === 'password' ? 'Password reset link' : 'TOTP reset link'}</button>
         ))}
       </div>
+      {usageOpen && <UserStorageUsageDialog adminID={currentUserID} userID={user.id} label={label} close={() => setUsageOpen(false)} />}
       {storageOpen && <WorkspaceStorageDialog userID={user.id} label={label} close={() => setStorageOpen(false)} />}
       {reset && <Dialog variant="account" title={reset.kind === 'password' ? 'Password reset link' : 'TOTP reset link'}
         testID="reset-link-result" close={() => setReset(undefined)}>
