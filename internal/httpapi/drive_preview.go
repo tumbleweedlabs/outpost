@@ -63,6 +63,10 @@ func serveDrivePreviewContent(w http.ResponseWriter, r *http.Request, deps Depen
 		writeDownloadProblem(w, r, deps, err)
 		return
 	}
+	serveInlinePreviewContent(w, r, content, meta.PreviewDetails)
+}
+
+func serveInlinePreviewContent(w http.ResponseWriter, r *http.Request, content *drive.Content, meta drive.PreviewDetails) {
 	defer content.Reader.Close()
 
 	// Native media elements cannot set If-Match. The URL pins every

@@ -1,6 +1,7 @@
 package drive
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,8 +44,14 @@ func verifySigV4Header(r *http.Request, accessKey, secretKey, region string) err
 		return fmt.Errorf("credential = %q, want %q", parts["Credential"], wantCred)
 	}
 	payloadHash := r.Header.Get("X-Amz-Content-Sha256")
-	if payloadHash != emptyPayloadSHA256 {
-		return fmt.Errorf("payload hash = %q, want %q", payloadHash, emptyPayloadSHA256)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	sum := sha256.Sum256(raw)
+	if payloadHash != hex.EncodeToString(sum[:]) {
+		return fmt.Errorf("payload hash does not match the request bytes")
 	}
 
 	signedHeaders := strings.Split(parts["SignedHeaders"], ";")
@@ -278,5 +285,82 @@ func TestS3ClientSigV4PaginationRangeAndErrors(t *testing.T) {
 	badClient := newS3Client(badCfg, srv.Client(), clock.RealClock{})
 	if err := badClient.CheckAccess(t.Context(), "prefix/"); err == nil {
 		t.Fatal("expected CheckAccess with wrong secret to fail")
+	}
+}
+
+func TestS3MultipartPublicationUsesLiveCondition(t *testing.T) {
+	t.Parallel()
+	const accessKey, secret, region = "S3-TEST-ID", "fixture-secret", "us-east-1"
+	type state struct {
+		aborted   bool
+		staged    string
+		published string
+	}
+	for _, test := range []struct {
+		name, match string
+		want        error
+	}{
+		{name: "fresh replacement", match: "current", want: nil},
+		{name: "stale replacement", match: "old", want: errS3Condition},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var objects state
+			messages := make(chan state, 8)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := verifySigV4Header(r, accessKey, secret, region); err != nil {
+					t.Errorf("request signature: %v", err)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				query := r.URL.Query()
+				switch {
+				case r.Method == http.MethodPost && query.Has("uploads"):
+					_, _ = io.WriteString(w, "<InitiateMultipartUploadResult><UploadId>new</UploadId></InitiateMultipartUploadResult>")
+				case r.Method == http.MethodPut && query.Get("uploadId") == "new" && query.Get("partNumber") == "1":
+					raw, _ := io.ReadAll(r.Body)
+					objects.staged = string(raw)
+					w.Header().Set("ETag", `"part-etag"`)
+					w.WriteHeader(http.StatusOK)
+				case r.Method == http.MethodPost && query.Get("uploadId") == "new":
+					var xmlBody struct {
+						Parts []s3CompletedPart `xml:"Part"`
+					}
+					if err := xml.NewDecoder(r.Body).Decode(&xmlBody); err != nil || len(xmlBody.Parts) != 1 ||
+						xmlBody.Parts[0].PartNumber != 1 || xmlBody.Parts[0].ETag != `"part-etag"` {
+						t.Errorf("invalid CompleteMultipartUpload body: %+v, %v", xmlBody, err)
+					}
+					if r.Header.Get("If-Match") != `"current"` {
+						w.WriteHeader(http.StatusPreconditionFailed)
+					} else {
+						objects.published = objects.staged
+						messages <- objects
+						_, _ = io.WriteString(w, "<CompleteMultipartUploadResult><ETag>new-etag</ETag></CompleteMultipartUploadResult>")
+					}
+				case r.Method == http.MethodDelete && query.Get("uploadId") == "new":
+					objects.aborted = true
+					messages <- objects
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected multipart request: %s %s", r.Method, r.URL.String())
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			cfg := config.S3Settings{Endpoint: server.URL, Bucket: "bucket", PathStyle: true, AccessKeyID: accessKey, SecretAccessKey: secret, Region: region}
+			client := newS3Client(cfg, server.Client(), clock.RealClock{})
+			payload := "note bytes"
+			err := client.putMultipart(t.Context(), "file.md", strings.NewReader(payload), int64(len(payload)), test.match, nil)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("multipart result = %v, want %v", err, test.want)
+			}
+			select {
+			case updated := <-messages:
+				if test.want == nil && updated.published != payload || test.want != nil && (!updated.aborted || updated.published != "") {
+					t.Fatalf("multipart storage state: %+v", updated)
+				}
+			default:
+				t.Fatal("no completion or abort reached storage")
+			}
+		})
 	}
 }

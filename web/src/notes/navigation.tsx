@@ -11,11 +11,11 @@ type StartNoteDrag = (event: DragEvent, note: ListedNote) => void;
 
 const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
-export function NoteRows({ userID, sort, parentID, comfortable = false, filter = '', pin, pinPending, startDrag, endDrag, noteID }: {
-  userID: string; sort: NotesSort; parentID?: string; comfortable?: boolean; filter?: string;
+export function NoteRows({ userID, sort, parentID, comfortable = false, filter = '', tag, pin, pinPending, startDrag, endDrag, noteID }: {
+  userID: string; sort: NotesSort; parentID?: string; comfortable?: boolean; filter?: string; tag?: string;
   pin: PinNote; pinPending: boolean; startDrag: StartNoteDrag; endDrag: () => void; noteID?: string;
 }) {
-  const query = useNotesList(userID, sort, parentID, Boolean(parentID), comfortable);
+  const query = useNotesList(userID, sort, parentID, Boolean(parentID), comfortable, tag);
   const notes = (query.data?.pages.flatMap((page) => page.items ?? []) ?? []).filter((note) =>
     !filter || note.title.toLowerCase().includes(filter) || note.path.toLowerCase().includes(filter));
   if (query.isPending) return <p className="drive-tree-status">Loading notes…</p>;
@@ -54,7 +54,7 @@ export function NoteRows({ userID, sort, parentID, comfortable = false, filter =
           ))}
         </ul>
       )}
-      {notes.length === 0 && <p className="drive-tree-status">{filter ? 'No matching notes' : 'No notes in this folder'}</p>}
+      {notes.length === 0 && <p className="drive-tree-status">{filter || tag ? 'No matching notes' : 'No notes in this folder'}</p>}
       {query.hasNextPage && <button type="button" className="secondary-button" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Loading…' : 'Load more notes'}</button>}
     </>

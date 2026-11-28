@@ -15,6 +15,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -24,12 +25,14 @@ type foundItem struct {
 	relPath          string
 	info             fs.FileInfo
 	isDir            bool
+	explicitFolder   bool // S3 stores a physical placeholder for this folder.
 	sizeBytes        int64
 	modifiedNs       int64
 	etag             string
 	remoteVersion    string
 	class            string
 	contentHash      string
+	noteMetadata     *notemeta.Metadata
 	preserveIdentity bool // A conditional write to an existing indexed file.
 }
 
@@ -138,12 +141,12 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 	if err != nil && !created {
 		return row, nil, err
 	}
-	kind := "file"
-	size, modified := found.info.Size(), found.info.ModTime().UnixNano()
-	if found.info.IsDir() {
+	kind := found.kind()
+	size, modified := found.size(), found.modified()
+	if kind == "folder" {
 		// Adding a child changes a directory mtime. The child's change record
 		// already represents that operation.
-		kind, size, modified = "folder", 0, 0
+		size, modified = 0, 0
 	}
 	var changes []wsync.Change
 	if !created && (selfWrite && !found.preserveIdentity || row.Kind != kind) {
@@ -202,6 +205,9 @@ func (s *Service) indexItemTx(ctx context.Context, q *sqlcgen.Queries, workspace
 // path. A watcher can compare it under the mutation lock before suppressing
 // an echo, instead of suppressing every event for a path or a time window.
 func selfWriteFingerprint(info fs.FileInfo) string {
+	if info == nil {
+		return ""
+	}
 	return fmt.Sprintf("v1:%s:%d:%d:%s", info.Mode().Type(), info.Size(), info.ModTime().UnixNano(), localIdentity(info))
 }
 

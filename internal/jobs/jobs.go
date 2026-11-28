@@ -97,6 +97,18 @@ type RunContext struct {
 	UpdateProgress func(ctx context.Context, progress json.RawMessage) error
 }
 
+// Permanent marks a handler error that another automatic attempt cannot fix.
+func Permanent(err error) error {
+	return permanentError{err}
+}
+
+// ErrJobBusy indicates a competing active job for an exclusive operation.
+var ErrJobBusy = errors.New("jobs: operation is already active")
+
+type permanentError struct{ error }
+
+func (e permanentError) Unwrap() error { return e.error }
+
 // HandlerFunc executes a single claimed job attempt.
 type HandlerFunc func(ctx context.Context, rc RunContext) error
 
@@ -920,7 +932,8 @@ func (m *Manager) executeJob(job Job) {
 		return
 	}
 
-	if job.Attempts < job.MaxAttempts {
+	var permanent permanentError
+	if job.Attempts < job.MaxAttempts && !errors.As(runErr, &permanent) {
 		backoff := m.computeBackoff(job.Attempts)
 		now := m.clock.Now().UTC()
 		nextRun := now.Add(backoff)
@@ -1080,4 +1093,26 @@ func nullString(s string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: s, Valid: true}
+}
+
+// RequeueDriveS3Job retries a failed folder operation without dropping its
+// durable checkpoint. The caller validates the Workspace and storage binding.
+func (m *Manager) RequeueDriveS3Job(ctx context.Context, job Job) error {
+	now := m.clock.Now().UTC()
+	next := db.FormatTime(now)
+	updated, err := m.store.WriteQueries().RequeueFailedDriveS3Job(ctx, sqlcgen.RequeueFailedDriveS3JobParams{
+		ID: job.ID, WorkspaceID: nullString(job.WorkspaceID),
+		ExtraAttempts: DefaultMaxAttempts, RunAt: next, UpdatedAt: next,
+	})
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return ErrJobBusy
+	}
+	job.Status, job.LastError, job.RunAt, job.UpdatedAt = StatusQueued, nil, now, now
+	job.MaxAttempts = job.Attempts + DefaultMaxAttempts
+	m.wakePool(job.Pool)
+	m.notifyUpdated(job)
+	return nil
 }

@@ -63,7 +63,7 @@ function StorageForm({ settings, saved, clearSaved, save }: {
   return (
     <section className="settings-group" aria-labelledby="storage-title" data-testid="admin-storage">
       <h2 id="storage-title">Storage</h2>
-      <p>Configure the Instance default Storage Backend for Drive. S3-compatible storage is read-only.</p>
+      <p>Configure the Instance default Storage Backend for Drive.</p>
       <form
         className="account-form"
         method="post"
@@ -143,7 +143,7 @@ function StorageForm({ settings, saved, clearSaved, save }: {
               checked={backend === 's3'}
               onChange={() => { setBackend('s3'); action.clearError(); clearSaved(); }}
             />
-            <span>S3-compatible storage (read-only)</span>
+            <span>S3-compatible storage</span>
           </label>
         </fieldset>
 

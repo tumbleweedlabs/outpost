@@ -158,12 +158,17 @@ WITH ranked_notes AS (
           WHERE folder.workspace_id = i.workspace_id
             AND i.rel_path >= folder.rel_path || '/' AND i.rel_path < folder.rel_path || '0'
       )
+      AND (CAST(?10 AS TEXT) = '' OR EXISTS (
+          SELECT 1 FROM note_tag_paths AS tag
+          JOIN indexed_note_metadata AS meta ON meta.workspace_id = tag.workspace_id AND meta.item_id = tag.item_id
+          WHERE tag.workspace_id = i.workspace_id AND tag.item_id = i.id AND tag.path = ?10
+      ))
       AND (
           CASE
-              WHEN CAST(?10 AS INTEGER) = 1 THEN i.parent_id = ?11
-              WHEN CAST(?12 AS TEXT) = '' THEN 1
-              ELSE i.rel_path >= CAST(?12 AS TEXT)
-                   AND i.rel_path < CAST(?13 AS TEXT)
+              WHEN CAST(?11 AS INTEGER) = 1 THEN i.parent_id = ?12
+              WHEN CAST(?13 AS TEXT) = '' THEN 1
+              ELSE i.rel_path >= CAST(?13 AS TEXT)
+                   AND i.rel_path < CAST(?14 AS TEXT)
           END
       )
 
@@ -195,6 +200,7 @@ type ListNotesInRegisteredFoldersParams struct {
 	AfterID           string `json:"after_id"`
 	PageSize          int64  `json:"page_size"`
 	SortBy            string `json:"sort_by"`
+	TagPath           string `json:"tag_path"`
 	Direct            int64  `json:"direct"`
 	ParentID          string `json:"parent_id"`
 	FilterPrefixStart string `json:"filter_prefix_start"`
@@ -219,6 +225,7 @@ func (q *Queries) ListNotesInRegisteredFolders(ctx context.Context, arg ListNote
 		arg.AfterID,
 		arg.PageSize,
 		arg.SortBy,
+		arg.TagPath,
 		arg.Direct,
 		arg.ParentID,
 		arg.FilterPrefixStart,
@@ -299,6 +306,80 @@ func (q *Queries) ListRegisteredNoteFolders(ctx context.Context, workspaceID str
 			&i.LocalVersion,
 			&i.ContentHash,
 			&i.MissingSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnindexedNoteMetadata = `-- name: ListUnindexedNoteMetadata :many
+SELECT drive_items.id, drive_items.workspace_id, drive_items.rel_path, drive_items.parent_id, drive_items.name, drive_items.kind, drive_items.size_bytes, drive_items.modified_ns, drive_items.classification, drive_items.scan_generation, drive_items.self_write, drive_items.sort_key, drive_items.local_identity, drive_items.local_version, drive_items.content_hash, drive_items.missing_since, CAST(e.content_version AS TEXT) AS content_version
+FROM drive_items
+JOIN eligible_notes AS e ON e.workspace_id = drive_items.workspace_id AND e.item_id = drive_items.id
+LEFT JOIN note_metadata AS m ON m.workspace_id = e.workspace_id AND m.item_id = e.item_id
+WHERE drive_items.workspace_id = ?1 AND drive_items.id > CAST(?2 AS TEXT)
+  AND EXISTS (SELECT 1 FROM note_folders WHERE workspace_id = ?1)
+  AND (CAST(?3 AS TEXT) = '' OR EXISTS (
+      SELECT 1 FROM drive_workspaces WHERE workspace_id = ?1
+        AND local_root_path = ?3 AND local_root_inode = 's3'
+  ))
+  AND (m.item_id IS NULL OR m.content_version <> e.content_version)
+ORDER BY drive_items.id
+LIMIT ?4
+`
+
+type ListUnindexedNoteMetadataParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AfterID       string `json:"after_id"`
+	S3BindingPath string `json:"s3_binding_path"`
+	PageSize      int64  `json:"page_size"`
+}
+
+type ListUnindexedNoteMetadataRow struct {
+	DriveItem      DriveItem `json:"drive_item"`
+	ContentVersion string    `json:"content_version"`
+}
+
+func (q *Queries) ListUnindexedNoteMetadata(ctx context.Context, arg ListUnindexedNoteMetadataParams) ([]ListUnindexedNoteMetadataRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnindexedNoteMetadata,
+		arg.WorkspaceID,
+		arg.AfterID,
+		arg.S3BindingPath,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnindexedNoteMetadataRow{}
+	for rows.Next() {
+		var i ListUnindexedNoteMetadataRow
+		if err := rows.Scan(
+			&i.DriveItem.ID,
+			&i.DriveItem.WorkspaceID,
+			&i.DriveItem.RelPath,
+			&i.DriveItem.ParentID,
+			&i.DriveItem.Name,
+			&i.DriveItem.Kind,
+			&i.DriveItem.SizeBytes,
+			&i.DriveItem.ModifiedNs,
+			&i.DriveItem.Classification,
+			&i.DriveItem.ScanGeneration,
+			&i.DriveItem.SelfWrite,
+			&i.DriveItem.SortKey,
+			&i.DriveItem.LocalIdentity,
+			&i.DriveItem.LocalVersion,
+			&i.DriveItem.ContentHash,
+			&i.DriveItem.MissingSince,
+			&i.ContentVersion,
 		); err != nil {
 			return nil, err
 		}
