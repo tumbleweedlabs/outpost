@@ -1,0 +1,107 @@
+# Changelog
+
+## v0.1.0-alpha
+
+The first Outpost dogfood release includes the Phase 0 account and Instance
+foundation and adds Drive, Notes, previews, read-only Share Links, and search.
+
+### Instance and storage
+
+- Set up the first Admin in the embedded web app. Manage Users, invites,
+  password resets, sessions, TOTP, App Passwords, and OIDC sign-in.
+- Use local disk or an S3-compatible bucket as the default Storage Backend.
+  Admins can attach an existing directory or dedicated bucket prefix to a
+  Workspace. Outpost rejects overlapping roots and encrypts S3 credentials
+  saved through Admin.
+- Drive and Notes use the same plain files. New Workspaces include Files,
+  Photos, Music, Videos, and Notes. Outpost watches local changes, polls S3,
+  checks live versions when opening files, and preserves IDs across recognized
+  moves. Rescan and storage status are available in Drive.
+- Run the embedded UI and API from a standalone Linux x86-64 binary or load
+  the Linux x86-64 Docker image. Docker bundles FFmpeg, libvips with HEIC
+  decoding, and Poppler. A standalone installation can add those tools
+  to enable the same enhanced previews and PDF text extraction.
+
+### Drive and previews
+
+- Browse All Files, Recent, Starred, Shared, Trash, and the folder tree. Use
+  saved List or Grid layouts, per-item details, a hidden-files toggle, and
+  storage usage with optional warning thresholds.
+- Upload files and folder trees, resume interrupted large uploads with tus,
+  and resolve collisions with Keep both, Replace, or Skip. An intentional
+  replacement retains the item ID and Share Links. Activity & Uploads shows
+  transfers and durable S3 operations.
+- Organize files with drag-and-drop or the keyboard. Stream folders and
+  selections as ZIPs. Restore trashed items without overwriting newer files.
+  Trashing an item revokes its Share Links.
+- Preview images, PDF, text, source code, CSV/TSV, browser-playable audio and
+  video, and Markdown. The preview pipeline supports oriented, metadata-stripped
+  thumbnails, larger display previews for eligible images, PDF covers,
+  video posters, and HTTP byte ranges. Originals remain downloadable when a
+  renderer is unavailable or a file exceeds its limits.
+
+### Notes
+
+- Register, reorder, or remove non-overlapping Note Folders. Edit Obsidian
+  Markdown in Styled or Raw mode, with properties, tags, outline, attachments,
+  wikilinks, backlinks, templates, and Daily Notes. Removing a Note Folder
+  registration keeps its files in Drive.
+- Track external changes and preserve untouched Markdown bytes. Outpost can
+  rewrite incoming links on moves and renames using the current link index.
+  It skips indexed references if their source changes before a rewrite.
+  Stale saves pause autosave and offer recovery options. Temporary drafts
+  cover brief disconnections.
+- On S3, opening an externally edited Note can show its new content before
+  its links have been reindexed. A rename in this window can omit those links
+  from both the rewrite and its summary. Use **Rescan** and wait for the links
+  to appear under **Outgoing links** before renaming their target.
+
+### Share Links and search
+
+- Share individual files, Notes, and folders through read-only links with
+  optional passwords and expiry. A folder recipient can browse, preview,
+  or download within the shared subtree. Owners can revoke links, and
+  Admins can enforce an Instance-wide policy.
+- Search Drive and Notes from their own views or the Command Palette. Drive
+  finds filenames, paths, and indexed text, including embedded PDF text when
+  Poppler is available. Notes search registered notes and tags. Results are
+  scoped to the current Workspace.
+
+### Upgrading from Phase 0
+
+- Stop Phase 0 and back up the data directory, Master Key, and original
+  storage root before changing the binary or image. On first start, Phase 1
+  saves the pre-migration SQLite snapshot in `backups/pre-migration/` and
+  applies the migrations. Drive then indexes existing files in their original
+  Workspace directories. See
+  [Local Drive storage](README.md#local-drive-storage).
+- To return to Phase 0, stop Phase 1 and move the upgraded data directory
+  aside. Restore the stopped Phase 0 data-directory backup, its Master Key,
+  and the pre-upgrade storage root before starting the Phase 0 binary.
+  Preserve any Phase 1 file changes separately before restoring storage.
+- If restoring the automatic `outpost-pre-migration-v5-*.db` snapshot, put
+  it at `<data.dir>/outpost.db` with no Phase 1 `outpost.db-wal` or
+  `outpost.db-shm` beside it. Restore the corresponding Master Key and
+  pre-upgrade storage separately. Keeping the Phase 1 `.outpost-storage-id`
+  marker with a Phase 0 database can block the next upgrade.
+
+### API changes since Phase 0
+
+- Added Workspace-scoped resource APIs for Drive, tus uploads, Notes, Share
+  Links, search, and Drive storage administration. Discover backend, write
+  support, preview tool availability, and upload and Share Link limits
+  through `GET /api/v1/me/capabilities`. `/api/v1/me/preferences` adds
+  Drive layout and hidden-file settings and Notes preferences.
+- `GET /api/v1/events` can emit a Workspace-scoped `preview.ready` event.
+  Regenerate clients that exhaustively decode the SSE event union. The
+  existing `pillars` query filter continues to apply to `item.changed`.
+- Note writes and conditional replacements use strong ETags. Clients should
+  send `If-Match` on overwrites, handle `428` for a missing required
+  precondition and `412` for a stale version, and distinguish `409` for a
+  filename or other semantic conflict.
+- The [OpenAPI contract](api/openapi.json) and
+  [generated TypeScript types](web/src/api/schema.d.ts) describe this release.
+  The additive-only API policy starts at Outpost 1.0.
+
+See the [Phase 1 release verification](docs/releases/v0.1.0-alpha.md) for
+the upgrade and packaging checks.

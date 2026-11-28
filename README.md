@@ -4,6 +4,8 @@
 
 Created in [T3 Code](https://t3.codes).
 
+See the [changelog](CHANGELOG.md) for release and upgrade notes.
+
 See the [account API and Admin recovery guide](docs/account-api.md) for Phase 0 account operations.
 
 ## Workspace web UI
@@ -356,7 +358,7 @@ minutes. Use **Rescan** to check immediately. File opens validate against S3
 and stream through Outpost, including byte ranges. A uniquely matched size
 and ETag can preserve an item's ID when a key moves.
 
-## Phase 0 verification
+## Local verification
 
 Install the locked web dependencies and Playwright's Chromium headless shell
 once. On Linux hosts that need browser system libraries, add `--with-deps` to
@@ -427,7 +429,7 @@ with `POST /api/v1/admin/users/{id}/share-links/revoke`.
 - `make check-openapi` compares the live CLI dump with the committed OpenAPI
   document, checks the generated types, and runs `tsc --noEmit`.
 - `make oasdiff BASE=origin/master` reports breaking changes against another
-  revision. The report is informational in CI during Phase 0.
+  revision. The report is informational in the current PR workflow.
 - `go test ./internal/app -run TestOpenAPIWorkspaceIDIsolation` checks the
   CLI dump for authenticated `{id}` operations and requires a corresponding
   isolation case for each HTTP method and path. Add a case with a real resource,
