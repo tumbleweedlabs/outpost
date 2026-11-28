@@ -23,10 +23,14 @@ func (d calDAVRequest) event(ctx context.Context, q *sqlcgen.Queries, calendarID
 }
 
 func davEventSegment(id string, name sql.NullString) string {
+	return url.PathEscape(davEventName(id, name))
+}
+
+func davEventName(id string, name sql.NullString) string {
 	if name.Valid {
-		return url.PathEscape(name.String)
+		return name.String
 	}
-	return url.PathEscape(id + ".ics")
+	return id + ".ics"
 }
 
 func (d calDAVRequest) readEvent(w http.ResponseWriter, r *http.Request) error {
@@ -101,7 +105,7 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 			if current.Uid != payload.UID {
 				return calDAVError(http.StatusForbidden, "no-uid-conflict")
 			}
-			row, err = replaceCalendarEventTx(ctx, d.deps, q, current, payload)
+			row, err = replaceCalendarEventTx(ctx, d.deps, q, current, cal.ID, payload)
 		}
 		return err
 	})

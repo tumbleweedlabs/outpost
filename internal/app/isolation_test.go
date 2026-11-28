@@ -55,12 +55,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	discovered := authenticatedIDOperations(t)
 	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
-		{http.MethodGet, calendarsPath + "/{id}"}:         {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarsPath + "/{id}"}:       {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath}:             {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodGet, calendarEventsPath + "/{id}"}:    {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarEventsPath + "/{id}"}:  {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodDelete, calendarEventsPath + "/{id}"}: {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
+		{http.MethodGet, calendarsPath + "/{id}"}:                 {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarsPath + "/{id}"}:               {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath}:                     {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodGet, calendarEventsPath + "/{id}"}:            {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarEventsPath + "/{id}"}:          {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
 
 		{"GET", addressBooksPath + "/{id}/contacts"}:  {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}: {target: contactIsolationTarget(false), allowed: 201},
@@ -235,6 +236,17 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share get.txt", "private").ID, "Get share")
 				return isolationTarget{id: link.ID}
+			},
+			allowed: http.StatusOK,
+		},
+		{http.MethodPost, sharesAPIPath + "/{id}/password/reveal"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Share password.txt", "private")
+				res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+					"item_id": file.ID, "password": "an owner-only password",
+				}, f.aliceCookie, sameOriginHeaders(f.ti))
+				assertAccountStatus(t, res, raw, http.StatusCreated, "")
+				return isolationTarget{id: decodeIsolation[shares.ShareLink](t, raw).ID}
 			},
 			allowed: http.StatusOK,
 		},

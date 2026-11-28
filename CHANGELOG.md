@@ -14,13 +14,19 @@
   show all-day and multi-day events, overlapping appointments, and the current
   time. Calendar visibility, colors, week start, time format, and time zone are
   saved in the Workspace. Quick-created timed events use floating wall-clock
-  time. Changing starts with an end, duration, or time zone requires the full
-  editor. Editing or deleting a recurring event requires a series editor.
+  time. Open event details to edit times and other fields, follow a meeting
+  link, delete a single event, or duplicate an event or series into a local
+  Calendar. Editing or deleting a recurring event requires a series editor.
 - `/api/v1/calendars` includes `color` and `hidden`. The ETag-protected Calendar
   PATCH accepts either setting alongside an optional rename. Calendar events
   include an exclusive `end` and optional unresolved `end_zone`. The existing
   preferences endpoint accepts `calendar_week_start`, `calendar_time_format`,
   and `calendar_timezone`.
+- Calendar event details expose wall times, time zone, location, meeting URL,
+  description, availability, and attendee addresses. Event PATCH accepts these
+  fields and can move a single event by `calendar_id`. Use
+  `POST /api/v1/calendar/events/{id}/duplicate` with the source ETag to copy an
+  event or a whole series with a fresh UID.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

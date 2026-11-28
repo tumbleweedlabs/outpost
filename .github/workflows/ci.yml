@@ -2,8 +2,11 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [master]
+
+# A newer candidate supersedes only this PR’s previous run.
+concurrency:
+  group: ci-pull_request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -17,8 +20,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      # Stream test events and give Go time to print timeout stacks before CI cancels the job.
-      - run: go test -race -json -timeout=15m ./...
+      - run: make ci-go
 
   contract:
     runs-on: ubuntu-latest
@@ -35,13 +37,8 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm --prefix web ci
-      - run: make check-openapi
-      - run: npm --prefix web test
-      - run: npm --prefix web exec -- playwright install --with-deps --only-shell chromium
-      - run: make build-binary
-      - run: make check-licenses
-      - run: npm --prefix web run test:e2e
+      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
+      - run: make ci-contract
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -51,7 +48,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Report OpenAPI breaking changes
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

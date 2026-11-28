@@ -27,7 +27,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND (starts_at, id) > (sqlc.arg(afte
 ORDER BY starts_at, id LIMIT sqlc.arg(page_size);
 
 -- name: EditCalendarEvent :one
-UPDATE calendar_events SET ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, recurring = ?, version = version + 1
+UPDATE calendar_events SET calendar_id = ?, ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, recurring = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING *;
 
 -- name: DeleteCalendarEvent :exec
