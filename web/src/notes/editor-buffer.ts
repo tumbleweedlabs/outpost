@@ -18,6 +18,7 @@ import { selectionTouches } from './idle-source';
 import { obsidianSyntax } from './obsidian-syntax';
 import { styledMarkdown } from './styled-markdown';
 import { formattingKeys, styledActions, type OpenTemplatePicker } from './styled-actions';
+import { attachmentWidgets } from './attachment-widgets';
 
 export type EditorMode = 'styled' | 'raw';
 export const propertyEdit = Annotation.define<boolean>();
@@ -108,6 +109,7 @@ export function createStyledExtension(openTemplate?: OpenTemplatePicker): Extens
   return [
     styledMarkdown,
     styledActions(openTemplate),
+    attachmentWidgets,
     styledFrontmatter,
     protectHiddenFrontmatter,
     EditorView.atomicRanges.of((view) => view.state.field(styledFrontmatter)),
@@ -125,6 +127,7 @@ export interface EditorBufferConfig {
   doc: string;
   mode: EditorMode;
   modeCompartment: Compartment;
+  attachmentExtensions?: Extension;
   onToggleMode?: () => void;
   onDocChange?: (nextDoc: string) => void;
   openTemplate?: OpenTemplatePicker;
@@ -134,6 +137,7 @@ export function createMarkdownEditorState({
   doc,
   mode,
   modeCompartment,
+  attachmentExtensions,
   onToggleMode,
   onDocChange,
   openTemplate,
@@ -175,6 +179,8 @@ export function createMarkdownEditorState({
     ]),
     modeCompartment.of(mode === 'styled' ? createStyledExtension(openTemplate) : createRawExtension()),
   ];
+
+  if (attachmentExtensions) extensions.push(attachmentExtensions);
 
   if (onDocChange) {
     extensions.push(

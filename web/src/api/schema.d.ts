@@ -995,7 +995,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Patch User appearance preferences */
+        /** Patch User preferences */
         patch: operations["patchMyPreferences"];
         trace?: never;
     };
@@ -1318,6 +1318,23 @@ export interface paths {
         head?: never;
         /** Rename a Markdown note inline without rewriting its body */
         patch: operations["renameNote"];
+        trace?: never;
+    };
+    "/api/v1/notes/{id}/attachment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve a Workspace file linked from a Markdown document */
+        get: operations["resolveNoteAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/notes/{id}/metadata": {
@@ -2182,6 +2199,26 @@ export interface components {
             password: string;
             username?: string;
         };
+        NoteAttachment: {
+            /** @description Item is shown only when hidden files are included. */
+            hidden: boolean;
+            /** @description Stable type-prefixed Drive item ID. */
+            id: string;
+            /** @enum {string} */
+            kind: "folder" | "file";
+            /** Format: date-time */
+            modified_at?: string;
+            name: string;
+            /** @description Parent folder ID. Omitted for items at the root. */
+            parent_id?: string;
+            /** @description Workspace-relative item path. */
+            path: string;
+            /** Format: int64 */
+            size_bytes: number;
+            starred: boolean;
+            /** @description Shortest unambiguous wikilink target for an item ID, if it can be represented in wiki syntax. */
+            wiki_target?: string;
+        };
         NoteDocument: {
             /** @description Exact UTF-8 Markdown document bytes. */
             content: string;
@@ -2265,6 +2302,12 @@ export interface components {
             items: components["schemas"]["NoteTag"][] | null;
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
+        };
+        NotesAttachmentDestination: {
+            /** @description Visible Drive folder ID for a custom destination. Omit for the Workspace root. */
+            folder_id?: string;
+            /** @enum {string} */
+            location: "note_folder" | "same_folder" | "custom";
         };
         OAuthMeta: {
             /** @description OAuth 2.0 PKCE authorization endpoint. */
@@ -2388,6 +2431,9 @@ export interface components {
             drive_root_layout?: "default" | "list" | "grid";
             /** @enum {string} */
             mode?: "system" | "light" | "dark";
+            notes_attachment_destination?: components["schemas"]["NotesAttachmentDestination"];
+            /** @enum {string} */
+            notes_attachment_syntax?: "wiki" | "markdown";
             /** @description Daily Note destination ID. An empty string restores the default. */
             notes_daily_folder_id?: string;
             /** @description Starter template ID. An empty string clears the starter. */
@@ -2417,6 +2463,9 @@ export interface components {
             drive_root_layout: "default" | "list" | "grid";
             etag: string;
             mode: string;
+            notes_attachment_destination: components["schemas"]["NotesAttachmentDestination"];
+            /** @enum {string} */
+            notes_attachment_syntax: "wiki" | "markdown";
             /** @description Destination inside a registered Note Folder. Defaults to the first registered Note Folder. */
             notes_daily_folder_id?: string;
             /** @description Markdown template used to start a new Daily Note. */
@@ -7670,6 +7719,15 @@ export interface operations {
                     "application/json": components["schemas"]["Preferences"];
                 };
             };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Precondition Failed */
             412: {
                 headers: {
@@ -8819,6 +8877,72 @@ export interface operations {
             };
             /** @description Precondition Failed */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveNoteAttachment: {
+        parameters: {
+            query?: {
+                /** @description Drive file to link. Supply either item_id or target. */
+                item_id?: string;
+                /** @description Decoded relative Markdown or wiki path, without label, fragment or image width. */
+                target?: string;
+                syntax?: "relative" | "wiki";
+            };
+            header?: never;
+            path: {
+                /** @description Shared Drive/Notes item ID of the referring Markdown file. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteAttachment"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
