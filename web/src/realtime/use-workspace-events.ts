@@ -21,6 +21,19 @@ export function useWorkspaceEvents(userID: string) {
       event({ event, data }) {
         if (event === 'resync.required') refresh();
         if (event === 'job.updated') void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+        if (event === 'preview.ready') {
+          try {
+            const preview = JSON.parse(data);
+            if (preview?.variant === 'thumb' && typeof preview.item_id === 'string') {
+              void queryClient.invalidateQueries({
+                queryKey: ['drive', 'thumbnail', userID, preview.item_id],
+                predicate: ({ state }) => !!state.data && typeof state.data === 'object' && 'retryAfter' in state.data,
+              });
+            }
+          } catch {
+            // Retry-After polling also covers a missing or malformed notification.
+          }
+        }
         if (event === 'item.changed' || event === 'sync.status') {
           let payload: { pillar?: unknown; resource_type?: unknown } | null = null;
           try {

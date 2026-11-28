@@ -599,6 +599,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/drive/items/{id}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a metadata-stripped standard image thumbnail
+         * @description Returns a thumbnail up to 400 pixels on its longest edge. Retry after a 202 response or when a preview.ready signal arrives for this item.
+         */
+        get: operations["getDriveItemThumbnail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/drive/rescan": {
         parameters: {
             query?: never;
@@ -735,7 +755,7 @@ export interface paths {
         };
         /**
          * Stream live Workspace events via Server-Sent Events
-         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, auth.expired, and resync.required events plus ': ping' keepalives every 25s.
+         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, and resync.required events plus ': ping' keepalives every 25s.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -2091,7 +2111,7 @@ export interface components {
             handler: "image" | "svg" | "text" | "table" | "fallback";
             /**
              * Format: int64
-             * @description Image height in pixels when available from native image headers.
+             * @description Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
              */
             height?: number;
             /** @description Stable Drive item ID. */
@@ -2117,11 +2137,13 @@ export interface components {
             path: string;
             /** Format: int64 */
             size_bytes: number;
+            /** @description True for standard raster images within thumbnail input limits. */
+            thumbnail_supported?: boolean;
             /** @description True when the live file exceeds the bounded preview byte cap. */
             truncated: boolean;
             /**
              * Format: int64
-             * @description Image width in pixels when available from native image headers.
+             * @description Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.
              */
             width?: number;
         };
@@ -2231,9 +2253,9 @@ export interface components {
         };
         /**
          * SSEEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, auth.expired, resync.required).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required).
          */
-        SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"];
+        SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEPreviewReadyEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"];
         SSEItemChangedEvent: {
             /** @description Opaque resource ETag after the change. */
             etag?: string;
@@ -2270,6 +2292,15 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        };
+        SSEPreviewReadyEvent: {
+            /** @description Stable Drive item ID. */
+            item_id: string;
+            /**
+             * @description Generated preview variant.
+             * @enum {string}
+             */
+            variant: "thumb";
         };
         SSEResyncRequiredEvent: {
             /**
@@ -5539,6 +5570,171 @@ export interface operations {
             };
         };
     };
+    getDriveItemThumbnail: {
+        parameters: {
+            query?: {
+                /** @description Allow reading an indexed hidden item when hidden files are enabled. */
+                show_hidden?: boolean;
+            };
+            header?: {
+                Range?: string;
+                "If-Range"?: string;
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Orientation-correct thumbnail pixels. */
+            200: {
+                headers: {
+                    /** @description Bytes for range-addressable thumbnail content. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline. */
+                    "Content-Disposition"?: string;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                    "image/png": string;
+                };
+            };
+            /** @description Thumbnail generation is pending. */
+            202: {
+                headers: {
+                    /** @description Seconds until the next polling attempt. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Partial thumbnail content. */
+            206: {
+                headers: {
+                    /** @description Returned byte interval for a single range. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "multipart/byteranges": string;
+                };
+            };
+            /** @description The thumbnail still matches the supplied ETag. */
+            304: {
+                headers: {
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    /** @description Total size in the form bytes *\/<size>. */
+                    "Content-Range"?: string;
+                    /** @description Strong validator for this thumbnail representation. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    /** @description Seconds until the next attempt when the queue is full or Drive is indexing. */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     rescanDrive: {
         parameters: {
             query?: never;
@@ -6129,7 +6325,7 @@ export interface operations {
     streamEvents: {
         parameters: {
             query?: {
-                /** @description Optional comma-separated list of pillars to filter item.changed events (e.g. mail,notes). */
+                /** @description Optional comma-separated list of pillars to filter pillar-scoped events (e.g. mail,notes). */
                 pillars?: string;
             };
             header?: {

@@ -300,6 +300,12 @@
   .drive-card-actions { @apply flex items-center justify-between; }
   .drive-card .drive-item-name { @apply min-w-0 flex-col items-center gap-3 rounded-md py-3 text-center; }
   .drive-card .drive-item-name svg { @apply size-9; }
+  .drive-thumbnail {
+    @apply grid w-full min-w-0 place-items-center overflow-hidden rounded-md;
+    aspect-ratio: 4 / 3;
+    background: var(--bg-hover);
+  }
+  .drive-thumbnail img { @apply size-full min-h-0 object-contain; }
   .drive-details { @apply grid min-w-0 gap-3 rounded-lg p-3 text-sm; border: 1px solid var(--border-hairline); }
   .drive-details header { @apply flex items-center justify-between gap-2; }
   .drive-details h3 { @apply font-semibold; }

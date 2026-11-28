@@ -201,6 +201,30 @@ in `outpost.toml` to change the retention for newly trashed items. Outpost
 purges expired items during storage checks. Empty Trash leaves entries created
 in `.trash/` by external tools alone.
 
+## Drive image thumbnails
+
+Drive Grid and Details display thumbnails for JPEG, PNG, GIF, WebP, BMP, and
+AVIF. Thumbnails fit within 400 pixels, apply orientation metadata, and
+contain only the derived image pixels. Animated files show a still. Details
+reports the image format and dimensions when available. These previews work in
+the standalone binary without optional tools.
+
+Outpost queues thumbnail generation after uploads and when requested for
+existing or externally added files. Only files up to 200 MiB and 100 million
+pixels qualify. Thumbnails are disposable and live under `cache/previews/`
+in the Instance data directory. Keep that directory out of backups.
+
+The standalone encoder drops embedded color profiles. Wide-gamut originals
+may display different colors in thumbnail form. Jobs that exceed the processing
+deadline are skipped for that file version. Shutdown drains a running software
+decode before closing Drive storage.
+
+The cache defaults to 2 GiB and evicts least-recently-used entries first.
+Set `OUTPOST_DRIVE_PREVIEW_CACHE_BYTES` or `preview_cache_bytes` in
+`[drive]` to adjust its size. Outpost uses up to two workers by default.
+Set `OUTPOST_DRIVE_PREVIEW_WORKERS` or `preview_workers` in `[drive]`
+to use a specific worker count from 1 to 8.
+
 ## S3-compatible Drive storage
 
 Set the Instance default in **Admin → Storage** and restart Outpost. An S3
