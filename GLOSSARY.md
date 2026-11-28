@@ -50,6 +50,9 @@ _Avoid_: Vault, blob store, filesystem driver
 
 **Note Folder**:
 The protected `Notes/` folder at the root of a Workspace’s active Storage Backend. Notes shows Markdown in this folder and its descendants.
+
+**Note Property**:
+A named field in a Note’s top-level YAML frontmatter. Notes search indexes property names, scalar values, and scalar list entries.
 _Avoid_: Vault, notebook
 
 **Calendar**:
