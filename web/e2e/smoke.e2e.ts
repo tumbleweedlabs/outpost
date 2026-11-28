@@ -1433,14 +1433,25 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
     const fixtureDiskPath = join(workspaceRoot, 'Notes', 'Fixture.md');
     const externalText = '---\r\ntitle: "External Edit" # keep comment\r\n---\r\n\r\nExternal disk version wins.\r\n';
-    await writeFile(fixtureDiskPath, externalText);
-
+    // Hold the browser write until the external edit is in place, then let the
+    // compiled server evaluate the original If-Match.
+    await page.route('**/api/v1/notes/itm_*', async (route) => {
+      if (route.request().method() === 'PUT') await writeFile(fixtureDiskPath, externalText);
+      await route.continue();
+    });
+    const staleSave = page.waitForResponse((response) => response.request().method() === 'PUT' &&
+      response.url().includes('/api/v1/notes/') && response.status() === 412);
     await editorContent.click();
     await page.keyboard.type('Unsaved browser text');
     const conflictBanner = page.getByTestId('note-conflict-banner');
     await expect(conflictBanner).toBeVisible({ timeout: 5_000 });
+    await staleSave;
+    await page.unroute('**/api/v1/notes/itm_*');
     await expect(page.getByTestId('note-save-status')).toHaveText('Autosave paused');
     expect(await readFile(fixtureDiskPath, 'utf8')).toBe(externalText);
+    await conflictBanner.getByText('Compare changes', { exact: true }).click();
+    await expect(conflictBanner.getByText(/External disk version wins/)).toBeVisible();
+    await expect(conflictBanner.getByText(/Unsaved browser text/)).toBeVisible();
 
     await conflictBanner.getByRole('button', { name: 'Copy unsaved text' }).click();
     await expect(conflictBanner.getByRole('status')).toHaveText(/Copied/);
@@ -1484,6 +1495,192 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.getByRole('heading', { name: 'Files', exact: true }).focus();
     await page.keyboard.press('/');
     await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toBeFocused();
+  });
+
+  test('follows an external Markdown move and recovers a disconnected draft', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const note = await post<components['schemas']['NoteDocument']>(context, origin, '/notes', {
+      name: 'Recovery.md', content: '\uFEFFfirst\r\n[[Keep|alias]]',
+    });
+    await page.goto('/notes/' + note.id);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('first');
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await editor.focus();
+
+    const original = join(root, 'Notes', 'Recovery.md');
+    const external = '\uFEFFexternal\r\n[[Keep|alias]]';
+    await writeFile(original, external);
+    await post(context, origin, '/drive/rescan');
+    await expect(editor).toContainText('external');
+    await expect(editor).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    const moved = join(root, 'Files', 'Moved.md');
+    await rename(original, moved);
+    await post(context, origin, '/drive/rescan');
+    await expect(page.getByTestId('note-path')).toHaveText('Files/Moved.md');
+    await expect(page).toHaveURL(new RegExp('/drive\\?.*file=' + note.id));
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Moved');
+    const originalURL = page.url();
+
+    // Fail only the browser's API transport. The compiled Instance stays live
+    // so an external tool can continue writing.
+    const disconnect = (route: import('@playwright/test').Route) => route.abort('internetdisconnected');
+    await page.route('**/api/v1/notes/itm_*', disconnect);
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' DRAFT');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    expect(await readFile(moved, 'utf8')).toBe(external);
+    await writeFile(moved, 'a newer external version\r\n');
+    await page.unroute('**/api/v1/notes/itm_*', disconnect);
+    await page.reload();
+    await expect(editor).toContainText('DRAFT');
+    const conflict = page.getByTestId('note-conflict-banner');
+    await expect(conflict).toBeVisible();
+    await conflict.getByRole('button', { name: 'Save as Conflict Copy', exact: true }).click();
+    await expect(conflict).toHaveCount(0);
+    const names = await readdir(join(root, 'Files'));
+    const copied = names.find((name) => /^Moved \(conflict .+\)\.md$/.test(name));
+    expect(copied).toBeDefined();
+    expect(await readFile(join(root, 'Files', copied!), 'utf8')).toBe(external + ' DRAFT');
+    expect(await readFile(moved, 'utf8')).toBe('a newer external version\r\n');
+    await page.goto(originalURL);
+    await expect(editor).toContainText('a newer external version');
+    await expect(conflict).toHaveCount(0);
+
+    // A disconnect with no intervening write resumes against the live ETag.
+    await page.route('**/api/v1/notes/itm_*', disconnect);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('Resume automatically');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await page.unroute('**/api/v1/notes/itm_*', disconnect);
+    await expect.poll(() => readFile(moved, 'utf8')).toBe('a newer external version\r\nResume automatically');
+    await expect(conflict).toHaveCount(0);
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
+    await writeFile(moved, 'external write after the draft saved\r\n');
+    await page.reload();
+    await expect(editor).toContainText('external write after the draft saved');
+    await expect(conflict).toHaveCount(0);
+
+    // The server can commit the first save while the browser loses its response.
+    // Keep a later edit from the same buffer across revalidation.
+    let rejectedResponse = false;
+    const lostResponse = async (route: import('@playwright/test').Route) => {
+      if (!rejectedResponse && route.request().method() === 'PUT') {
+        rejectedResponse = true;
+        await expect(await route.fetch()).toBeOK();
+      }
+      await route.abort('connectionreset');
+    };
+    await page.route('**/api/v1/notes/' + note.id, lostResponse);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('Committed');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    expect(await readFile(moved, 'utf8')).toContain('Committed');
+    await page.keyboard.insertText(' then edited again');
+    await page.unroute('**/api/v1/notes/' + note.id, lostResponse);
+    await expect.poll(() => readFile(moved, 'utf8')).toBe('external write after the draft saved\r\nCommitted then edited again');
+    await expect(conflict).toHaveCount(0);
+  });
+
+  test('requires approval of the current overwrite version and recovers a deleted Note safely', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const note = await post<components['schemas']['NoteDocument']>(context, origin, '/notes', {
+      name: 'Overwrite.md', content: 'initial\n',
+    });
+    const disk = join(root, 'Overwrite.md');
+    await page.goto('/notes/' + note.id);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('initial');
+
+    const editBeforeSave = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'PUT') await writeFile(disk, 'second version\n');
+      await route.continue();
+    };
+    const noteEndpoint = '**/api/v1/notes/' + note.id;
+    await page.route(noteEndpoint, editBeforeSave);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('unsaved draft');
+    const banner = page.getByTestId('note-conflict-banner');
+    const overwrite = banner.getByRole('button', { name: 'Overwrite', exact: true });
+    await expect(overwrite).toBeEnabled();
+    await page.unroute(noteEndpoint, editBeforeSave);
+    await overwrite.click();
+    const confirmation = page.getByRole('dialog', { name: 'Overwrite the version in storage?' });
+    await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await writeFile(disk, 'third version\n');
+    const staleOverwrite = page.waitForResponse((response) => response.url().endsWith('/notes/' + note.id) &&
+      response.request().method() === 'PUT' && response.status() === 412);
+    await confirmation.getByRole('button', { name: 'Overwrite version in storage' }).click();
+    await staleOverwrite;
+    await expect(overwrite).toBeEnabled();
+    expect(await readFile(disk, 'utf8')).toBe('third version\n');
+    await overwrite.click();
+    await confirmation.getByRole('button', { name: 'Overwrite version in storage' }).click();
+    await expect(banner).toHaveCount(0);
+    await expect.poll(() => readFile(disk, 'utf8')).toBe('initial\nunsaved draft');
+
+    const deleteBeforeSave = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'PUT') await rm(disk);
+      await route.continue();
+    };
+    await page.route(noteEndpoint, deleteBeforeSave);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' after deletion');
+    const deleted = page.getByTestId('note-deleted-banner');
+    await expect(deleted).toBeVisible();
+    await page.unroute(noteEndpoint, deleteBeforeSave);
+    await deleted.getByRole('button', { name: 'Recreate file' }).click();
+    await expect(deleted).toHaveCount(0);
+    await expect(page).not.toHaveURL(origin + '/notes/' + note.id);
+    expect(await readFile(disk, 'utf8')).toBe('initial\nunsaved draft after deletion');
+  });
+
+  test('keeps recovery drafts independent when a tab is copied and clears them on sign-out', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const note = await post<components['schemas']['NoteDocument']>(context, origin, '/notes', {
+      name: 'Private draft.md', content: 'Version in storage\n',
+    });
+    const path = '/notes/' + note.id;
+    const endpoint = '**/api/v1/notes/' + note.id;
+    const disconnect = (route: import('@playwright/test').Route) => route.abort('internetdisconnected');
+    await page.goto(path);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('Version in storage');
+    await page.route(endpoint, disconnect);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('Private text from first tab');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+
+    // A popup with an opener clones the first tab's sessionStorage.
+    await page.evaluate(() => sessionStorage.setItem('duplicate-tab-fixture', 'copied'));
+    const opening = page.waitForEvent('popup');
+    await page.evaluate((url) => { window.open(url, '_blank'); }, path);
+    const second = await opening;
+    const secondEditor = second.getByRole('textbox', { name: 'Note editor' });
+    await expect(secondEditor).toHaveText('Version in storage');
+    expect(await second.evaluate(() => sessionStorage.getItem('duplicate-tab-fixture'))).toBe('copied');
+    await second.route(endpoint, disconnect);
+    await secondEditor.press('ControlOrMeta+End');
+    await second.keyboard.insertText('Independent text in second tab');
+    await expect(second.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await expect(editor).toContainText('Private text from first tab');
+
+    await page.getByRole('button', { name: 'Profile menu' }).click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await expect(second).toHaveURL(/\/login/);
+    await page.unroute(endpoint, disconnect);
+    await second.unroute(endpoint, disconnect);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto(path);
+    await expect(editor).toHaveText('Version in storage');
+    await second.goto(path);
+    await expect(secondEditor).toHaveText('Version in storage');
   });
 });
 

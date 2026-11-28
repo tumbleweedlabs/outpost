@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { endSession } from '../api/queries';
 import { connectEvents, startEventStream, type ConnectionStatus } from './events';
+import { notifyNoteRefresh } from './note-refresh';
 
 export function useWorkspaceEvents(userID: string) {
   const queryClient = useQueryClient();
@@ -15,12 +16,16 @@ export function useWorkspaceEvents(userID: string) {
       status: setStatus,
       opened(reconnected) {
         if (reconnected) refresh();
+        notifyNoteRefresh({ userID, reconnect: reconnected });
       },
       ended() {
         void endSession(queryClient, userID);
       },
       event({ event, data }) {
-        if (event === 'resync.required') refresh();
+        if (event === 'resync.required') {
+          refresh();
+          notifyNoteRefresh({ userID, reconnect: true });
+        }
         if (event === 'job.updated') {
           void queryClient.invalidateQueries({ queryKey: ['jobs'] });
           let job: { kind?: unknown; status?: unknown } | null;
@@ -71,6 +76,12 @@ export function useWorkspaceEvents(userID: string) {
           }
           if (event === 'item.changed' && pillar === 'drive' && payload?.resource_type === 'storage') {
             void queryClient.invalidateQueries({ queryKey: ['capabilities'] });
+            notifyNoteRefresh({ userID, reconnect: true });
+          } else if (event === 'item.changed' && pillar === 'drive' && payload?.resource_type === 'item' &&
+              typeof payload.resource_id === 'string') {
+            notifyNoteRefresh({ userID, itemID: payload.resource_id });
+          } else if (event === 'item.changed' && pillar === 'notes' && payload?.resource_type === 'note_folder') {
+            notifyNoteRefresh({ userID });
           }
         }
       },

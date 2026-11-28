@@ -1071,6 +1071,23 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != rewritten {
 		t.Fatalf("link rewrite changed unrelated Markdown bytes: %q", data)
 	}
+	saved := decodeIsolation[drive.NoteSaveResult](t, body)
+	s3.Rename(bucket, "ws/Vault/Links.md", "ws/Vault/links.md")
+	headers["If-Match"] = saved.ETag
+	res, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "unsaved"}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
+	if data, _ := s3.Object(bucket, "ws/Vault/links.md"); string(data) != rewritten {
+		t.Fatalf("saving a missing Note ID changed a case-equivalent S3 key: %q", data)
+	}
+	recovered := createNoteHTTP(t, f, map[string]any{
+		"name": "Recovered.md", "content": rewritten, "drive_destination": true, "auto_number": true,
+	}, nil)
+	if recovered.InNoteFolder || recovered.ParentID != "" || recovered.Path != "Recovered.md" {
+		t.Fatalf("recovery did not use the S3 Workspace root: %+v", recovered)
+	}
+	if data, _ := s3.Object(bucket, "ws/Recovered.md"); string(data) != rewritten {
+		t.Fatalf("recovery changed Markdown bytes: %q", data)
+	}
 
 	attachment := []byte{0x00, 0xff, 0x01, 0x80, 0x09, 0x04}
 	uploadID := createTUSUploadID(t, f, f.aliceCookie, vault.ID, "Attachment.bin", int64(len(attachment)), "", "")
