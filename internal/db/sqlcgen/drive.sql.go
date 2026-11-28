@@ -120,6 +120,45 @@ func (q *Queries) GetVisibleDriveItem(ctx context.Context, arg GetVisibleDriveIt
 	return i, err
 }
 
+const insertDiscoveredDriveItem = `-- name: InsertDiscoveredDriveItem :exec
+INSERT INTO drive_items (id, workspace_id, rel_path, parent_id, name, kind,
+    size_bytes, modified_ns, classification, local_identity, local_version, content_hash)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertDiscoveredDriveItemParams struct {
+	ID             string `json:"id"`
+	WorkspaceID    string `json:"workspace_id"`
+	RelPath        string `json:"rel_path"`
+	ParentID       string `json:"parent_id"`
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	SizeBytes      int64  `json:"size_bytes"`
+	ModifiedNs     int64  `json:"modified_ns"`
+	Classification string `json:"classification"`
+	LocalIdentity  string `json:"local_identity"`
+	LocalVersion   string `json:"local_version"`
+	ContentHash    string `json:"content_hash"`
+}
+
+func (q *Queries) InsertDiscoveredDriveItem(ctx context.Context, arg InsertDiscoveredDriveItemParams) error {
+	_, err := q.db.ExecContext(ctx, insertDiscoveredDriveItem,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.RelPath,
+		arg.ParentID,
+		arg.Name,
+		arg.Kind,
+		arg.SizeBytes,
+		arg.ModifiedNs,
+		arg.Classification,
+		arg.LocalIdentity,
+		arg.LocalVersion,
+		arg.ContentHash,
+	)
+	return err
+}
+
 const isDriveProvisioned = `-- name: IsDriveProvisioned :one
 SELECT EXISTS(SELECT 1 FROM drive_workspaces WHERE workspace_id = ?)
 `
