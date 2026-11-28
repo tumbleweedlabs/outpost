@@ -150,6 +150,12 @@ type IdempotencyKey struct {
 	ExpiresAt           string `json:"expires_at"`
 }
 
+type IndexedStorageUsage struct {
+	WorkspaceID string `json:"workspace_id"`
+	Folder      string `json:"folder"`
+	Bytes       int64  `json:"bytes"`
+}
+
 type InstanceBootstrap struct {
 	ID          int64  `json:"id"`
 	AdminUserID string `json:"admin_user_id"`
@@ -372,10 +378,11 @@ type VisibleNoteFolder struct {
 }
 
 type Workspace struct {
-	ID                string `json:"id"`
-	UserID            string `json:"user_id"`
-	CreatedAt         string `json:"created_at"`
-	LocalRootOverride string `json:"local_root_override"`
+	ID                    string        `json:"id"`
+	UserID                string        `json:"user_id"`
+	CreatedAt             string        `json:"created_at"`
+	LocalRootOverride     string        `json:"local_root_override"`
+	StorageThresholdBytes sql.NullInt64 `json:"storage_threshold_bytes"`
 }
 
 type WorkspaceChange struct {
