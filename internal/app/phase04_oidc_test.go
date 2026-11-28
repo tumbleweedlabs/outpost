@@ -181,8 +181,12 @@ func jsonResponse(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func (p *oidcFixture) start(t *testing.T, ti *testutil.TestInstance, path string, session *http.Cookie) oidcTestFlow {
+func (p *oidcFixture) start(t *testing.T, ti *testutil.TestInstance, path string, session *http.Cookie, requestHeaders ...map[string]string) oidcTestFlow {
 	t.Helper()
+	headers := sameOriginHeaders(ti)
+	if len(requestHeaders) > 0 {
+		headers = requestHeaders[0]
+	}
 	var dest string
 	var cookies []*http.Cookie
 	if strings.HasPrefix(path, oidcStart) {
@@ -190,7 +194,7 @@ func (p *oidcFixture) start(t *testing.T, ti *testutil.TestInstance, path string
 		assertAccountStatus(t, resp, body, http.StatusFound, "")
 		dest, cookies = resp.Header.Get("Location"), resp.Cookies()
 	} else {
-		resp, body := doJSONReq(t, ti, http.MethodPost, path, nil, session, sameOriginHeaders(ti))
+		resp, body := doJSONReq(t, ti, http.MethodPost, path, nil, session, headers)
 		assertAccountStatus(t, resp, body, http.StatusOK, "")
 		var output struct {
 			URL string `json:"authorization_url"`
@@ -243,7 +247,7 @@ func (p *oidcFixture) finish(t *testing.T, ti *testutil.TestInstance, flow oidcT
 func TestOIDCPoliciesAndOIDCOnlyStepUp(t *testing.T) {
 	t.Parallel()
 	idp := newOIDCProvider(t)
-	ti := testutil.NewTestInstance(t, testutil.WithOIDCHTTPClient(idp.server.Client()))
+	ti := testutil.NewTestInstance(t, testutil.WithOIDCHTTPClient(idp.server.Client()), testutil.WithEnv(map[string]string{"OUTPOST_TRUSTED_PROXIES": "127.0.0.1/32"}))
 	const password = "correct horse battery staple"
 	owner, admin := setupAdminHTTP(t, ti, "admin@example.test", "admin", password)
 	updateOIDC(t, ti, admin, map[string]any{
@@ -351,7 +355,23 @@ func TestOIDCPoliciesAndOIDCOnlyStepUp(t *testing.T) {
 	resp, body = doJSONReq(t, ti, http.MethodDelete, oidcLink, nil, oidcSession, sameOriginHeaders(ti))
 	assertAccountStatus(t, resp, body, http.StatusConflict, "oidc_login_method_required")
 
-	ti.Clock.Advance(13 * time.Minute)
+	downloadHeaders := sameOriginHeaders(ti)
+	downloadHeaders["X-Forwarded-Proto"] = "https"
+	downloadHeaders["Origin"] = strings.Replace(downloadHeaders["Origin"], "http://", "https://", 1)
+	const download = "/api/v1/admin/master-key/backup-notice/download"
+	resp, body = doJSONReq(t, ti, http.MethodPost, download, nil, oidcSession, downloadHeaders)
+	assertAccountStatus(t, resp, body, http.StatusForbidden, "step_up_required")
+	downloadFlow := idp.start(t, ti, "/api/v1/auth/oidc/step-up/master-key-download", oidcSession, downloadHeaders)
+	resp, body = idp.finish(t, ti, downloadFlow, oidcSession, operator)
+	assertAccountStatus(t, resp, body, http.StatusUnauthorized, "oidc_invalid_identity")
+	downloadFlow = idp.start(t, ti, "/api/v1/auth/oidc/step-up/master-key-download", oidcSession, downloadHeaders)
+	operator["auth_time"] = ti.Clock.Now().Unix()
+	resp, body = idp.finish(t, ti, downloadFlow, oidcSession, operator)
+	assertAccountStatus(t, resp, body, http.StatusFound, "")
+	resp, body = doJSONReq(t, ti, http.MethodPost, download, nil, oidcSession, downloadHeaders)
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+
+	ti.Clock.Advance(15 * time.Minute)
 	resp, body = doJSONReq(t, ti, http.MethodPatch, oidcSettings, map[string]any{"display_name": "Stale SSO"}, oidcSession, sameOriginHeaders(ti))
 	assertAccountStatus(t, resp, body, http.StatusForbidden, "step_up_required")
 

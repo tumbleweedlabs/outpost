@@ -10,7 +10,8 @@ import { validateNext } from '../routing/next';
 import { ActionError, PasswordField, submit, SubmitButton, useAction, value, VerificationField } from './controls';
 import { Dialog } from '../components/ui/dialog';
 
-type SensitiveAction = (action: () => Promise<void>) => Promise<void>;
+type VerificationScope = 'account' | 'master-key-download';
+type SensitiveAction = (action: () => Promise<void>, scope?: VerificationScope) => Promise<void>;
 const stepUpContext = createContext<SensitiveAction | null>(null);
 
 export function useStepUp() {
@@ -22,25 +23,30 @@ export function useStepUp() {
 export function StepUpProvider({ user, children }: {
   user: components['schemas']['UserProfileResponse']; children: ReactNode;
 }) {
-  const [prompt, setPrompt] = useState(false);
-  const pending = useRef<{ resolve: (verified: boolean) => void; promise: Promise<boolean> } | undefined>(undefined);
+  const [prompt, setPrompt] = useState<VerificationScope>();
+  const pending = useRef<{ scope: VerificationScope; resolve: (verified: boolean) => void; promise: Promise<boolean> } | undefined>(undefined);
   const finish = useCallback((verified: boolean) => {
     pending.current?.resolve(verified);
     pending.current = undefined;
-    setPrompt(false);
+    setPrompt(undefined);
   }, []);
   useEffect(() => () => { pending.current?.resolve(false); }, []);
 
-  const execute = useCallback<SensitiveAction>(async (action) => {
+  const execute = useCallback<SensitiveAction>(async function execute(action, scope = 'account') {
     try {
       await action();
     } catch (error) {
       if (!(error instanceof APIError && error.status === 403 && error.code === 'step_up_required')) throw error;
+      const current = pending.current;
+      if (current && current.scope !== scope) {
+        await current.promise;
+        return execute(action, scope);
+      }
       if (!pending.current) {
         let resolve!: (verified: boolean) => void;
         const promise = new Promise<boolean>((done) => { resolve = done; });
-        pending.current = { resolve, promise };
-        setPrompt(true);
+        pending.current = { scope, resolve, promise };
+        setPrompt(scope);
       }
       if (await pending.current.promise) await action();
     }
@@ -49,7 +55,7 @@ export function StepUpProvider({ user, children }: {
   return (
     <stepUpContext.Provider value={execute}>
       {children}
-      {prompt && <StepUpPrompt totp={user.totp_enabled} finish={finish} />}
+      {prompt && <StepUpPrompt scope={prompt} totp={user.totp_enabled} finish={finish} />}
     </stepUpContext.Provider>
   );
 }
@@ -60,22 +66,24 @@ export function followProvider(authorizationURL: string) {
   window.location.assign(url.href);
 }
 
-function StepUpPrompt({ totp, finish }: { totp: boolean; finish: (verified: boolean) => void }) {
+function StepUpPrompt({ scope, totp, finish }: { scope: VerificationScope; totp: boolean; finish: (verified: boolean) => void }) {
   const { data: instance } = useQuery(instanceQuery);
   const queryClient = useQueryClient();
   const href = useLocation({ select: (location) => location.href });
   const [recovery, setRecovery] = useState(false);
   const action = useAction();
+  const masterKeyDownload = scope === 'master-key-download';
   const builtIn = instance?.login_modes?.includes('built_in') ?? true;
 
   return (
     <Dialog variant="account" title="Verify your identity" testID="step-up-dialog" close={() => finish(false)}>
-      <p>Confirm your credentials to continue.</p>
+      <p>{masterKeyDownload ? 'Verify your identity to download the Master Key.' : 'Confirm your credentials to continue.'}</p>
       {builtIn && <form className="account-form" method="post" action="/api/v1/auth/step-up" aria-label="Verify with password"
         onSubmit={submit((form) => void action.run(async () => {
           const result = requireData(await apiClient.POST('/api/v1/auth/step-up', {
             body: {
               password: value(form, 'step_up_password'), totp_code: value(form, 'totp_code') || undefined,
+              master_key_download: masterKeyDownload || undefined,
               recovery_code: value(form, 'recovery_code').trim() || undefined,
             },
           }));
@@ -94,7 +102,7 @@ function StepUpPrompt({ totp, finish }: { totp: boolean; finish: (verified: bool
       </form>}
       {instance?.oidc.available && <button type="button" className="secondary-button" disabled={action.pending}
         onClick={() => void action.run(async () => {
-          const result = requireData(await apiClient.POST('/api/v1/auth/oidc/step-up', {
+          const result = requireData(await apiClient.POST(masterKeyDownload ? '/api/v1/auth/oidc/step-up/master-key-download' : '/api/v1/auth/oidc/step-up', {
             params: { query: { next: validateNext(href) } },
           }));
           followProvider(result.authorization_url);
