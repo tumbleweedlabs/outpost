@@ -328,6 +328,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		},
 	})
 	syncSvc.SetOnChange(sseHub.PublishChange)
+	driveSvc.SetOnThumbnailReady(sseHub.PublishThumbnailReady)
 	driveSvc.SetHasActiveSession(func(workspaceID string) bool {
 		return sseHub.WorkspaceConnections(workspaceID) > 0
 	})
@@ -808,15 +809,15 @@ func (i *Instance) Close() error {
 		_ = mgr.Shutdown(shutdownCtx)
 		cancel()
 	}
-	if cryptoSvc != nil {
-		cryptoSvc.Close()
-	}
 	var err error
 	if sharesSvc != nil {
 		err = sharesSvc.Close()
 	}
 	if driveSvc != nil {
 		err = errors.Join(err, driveSvc.Close())
+	}
+	if cryptoSvc != nil {
+		cryptoSvc.Close()
 	}
 	if store != nil {
 		err = errors.Join(err, store.Close())

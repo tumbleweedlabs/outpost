@@ -2182,7 +2182,7 @@
             "type": "string"
           },
           "height": {
-            "description": "Image height in pixels when available from native image headers.",
+            "description": "Image height in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.",
             "format": "int64",
             "type": "integer"
           },
@@ -2223,12 +2223,16 @@
             "format": "int64",
             "type": "integer"
           },
+          "thumbnail_supported": {
+            "description": "True for standard raster images within thumbnail input limits.",
+            "type": "boolean"
+          },
           "truncated": {
             "description": "True when the live file exceeds the bounded preview byte cap.",
             "type": "boolean"
           },
           "width": {
-            "description": "Image width in pixels when available from native image headers.",
+            "description": "Image width in pixels when available from native image headers, adjusted when JPEG, PNG, or WebP EXIF orientation swaps the axes. AVIF dimensions describe the stored image.",
             "format": "int64",
             "type": "integer"
           }
@@ -2546,7 +2550,7 @@
         "type": "object"
       },
       "SSEEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, auth.expired, resync.required).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SSEItemChangedEvent"
@@ -2556,6 +2560,9 @@
           },
           {
             "$ref": "#/components/schemas/SSESyncStatusEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SSEPreviewReadyEvent"
           },
           {
             "$ref": "#/components/schemas/SSEAuthExpiredEvent"
@@ -2646,6 +2653,27 @@
           "job_id",
           "kind",
           "status"
+        ],
+        "type": "object"
+      },
+      "SSEPreviewReadyEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "description": "Stable Drive item ID.",
+            "type": "string"
+          },
+          "variant": {
+            "description": "Generated preview variant.",
+            "enum": [
+              "thumb"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "variant"
         ],
         "type": "object"
       },
@@ -8272,6 +8300,309 @@
         ]
       }
     },
+    "/api/v1/drive/items/{id}/thumbnail": {
+      "get": {
+        "description": "Returns a thumbnail up to 400 pixels on its longest edge. Retry after a 202 response or when a preview.ready signal arrives for this item.",
+        "operationId": "getDriveItemThumbnail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Allow reading an indexed hidden item when hidden files are enabled.",
+            "in": "query",
+            "name": "show_hidden",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Orientation-correct thumbnail pixels.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "Bytes for range-addressable thumbnail content.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "Inline.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Thumbnail generation is pending.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the next polling attempt.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "multipart/byteranges": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial thumbnail content.",
+            "headers": {
+              "Content-Range": {
+                "description": "Returned byte interval for a single range.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The thumbnail still matches the supplied ETag.",
+            "headers": {
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable",
+            "headers": {
+              "Content-Range": {
+                "description": "Total size in the form bytes */\u003csize\u003e.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for this thumbnail representation.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until the next attempt when the queue is full or Drive is indexing.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Get a metadata-stripped standard image thumbnail",
+        "tags": [
+          "Drive"
+        ]
+      }
+    },
     "/api/v1/drive/rescan": {
       "post": {
         "operationId": "rescanDrive",
@@ -9150,11 +9481,11 @@
     },
     "/api/v1/events": {
       "get": {
-        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, auth.expired, and resync.required events plus ': ping' keepalives every 25s.",
+        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, and resync.required events plus ': ping' keepalives every 25s.",
         "operationId": "streamEvents",
         "parameters": [
           {
-            "description": "Optional comma-separated list of pillars to filter item.changed events (e.g. mail,notes).",
+            "description": "Optional comma-separated list of pillars to filter pillar-scoped events (e.g. mail,notes).",
             "in": "query",
             "name": "pillars",
             "schema": {

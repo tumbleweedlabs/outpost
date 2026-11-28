@@ -390,6 +390,7 @@ func (s *Service) openS3Content(ctx context.Context, workspaceID string, target 
 	return &Content{
 		ID: row.ID, Name: row.Name, Path: row.RelPath, Size: meta.Size,
 		ModifiedAt: meta.LastModified, ETag: s3ContentETag(meta),
+		thumbnailOrigin: target.bindingKey(), thumbnailS3Tag: meta.ETag,
 		Reader: newS3ContentReader(ctx, s.newS3Client(target.cfg), target.objectKey(row.RelPath), meta),
 	}, nil
 }

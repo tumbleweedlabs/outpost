@@ -19,6 +19,7 @@ import { canTransferTo, type DropTargetProps } from './transfer';
 import { droppedUploads, pickedUploads } from './upload-folders';
 import { useDriveUploads } from './uploads';
 import { inheritedLayout, useDrivePreferences } from './view-state';
+import { DriveThumbnail } from './thumbnails';
 import { DetailsInspector, DisplayControls } from './views';
 import { DriveWatch } from './watch';
 import { DriveTrash } from './trash';
@@ -177,6 +178,12 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['drive', userID] }),
   });
+
+  function entryIcon(item: Item) {
+    const Icon = item.kind === 'folder' ? Folder : File;
+    const icon = <Icon size={18} aria-hidden="true" />;
+    return layout === 'grid' ? <DriveThumbnail userID={userID} item={item} fallback={icon} /> : icon;
+  }
 
   function closeDetails() {
     setDetailsOpen(false);
@@ -502,22 +509,22 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
                 starsPending={stars.isPending} toggleStar={(item) => stars.mutate({ items: [item], starred: !item.starred })}
                 dropTarget={dropTarget} ancestors={[...trail]} renderName={(item) => item.kind === 'folder' ? (
                   <FolderLink folder={item.id} className="drive-item-name">
-                    <Folder size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                    {entryIcon(item)}<bdi>{item.name}</bdi>
                   </FolderLink>
                 ) : canWrite && !item.hidden && isMarkdownFile(item.name) ? (
                   isPathInNoteFolders(item.path, noteFolders) ? (
                     <Link to="/notes/$noteId" params={{ noteId: item.id }} className="drive-item-name">
-                      <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                      {entryIcon(item)}<bdi>{item.name}</bdi>
                     </Link>
                   ) : (
                     <Link to="/drive" search={{ folder: item.parent_id || undefined, file: item.id }} className="drive-item-name">
-                      <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                      {entryIcon(item)}<bdi>{item.name}</bdi>
                     </Link>
                   )
                 ) : (
                   <button type="button" className="drive-item-name drive-file-trigger" draggable={false}
                     onClick={() => setPreviewID(item.id)}>
-                    <File size={18} aria-hidden="true" /><bdi>{item.name}</bdi>
+                    {entryIcon(item)}<bdi>{item.name}</bdi>
                   </button>
                 )} />
             ) : <p>{view === 'starred' ? 'No starred items yet.' : view === 'recent' ? 'No recent files yet.' : 'This folder is empty.'}</p>)}
