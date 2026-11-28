@@ -228,21 +228,23 @@ type TOTPEnrollmentResult struct {
 // Service owns built-in authentication, first-run setup, TOTP MFA, server-side
 // web sessions, step-up verification, and User security activity queries.
 type Service struct {
-	store              *db.Store
-	crypto             *crypto.Service
-	drive              *drive.Service
-	clock              clock.Clock
-	cfgFn              func() *config.Config
-	reloadConfig       func(ctx context.Context) error
-	applyConfig        func(*config.Config)
-	logger             *slog.Logger
-	argon2             Argon2Params
-	limiter            *LoginRateLimiter
-	onSessionRevoked   func(sessionID string)
-	onWorkspaceRevoked func(workspaceID string)
-	onWorkspaceChange  func(wsync.Change)
-	oidcHTTPClient     *http.Client
-	settingsMu         sync.Mutex
+	store                *db.Store
+	crypto               *crypto.Service
+	drive                *drive.Service
+	clock                clock.Clock
+	cfgFn                func() *config.Config
+	reloadConfig         func(ctx context.Context) error
+	applyConfig          func(*config.Config)
+	logger               *slog.Logger
+	argon2               Argon2Params
+	limiter              *LoginRateLimiter
+	onSessionRevoked     func(sessionID string)
+	onWorkspaceRevoked   func(workspaceID string)
+	onWorkspaceChange    func(wsync.Change)
+	oidcHTTPClient       *http.Client
+	settingsMu           sync.Mutex
+	masterKeyDownloadsMu sync.Mutex
+	masterKeyDownloads   map[string]time.Time
 
 	dummyHashOnce sync.Once
 	dummyHash     string

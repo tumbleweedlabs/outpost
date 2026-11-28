@@ -141,6 +141,8 @@ func registerOIDCRoutes(root chi.Router, authedAPI, stepUpAPI, adminAPI, adminSt
 		})
 	huma.Register(stepUpAPI, oidcSessionOperation("startOIDCLink", http.MethodPost, oidcIdentityPath+"/link", "Start linking an OIDC identity"), oidcStartHandler(deps, auth.OIDCLink, "/settings/security"))
 	huma.Register(authedAPI, oidcSessionOperation("startOIDCStepUp", http.MethodPost, oidcStepUpPath, "Start fresh OIDC re-authentication"), oidcStartHandler(deps, auth.OIDCStepUp, "/settings/security"))
+	huma.Register(adminAPI, oidcSessionOperation("startOIDCMasterKeyDownload", http.MethodPost, oidcStepUpPath+"/master-key-download", "Verify with OIDC for Master Key download"), oidcStartHandler(deps, auth.OIDCMasterKeyDownload, "/admin"))
+
 	unlink := oidcSessionOperation("unlinkOIDCIdentity", http.MethodDelete, oidcIdentityPath, "Unlink an OIDC identity")
 	unlink.DefaultStatus = http.StatusNoContent
 	unlink.Errors = []int{http.StatusNotFound, http.StatusConflict}
@@ -167,6 +169,11 @@ func oidcStartHandler(deps Dependencies, purpose auth.OIDCPurpose, defaultNext s
 		svc, p, err := accountService(ctx, deps)
 		if err != nil {
 			return nil, err
+		}
+		if purpose == auth.OIDCMasterKeyDownload {
+			if err := requireMasterKeyHTTPS(ctx); err != nil {
+				return nil, err
+			}
 		}
 		next := in.Next
 		if next == "" {
