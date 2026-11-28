@@ -218,6 +218,17 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, sharesAPIPath + "/{id}/password/reveal"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				file := seedDownloadFile(t, f, "Share password.txt", "private")
+				res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
+					"item_id": file.ID, "password": "an owner-only password",
+				}, f.aliceCookie, sameOriginHeaders(f.ti))
+				assertAccountStatus(t, res, raw, http.StatusCreated, "")
+				return isolationTarget{id: decodeIsolation[shares.ShareLink](t, raw).ID}
+			},
+			allowed: http.StatusOK,
+		},
 		{http.MethodPatch, sharesAPIPath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share patch.txt", "private").ID, "Before edit")
