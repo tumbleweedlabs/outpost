@@ -62,6 +62,16 @@ Run the **Docker smoke** GitHub Actions workflow manually, or run
 the image and checks setup and sign-in across a restart and container replacement
 using a disposable Compose project. The regular PR workflow runs independently.
 
+## Drive search
+
+Drive search returns matching excerpts from standalone Markdown, supported
+plain-text files up to 2 MiB, and embedded text in PDFs up to 25 MiB. It indexes
+up to 256 KiB of extracted text per file in the background. Registered Notes
+appear in Drive search by filename and path. The Docker image includes
+`pdftotext`. On a standalone installation, install Poppler to enable PDF body
+search, then restart Outpost to index existing PDFs. PDF filenames and other
+metadata are searchable without Poppler.
+
 ## Drive downloads
 
 Select a file or folder in Drive to download it. A folder or a multi-item

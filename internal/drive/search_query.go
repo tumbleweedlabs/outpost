@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const driveFTSMetadataColumns = "{name rel_path extension media_category body_text}"
+const driveFTSUserColumns = "{name rel_path extension media_category body_text}"
 
 type searchTerm struct {
 	tokens []string
@@ -366,9 +366,9 @@ func buildDriveFTSMatch(wsToken string, parsed parsedSearchQuery) string {
 func formatFTSTerm(term searchTerm, prefix bool) string {
 	if len(term.tokens) == 1 {
 		if !prefix {
-			return driveFTSMetadataColumns + ` : "` + term.tokens[0] + `"`
+			return driveFTSUserColumns + ` : "` + term.tokens[0] + `"`
 		}
-		return driveFTSMetadataColumns + ` : "` + term.tokens[0] + `"*`
+		return driveFTSUserColumns + ` : "` + term.tokens[0] + `"*`
 	}
 	parts := make([]string, len(term.tokens))
 	for i, tok := range term.tokens {
@@ -378,7 +378,7 @@ func formatFTSTerm(term searchTerm, prefix bool) string {
 			parts[i] = `"` + tok + `"`
 		}
 	}
-	return driveFTSMetadataColumns + " : (" + strings.Join(parts, " + ") + ")"
+	return driveFTSUserColumns + " : (" + strings.Join(parts, " + ") + ")"
 }
 
 func searchCursorFingerprint(workspaceID string, opts SearchOptions, sort string) string {

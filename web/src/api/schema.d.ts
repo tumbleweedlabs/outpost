@@ -645,7 +645,7 @@ export interface paths {
         };
         /**
          * Search Drive items in the authenticated Workspace
-         * @description Searches Drive filenames, paths, extensions, and media types inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely.
+         * @description Searches Drive filenames, paths, extensions, media types, and available file contents inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely.
          */
         get: operations["searchDriveItems"];
         put?: never;
@@ -2326,6 +2326,8 @@ export interface components {
             content: string;
         };
         SearchHit: {
+            /** @description Plain-text excerpt and code point highlights when the file body matches. */
+            body_snippet?: components["schemas"]["HighlightedText"];
             /** Format: date-time */
             expires_at?: string;
             extension?: string;
