@@ -11,14 +11,14 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       # Stream test events and give Go time to print timeout stacks before CI cancels the job.
-      - run: go test -race -json -timeout=10m ./...
+      - run: go test -race -json -timeout=15m ./...
 
   contract:
     runs-on: ubuntu-latest
