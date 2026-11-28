@@ -207,7 +207,8 @@ func (q *Queries) DeleteWorkspaceSyncState(ctx context.Context, workspaceID stri
 const getDAVCredential = `-- name: GetDAVCredential :one
 SELECT a.id, a.user_id, w.id AS workspace_id, a.access, a.secret_mac, a.key_id
 FROM app_passwords a JOIN users u ON u.id = a.user_id JOIN workspaces w ON w.user_id = u.id
-WHERE a.prefix = ? AND (u.email = ?2 OR u.username = ?2)
+JOIN dav_principals d ON d.user_id = u.id
+WHERE a.prefix = ? AND (u.email = ?2 OR u.username = ?2 OR d.handle = ?2)
 AND u.status = 'active'
 `
 
