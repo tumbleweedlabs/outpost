@@ -26,7 +26,7 @@ type searchNotesOutput struct {
 
 func registerNotesSearch(api huma.API, deps Dependencies) {
 	op := accountOperation("searchNotes", http.MethodGet, notesBasePath+"/search", "Search registered Notes in the authenticated Workspace", "Notes")
-	op.Description = "Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in registered Note Folders are eligible."
+	op.Description = "Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible."
 	op.Errors = append(op.Errors, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	huma.Register(api, op, func(ctx context.Context, input *searchNotesInput) (*searchNotesOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)

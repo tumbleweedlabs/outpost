@@ -103,6 +103,9 @@ func (s *Service) Rename(ctx context.Context, workspaceID, itemID, rawName strin
 		if err != nil {
 			return err
 		}
+		if protectedNotes(row) {
+			return ErrProtectedNotes
+		}
 		parentPath := path.Dir(row.RelPath)
 		parent, err := m.openFolder(parentPath)
 		if err != nil {
@@ -204,6 +207,9 @@ func (m *storageMutation) planTransfer(ctx context.Context, dest *os.Root, destP
 		row, err := findVisibleItem(ctx, m.queries, m.workspaceID, itemID)
 		if err != nil {
 			return nil, err
+		}
+		if !copyItems && protectedNotes(row) {
+			return nil, ErrProtectedNotes
 		}
 		if paths[row.RelPath] {
 			return nil, ErrInvalidSelection

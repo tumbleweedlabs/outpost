@@ -17,6 +17,7 @@ import (
 func TestDriveSearchBodySnippetsAndWorkspaceIsolation(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	plain := successfulUpload(t, f, files.ID, "report.txt", []byte("Résumé <em>caféheliotrope</em> summary"), nil)
 
@@ -60,12 +61,8 @@ func TestDriveSearchBodyFollowsNoteFolderMembership(t *testing.T) {
 	item := successfulUpload(t, f, vault.ID, "Field Journal.md", []byte("# Field notes\n\n"+term), nil)
 	waitForDriveBodyHit(t, f, term, item.ID)
 
-	mutate := func(method string) {
-		t.Helper()
-		resp, raw := doJSONReq(t, f.ti, method, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-		assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
-	}
-	mutate(http.MethodPut)
+	notes := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	driveTransfer(t, f, notes.ID, "move", []string{vault.ID})
 	if got := searchDrive(t, f.ti, f.aliceCookie, nil, url.Values{"q": {term}}); got.TotalCount != 0 {
 		t.Fatalf("registered Note body remained in Drive search: %+v", got)
 	}
@@ -73,18 +70,18 @@ func TestDriveSearchBodyFollowsNoteFolderMembership(t *testing.T) {
 		t.Fatalf("registered Note metadata was lost: %+v", got)
 	}
 
-	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	files := driveCreateFolder(t, f, "", "Files", nil)
 	driveTransfer(t, f, files.ID, "move", []string{item.ID})
 	waitForDriveBodyHit(t, f, term, item.ID)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
-	if err := os.Rename(filepath.Join(root, "Files", item.Name), filepath.Join(root, "Vault", item.Name)); err != nil {
+	if err := os.Rename(filepath.Join(root, "Files", item.Name), filepath.Join(root, "Notes", "Vault", item.Name)); err != nil {
 		t.Fatal(err)
 	}
 	scanDriveDownloads(t, f.ti)
 	if got := searchDrive(t, f.ti, f.aliceCookie, nil, url.Values{"q": {term}}); got.TotalCount != 0 {
 		t.Fatalf("external move into a Note Folder left a body hit: %+v", got)
 	}
-	mutate(http.MethodDelete)
+	driveTransfer(t, f, "", "move", []string{vault.ID})
 	waitForDriveBodyHit(t, f, term, item.ID)
 }
 
@@ -99,6 +96,7 @@ func waitForDriveBodyHit(t *testing.T, f isolationFixture, term, id string) {
 func TestDriveSearchCapsTextExtraction(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	capped := successfulUpload(t, f, files.ID, "excerpt.txt",
 		[]byte("earlycornflower "+strings.Repeat("padding ", 40_000)+"latersundew"), nil)
@@ -140,6 +138,7 @@ func TestDriveSearchEmbeddedPDF(t *testing.T) {
 		t.Skip("pdftotext is an optional standalone dependency")
 	}
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	item := successfulUpload(t, f, files.ID, "itinerary.pdf", driveSearchPDF(t), nil)
 	waitForDriveBodyHit(t, f, "marigoldcompass", item.ID)
@@ -159,6 +158,7 @@ func TestDriveSearchExtractionSurvivesRestartAndReusesMovedPDF(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	if err := f.ti.Jobs.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
@@ -214,6 +214,7 @@ func TestDriveSearchPDFWithoutPopplerKeepsMetadata(t *testing.T) {
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	item := successfulUpload(t, f, files.ID, "manual.pdf", driveSearchPDF(t), nil)
 	driveUploadEventually(t, "fallback extraction did not complete", func() bool {

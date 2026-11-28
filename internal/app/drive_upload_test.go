@@ -97,6 +97,7 @@ func driveUploadEventually(t *testing.T, desc string, test func() bool) {
 func TestDriveUploadStagesPrivatelyUntilComplete(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	staging := filepath.Join(f.ti.DataDir, "uploads")
@@ -164,6 +165,7 @@ func TestDriveUploadStagesPrivatelyUntilComplete(t *testing.T) {
 func TestDriveUploadLiveCollisionAndVersion(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	target := filepath.Join(root, "Files", "Café.txt")
@@ -251,6 +253,7 @@ func TestDriveUploadLiveCollisionAndVersion(t *testing.T) {
 func TestDriveUploadConcurrentRetriesAndReplace(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	initial := successfulUpload(t, f, folder.ID, "Report.txt", []byte("original"), nil)
@@ -354,7 +357,7 @@ func TestDriveUploadConcurrentRetriesAndReplace(t *testing.T) {
 
 func successfulUploadInOtherWorkspace(t *testing.T, f isolationFixture, key string) drive.UploadResult {
 	t.Helper()
-	folder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	folder := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	headers := sameOriginHeaders(f.ti)
 	headers["Idempotency-Key"] = key
 	resp, body := uploadBytes(t, f.ti, uploadURL(folder.ID, "Report.txt", "keep_both"), []byte("second"), f.bobCookie, headers)
@@ -365,6 +368,7 @@ func successfulUploadInOtherWorkspace(t *testing.T, f isolationFixture, key stri
 func TestDriveUploadScopesAndLimits(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	capabilityResponse, capabilityBody := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/capabilities", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, capabilityResponse, capabilityBody, http.StatusOK, "")
 	capability := decodeIsolation[struct {
@@ -401,7 +405,7 @@ func TestDriveUploadScopesAndLimits(t *testing.T) {
 		t.Fatal("could not issue scoped OAuth credentials")
 	}
 	aliceFiles := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	for _, check := range []struct {
 		parent, token string
 		status        int
@@ -458,6 +462,7 @@ func TestDriveUploadStartupReapsAbandonedStages(t *testing.T) {
 func TestDriveUploadEmitsOneChangeWithLiveWatch(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	status := func() (string, time.Time) {
 		t.Helper()
 		resp, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/drive/watch", nil, f.aliceCookie, nil)

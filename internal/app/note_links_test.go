@@ -19,9 +19,7 @@ func TestNoteWikilinkResolution(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
 	local := defaultNoteFolder(t, f.ti, f.aliceCookie)
-	other := driveCreateFolder(t, f, "", "Other Notes", nil)
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+other.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	other := driveCreateFolder(t, f, local.ID, "Other Notes", nil)
 	projects := driveCreateFolder(t, f, local.ID, "Projects", nil)
 	source := createNoteHTTP(t, f, map[string]any{"name": "Plan.md", "parent_id": projects.ID}, nil)
 	near := createNoteHTTP(t, f, map[string]any{"name": "Café.md", "content": "---\naliases: [Coffee]\n---\n# First Steps\n"}, nil)
@@ -31,7 +29,7 @@ func TestNoteWikilinkResolution(t *testing.T) {
 		target, status, id string
 		line               int
 	}{
-		{"CAFE\u0301#first-steps|Start here", "resolved", near.ID, 4},
+		{"CAFE\u0301#first-steps|Start here", "ambiguous", "", 0},
 		{"Coffee", "resolved", near.ID, 0},
 		{"Other Notes/Café", "resolved", far.ID, 0},
 		{"#Heading", "resolved", source.ID, 0},
@@ -151,12 +149,10 @@ func TestS3NoteLinksProjectOnCommit(t *testing.T) {
 	t.Parallel()
 	const bucket = "notes-bucket"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.Put(bucket, "ws/Vault/", nil, time.Time{})
+	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
-	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	target := createNoteHTTP(t, f, map[string]any{"name": "Remote.md", "parent_id": vault.ID, "content": "# Heading"}, nil)
 	source := createNoteHTTP(t, f, map[string]any{"name": "From.md", "parent_id": vault.ID, "content": "[[Remote#Heading]]"}, nil)
 	getLinks := func() []drive.RelatedNoteLink {
@@ -170,7 +166,7 @@ func TestS3NoteLinksProjectOnCommit(t *testing.T) {
 	}
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = source.ETag
-	resp, raw = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+source.ID, map[string]string{"content": "[[Future]]"}, f.aliceCookie, headers)
+	resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+source.ID, map[string]string{"content": "[[Future]]"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
 	if got := getLinks(); len(got) != 1 || got[0].Destination != "Future" || got[0].Target != nil {
 		t.Fatalf("updated S3 links = %+v", got)
@@ -193,6 +189,11 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "links-upgrade@example.test", "links-upgrade", isolationPassword)
+	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
+	if _, err := older.DB.Writer().ExecContext(t.Context(),
+		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
+		t.Fatal(err)
+	}
 	f := isolationFixture{ti: older, aliceCookie: cookie}
 	target := createNoteHTTP(t, f, map[string]any{"name": "Notebook.md"}, nil)
 	contents := "[[Notebook]]\n[Label][destination]\n\n[destination]: <Notebook.md> \"Title\"\n"

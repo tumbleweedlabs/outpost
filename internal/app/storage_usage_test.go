@@ -103,6 +103,7 @@ func TestIndexedStorageUsageRespectsWorkspacePrivacy(t *testing.T) {
 func TestStorageThresholdsWarnWithoutBlockingUploads(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	defaultPath := "/api/v1/admin/settings/storage/threshold"
 	userPath := adminUserPath + "/" + f.alice.ID + "/storage/usage"
 	patch := func(path string, cookie *http.Cookie, bytes int64, status int, code string) []byte {

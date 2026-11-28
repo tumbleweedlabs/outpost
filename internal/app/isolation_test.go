@@ -340,27 +340,6 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			queryID: "parent_id",
 			allowed: http.StatusOK,
 		},
-		{http.MethodPut, notesBasePath + "/folders/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: driveCreateFolder(t, f, "", "Private Vault", nil).ID}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodPatch, notesBasePath + "/folders/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: defaultNoteFolder(t, f.ti, f.aliceCookie).ID, payload: map[string]int{"position": 0}}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodDelete, notesBasePath + "/folders/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveCreateFolder(t, f, "", "Private Registration", nil)
-				resp, raw := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+folder.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-				assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
-				return isolationTarget{id: folder.ID}
-			},
-			allowed: http.StatusNoContent,
-		},
 		{http.MethodPut, notesBasePath + "/{id}/pin"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Pin.md"}, nil)
@@ -586,6 +565,7 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	}
 
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	for operation, test := range cases {
 		t.Run(operation.method+" "+operation.path, func(t *testing.T) {
 			target := test.target(t, f)

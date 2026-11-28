@@ -103,27 +103,6 @@ func driveBodyEligibility(ctx context.Context, q *sqlcgen.Queries, workspaceID, 
 	return true, false, nil
 }
 
-func (s *Service) syncDriveNoteFolderBodiesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, folderPath string) error {
-	if !s.searchEnabled {
-		return nil
-	}
-	items, err := q.ListDriveSubtree(ctx, sqlcgen.ListDriveSubtreeParams{
-		Workspace: workspaceID, RootPath: folderPath, ChildStart: folderPath + "/", ChildEnd: folderPath + "0",
-	})
-	if err != nil {
-		return err
-	}
-	var extraction driveBodyBatch
-	for _, item := range items {
-		if item.Kind == "file" && item.Classification == visible && IsMarkdownName(item.Name) {
-			if err := s.syncDriveFTSItemTx(ctx, q, workspaceID, item.ID, item.Name, item.RelPath, item.Kind, item.Classification, false, true, false, &extraction); err != nil {
-				return err
-			}
-		}
-	}
-	return s.enqueueDriveBodyBatchTx(ctx, q, workspaceID, extraction)
-}
-
 type driveBodyTask struct {
 	ItemID string `json:"item_id"`
 	RowID  int64  `json:"row_id"`
