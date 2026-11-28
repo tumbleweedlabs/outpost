@@ -61,6 +61,7 @@ type Service struct {
 	clock          clock.Clock
 	sync           *wsync.Service
 	jobs           *jobs.Manager
+	thumbnails     *thumbnailPool
 	searchEnabled  bool
 	logger         *slog.Logger
 
@@ -179,10 +180,13 @@ func OpenWithOptions(ctx context.Context, opts Options) (*Service, error) {
 		}
 		return nil, fmt.Errorf("clean up upload staging: %w", err)
 	}
+	s.startThumbnailPool(cfg.DrivePreviewWorkers, cfg.DrivePreviewCacheBytes)
 	return s, nil
 }
 
 func (s *Service) Close() error {
+	s.thumbnails.cancel()
+	s.thumbnails.wg.Wait()
 	s.scanMu.Lock()
 	if s.scanCancel != nil {
 		s.scanCancel()
