@@ -53,6 +53,8 @@ type Calendar struct {
 	Slug        string `json:"slug"`
 	Name        string `json:"name"`
 	Version     int64  `json:"version"`
+	Color       string `json:"color"`
+	Hidden      bool   `json:"hidden"`
 }
 
 type CalendarEvent struct {
@@ -67,6 +69,8 @@ type CalendarEvent struct {
 	EditableStart       bool   `json:"editable_start"`
 	Recurring           bool   `json:"recurring"`
 	Version             int64  `json:"version"`
+	EndsAt              string `json:"ends_at"`
+	UnresolvedEndZone   string `json:"unresolved_end_zone"`
 }
 
 type Contact struct {
