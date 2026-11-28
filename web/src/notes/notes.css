@@ -402,8 +402,36 @@
     color: var(--text-secondary);
   }
 
-  .notes-clear-tag {
-    @apply justify-self-start;
+  .notes-search-results {
+    @apply grid min-h-0 content-start justify-items-start gap-3 overflow-auto p-4 sm:p-6;
+  }
+
+  .notes-search-results h2 {
+    @apply text-lg font-semibold;
+  }
+
+  .notes-search-hits {
+    @apply grid w-full gap-2;
+  }
+
+  .notes-search-hits li {
+    @apply grid min-w-0 gap-1 rounded-md border p-2;
+    border-color: var(--border-hairline);
+    overflow-wrap: anywhere;
+  }
+
+  .notes-search-hits .notes-list-link {
+    @apply w-fit font-medium;
+  }
+
+  .notes-search-path,
+  .notes-search-snippet {
+    @apply px-1.5 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .notes-search-path {
+    @apply text-xs;
   }
 
   .notes-editor-column {

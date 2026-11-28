@@ -15,3 +15,25 @@ Notes Properties edits go through the same CodeMirror buffer and conditional sav
 - `writeNoteMetadataTx` is the per-Note projection seam for saves and reconciliation. It commits parsed fields and tag memberships together. Extend the transaction for derived references or FTS rows. Reconcile eligibility on changes to Folder membership, including moves with unchanged content. Resolve current paths and filename titles through the canonical joins.
 - Local writes project edited content in the canonical transaction. Scans and Note Folder registration backfill stale or missing metadata in bounded batches, with storage reads outside the SQLite writer lock. S3 reads also release the Workspace lock and validate the Storage Backend and observed content version before publishing. Matched moves can reuse the projection by content version. Files over 2 MiB or with invalid UTF-8 contribute filename metadata. A version that changes during a read is retried on a later scan.
 - Drive item changes invalidate Notes navigation. Background metadata commits also emit a thin Workspace-scoped `item.changed` signal for `notes/note_metadata`, so clients can reload tags after parsing completes.
+
+## Notes search
+
+`GET /api/v1/notes/search` searches titles, filenames, headings, tags, aliases,
+paths, and Markdown text. Use `q` for prefix- and accent-insensitive terms,
+quoted phrases, and `-exclusions`. Use `tag` for a tag and its descendants
+or `folder_id` for a Drive folder subtree. The query also accepts
+`tag:garden -tag:garden/trees folder:"Field Notes"`. The same filters and
+sort apply when following `next_cursor`.
+
+Search joins the current Notes metadata and the canonical Workspace in
+addition to matching the authenticated Workspace's token inside FTS5. Only
+active, visible Markdown in registered Note Folders appears. Excerpts are
+plain text with Unicode code point offsets. The index stores up to 256 KiB of
+normalized Markdown text per Note. Drive still searches the Note's filename
+and path.
+
+Local edits and verified staged S3 writes publish search projections with
+the canonical Drive and Notes metadata. Existing reconciliation reads
+external edits and backfills earlier metadata in bounded batches. Matched
+moves reuse the indexed body and update path and filename in SQLite.
+Unregistering a Note Folder removes its projections and keeps the files.

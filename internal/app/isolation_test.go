@@ -317,6 +317,14 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusNoContent,
 		},
+		{http.MethodGet, notesSearchPath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
+				return isolationTarget{id: folder.ID, query: url.Values{"q": {"example"}}}
+			},
+			queryID: "folder_id",
+			allowed: http.StatusOK,
+		},
 		{http.MethodGet, notesBasePath}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				notes := defaultNoteFolder(t, f.ti, f.aliceCookie)

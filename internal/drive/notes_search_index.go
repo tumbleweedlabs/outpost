@@ -1,0 +1,70 @@
+package drive
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/notemeta"
+)
+
+type noteProjection struct {
+	notemeta.Metadata
+	body string
+}
+
+func detectNoteSearch(ctx context.Context, store *db.Store) bool {
+	var name string
+	return store.Reader().QueryRowContext(ctx,
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts_entries'").Scan(&name) == nil
+}
+
+func parseNoteProjection(source []byte, search bool) noteProjection {
+	if len(source) > maxIndexedNoteBytes {
+		source = nil
+	}
+	doc := notemeta.Parse(source)
+	projection := noteProjection{Metadata: doc.Metadata}
+	if search {
+		projection.body = normalizeDriveSearchBody([]byte(doc.SearchText()))
+	}
+	return projection
+}
+
+// writeNoteSearchTx publishes only the projection of current, eligible metadata.
+// The mapping's lifecycle follows note_metadata, while the search query also
+// joins canonical metadata for live eligibility and Workspace isolation.
+func writeNoteSearchTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, projection noteProjection, changed bool) (bool, error) {
+	var rowID int64
+	err := q.DB().QueryRowContext(ctx, `
+		INSERT INTO notes_fts_entries (workspace_id, item_id)
+		SELECT workspace_id, item_id FROM indexed_note_metadata
+		WHERE workspace_id = ? AND item_id = ? AND content_version = ?
+		ON CONFLICT (workspace_id, item_id) DO UPDATE SET item_id = excluded.item_id WHERE ?
+		RETURNING fts_rowid`, workspaceID, itemID, version, changed).Scan(&rowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if changed {
+		if _, err := q.DB().ExecContext(ctx, "DELETE FROM notes_fts WHERE rowid = ?", rowID); err != nil {
+			return false, err
+		}
+	}
+	headings := make([]string, len(projection.Headings))
+	for i, heading := range projection.Headings {
+		headings[i] = heading.Text
+	}
+	_, err = q.DB().ExecContext(ctx, `
+		INSERT INTO notes_fts (rowid, ws_token, item_id, title, name, headings, tags, aliases, rel_path, body_text)
+		SELECT ?, ?, item_id, title, substr(name, 1, length(name) - 3), ?, ?, ?, rel_path, ?
+		FROM indexed_note_metadata WHERE workspace_id = ? AND item_id = ? AND content_version = ?`,
+		rowID, workspaceSearchToken(workspaceID), strings.Join(headings, " "), strings.Join(projection.Tags, " "),
+		strings.Join(projection.Aliases, " "), projection.body, workspaceID, itemID, version)
+	return err == nil, err
+}

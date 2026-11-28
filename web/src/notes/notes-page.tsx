@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Outlet, useNavigate, useParams } from '@tanstack/react-router';
-import { BookOpen, CalendarDays, FolderPlus, Plus, Search } from 'lucide-react';
+import { Link, Outlet, useNavigate, useParams } from '@tanstack/react-router';
+import { BookOpen, CalendarDays, FolderPlus, Plus } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse } from '../api/result';
@@ -19,18 +19,17 @@ import { NoteFolderTree, NoteRows, type NoteNavigation } from './navigation';
 import { NoteEditorPane } from './note-editor-pane';
 import { NotesViewControls, useNotesPreferences } from './preferences';
 import { TagBrowser } from './tag-browser';
+import { isNoteSearchActive, NoteSearchBox, NoteSearchResultList, type NoteSearchParams } from './search';
 import { NoteTemplateDialog } from './templates';
 import { useToday } from './today';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 
-export function NotesPage({ userID }: { userID: string }) {
+export function NotesPage({ userID, search }: { userID: string; search: NoteSearchParams }) {
   const { noteId: noteID } = useParams({ strict: false });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { canWrite, readOnly } = useDriveUploads();
-  const [filter, setFilter] = useState('');
-  const [tag, setTag] = useState<string>();
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<NoteFolder>();
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -47,8 +46,12 @@ export function NotesPage({ userID }: { userID: string }) {
     ? folders.find((root) => root.id === selectedFolder.id) ?? selectedFolder
     : folders[0];
   const indexing = isIndexing(foldersQuery.error);
-  const normalizedFilter = filter.trim().toLowerCase();
-  const today = useToday(userID, () => setFilter(''));
+  const searching = isNoteSearchActive(search);
+  const today = useToday(userID);
+
+  function updateSearch(next: NoteSearchParams, replace = false) {
+    void navigate({ to: '/notes', search: next, replace });
+  }
 
   async function refresh() {
     await Promise.all([
@@ -60,11 +63,9 @@ export function NotesPage({ userID }: { userID: string }) {
   const createNote = useMutation({
     mutationFn: (parentID: string) => createNoteRequest({ parentID, idempotencyKey: newIdempotencyKey() }),
     onSuccess: (created) => {
-      setFilter('');
-      setTag(undefined);
       setJustCreatedID(created.id);
       void refresh();
-      void navigate({ to: '/notes/$noteId', params: { noteId: created.id } });
+      void navigate({ to: '/notes/$noteId', params: { noteId: created.id }, search: {} });
     },
   });
 
@@ -156,33 +157,22 @@ export function NotesPage({ userID }: { userID: string }) {
       {foldersQuery.isError && !indexing && <button type="button" className="secondary-button" onClick={() => void foldersQuery.refetch()}>
         Retry loading Note Folders
       </button>}
-      {folderNav && <>
-        <label className="filter-field">
-          <Search aria-hidden="true" size={16} />
-          <input id="pillar-filter" data-testid="pillar-filter" type="search" placeholder="Filter notes"
-            aria-label="Filter Notes" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} />
-        </label>
+      <NoteSearchBox params={search} folder={activeFolder} onChange={updateSearch} live={!noteID} />
+      {folderNav && <TagBrowser userID={userID} selected={search.tag}
+        onSelect={(tag) => updateSearch({ ...search, tag })} />}
+      {searching && noteID && <Link to="/notes" search={search} className="notes-list-link">Back to search results</Link>}
+      {folderNav && !searching && <>
         <NotesViewControls prefs={prefs} />
-        <TagBrowser userID={userID} selected={tag} onSelect={setTag} />
-        {tag && <button type="button" className="secondary-button notes-clear-tag" onClick={() => setTag(undefined)}>
-          Clear <bdi>#{tag}</bdi>
-        </button>}
-        {normalizedFilter || tag ? (
-          <nav className="notes-list-nav" aria-label="Notes list">
-            <NoteRows {...folderNav} filter={normalizedFilter} tag={tag} />
+        <div className="notes-browser" data-layout={prefs.layout}>
+          <nav aria-label="Note Folders">
+            <NoteFolderTree folders={folders} nav={folderNav} />
           </nav>
-        ) : (
-          <div className="notes-browser" data-layout={prefs.layout}>
-            <nav aria-label="Note Folders">
-              <NoteFolderTree folders={folders} nav={folderNav} />
+          {folderNav.comfortable && (
+            <nav className="notes-list-nav" aria-label="Notes list">
+              <NoteRows {...folderNav} parentID={folderNav.activeFolder.id} />
             </nav>
-            {folderNav.comfortable && (
-              <nav className="notes-list-nav" aria-label="Notes list">
-                <NoteRows {...folderNav} parentID={folderNav.activeFolder.id} />
-              </nav>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </>}
     </div>
   );
@@ -193,6 +183,8 @@ export function NotesPage({ userID }: { userID: string }) {
       {noteID ? (
         <NoteEditorPane key={noteID} userID={userID} itemID={noteID} surface="notes" onOpen={revealNote}
           autoFocusTitle={justCreatedID === noteID} onTitleFocused={() => setJustCreatedID(null)} />
+      ) : searching ? (
+        <NoteSearchResultList userID={userID} params={search} onSort={(sort) => updateSearch({ ...search, sort }, true)} />
       ) : (
         <section className="work-surface pillar-surface" aria-label="Notes">
           <div className="empty-state">
@@ -215,9 +207,8 @@ export function NotesPage({ userID }: { userID: string }) {
         close={() => setTemplateParent(undefined)} action={{
           kind: 'create', parentID: templateParent,
           onCreate: (note) => {
-            setFilter('');
             void refresh();
-            void navigate({ to: '/notes/$noteId', params: { noteId: note.id } });
+            void navigate({ to: '/notes/$noteId', params: { noteId: note.id }, search: {} });
           },
         }} />}
       <Outlet />

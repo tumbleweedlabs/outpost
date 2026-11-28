@@ -15,7 +15,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
-	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -33,7 +32,7 @@ type foundItem struct {
 	remoteVersion    string
 	class            string
 	contentHash      string
-	noteMetadata     *notemeta.Metadata
+	noteMetadata     *noteProjection
 	preserveIdentity bool // A conditional write to an existing indexed file.
 }
 

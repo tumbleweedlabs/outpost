@@ -104,16 +104,16 @@ func (s *Service) GetNoteMetadata(ctx context.Context, workspaceID, itemID strin
 
 // writeNoteMetadataTx is the write seam for projections of parsed Notes.
 // A read can publish only while the observed content version is still current.
-func writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, meta notemeta.Metadata) (bool, error) {
-	headings, err := json.Marshal(meta.Headings)
+func (s *Service) writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, itemID, version string, projection noteProjection) (bool, error) {
+	headings, err := json.Marshal(projection.Headings)
 	if err != nil {
 		return false, err
 	}
-	tags, err := json.Marshal(meta.Tags)
+	tags, err := json.Marshal(projection.Tags)
 	if err != nil {
 		return false, err
 	}
-	aliases, err := json.Marshal(meta.Aliases)
+	aliases, err := json.Marshal(projection.Aliases)
 	if err != nil {
 		return false, err
 	}
@@ -125,13 +125,25 @@ func writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, i
 		  content_version = excluded.content_version, title = excluded.title, headings = excluded.headings,
 		  tags = excluded.tags, aliases = excluded.aliases
 		WHERE note_metadata.content_version <> excluded.content_version`,
-		meta.Title, string(headings), string(tags), string(aliases), workspaceID, itemID, version)
+		projection.Title, string(headings), string(tags), string(aliases), workspaceID, itemID, version)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
+	if err != nil {
 		return false, err
+	}
+	if s.noteSearchEnabled {
+		written, err := writeNoteSearchTx(ctx, q, workspaceID, itemID, version, projection, n > 0)
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return written, nil
+		}
+	}
+	if n == 0 {
+		return false, nil
 	}
 	if _, err := q.DB().ExecContext(ctx, `DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?`, workspaceID, itemID); err != nil {
 		return false, err
@@ -151,48 +163,48 @@ func writeNoteMetadataTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, i
 	return err == nil, err
 }
 
-func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem) (notemeta.Metadata, error) {
+func readLocalNoteMetadata(root *os.Root, row sqlcgen.DriveItem, search bool) (noteProjection, error) {
 	file, info, err := openIndexedFile(root, row)
 	if err != nil {
-		return notemeta.Metadata{}, err
+		return noteProjection{}, err
 	}
 	defer file.Close()
 	version := selfWriteFingerprint(info)
 	if version != row.LocalVersion {
-		return notemeta.Metadata{}, ErrSourceChanged
+		return noteProjection{}, ErrSourceChanged
 	}
 	return readNoteMetadata(&contentReader{
 		section: io.NewSectionReader(file, 0, info.Size()), file: file, version: version,
-	}, info.Size())
+	}, info.Size(), search)
 }
 
-func readNoteMetadata(reader io.Reader, size int64) (notemeta.Metadata, error) {
+func readNoteMetadata(reader io.Reader, size int64, search bool) (noteProjection, error) {
 	if size > maxIndexedNoteBytes {
-		return notemeta.Parse(nil).Metadata, nil
+		return parseNoteProjection(nil, search), nil
 	}
 	source, err := io.ReadAll(io.LimitReader(reader, maxIndexedNoteBytes+1))
 	if err != nil {
-		return notemeta.Metadata{}, err
+		return noteProjection{}, err
 	}
 	if int64(len(source)) != size {
-		return notemeta.Metadata{}, ErrSourceChanged
+		return noteProjection{}, ErrSourceChanged
 	}
 	if !utf8.Valid(source) {
 		source = nil
 	}
-	return notemeta.Parse(source).Metadata, nil
+	return parseNoteProjection(source, search), nil
 }
 
 func (s *Service) refreshLocalNoteMetadata(ctx context.Context, root *os.Root, workspaceID string) error {
-	return s.refreshNoteMetadata(ctx, workspaceID, nil, func(row sqlcgen.DriveItem) (notemeta.Metadata, error) {
-		return readLocalNoteMetadata(root, row)
+	return s.refreshNoteMetadata(ctx, workspaceID, nil, func(row sqlcgen.DriveItem) (noteProjection, error) {
+		return readLocalNoteMetadata(root, row, s.noteSearchEnabled)
 	})
 }
 
 // refreshNoteMetadata backfills old instances and refreshes externally edited
 // or newly eligible notes in bounded transactions. Local callers already
 // hold the Workspace lock. S3 acquires it only to publish a parsed batch.
-func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, target *s3WorkspaceTarget, read func(sqlcgen.DriveItem) (notemeta.Metadata, error)) error {
+func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, target *s3WorkspaceTarget, read func(sqlcgen.DriveItem) (noteProjection, error)) error {
 	if !s.noteMetadataEnabled {
 		return nil
 	}
@@ -201,7 +213,7 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 		bindingPath = target.binding().LocalRootPath
 	}
 	for {
-		rows, err := s.store.Queries().ListUnindexedNoteMetadata(ctx, sqlcgen.ListUnindexedNoteMetadataParams{
+		rows, err := s.listUnindexedNoteProjections(ctx, sqlcgen.ListUnindexedNoteMetadataParams{
 			WorkspaceID: workspaceID, AfterID: afterID, S3BindingPath: bindingPath, PageSize: indexBatchSize,
 		})
 		if err != nil || len(rows) == 0 {
@@ -232,10 +244,28 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 	}
 }
 
+// listUnindexedNoteProjections also backfills Notes whose metadata predates
+// the search schema. An older schema still supports metadata on its own.
+func (s *Service) listUnindexedNoteProjections(ctx context.Context, params sqlcgen.ListUnindexedNoteMetadataParams) ([]sqlcgen.ListUnindexedNoteMetadataRow, error) {
+	q := s.store.Queries()
+	if !s.noteSearchEnabled {
+		return q.ListUnindexedNoteMetadata(ctx, params)
+	}
+	rows, err := q.ListUnindexedNoteSearch(ctx, sqlcgen.ListUnindexedNoteSearchParams(params))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sqlcgen.ListUnindexedNoteMetadataRow, len(rows))
+	for i, row := range rows {
+		out[i] = sqlcgen.ListUnindexedNoteMetadataRow(row)
+	}
+	return out, nil
+}
+
 type noteMetadataUpdate struct {
 	id      string
 	version string
-	meta    notemeta.Metadata
+	meta    noteProjection
 }
 
 func (s *Service) commitNoteMetadataBatch(ctx context.Context, workspaceID string, target *s3WorkspaceTarget, updates []noteMetadataUpdate) (bool, error) {
@@ -259,7 +289,7 @@ func (s *Service) commitNoteMetadataBatch(ctx context.Context, workspaceID strin
 			return err
 		}
 		for _, update := range updates {
-			changed, err := writeNoteMetadataTx(ctx, q, workspaceID, update.id, update.version, update.meta)
+			changed, err := s.writeNoteMetadataTx(ctx, q, workspaceID, update.id, update.version, update.meta)
 			if err != nil {
 				return err
 			}
@@ -314,14 +344,14 @@ func (s *Service) refreshRegisteredNoteMetadata(ctx context.Context, workspaceID
 
 func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string, target s3WorkspaceTarget) error {
 	client := s.newS3Client(target.cfg)
-	return s.refreshNoteMetadata(ctx, workspaceID, &target, func(row sqlcgen.DriveItem) (notemeta.Metadata, error) {
+	return s.refreshNoteMetadata(ctx, workspaceID, &target, func(row sqlcgen.DriveItem) (noteProjection, error) {
 		etag := s3RowETag(row)
 		if etag == "" {
-			return notemeta.Metadata{}, ErrSourceChanged
+			return noteProjection{}, ErrSourceChanged
 		}
 		reader := newS3ContentReader(ctx, client, target.objectKey(row.RelPath), s3ObjectMeta{ETag: etag, Size: row.SizeBytes})
 		defer reader.Close()
-		return readNoteMetadata(reader, row.SizeBytes)
+		return readNoteMetadata(reader, row.SizeBytes, s.noteSearchEnabled)
 	})
 }
 
@@ -341,7 +371,7 @@ func (s *Service) prepareNoteMetadata(root *os.Root, found *foundItem, folders [
 	}
 	meta, err := readLocalNoteMetadata(root, sqlcgen.DriveItem{
 		RelPath: found.relPath, Name: path.Base(found.relPath), Kind: "file", LocalVersion: found.version(),
-	})
+	}, s.noteSearchEnabled)
 	if err == nil {
 		found.noteMetadata = &meta
 	}

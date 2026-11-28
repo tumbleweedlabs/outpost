@@ -1267,6 +1267,26 @@ export interface paths {
         patch: operations["reorderNoteFolder"];
         trace?: never;
     };
+    "/api/v1/notes/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search registered Notes in the authenticated Workspace
+         * @description Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in registered Note Folders are eligible.
+         */
+        get: operations["searchNotes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notes/tags": {
         parameters: {
             query?: never;
@@ -2339,6 +2359,31 @@ export interface components {
             size_bytes: number;
             /** @description Display title without the .md extension. */
             title: string;
+        };
+        NoteSearchHit: {
+            id: string;
+            /** Format: date-time */
+            modified_at?: string;
+            note_folder_id: string;
+            path: string;
+            path_highlight: components["schemas"]["HighlightedText"];
+            /** @description Plain-text excerpt and Unicode code point highlights. */
+            snippet?: components["schemas"]["HighlightedText"];
+            title: string;
+            title_highlight: components["schemas"]["HighlightedText"];
+        };
+        NoteSearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["NoteSearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total matching Notes in the authenticated Workspace.
+             */
+            total_count: number;
         };
         NoteTag: {
             /**
@@ -8564,6 +8609,77 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchNotes: {
+        parameters: {
+            query?: {
+                /** @description Prefix/accent-insensitive terms, quoted phrases, exclusions, and folder: or tag: filters. */
+                q?: string;
+                /** @description Match a tag and its descendants. Case-insensitive. */
+                tag?: string;
+                /** @description Optional Workspace-relative folder path prefix. */
+                folder?: string;
+                /** @description Optional Drive folder ID scoping search to its subtree. */
+                folder_id?: string;
+                /** @description Result ordering. Name uses the filename. Defaults to relevance. */
+                sort?: "relevance" | "newest" | "oldest" | "name";
+                /** @description Opaque cursor for this search. Pages reflect the live index. */
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteSearchResults"];
                 };
             };
             /** @description Not Found */

@@ -1887,6 +1887,84 @@
         ],
         "type": "object"
       },
+      "NoteSearchHit": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "modified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "note_folder_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "path_highlight": {
+            "$ref": "#/components/schemas/HighlightedText"
+          },
+          "snippet": {
+            "$ref": "#/components/schemas/HighlightedText",
+            "description": "Plain-text excerpt and Unicode code point highlights."
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_highlight": {
+            "$ref": "#/components/schemas/HighlightedText"
+          }
+        },
+        "required": [
+          "id",
+          "note_folder_id",
+          "title",
+          "path",
+          "title_highlight",
+          "path_highlight"
+        ],
+        "type": "object"
+      },
+      "NoteSearchResults": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/NoteSearchHit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_count": {
+            "description": "Total matching Notes in the authenticated Workspace.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_count",
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "NoteTag": {
         "additionalProperties": false,
         "properties": {
@@ -12945,6 +13023,168 @@
           }
         ],
         "summary": "Register a Drive folder in Notes",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/search": {
+      "get": {
+        "description": "Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in registered Note Folders are eligible.",
+        "operationId": "searchNotes",
+        "parameters": [
+          {
+            "description": "Prefix/accent-insensitive terms, quoted phrases, exclusions, and folder: or tag: filters.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Prefix/accent-insensitive terms, quoted phrases, exclusions, and folder: or tag: filters.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Match a tag and its descendants. Case-insensitive.",
+            "explode": false,
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "description": "Match a tag and its descendants. Case-insensitive.",
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Workspace-relative folder path prefix.",
+            "explode": false,
+            "in": "query",
+            "name": "folder",
+            "schema": {
+              "description": "Optional Workspace-relative folder path prefix.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional Drive folder ID scoping search to its subtree.",
+            "explode": false,
+            "in": "query",
+            "name": "folder_id",
+            "schema": {
+              "description": "Optional Drive folder ID scoping search to its subtree.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Result ordering. Name uses the filename. Defaults to relevance.",
+            "explode": false,
+            "in": "query",
+            "name": "sort",
+            "schema": {
+              "description": "Result ordering. Name uses the filename. Defaults to relevance.",
+              "enum": [
+                "relevance",
+                "newest",
+                "oldest",
+                "name"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor for this search. Pages reflect the live index.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque cursor for this search. Pages reflect the live index.",
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteSearchResults"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Search registered Notes in the authenticated Workspace",
         "tags": [
           "Notes"
         ]

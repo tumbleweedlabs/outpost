@@ -1349,6 +1349,41 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(page.getByRole('link', { name: 'Back to folder' })).toBeVisible();
   });
 
+  test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await writeFile(join(root, 'Map.md'), '---\ntitle: Café Map\n---\n# Ravines\n\nNeedleleaf near `<img src=x>`. #field/wood\n');
+    await writeFile(join(root, 'Meadow.md'), 'More needleleaf. #field/meadow\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
+    await expect(search).toBeVisible();
+    await page.keyboard.press('/');
+    await expect(search).toBeFocused();
+    await search.fill('needle');
+
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    const map = results.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Café Map', exact: true }) });
+    await expect(map).toContainText('Needleleaf near <img src=x>.');
+    await expect(map.locator('mark')).toHaveText('Needleleaf');
+    await expect(results.locator('img')).toHaveCount(0);
+    await expect(results.getByRole('status')).toHaveText('2 results');
+
+    await page.getByText('Tags', { exact: true }).click();
+    await page.getByRole('button', { name: '#field/wood 1', exact: true }).click();
+    await expect(results.getByRole('status')).toHaveText('1 result');
+    await expect(results.getByRole('link', { name: 'Meadow', exact: true })).toHaveCount(0);
+    await results.getByRole('combobox', { name: 'Sort results', exact: true }).selectOption('newest');
+    await expect(page).toHaveURL(/sort=newest/);
+    await map.getByRole('link').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Map.md');
+    await page.getByRole('link', { name: 'Back to search results' }).click();
+    await expect(map).toBeVisible();
+    await page.getByRole('button', { name: 'Remove tag #field/wood' }).click();
+    await expect(results.getByRole('status')).toHaveText('2 results');
+  });
+
   test('edits Properties without changing unrelated bytes and navigates by tag and heading', async ({ page, context, origin, dataDir }) => {
     const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
     const notePath = join(workspaceRoot, 'Notes', 'Field Notes.md');
@@ -1366,9 +1401,9 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await page.goto('/notes');
     await page.getByText('Tags', { exact: true }).click();
     await page.getByRole('button', { name: '#garden 1', exact: true }).click();
-    const list = page.getByRole('navigation', { name: 'Notes list' });
-    await expect(list.getByRole('link', { name: 'Other' })).toHaveCount(0);
-    await list.getByRole('link', { name: 'Field Notes' }).click();
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    await expect(results.getByRole('link', { name: 'Other' })).toHaveCount(0);
+    await results.getByRole('link', { name: 'Original', exact: true }).click();
 
     const editor = page.getByRole('textbox', { name: 'Note editor' });
     await editor.focus();

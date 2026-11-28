@@ -1056,15 +1056,18 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	res, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, body, http.StatusNoContent, "")
 
-	markdown := "---\r\nstatus: draft\r\n---\r\n![[Attachment.bin]]\r\n[[Previous title]]\r\n"
+	markdown := "---\r\nstatus: draft\r\n---\r\n![[Attachment.bin]]\r\n[[Previous title]]\r\n\r\nparchmentrose\r\n"
 	note := createNoteHTTP(t, f, map[string]any{"parent_id": vault.ID, "name": "Links.md", "content": markdown}, nil)
 	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != markdown {
 		t.Fatalf("created Markdown = %q", data)
 	}
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"parchmentrose"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
+		t.Fatalf("S3 creation was not immediately searchable: %+v", got)
+	}
 	if got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID); got.Content != markdown || got.ETag != note.ETag {
 		t.Fatalf("Note read disagrees with committed version: %+v", got)
 	}
-	rewritten := strings.Replace(markdown, "[[Previous title]]", "[[New title]]", 1)
+	rewritten := strings.NewReplacer("[[Previous title]]", "[[New title]]", "parchmentrose", "paperbloom").Replace(markdown)
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = note.ETag
 	res, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": rewritten}, f.aliceCookie, headers)
@@ -1089,6 +1092,19 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	if data, _ := s3.Object(bucket, "ws/Recovered.md"); string(data) != rewritten {
 		t.Fatalf("recovery changed Markdown bytes: %q", data)
 	}
+
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"paperbloom"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
+		t.Fatalf("S3 autosave was not immediately searchable: %+v", got)
+	}
+	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"parchmentrose"}}); got.TotalCount != 0 {
+		t.Fatalf("S3 autosave left stale search results: %+v", got)
+	}
+	s3.Put(bucket, "ws/Vault/External.md", []byte("# Remotewillow\n"), time.Time{})
+	res, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, body, http.StatusAccepted, "")
+	eventuallyDrive(t, 10*time.Second, "S3 external Note search", func() bool {
+		return searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"remotewillow"}}).TotalCount == 1
+	})
 
 	attachment := []byte{0x00, 0xff, 0x01, 0x80, 0x09, 0x04}
 	uploadID := createTUSUploadID(t, f, f.aliceCookie, vault.ID, "Attachment.bin", int64(len(attachment)), "", "")
