@@ -612,6 +612,7 @@
   .drive-search-table tbody th { background: transparent; font-weight: 500; }
   .drive-search-table td:nth-child(2) { white-space: normal; }
   .drive-search-hit-name { @apply flex flex-wrap items-center gap-2; }
+  .drive-search-snippet { @apply mt-1 text-sm font-normal; color: var(--text-secondary); max-inline-size: 36ch; white-space: normal; overflow-wrap: anywhere; }
   .drive-search-path { color: var(--text-secondary); overflow-wrap: anywhere; }
   .drive-badge {
     @apply inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium;

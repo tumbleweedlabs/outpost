@@ -31,7 +31,7 @@ type searchDriveOutput struct {
 
 func registerDriveSearch(api huma.API, deps Dependencies) {
 	op := accountOperation("searchDriveItems", http.MethodGet, driveSearchPath, "Search Drive items in the authenticated Workspace", "Drive")
-	op.Description = "Searches Drive filenames, paths, extensions, and media types inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely."
+	op.Description = "Searches Drive filenames, paths, extensions, media types, and available file contents inside the authenticated Workspace using SQLite FTS5 with prefix and accent-insensitive matching, phrases, exclusions, typed filters, sorting, cursor pagination, and safe plain-text highlight spans. Excludes Trash and dotfiles by default and omits external tool directories entirely."
 	op.Errors = append(op.Errors, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
 	huma.Register(api, op, func(ctx context.Context, input *searchDriveInput) (*searchDriveOutput, error) {
 		svc, principal, err := driveRequest(ctx, deps)

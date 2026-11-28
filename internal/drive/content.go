@@ -103,6 +103,10 @@ func (s *Service) OpenContent(ctx context.Context, workspaceID, itemID string) (
 
 func (s *Service) OpenBrowsableContent(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Content, error) {
 	s.TouchWorkspace(workspaceID)
+	return s.openBrowsableContent(ctx, workspaceID, itemID, showHidden)
+}
+
+func (s *Service) openBrowsableContent(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Content, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		unlock()

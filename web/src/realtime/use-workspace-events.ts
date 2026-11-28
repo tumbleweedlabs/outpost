@@ -9,8 +9,9 @@ export function useWorkspaceEvents(userID: string) {
 
   useEffect(() => {
     const refresh = () => void queryClient.invalidateQueries({ refetchType: 'active' });
+    let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     setStatus('connecting');
-    return startEventStream(connectEvents, {
+    const stop = startEventStream(connectEvents, {
       status: setStatus,
       opened(reconnected) {
         if (reconnected) refresh();
@@ -20,7 +21,21 @@ export function useWorkspaceEvents(userID: string) {
       },
       event({ event, data }) {
         if (event === 'resync.required') refresh();
-        if (event === 'job.updated') void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+        if (event === 'job.updated') {
+          void queryClient.invalidateQueries({ queryKey: ['jobs'] });
+          let job: { kind?: unknown; status?: unknown } | null;
+          try {
+            job = JSON.parse(data);
+          } catch {
+            return;
+          }
+          if (job?.status === 'succeeded' && (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')) {
+            clearTimeout(searchRefresh);
+            searchRefresh = setTimeout(() => {
+              void queryClient.invalidateQueries({ queryKey: ['drive', userID, 'search'] });
+            }, 100);
+          }
+        }
         if (event === 'preview.ready') {
           try {
             const preview = JSON.parse(data);
@@ -53,6 +68,10 @@ export function useWorkspaceEvents(userID: string) {
         }
       },
     });
+    return () => {
+      clearTimeout(searchRefresh);
+      stop();
+    };
   }, [queryClient, userID]);
   return status;
 }
