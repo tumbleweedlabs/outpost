@@ -39,6 +39,11 @@ ON CONFLICT (workspace_id, rel_path) DO UPDATE SET
     modified_ns = excluded.modified_ns, classification = excluded.classification,
     scan_generation = excluded.scan_generation, self_write = excluded.self_write;
 
+-- name: InsertDiscoveredDriveItem :exec
+INSERT INTO drive_items (id, workspace_id, rel_path, parent_id, name, kind,
+    size_bytes, modified_ns, classification, local_identity, local_version, content_hash)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
 -- name: DeleteDriveItem :exec
 DELETE FROM drive_items WHERE workspace_id = ? AND id = ?;
 
