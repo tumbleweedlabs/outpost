@@ -68,14 +68,27 @@ func Inspect(raw string) (Payload, error) {
 }
 
 func decode(raw string) (*ical.Calendar, ical.Event, Payload, error) {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return nil, ical.Event{}, Payload{}, err
+	}
+	event, payload, err := projectCalendar(cal, raw)
+	return cal, event, payload, err
+}
+
+func decodeCalendar(raw string) (*ical.Calendar, error) {
 	decoder := ical.NewDecoder(strings.NewReader(raw))
 	cal, err := decoder.Decode()
 	if err != nil {
-		return nil, ical.Event{}, Payload{}, errors.New("invalid iCalendar payload")
+		return nil, errors.New("invalid iCalendar payload")
 	}
 	if _, err := decoder.Decode(); !errors.Is(err, io.EOF) {
-		return nil, ical.Event{}, Payload{}, errors.New("expected one iCalendar object")
+		return nil, errors.New("expected one iCalendar object")
 	}
+	return cal, nil
+}
+
+func projectCalendar(cal *ical.Calendar, raw string) (ical.Event, Payload, error) {
 	var master ical.Event
 	events := cal.Events()
 	for _, event := range events {
@@ -83,41 +96,41 @@ func decode(raw string) (*ical.Calendar, ical.Event, Payload, error) {
 			continue
 		}
 		if master.Component != nil {
-			return nil, ical.Event{}, Payload{}, errors.New("expected one master event")
+			return ical.Event{}, Payload{}, errors.New("expected one master event")
 		}
 		master = event
 	}
 	if master.Component == nil {
-		return nil, ical.Event{}, Payload{}, errors.New("expected a master event")
+		return ical.Event{}, Payload{}, errors.New("expected a master event")
 	}
 	uid, err := master.Props.Text(ical.PropUID)
 	if err != nil || uid == "" || len(master.Props.Values(ical.PropUID)) != 1 {
-		return nil, ical.Event{}, Payload{}, errors.New("expected one event UID")
+		return ical.Event{}, Payload{}, errors.New("expected one event UID")
 	}
 	for _, event := range events {
 		eventUID, err := event.Props.Text(ical.PropUID)
 		if err != nil || eventUID != uid {
-			return nil, ical.Event{}, Payload{}, errors.New("exceptions must share the master UID")
+			return ical.Event{}, Payload{}, errors.New("exceptions must share the master UID")
 		}
 	}
 	start := master.Props.Get(ical.PropDateTimeStart)
 	if start == nil || len(master.Props.Values(ical.PropDateTimeStart)) != 1 {
-		return nil, ical.Event{}, Payload{}, errors.New("expected one event start")
+		return ical.Event{}, Payload{}, errors.New("expected one event start")
 	}
 	startValue, startZone, err := projectDateTime(start)
 	if err != nil {
-		return nil, ical.Event{}, Payload{}, err
+		return ical.Event{}, Payload{}, err
 	}
 	summary, err := master.Props.Text(ical.PropSummary)
 	if err != nil {
-		return nil, ical.Event{}, Payload{}, errors.New("invalid event summary")
+		return ical.Event{}, Payload{}, errors.New("invalid event summary")
 	}
 	recurring := len(events) > 1
 	for _, prop := range []string{"RRULE", "RDATE", "EXRULE", "EXDATE"} {
 		recurring = recurring || master.Props.Get(prop) != nil
 	}
 	end, endZone := projectEnd(master, start, startValue, startZone)
-	return cal, master, Payload{
+	return master, Payload{
 		Raw: raw, UID: uid, Summary: summary, Start: startValue, StartZone: startZone, End: end, EndZone: endZone,
 		EditableStart: !recurring && canChangeStart(master, start), Recurring: recurring,
 	}, nil

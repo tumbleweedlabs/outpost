@@ -16,3 +16,6 @@ decoder, and Poppler as separate command-line tools. Their package copyright
 and license files are under /usr/share/doc/<package>/copyright in the image.
 Exact Debian Corresponding Source links for the bundled packages are listed
 in /usr/share/doc/outpost/debian-sources.txt in the same image.
+
+The DAV property response code adapts emersion/go-webdav under the MIT
+License. See internal/dav/LICENSE.go-webdav.

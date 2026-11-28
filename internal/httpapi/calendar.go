@@ -188,23 +188,25 @@ func calendarStore(ctx context.Context, deps Dependencies) (*db.Store, *authctx.
 	return nil, nil, NewProblem(503, "service_unavailable", "Calendar storage unavailable.")
 }
 
-func calendarChange(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID, kind, resourceID, parent, etag string, op wsync.Op) (wsync.Change, error) {
-	return wsync.AppendChangeTx(ctx, q, deps.Clock, wsync.AppendInput{
+func recordCalendarChange(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID, kind, resourceID, parent, etag string, op wsync.Op) error {
+	change, err := wsync.AppendChangeTx(ctx, q, deps.Clock, wsync.AppendInput{
 		WorkspaceID: workspaceID, Pillar: "calendar", ResourceType: kind, ResourceID: resourceID, ParentID: parent, ETag: etag, Op: op,
 	})
-}
-
-func publishCalendarChange(deps Dependencies, change wsync.Change) {
-	if deps.SSE != nil {
-		if hub := deps.SSE(); hub != nil {
-			hub.PublishChange(change)
-		}
+	if err != nil {
+		return err
 	}
+	db.AfterCommit(ctx, func() {
+		if deps.SSE != nil {
+			if hub := deps.SSE(); hub != nil {
+				hub.PublishChange(change)
+			}
+		}
+	})
+	return nil
 }
 
-func calendarWrite[T any](ctx context.Context, deps Dependencies, work func(*sqlcgen.Queries, string) (T, wsync.Change, error)) (T, error) {
+func calendarWrite[T any](ctx context.Context, deps Dependencies, work func(context.Context, *sqlcgen.Queries, string) (T, error)) (T, error) {
 	var result T
-	var change wsync.Change
 	store, p, err := calendarStore(ctx, deps)
 	if err != nil {
 		return result, err
@@ -217,14 +219,11 @@ func calendarWrite[T any](ctx context.Context, deps Dependencies, work func(*sql
 		if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
 			return err
 		}
-		result, change, err = work(q, p.WorkspaceID)
+		var err error
+		result, err = work(ctx, q, p.WorkspaceID)
 		return err
 	})
-	if err != nil {
-		return result, calendarError(ctx, deps, err)
-	}
-	publishCalendarChange(deps, change)
-	return result, nil
+	return result, calendarError(ctx, deps, err)
 }
 
 func calendarOperation(name, method, path, summary string) huma.Operation {
@@ -287,12 +286,8 @@ func registerCalendars(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		out := calendarJSON(row)
-		change, err := calendarChange(ctx, deps, q, p.WorkspaceID, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		db.AfterCommit(ctx, func() { publishCalendarChange(deps, change) })
-		return out, nil
+		err = recordCalendarChange(ctx, deps, q, p.WorkspaceID, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
+		return out, calendarError(ctx, deps, err)
 	})
 	huma.Register(api, calendarOperation("getCalendar", http.MethodGet, calendarsPath+"/{id}", "Read a Calendar"), func(ctx context.Context, in *CalendarPath) (*calendarOutput, error) {
 		store, p, err := calendarStore(ctx, deps)
@@ -309,18 +304,18 @@ func registerCalendars(api huma.API, deps Dependencies) {
 		CalendarConditional
 		Body calendarPatch
 	}) (*calendarOutput, error) {
-		return calendarWrite(ctx, deps, func(q *sqlcgen.Queries, workspace string) (*calendarOutput, wsync.Change, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarOutput, error) {
 			row, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			if in.Body.Name != nil {
 				row.Name = strings.TrimSpace(*in.Body.Name)
 				if row.Name == "" {
-					return nil, wsync.Change{}, NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
+					return nil, NewProblem(422, "invalid_calendar_name", "Enter a Calendar name.")
 				}
 			}
 			if in.Body.Color != nil {
@@ -330,17 +325,17 @@ func registerCalendars(api huma.API, deps Dependencies) {
 				row.Hidden = *in.Body.Hidden
 			}
 			if in.Body.Name == nil && in.Body.Color == nil && in.Body.Hidden == nil {
-				return nil, wsync.Change{}, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, or visibility.")
+				return nil, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, or visibility.")
 			}
 			row, err = q.UpdateCalendar(ctx, sqlcgen.UpdateCalendarParams{
 				WorkspaceID: workspace, ID: row.ID, Name: row.Name, Color: row.Color, Hidden: row.Hidden,
 			})
 			if err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			out := calendarJSON(row)
-			change, err := calendarChange(ctx, deps, q, workspace, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
-			return out, change, err
+			err = recordCalendarChange(ctx, deps, q, workspace, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
+			return out, err
 		})
 	})
 }
@@ -420,21 +415,11 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarFieldsError(err)
 		}
-		row, err := q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{
-			ID: entityID, WorkspaceID: p.WorkspaceID, CalendarID: in.Body.CalendarID, Uid: payload.UID,
-			Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone,
-			EndsAt: payload.End, UnresolvedEndZone: payload.EndZone, EditableStart: payload.EditableStart, Recurring: payload.Recurring,
-		})
+		row, err := createCalendarEventTx(ctx, deps, q, p.WorkspaceID, in.Body.CalendarID, entityID, "", payload)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		out := eventJSON(row)
-		change, err := calendarChange(ctx, deps, q, p.WorkspaceID, "event", row.ID, row.CalendarID, out.ETag, wsync.OpUpsert)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		db.AfterCommit(ctx, func() { publishCalendarChange(deps, change) })
-		return out, nil
+		return eventJSON(row), nil
 	})
 	huma.Register(api, calendarOperation("getCalendarEvent", http.MethodGet, eventsPath+"/{id}", "Read an event and its canonical iCalendar"), func(ctx context.Context, in *CalendarPath) (*calendarEventOutput, error) {
 		store, p, err := calendarStore(ctx, deps)
@@ -451,50 +436,40 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		CalendarConditional
 		Body agenda.Fields
 	}) (*calendarEventOutput, error) {
-		return calendarWrite(ctx, deps, func(q *sqlcgen.Queries, workspace string) (*calendarEventOutput, wsync.Change, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarEventOutput, error) {
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			payload, err := agenda.Patch(row.Ical, in.Body)
 			if err != nil {
-				return nil, wsync.Change{}, calendarFieldsError(err)
+				return nil, calendarFieldsError(err)
 			}
-			row, err = q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{
-				WorkspaceID: workspace, ID: in.ID, Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start,
-				UnresolvedStartZone: payload.StartZone, EndsAt: payload.End, UnresolvedEndZone: payload.EndZone, EditableStart: payload.EditableStart,
-			})
+			row, err = replaceCalendarEventTx(ctx, deps, q, row, payload)
 			if err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
-			out := eventJSON(row)
-			change, err := calendarChange(ctx, deps, q, workspace, "event", row.ID, row.CalendarID, out.ETag, wsync.OpUpsert)
-			return out, change, err
+			return eventJSON(row), nil
 		})
 	})
 	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete a single event")
 	remove.DefaultStatus = http.StatusNoContent
 	huma.Register(api, remove, func(ctx context.Context, in *CalendarConditional) (*struct{}, error) {
-		return calendarWrite(ctx, deps, func(q *sqlcgen.Queries, workspace string) (*struct{}, wsync.Change, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
-				return nil, wsync.Change{}, err
+				return nil, err
 			}
 			if row.Recurring {
-				return nil, wsync.Change{}, calendarFieldsError(agenda.ErrRecurring)
+				return nil, calendarFieldsError(agenda.ErrRecurring)
 			}
-			err = q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
-			if err != nil {
-				return nil, wsync.Change{}, err
-			}
-			change, err := calendarChange(ctx, deps, q, workspace, "event", row.ID, row.CalendarID, "", wsync.OpDelete)
-			return nil, change, err
+			return nil, deleteCalendarEventTx(ctx, deps, q, row)
 		})
 	})
 }

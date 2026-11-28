@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { apiClient } from '../api/client';
 import { checkResponse, requireData } from '../api/result';
@@ -16,6 +16,10 @@ export function AppPasswords({ userID }: { userID: string }) {
   const queryKey = ['settings', 'app-passwords', userID];
   const list = useCursorList(queryKey, async (cursor, signal) =>
     requireData(await apiClient.GET('/api/v1/me/app-passwords', { signal, params: { query: { cursor } } })));
+  const setup = useQuery({
+    queryKey: ['settings', 'dav-setup', userID],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/dav', { signal })),
+  });
   const refresh = () => queryClient.invalidateQueries({ queryKey });
   const [secret, setSecret] = useState<string>();
   const action = useAction();
@@ -24,7 +28,13 @@ export function AppPasswords({ userID }: { userID: string }) {
   return (
     <section className="settings-group" aria-labelledby="app-passwords-title" data-testid="app-password-settings">
       <h2 id="app-passwords-title">App Passwords</h2>
-      <p>Use an App Password to connect a DAV client.</p>
+      <p>Use an App Password as the password in your CalDAV client.</p>
+      {setup.isPending && <p role="status">Loading CalDAV setup…</p>}
+      {setup.data && <>
+        <CopyValue label="CalDAV server URL" value={setup.data.server_url} />
+        <CopyValue label="CalDAV username" value={setup.data.username} />
+      </>}
+      <ActionError error={setup.error} />
       <form method="post" action="/api/v1/me/app-passwords" className="account-form" aria-label="Create App Password"
         onSubmit={submit((form, element) => {
           const access = value(form, 'access') === 'read_only' ? 'read_only' : 'read_write';
