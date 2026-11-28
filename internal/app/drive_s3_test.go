@@ -736,8 +736,13 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
 	eventuallyDrive(t, 5*time.Second, "rescan to observe external moves", func() bool {
 		items := listDrive(t, f.ti, f.aliceCookie, "").Items
-		return slices.ContainsFunc(items, func(i drive.Item) bool { return i.Name == "Archive" }) &&
+		observed := slices.ContainsFunc(items, func(i drive.Item) bool { return i.Name == "Archive" }) &&
 			slices.ContainsFunc(items, func(i drive.Item) bool { return i.Name == "RenamedProject" })
+		if !observed {
+			// A scan superseded by a Workspace change retries on the Instance clock.
+			f.ti.Clock.Advance(100 * time.Millisecond)
+		}
+		return observed
 	})
 	movedAlpha := getDriveItem(t, f.ti, f.aliceCookie, alpha.ID)
 	if movedAlpha.Name != "alpha-moved.txt" {
