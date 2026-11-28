@@ -42,6 +42,8 @@ func (o *scanOutcome) retry(at time.Time) {
 }
 
 func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, startup bool, observeDir func(*os.Root, string)) (scanOutcome, error) {
+	_, _, notesErr := ensureLocalNotes(root)
+	s.recordNotesAvailability(workspaceID, notesRoot+"/", notesErr)
 	skipped, err := s.maintainTrash(ctx, root, workspaceID)
 	if err != nil {
 		return scanOutcome{}, fmt.Errorf("reconcile Drive Trash: %w", err)

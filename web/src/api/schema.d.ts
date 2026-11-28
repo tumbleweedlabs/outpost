@@ -1278,10 +1278,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Markdown notes in registered Note Folders */
+        /** List Markdown notes in the Workspace Notes tree */
         get: operations["listNotes"];
         put?: never;
-        /** Create a Markdown note in a registered Note Folder */
+        /** Create a Markdown note in the Workspace Notes tree */
         post: operations["createNote"];
         delete?: never;
         options?: never;
@@ -1296,7 +1296,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List registered Note Folders */
+        /** Get the Workspace Notes folder and availability */
         get: operations["listNoteFolders"];
         put?: never;
         post?: never;
@@ -1304,25 +1304,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/api/v1/notes/folders/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Register a Drive folder in Notes */
-        put: operations["registerNoteFolder"];
-        post?: never;
-        /** Remove a Note Folder registration without changing Drive files */
-        delete: operations["unregisterNoteFolder"];
-        options?: never;
-        head?: never;
-        /** Reorder a registered Note Folder */
-        patch: operations["reorderNoteFolder"];
         trace?: never;
     };
     "/api/v1/notes/search": {
@@ -1334,7 +1315,7 @@ export interface paths {
         };
         /**
          * Search registered Notes in the authenticated Workspace
-         * @description Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in registered Note Folders are eligible.
+         * @description Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.
          */
         get: operations["searchNotes"];
         put?: never;
@@ -1440,7 +1421,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Set the pin state of a registered note */
+        /** Set the pin state of a note in the Workspace Notes tree */
         put: operations["setNotePinned"];
         post?: never;
         delete?: never;
@@ -2013,11 +1994,11 @@ export interface components {
             auto_number?: boolean;
             /** @description Optional initial UTF-8 Markdown content. */
             content?: string;
-            /** @description Allow a visible Drive folder outside registered Note Folders when recovering standalone Markdown. */
+            /** @description Allow a visible Drive folder outside the Workspace Notes tree when recovering standalone Markdown. */
             drive_destination?: boolean;
             /** @description Optional .md filename. Defaults to auto-numbered Untitled.md. */
             name?: string;
-            /** @description Optional destination folder. Defaults to the first registered Note Folder, or the Drive root when drive_destination is true. */
+            /** @description Optional destination folder. Defaults to the Workspace Notes folder, or the Drive root when drive_destination is true. */
             parent_id?: string;
             /** @description Optional Markdown template ID in the configured Templates folder. Use in place of content. */
             template_id?: string;
@@ -2492,7 +2473,9 @@ export interface components {
             path: string;
         };
         NoteFolderList: {
+            former_folders?: string[] | null;
             items: components["schemas"]["NoteFolder"][] | null;
+            unavailable?: string;
         };
         NoteLinkTarget: {
             id: string;
@@ -3062,13 +3045,6 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
             starred: boolean;
-        };
-        ReorderNoteFolderInputBody: {
-            /**
-             * Format: int64
-             * @description Zero-based position in the visible Note Folder list.
-             */
-            position: number;
         };
         ReplaceShortcutsInputBody: {
             shortcuts: {
@@ -8883,7 +8859,7 @@ export interface operations {
             query?: {
                 /** @description Match an inline or YAML tag and its descendants. Case-insensitive. */
                 tag?: string;
-                /** @description Optional registered Note Folder or subfolder ID. */
+                /** @description Optional Workspace Notes folder or descendant ID. */
                 parent_id?: string;
                 /** @description Include a bounded Markdown prefix for each available note. */
                 preview?: boolean;
@@ -9049,217 +9025,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NoteFolderList"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    registerNoteFolder: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Type-prefixed Drive folder ID. */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    unregisterNoteFolder: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Type-prefixed Drive folder ID. */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    reorderNoteFolder: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Type-prefixed Drive folder ID. */
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReorderNoteFolderInputBody"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Internal Server Error */

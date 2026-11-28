@@ -52,17 +52,19 @@ export function newIdempotencyKey(): string {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-export function useNoteFolders(userID: string, enabled = true) {
-  return useQuery<NoteFolder[]>({
+export function useNoteFolderStatus(userID: string, enabled = true) {
+  return useQuery<components["schemas"]["NoteFolderList"]>({
     queryKey: ['notes', userID, 'folders'],
     enabled,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
-    queryFn: async ({ signal }): Promise<NoteFolder[]> => {
-      const data = requireData(await apiClient.GET('/api/v1/notes/folders', { signal }));
-      return data.items ?? [];
-    },
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/notes/folders', { signal })),
   });
+}
+
+export function useNoteFolders(userID: string, enabled = true) {
+  const query = useNoteFolderStatus(userID, enabled);
+  return { ...query, data: query.data?.items };
 }
 
 export function useNoteTags(userID: string, enabled: boolean) {

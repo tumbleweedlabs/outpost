@@ -228,6 +228,8 @@ func mapDriveError(ctx context.Context, deps Dependencies, err error) error {
 		problem = NewProblem(http.StatusConflict, "invalid_destination", "Choose a different destination folder")
 	case errors.Is(err, drive.ErrStorageBusy):
 		problem = NewProblem(http.StatusConflict, "storage_job_conflict", "Check Activity & Uploads for the current storage operation.")
+	case errors.Is(err, drive.ErrProtectedNotes):
+		problem = NewProblem(http.StatusConflict, "protected_notes", err.Error())
 	case errors.Is(err, drive.ErrNameTaken):
 		problem = NewProblem(http.StatusConflict, "already_exists", "An item with this name already exists in the destination")
 	case errors.Is(err, drive.ErrDestinationChanged):

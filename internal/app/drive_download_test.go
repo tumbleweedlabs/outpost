@@ -170,6 +170,7 @@ func TestDriveDownloadsStreamLiveFileRanges(t *testing.T) {
 func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	for name, content := range map[string]string{
 		"Files/Reports/Budget.txt":       "budget",
@@ -224,7 +225,7 @@ func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 		res, raw = get(selectionDownloadPath(ids...))
 		assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "invalid_selection")
 	}
-	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	foreign := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	res, raw = get(selectionDownloadPath(summary.ID, foreign.ID))
 	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
 	if res.Header.Get("Content-Disposition") != "" {

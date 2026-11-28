@@ -41,6 +41,7 @@ func searchHitNames(hits []drive.SearchHit) []string {
 func TestDriveSearchMetadataMatchingFiltersSortingPaginationAndHighlights(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
@@ -268,10 +269,11 @@ func TestDriveSearchMetadataMatchingFiltersSortingPaginationAndHighlights(t *tes
 func TestDriveSearchDualWorkspaceIsolationAndAdminBoundary(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 
 	aliceFiles := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
-	adminFiles := driveItemNamed(t, listDrive(t, f.ti, f.adminCookie, "").Items, "Files")
+	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
+	adminFiles := driveItemNamed(t, listDrive(t, f.ti, f.adminCookie, "").Items, "Notes")
 
 	aliceSecret, err := f.ti.Instance.Drive().CreateFile(t.Context(), f.alice.WorkspaceID, aliceFiles.ID, "Alice TopSecret Quarterly.pdf", strings.NewReader("alice"))
 	if err != nil {
@@ -362,6 +364,7 @@ func TestDriveSearchDualWorkspaceIsolationAndAdminBoundary(t *testing.T) {
 func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 

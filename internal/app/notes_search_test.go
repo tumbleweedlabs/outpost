@@ -135,7 +135,7 @@ func TestNotesSearchFiltersRankingAndCursor(t *testing.T) {
 	}
 }
 
-func TestNotesSearchTracksLocalEditsMovesTrashAndRegistration(t *testing.T) {
+func TestNotesSearchTracksLocalEditsMovesAndTrash(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
 	root := defaultNoteFolder(t, f.ti, f.aliceCookie)
@@ -194,11 +194,9 @@ func TestNotesSearchTracksLocalEditsMovesTrashAndRegistration(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/trash", map[string]any{"item_ids": []string{doc.ID}}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
 	match("ironwood", "")
-	resp, body = doJSONReq(t, f.ti, http.MethodDelete, notesBasePath+"/folders/"+root.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	driveTransfer(t, f, "", "move", []string{partnerID})
 	match("birchwood", "")
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+root.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	driveTransfer(t, f, root.ID, "move", []string{partnerID})
 	match("birchwood", partnerID)
 	if err := os.Remove(filepath.Join(storage, "Notes", "Moved.md")); err != nil {
 		t.Fatal(err)
@@ -282,7 +280,12 @@ func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 	}
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	_, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	user, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
+	if _, err := older.DB.Writer().ExecContext(t.Context(),
+		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
+		t.Fatal(err)
+	}
 	const source = "---\ntitle: Indexed title\ntags: [migration]\n---\nA heliotropeseed."
 	doc := createNoteHTTP(t, isolationFixture{ti: older, aliceCookie: cookie}, map[string]any{"name": "Existing.md", "content": source}, nil)
 	resp, body := doJSONReq(t, older, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, cookie, nil)

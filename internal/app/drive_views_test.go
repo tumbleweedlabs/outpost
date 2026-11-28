@@ -116,10 +116,11 @@ func TestDriveViewsSortAndRespectDiscoveryClassifications(t *testing.T) {
 func TestDriveViewPreferencesAndStarsPersistByWorkspaceAndIdentity(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	const prefsPath = "/api/v1/me/preferences"
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Files")
+	bobFiles := driveItemNamed(t, listDrive(t, f.ti, f.bobCookie, "").Items, "Notes")
 	album := driveCreateFolder(t, f, files.ID, "Album", nil)
 	file := filepath.Join(root, "Files", "Album", "song.mp3")
 	original := []byte("sample\x00media")

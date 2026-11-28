@@ -55,6 +55,7 @@ func assertPathAbsent(t *testing.T, rel string) {
 func TestDriveTrashSelectionAndCollisionSafeRestore(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	parent := driveCreateFolder(t, f, files.ID, "Parent", nil)

@@ -31,8 +31,6 @@ var (
 	ErrIndexing    = errors.New("drive: Workspace indexing")
 )
 
-var starterFolders = [...]string{"Files", "Photos", "Music", "Videos", "Notes"}
-
 // Options configures Drive service initialization.
 type Options struct {
 	Config       *config.Config
@@ -79,13 +77,14 @@ type Service struct {
 	workspaceS3    sync.Map // Workspace ID -> SQLite-backed s3WorkspaceTarget
 	s3WriteChecks  sync.Map // s3WorkspaceTarget -> *s3WriteCheck
 
-	storageUpdates  sync.Mutex // Serialize attachment overlap checks and binding publication.
-	mutationLocksMu sync.Mutex
-	mutationLocks   map[string]*workspaceMutationLock
-	uploadLocksMu   sync.Mutex
-	uploadLocks     map[string]*workspaceMutationLock
-	unavailable     sync.Map // Workspace ID -> failed scan
-	indexing        sync.Map // Workspace ID -> pending scan
+	storageUpdates   sync.Mutex // Serialize attachment overlap checks and binding publication.
+	mutationLocksMu  sync.Mutex
+	mutationLocks    map[string]*workspaceMutationLock
+	uploadLocksMu    sync.Mutex
+	uploadLocks      map[string]*workspaceMutationLock
+	unavailable      sync.Map // Workspace ID -> failed scan
+	notesUnavailable sync.Map // Workspace ID -> Notes provisioning message
+	indexing         sync.Map // Workspace ID -> pending scan
 
 	scanMu             sync.Mutex
 	scanCtx            context.Context
@@ -317,22 +316,13 @@ func (s *Service) ProvisionNewTx(ctx context.Context, q *sqlcgen.Queries, worksp
 }
 
 func (s *Service) seedTx(ctx context.Context, q *sqlcgen.Queries, root *os.Root, workspaceID string, binding sqlcgen.GetDriveStorageBindingRow) error {
-	for _, seed := range starterFolders {
-		name, info, created, err := ensureFolder(root, seed)
-		if err != nil {
+	// Drive remains usable when Notes cannot be created. The first scan
+	// reports the current Notes location and provisioning error.
+	info, created, err := ensureLocalNotes(root)
+	if err == nil {
+		found := foundItem{relPath: notesRoot, info: info, class: visible, localID: localIdentityIn(root, notesRoot, info)}
+		if _, _, err := s.indexItemTx(ctx, q, workspaceID, 0, found, created); err != nil {
 			return err
-		}
-		found := foundItem{relPath: name, info: info, class: visible, localID: localIdentityIn(root, name, info)}
-		row, _, err := s.indexItemTx(ctx, q, workspaceID, 0, found, created)
-		if err != nil {
-			return err
-		}
-		if seed == "Notes" {
-			if err := q.RegisterNoteFolder(ctx, sqlcgen.RegisterNoteFolderParams{
-				WorkspaceID: workspaceID, ItemID: row.ID,
-			}); err != nil {
-				return err
-			}
 		}
 	}
 	if err := s.markSearchSchemaCurrentTx(ctx, q, workspaceID); err != nil {

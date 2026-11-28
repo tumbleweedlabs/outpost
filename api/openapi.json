@@ -454,7 +454,7 @@
             "type": "string"
           },
           "drive_destination": {
-            "description": "Allow a visible Drive folder outside registered Note Folders when recovering standalone Markdown.",
+            "description": "Allow a visible Drive folder outside the Workspace Notes tree when recovering standalone Markdown.",
             "type": "boolean"
           },
           "name": {
@@ -462,7 +462,7 @@
             "type": "string"
           },
           "parent_id": {
-            "description": "Optional destination folder. Defaults to the first registered Note Folder, or the Drive root when drive_destination is true.",
+            "description": "Optional destination folder. Defaults to the Workspace Notes folder, or the Drive root when drive_destination is true.",
             "type": "string"
           },
           "template_id": {
@@ -1826,6 +1826,15 @@
       "NoteFolderList": {
         "additionalProperties": false,
         "properties": {
+          "former_folders": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/NoteFolder"
@@ -1834,6 +1843,9 @@
               "array",
               "null"
             ]
+          },
+          "unavailable": {
+            "type": "string"
           }
         },
         "required": [
@@ -3517,21 +3529,6 @@
           "path",
           "starred",
           "hidden"
-        ],
-        "type": "object"
-      },
-      "ReorderNoteFolderInputBody": {
-        "additionalProperties": false,
-        "properties": {
-          "position": {
-            "description": "Zero-based position in the visible Note Folder list.",
-            "format": "int64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "position"
         ],
         "type": "object"
       },
@@ -13452,12 +13449,12 @@
             }
           },
           {
-            "description": "Optional registered Note Folder or subfolder ID.",
+            "description": "Optional Workspace Notes folder or descendant ID.",
             "explode": false,
             "in": "query",
             "name": "parent_id",
             "schema": {
-              "description": "Optional registered Note Folder or subfolder ID.",
+              "description": "Optional Workspace Notes folder or descendant ID.",
               "type": "string"
             }
           },
@@ -13588,7 +13585,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "List Markdown notes in registered Note Folders",
+        "summary": "List Markdown notes in the Workspace Notes tree",
         "tags": [
           "Notes"
         ]
@@ -13708,7 +13705,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Create a Markdown note in a registered Note Folder",
+        "summary": "Create a Markdown note in the Workspace Notes tree",
         "tags": [
           "Notes"
         ]
@@ -13764,275 +13761,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "List registered Note Folders",
-        "tags": [
-          "Notes"
-        ]
-      }
-    },
-    "/api/v1/notes/folders/{id}": {
-      "delete": {
-        "operationId": "unregisterNoteFolder",
-        "parameters": [
-          {
-            "description": "Type-prefixed Drive folder ID.",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Type-prefixed Drive folder ID.",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "oauthBearer": []
-          }
-        ],
-        "summary": "Remove a Note Folder registration without changing Drive files",
-        "tags": [
-          "Notes"
-        ]
-      },
-      "patch": {
-        "operationId": "reorderNoteFolder",
-        "parameters": [
-          {
-            "description": "Type-prefixed Drive folder ID.",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Type-prefixed Drive folder ID.",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReorderNoteFolderInputBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "oauthBearer": []
-          }
-        ],
-        "summary": "Reorder a registered Note Folder",
-        "tags": [
-          "Notes"
-        ]
-      },
-      "put": {
-        "operationId": "registerNoteFolder",
-        "parameters": [
-          {
-            "description": "Type-prefixed Drive folder ID.",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "description": "Type-prefixed Drive folder ID.",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "sessionCookie": []
-          },
-          {
-            "oauthBearer": []
-          }
-        ],
-        "summary": "Register a Drive folder in Notes",
+        "summary": "Get the Workspace Notes folder and availability",
         "tags": [
           "Notes"
         ]
@@ -14040,7 +13769,7 @@
     },
     "/api/v1/notes/search": {
       "get": {
-        "description": "Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in registered Note Folders are eligible.",
+        "description": "Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.",
         "operationId": "searchNotes",
         "parameters": [
           {
@@ -15073,7 +14802,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Set the pin state of a registered note",
+        "summary": "Set the pin state of a note in the Workspace Notes tree",
         "tags": [
           "Notes"
         ]

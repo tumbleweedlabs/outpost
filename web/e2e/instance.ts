@@ -62,6 +62,7 @@ export const test = base.extend<{
       await writeFile(join(reports, '.Project', 'draft.txt'), 'Hidden descendant');
       await writeFile(join(reports, '.DS_Store'), 'Ignore even when showing hidden files');
       const workspace = join(dataDir, 'storage', 'users', 'drive-smoke');
+      await Promise.all(['Photos', 'Music', 'Videos'].map((folder) => mkdir(join(workspace, folder))));
       await writeFile(join(workspace, 'Photos', 'Photo.txt'), 'Photo fixture');
       await mkdir(join(workspace, 'Photos', 'Albums'));
       await writeFile(join(workspace, 'Photos', 'Albums', 'Album.txt'), 'Album fixture');

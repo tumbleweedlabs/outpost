@@ -24,7 +24,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -55,14 +54,14 @@ func TestDriveS3DefaultReapsLocalUploadStaging(t *testing.T) {
 			return false
 		}
 		items := decodeIsolation[drive.Listing](t, raw).Items
-		return slices.ContainsFunc(items, func(item drive.Item) bool { return item.Name == "Notes" })
+		return len(items) == 1 && items[0].Name == "Notes" && items[0].Kind == "folder"
 	})
 	local := t.TempDir()
 	res, raw := putWorkspaceStorageBody(t, f.ti, f.adminCookie, adminUserPath+"/"+f.alice.ID+"/storage", map[string]any{
 		"backend": "local", "local_root": local,
 	})
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	var stageID string
 	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT value FROM instance_settings WHERE key = 'drive.stage_id'").Scan(&stageID); err != nil {
 		t.Fatal(err)
@@ -83,7 +82,7 @@ func TestDriveS3DefaultReapsLocalUploadStaging(t *testing.T) {
 		t.Fatalf("abandoned upload stage was not removed: %v", err)
 	}
 	assertDriveBytes(t, foreign, []byte("another namespace"))
-	driveItemNamed(t, listDrive(t, ti, f.aliceCookie, "").Items, "Files")
+	driveItemNamed(t, listDrive(t, ti, f.aliceCookie, "").Items, "Notes")
 }
 
 func putWorkspaceStorageBody(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, path string, body any) (*http.Response, []byte) {
@@ -626,25 +625,19 @@ func TestDriveBackendReadConformance(t *testing.T) {
 
 func TestS3NotesMetadataBackfillAllowsConcurrentDriveRead(t *testing.T) {
 	t.Parallel()
-	const bucket, key = "notes-bucket", "ws/Notebook/Entry.md"
+	const bucket, key = "notes-bucket", "ws/Notes/Entry.md"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
 	now := time.Date(2026, 4, 5, 9, 0, 0, 0, time.UTC)
 	s3.Put(bucket, key, []byte("# Old version\n\n#old-tag\n"), now)
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithStartTime(now))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
 	waitDriveWatch(t, f.ti, f.aliceCookie, "polling", "ready", time.Time{})
-	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notebook")
+	folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 	note := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+folder.ID).Items, "Entry.md")
 
-	// The current API restricts registration on read-only S3. Seed an
-	// existing registration to exercise the remote metadata backfill.
-	if err := f.ti.DB.WriteQueries().AppendNoteFolderRegistration(t.Context(), sqlcgen.AppendNoteFolderRegistrationParams{
-		WorkspaceID: f.alice.WorkspaceID, ItemID: folder.ID,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	started, release := s3.HoldNextObjectGet()
 	defer release()
+	s3.Put(bucket, key, []byte("# Intermediate version\n\n#intermediate-tag\n"), now.Add(time.Second))
 	scanned := make(chan error, 1)
 	go func() { scanned <- f.ti.Instance.Drive().ScanExisting(t.Context()) }()
 	select {
@@ -654,7 +647,7 @@ func TestS3NotesMetadataBackfillAllowsConcurrentDriveRead(t *testing.T) {
 	}
 
 	updated := []byte("# New version\n\n#new-tag\n")
-	s3.Put(bucket, key, updated, now.Add(time.Second))
+	s3.Put(bucket, key, updated, now.Add(2*time.Second))
 	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, f.ti.URL+driveItemsPath+"/"+note.ID, nil)
@@ -1052,16 +1045,14 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	t.Parallel()
 	const bucket = "notes-bucket"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.Put(bucket, "ws/Vault/", nil, time.Time{})
+	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
-	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
-	res, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, res, body, http.StatusNoContent, "")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 
 	markdown := "---\r\nstatus: draft\r\n---\r\n![[Attachment.bin]]\r\n[[Previous title]]\r\n\r\nparchmentrose\r\n"
 	note := createNoteHTTP(t, f, map[string]any{"parent_id": vault.ID, "name": "Links.md", "content": markdown}, nil)
-	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != markdown {
+	if data, _ := s3.Object(bucket, "ws/Notes/Links.md"); string(data) != markdown {
 		t.Fatalf("created Markdown = %q", data)
 	}
 	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"parchmentrose"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
@@ -1073,9 +1064,9 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	rewritten := strings.NewReplacer("[[Previous title]]", "[[New title]]", "parchmentrose", "paperbloom").Replace(markdown)
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = note.ETag
-	res, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": rewritten}, f.aliceCookie, headers)
+	res, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": rewritten}, f.aliceCookie, headers)
 	assertAccountStatus(t, res, body, http.StatusOK, "")
-	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != rewritten {
+	if data, _ := s3.Object(bucket, "ws/Notes/Links.md"); string(data) != rewritten {
 		t.Fatalf("link rewrite changed unrelated Markdown bytes: %q", data)
 	}
 	if got := searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"paperbloom"}}); got.TotalCount != 1 || got.Items[0].ID != note.ID {
@@ -1085,11 +1076,11 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 		t.Fatalf("S3 autosave left stale search results: %+v", got)
 	}
 	saved := decodeIsolation[drive.NoteSaveResult](t, body)
-	s3.Rename(bucket, "ws/Vault/Links.md", "ws/Vault/links.md")
+	s3.Rename(bucket, "ws/Notes/Links.md", "ws/Notes/links.md")
 	headers["If-Match"] = saved.ETag
 	res, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": "unsaved"}, f.aliceCookie, headers)
 	assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
-	if data, _ := s3.Object(bucket, "ws/Vault/links.md"); string(data) != rewritten {
+	if data, _ := s3.Object(bucket, "ws/Notes/links.md"); string(data) != rewritten {
 		t.Fatalf("saving a missing Note ID changed a case-equivalent S3 key: %q", data)
 	}
 	recovered := createNoteHTTP(t, f, map[string]any{
@@ -1102,7 +1093,7 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 		t.Fatalf("recovery changed Markdown bytes: %q", data)
 	}
 
-	s3.Put(bucket, "ws/Vault/External.md", []byte("# Remotewillow\n"), time.Time{})
+	s3.Put(bucket, "ws/Notes/External.md", []byte("# Remotewillow\n"), time.Time{})
 	res, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, body, http.StatusAccepted, "")
 	eventuallyDrive(t, 10*time.Second, "S3 external Note search", func() bool {
@@ -1114,7 +1105,7 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	loc := tusUploadsPath + "/" + uploadID
 	res, body = tusPatch(t, f.ti, loc, 0, attachment[:3], f.aliceCookie, nil)
 	assertAccountStatus(t, res, body, http.StatusNoContent, "")
-	if _, ok := s3.Object(bucket, "ws/Vault/Attachment.bin"); ok {
+	if _, ok := s3.Object(bucket, "ws/Notes/Attachment.bin"); ok {
 		t.Fatal("tus stage was visible before completion")
 	}
 	res, body = doJSONReq(t, f.ti, http.MethodHead, loc, nil, f.bobCookie, map[string]string{"Tus-Resumable": "1.0.0"})
@@ -1126,18 +1117,18 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	}
 	res, body = tusPatch(t, f.ti, loc, 3, attachment[3:], f.aliceCookie, nil)
 	assertAccountStatus(t, res, body, http.StatusNoContent, "")
-	if data, _ := s3.Object(bucket, "ws/Vault/Attachment.bin"); !bytes.Equal(data, attachment) {
+	if data, _ := s3.Object(bucket, "ws/Notes/Attachment.bin"); !bytes.Equal(data, attachment) {
 		t.Fatalf("committed attachment = %x", data)
 	}
 
 	etag := res.Header.Get("ETag")
 	replacement := createTUSUploadID(t, f, f.aliceCookie, vault.ID, "Attachment.bin", 4, "", etag)
-	s3.BeforeWrite(http.MethodPut, "ws/Vault/Attachment.bin", func() {
-		s3.Put(bucket, "ws/Vault/Attachment.bin", []byte("external"), time.Time{})
+	s3.BeforeWrite(http.MethodPut, "ws/Notes/Attachment.bin", func() {
+		s3.Put(bucket, "ws/Notes/Attachment.bin", []byte("external"), time.Time{})
 	})
 	res, body = tusPatch(t, f.ti, tusUploadsPath+"/"+replacement, 0, []byte("ours"), f.aliceCookie, nil)
 	assertAccountStatus(t, res, body, http.StatusPreconditionFailed, "version_conflict")
-	if data, _ := s3.Object(bucket, "ws/Vault/Attachment.bin"); string(data) != "external" {
+	if data, _ := s3.Object(bucket, "ws/Notes/Attachment.bin"); string(data) != "external" {
 		t.Fatalf("stale resumable upload replaced %q", data)
 	}
 }
@@ -1535,7 +1526,7 @@ func TestDriveS3ProvisioningFailureLeavesAccountUsable(t *testing.T) {
 	t.Parallel()
 	const bucket = "seed-failure"
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
-	s3.FailWrite(http.MethodPut, "users/alice/Files/", http.StatusServiceUnavailable)
+	s3.FailWrite(http.MethodPut, "users/alice/Notes/", http.StatusServiceUnavailable)
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithEnv(map[string]string{
 		"OUTPOST_STORAGE_BACKEND":              "s3",
 		"OUTPOST_STORAGE_S3_ENDPOINT":          s3.URL(),
@@ -1545,7 +1536,7 @@ func TestDriveS3ProvisioningFailureLeavesAccountUsable(t *testing.T) {
 	}))
 	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	if _, exists := s3.Object(bucket, "users/alice/Files/"); exists {
+	if _, exists := s3.Object(bucket, "users/alice/Notes/"); exists {
 		t.Fatal("fixture did not fail the starter-folder PUT")
 	}
 }

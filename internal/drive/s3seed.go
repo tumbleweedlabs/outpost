@@ -44,43 +44,29 @@ func (s *Service) runS3Seed(ctx context.Context, rc jobs.RunContext) error {
 	mutation := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{
 		target: target, client: s.newS3Client(target.cfg),
 	}}
-	entries := make(map[string]foundItem, len(starterFolders))
-	for _, seed := range starterFolders {
-		existing, err := mutation.createS3Folder(ctx, "", seed, true)
-		if errors.Is(err, ErrNameTaken) {
-			continue
-		}
-		if err != nil {
-			return errors.New("Could not create the S3 Workspace folders")
-		}
-		if existing != nil {
-			entries[seed] = *existing
-		} else {
-			entries[seed] = mutation.applied[len(mutation.applied)-1].entries[0]
-		}
+	existing, err := mutation.createS3Folder(ctx, "", notesRoot, true)
+	if errors.Is(err, ErrNameTaken) {
+		return nil // Scanning reports the occupied path without blocking Drive.
+	}
+	if err != nil {
+		return errors.New("Could not create the S3 Workspace Notes folder")
+	}
+	if existing == nil {
+		existing = &mutation.applied[0].entries[0]
+	}
+	if existing.relPath != notesRoot {
+		return nil
 	}
 	unlock = s.lockWorkspace(workspaceID)
 	defer unlock()
 	var changes []wsync.Change
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		for _, seed := range starterFolders {
-			found, ok := entries[seed]
-			if !ok {
-				continue
-			}
-			row, indexed, err := s.indexItemTx(ctx, q, workspaceID, 0, found, false)
-			if err != nil {
-				return err
-			}
-			changes = append(changes, indexed...)
-			if seed == "Notes" {
-				if err := q.RegisterNoteFolder(ctx, sqlcgen.RegisterNoteFolderParams{WorkspaceID: workspaceID, ItemID: row.ID}); err != nil {
-					return err
-				}
-			}
+		_, indexed, err := s.indexItemTx(ctx, q, workspaceID, 0, *existing, false)
+		if err != nil {
+			return err
 		}
 		change, err := s.appendStorageChange(ctx, q, workspaceID)
-		changes = append(changes, change)
+		changes = append(indexed, change)
 		return err
 	})
 	if err == nil {

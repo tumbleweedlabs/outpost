@@ -266,6 +266,7 @@ func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.
 func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)
+	createOrdinaryDriveFolders(t, f)
 	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	live := filepath.Join(root, "Files", "Draft.md")
@@ -513,16 +514,6 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 		return len(list("?tag=external").Items) == 0
 	})
 
-	resp, body = doJSONReq(t, f.ti, http.MethodDelete, notesBasePath+"/folders/"+folder.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
-	if got := tags(f.aliceCookie, nil); len(got) != 0 {
-		t.Fatalf("unregistered folder contributed tags: %+v", got)
-	}
-	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+folder.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
-	if got := tags(f.aliceCookie, nil); !slices.Equal(got, []tag{{"project", 1}, {"project/gamma", 1}}) {
-		t.Fatalf("registering a folder did not index existing Notes: %+v", got)
-	}
 }
 
 func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
@@ -540,7 +531,12 @@ func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
 	}
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	_, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	user, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	rootFolder := driveItemNamed(t, listDrive(t, older, cookie, "").Items, "Notes")
+	if _, err := older.DB.Writer().ExecContext(t.Context(),
+		"INSERT INTO note_folders (workspace_id, item_id) VALUES (?, ?)", user.WorkspaceID, rootFolder.ID); err != nil {
+		t.Fatal(err)
+	}
 	source, err := os.ReadFile("../../testdata/obsidian/01-lf-frontmatter-ofm.md")
 	if err != nil {
 		t.Fatal(err)

@@ -201,7 +201,7 @@ active storage job.
 `GET /api/v1/notes/{id}/attachment` resolves a link in the context of a Markdown
 file. Send `target` with `syntax=relative` (the default) or `syntax=wiki`. Relative
 paths start at the Markdown file's parent. Wiki paths prefer a unique match in
-its registered Note Folder, then a unique match across the Workspace.
+the Workspace Notes tree, then a unique match across the Workspace.
 
 Send `item_id` instead of `target` to look up a file for insertion. The response
 includes the Drive item and, when available, its shortest unambiguous
