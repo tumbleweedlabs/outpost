@@ -67,6 +67,11 @@ Compose project. The regular PR workflow runs independently.
 
 ## Drive search
 
+Press `Ctrl+K` (`Cmd+K` on macOS) from any Workspace page to search Drive and
+Notes alongside shortcuts and navigation. Use `drive:` or `notes:` to search
+one pillar, or `>` for commands. Choose **See all in Drive** or **See all in
+Notes** to continue the same query in the pillar's full search.
+
 Drive search returns matching excerpts from standalone Markdown, supported
 plain-text files up to 2 MiB, and embedded text in PDFs up to 25 MiB. It indexes
 up to 256 KiB of extracted text per file in the background. Registered Notes

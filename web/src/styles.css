@@ -727,13 +727,17 @@
   .palette-field { @apply flex min-h-12 shrink-0 items-center gap-2 px-3.5; color: var(--text-secondary); }
   .palette-field input { @apply w-full min-w-0 bg-transparent py-2; color: var(--text-primary); }
   .palette-results { @apply min-h-0 overflow-y-auto p-2; }
-  .palette-results:empty, .palette-empty:empty { display: none; }
-  .palette-empty { @apply px-3.5 py-4; color: var(--text-muted); }
+  .palette-results:empty { display: none; }
+  .palette-empty { @apply px-3.5; color: var(--text-muted); }
+  .palette-empty:not(:empty) { @apply py-4; }
+  .palette-group-label { @apply px-2.5 py-1 text-xs font-semibold; color: var(--text-muted); }
   .palette-item {
     @apply flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-2.5;
     color: var(--text-primary);
   }
-  .palette-item span { @apply min-w-0 flex-1; }
+  .palette-item-text { @apply min-w-0 flex-1 py-1; }
+  .palette-item-text > bdi { @apply block truncate; }
+  .palette-item-text > bdi + bdi { @apply text-xs; color: var(--text-secondary); }
   .palette-item :is(svg, kbd) { color: var(--text-muted); flex: none; }
   .palette-item[data-highlighted] {
     background: var(--selection-bg);

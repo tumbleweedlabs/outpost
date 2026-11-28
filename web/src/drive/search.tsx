@@ -13,6 +13,11 @@ export type SearchHit = components['schemas']['SearchHit'];
 export type HighlightedText = components['schemas']['HighlightedText'];
 export type HighlightSpan = components['schemas']['HighlightSpan'];
 type SearchQuery = NonNullable<operations['searchDriveItems']['parameters']['query']>;
+
+export async function searchDriveRequest(query: SearchQuery, signal: AbortSignal): Promise<SearchResults> {
+  return requireData(await apiClient.GET('/api/v1/drive/search', { signal, params: { query } }));
+}
+
 export type DriveSearchSort = NonNullable<SearchQuery['sort']>;
 export type DriveSearchScope = 'folder' | 'trash';
 
@@ -295,12 +300,7 @@ export function DriveSearchResults({
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (q) => isIndexing(q.state.error) ? 1000 : false,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
-    queryFn: async ({ signal, pageParam }): Promise<SearchResults> => requireData(
-      await apiClient.GET('/api/v1/drive/search', {
-        signal,
-        params: { query: { ...queryParams, cursor: pageParam } },
-      }),
-    ),
+    queryFn: ({ signal, pageParam }) => searchDriveRequest({ ...queryParams, cursor: pageParam }, signal),
   });
 
   const indexing = isIndexing(query.error);
