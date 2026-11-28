@@ -8,11 +8,17 @@ import (
 	"modernc.org/sqlite"
 )
 
+var foldText = cases.Fold()
+
+// FoldText normalizes and case-folds Workspace names for matching.
+func FoldText(value string) string {
+	return norm.NFC.String(foldText.String(norm.NFC.String(value)))
+}
+
 func init() {
-	fold := cases.Fold()
 	sqlite.MustRegisterDeterministicScalarFunction("outpost_filename_key", 1,
 		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
 			name, _ := args[0].(string)
-			return norm.NFC.String(fold.String(norm.NFC.String(name))), nil
+			return FoldText(name), nil
 		})
 }

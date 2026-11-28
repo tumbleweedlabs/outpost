@@ -1,6 +1,11 @@
 import { Compartment, EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { lazy, Suspense, useDeferredValue, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useSearch } from '@tanstack/react-router';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDriveUploads } from '../drive/uploads';
+import { RelatedNotes } from './related-notes';
+import { wikilinkScope } from './wikilink-editor';
 import { frontmatterRange } from './frontmatter';
 import { NoteOutline } from './note-outline';
 import type { SourcePatch } from './note-properties';
@@ -53,13 +58,15 @@ export function MarkdownEditor({
   openTemplate,
 }: MarkdownEditorProps) {
   const [source, setSource] = useState(initialContent);
+  const [linkNotice, setLinkNotice] = useState('');
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const { canWrite } = useDriveUploads();
+  const openingLine = useSearch({ strict: false, select: (search) => search.line });
   const [outlineOpen, setOutlineOpen] = useState(false);
   const outlineSource = useDeferredValue(outlineOpen ? source : '');
   const propertiesID = useId();
   const attachments = useAttachments(userID, note);
-  const scopeCompartment = useRef(new Compartment());
-  const scopeRef = useRef(attachments.scope);
-  scopeRef.current = attachments.scope;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const modeCompartmentRef = useRef<Compartment | null>(null);
@@ -69,6 +76,26 @@ export function MarkdownEditor({
   const onChangeRef = useRef(onChange);
   const onToggleModeRef = useRef(onToggleMode);
   const openTemplateRef = useRef(openTemplate);
+
+  const openLink = useCallback((id: string, line?: number) => {
+    if (id === note.id) {
+      const view = viewRef.current;
+      if (view && line && line <= view.state.doc.lines) revealPosition(view, view.state.doc.line(line).from);
+      return;
+    }
+    void navigate({ to: '/notes/$noteId', params: { noteId: id }, search: line ? { line } : {} });
+  }, [navigate, note.id]);
+
+  const scopes = useMemo(() => [
+    attachments.scope,
+    note.in_note_folder ? wikilinkScope.of({
+      queryClient, userID, noteID: note.id, notePath: note.path, canCreate: canWrite,
+      open: openLink, announce: setLinkNotice,
+    }) : [],
+  ], [attachments.scope, canWrite, note.id, note.in_note_folder, note.path, openLink, queryClient, userID]);
+  const scopeCompartment = useRef(new Compartment());
+  const scopeRef = useRef(scopes);
+  scopeRef.current = scopes;
 
   initialModeRef.current = mode;
   initialContentRef.current = initialContent;
@@ -81,7 +108,7 @@ export function MarkdownEditor({
       doc,
       mode,
       modeCompartment: compartment,
-      attachmentExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
+      resourceExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
       openTemplate: openTemplateRef.current,
       onToggleMode: () => onToggleModeRef.current(),
       onDocChange(nextDoc) {
@@ -145,8 +172,15 @@ export function MarkdownEditor({
   }, [mode, openTemplate]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: scopeCompartment.current.reconfigure(attachments.scope) });
-  }, [attachments.scope]);
+    viewRef.current?.dispatch({ effects: scopeCompartment.current.reconfigure(scopes) });
+  }, [scopes]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view && openingLine && openingLine <= view.state.doc.lines) {
+      revealPosition(view, view.state.doc.line(openingLine).from);
+    }
+  }, [note.id, openingLine]);
 
   const frontmatter = frontmatterRange(source);
   const yaml = frontmatter ? source.slice(frontmatter.from, frontmatter.to) : '';
@@ -202,9 +236,14 @@ export function MarkdownEditor({
           onRaw={openRaw} onApply={applyProperties} />
       </Suspense>
       <details className="notes-outline" onToggle={(event) => setOutlineOpen(event.currentTarget.open)}>
-        <summary>Outline</summary>
-        {outlineOpen && <NoteOutline source={outlineSource} onJump={jumpToHeading} />}
+        <summary>{note.in_note_folder ? 'Outline & links' : 'Outline'}</summary>
+        {outlineOpen && <>
+          {note.in_note_folder && <h2>Outline</h2>}
+          <NoteOutline source={outlineSource} onJump={jumpToHeading} />
+          {note.in_note_folder && <RelatedNotes noteID={note.id} userID={userID} open={openLink} />}
+        </>}
       </details>
+      {linkNotice && <p className="notes-editor-status drive-error" role="status">{linkNotice}</p>}
       {attachments.notice && <p className="notes-editor-status drive-error" role="status">{attachments.notice}</p>}
       <div ref={hostRef} className="notes-editor-host" data-testid="markdown-editor" data-mode={mode} />
       {attachments.picker && (
