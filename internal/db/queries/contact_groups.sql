@@ -34,11 +34,11 @@ JOIN contact_groups g ON g.id = m.group_id
 WHERE g.workspace_id = sqlc.arg(workspace_id) AND g.address_book_id = sqlc.arg(address_book_id)
 AND m.member_uid = sqlc.arg(member_uid) AND g.id > sqlc.arg(id_cursor) ORDER BY g.id LIMIT sqlc.arg(page_limit);
 
--- name: GroupsContainingContact :many
-SELECT g.* FROM contact_group_members m
+-- name: GroupMembershipsForContacts :many
+SELECT m.group_id, m.member_uid FROM contact_group_members m
 JOIN contact_groups g ON g.id = m.group_id
 WHERE g.workspace_id = sqlc.arg(workspace_id) AND g.address_book_id = sqlc.arg(address_book_id)
-AND m.member_uid = sqlc.arg(member_uid) ORDER BY g.id;
+AND m.member_uid IN (sqlc.slice('member_uids')) ORDER BY m.group_id, m.member_uid;
 
 -- name: GetContactUIDInBook :one
 SELECT uid FROM contacts

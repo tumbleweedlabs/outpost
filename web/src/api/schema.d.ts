@@ -40,6 +40,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/address-books/{id}/contacts/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move or delete selected Contacts
+         * @description Applies to one source Address Book. Every Contact requires its observed ETag. The whole selection is left unchanged if any Contact fails. A problem specific to a selected Contact includes a contact_id extension.
+         */
+        post: operations["bulkContacts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/address-books/{id}/groups": {
         parameters: {
             query?: never;
@@ -2142,6 +2162,8 @@ export interface components {
             id: string;
             name: string;
             slug: string;
+            /** @description Whether this Address Book accepts Contact mutations */
+            writable: boolean;
         };
         AdminSettingsOutputBody: {
             etag: string;
@@ -2219,6 +2241,25 @@ export interface components {
             hidden: boolean;
             id: string;
             name: string;
+        };
+        BulkContactSelection: {
+            id: string;
+            /** @description Strong ETag observed when this Contact was selected. Required for every Contact. */
+            if_match?: string;
+        };
+        BulkContactsInputBody: {
+            /** @enum {string} */
+            action: "move" | "delete";
+            contacts: components["schemas"]["BulkContactSelection"][] | null;
+            /** @description Required for a move. Must differ from the source Address Book. */
+            destination_book_id?: string;
+        };
+        BulkContactsOutputBody: {
+            /**
+             * Format: int64
+             * @description Number of Contacts moved or deleted
+             */
+            count: number;
         };
         CalendarEventDocument: {
             attendees: string[] | null;
@@ -2320,6 +2361,7 @@ export interface components {
             department?: string;
             details: components["schemas"]["Detail"][] | null;
             display_name?: string;
+            etag: string;
             first_name: string;
             id: string;
             last_name: string;
@@ -2331,6 +2373,7 @@ export interface components {
         ContactSummary: {
             department?: string;
             display_name?: string;
+            etag: string;
             first_name: string;
             id: string;
             last_name: string;
@@ -4649,6 +4692,122 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkContacts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkContactsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkContactsOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
                 headers: {
                     [name: string]: unknown;
                 };
