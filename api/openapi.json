@@ -453,12 +453,16 @@
             "description": "Optional initial UTF-8 Markdown content.",
             "type": "string"
           },
+          "drive_destination": {
+            "description": "Allow a visible Drive folder outside registered Note Folders when recovering standalone Markdown.",
+            "type": "boolean"
+          },
           "name": {
             "description": "Optional .md filename. Defaults to auto-numbered Untitled.md.",
             "type": "string"
           },
           "parent_id": {
-            "description": "Optional destination folder inside a registered Note Folder. Defaults to the first registered Note Folder.",
+            "description": "Optional destination folder. Defaults to the first registered Note Folder, or the Drive root when drive_destination is true.",
             "type": "string"
           },
           "template_id": {

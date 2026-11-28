@@ -2,26 +2,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useBlocker, useNavigate } from '@tanstack/react-router';
 import type { EditorView } from '@codemirror/view';
 import { AlertTriangle, ArrowLeft, Check, Copy, FolderInput, RotateCcw } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { APIError } from '../api/result';
 import { preferencesQuery } from '../api/queries';
-import { isIndexing } from '../drive/listing';
 import { DriveOrganizeDialog, runDriveAction } from '../drive/organize';
-import {
-  getNoteRequest,
-  NoteConflictError,
-  renameNoteRequest,
-  saveNoteRequest,
-  toMarkdownFilename,
-  type NoteConflictDetails,
-  type NoteDocument,
-} from './api';
+import { toMarkdownFilename, type NoteDocument } from './api';
+import { useNoteSession } from './use-note-session';
+import { NoteConflictDiff } from './note-conflict-diff';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
 
 const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
-
-const AUTOSAVE_DELAY_MS = 450;
 
 let lastCopyAnnouncement = '';
 
@@ -64,11 +55,8 @@ export function NoteEditorPane({
 }: NoteEditorPaneProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-
-  const [doc, setDoc] = useState<NoteDocument | null>(null);
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'indexing' | 'not_found' | 'error'>('loading');
-  const [loadError, setLoadError] = useState('');
-  const [reloadEpoch, setReloadEpoch] = useState(0);
+  const session = useNoteSession(userID, itemID);
+  const { doc, problem, working } = session;
   const [mode, setMode] = useState<EditorMode>('styled');
   const [moveOpen, setMoveOpen] = useState(false);
   const { data: prefs } = useQuery(preferencesQuery(userID));
@@ -79,312 +67,79 @@ export function NoteEditorPane({
 
   const [titleValue, setTitleValue] = useState('');
   const [renameError, setRenameError] = useState('');
-  const [renaming, setRenaming] = useState(false);
-
-  const [saveState, setSaveState] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'>('idle');
-  const [saveError, setSaveError] = useState('');
-  const [conflict, setConflict] = useState<NoteConflictDetails | null>(null);
-  const [reloadingLatest, setReloadingLatest] = useState(false);
-  const [reloadError, setReloadError] = useState('');
-
+  const [confirmation, setConfirmation] = useState<{ kind: 'reload' } | { kind: 'overwrite'; etag: string } | null>(null);
+  const [confirmError, setConfirmError] = useState('');
   const [copyFeedback, setCopyFeedback] = useState<{ state: 'idle' | 'copied' | 'failed'; message: string }>({
-    state: 'idle',
-    message: '',
+    state: 'idle', message: '',
   });
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
-  const reloadDialogRef = useRef<HTMLDialogElement | null>(null);
-  const cancelReloadButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmationRef = useRef<HTMLDialogElement | null>(null);
+  const cancelConfirmationRef = useRef<HTMLButtonElement | null>(null);
   const leaveDialogRef = useRef<HTMLDialogElement | null>(null);
   const stayButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const mountedRef = useRef(true);
-  const activeItemRef = useRef(itemID);
-  const etagRef = useRef('');
-  const savedContentRef = useRef('');
-  const draftContentRef = useRef('');
-  const savedNameRef = useRef('');
-  const savedTitleRef = useRef('');
-  const conflictRef = useRef<NoteConflictDetails | null>(null);
-  const savingRef = useRef(false);
-  const inFlightSaveRef = useRef<Promise<void> | null>(null);
-  const renamingRef = useRef(false);
-  const queuedSaveRef = useRef(false);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savedBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const shouldFocusTitleRef = useRef(autoFocusTitle);
-  shouldFocusTitleRef.current = autoFocusTitle;
-
   const titleID = useId();
   const titleErrorID = useId();
-  const reloadDialogTitleID = useId();
+  const confirmationTitleID = useId();
   const leaveDialogTitleID = useId();
 
-  const clearTimers = useCallback(() => {
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (savedBadgeTimerRef.current) {
-      clearTimeout(savedBadgeTimerRef.current);
-      savedBadgeTimerRef.current = null;
-    }
-  }, []);
-
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      clearTimers();
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, [clearTimers]);
-
-  const applyLoadedDocument = useCallback((loaded: NoteDocument, bumpEpoch: boolean) => {
-    etagRef.current = loaded.etag;
-    savedContentRef.current = loaded.content;
-    draftContentRef.current = loaded.content;
-    savedNameRef.current = loaded.name;
-    savedTitleRef.current = loaded.title;
-    conflictRef.current = null;
-    queuedSaveRef.current = false;
-    setDoc(loaded);
-    setTitleValue(loaded.title);
+    setTitleValue(doc?.title ?? '');
     setRenameError('');
-    setConflict(null);
-    setSaveState('idle');
-    setSaveError('');
-    setReloadError('');
-    setLoadError('');
-    setLoadState('ready');
-    if (bumpEpoch) {
-      setReloadEpoch((n) => n + 1);
+  }, [doc?.title]);
+
+  const reveal = useEffectEvent((loaded: NoteDocument) => onOpen?.(loaded));
+  useEffect(() => {
+    if (doc && problem?.kind !== 'missing') reveal(doc);
+    // A body save must not reset the folder the user is browsing.
+  }, [doc?.path, problem?.kind]);
+
+  function navigateToNote(note: NoteDocument) {
+    const options = { replace: true, ignoreBlocker: true };
+    if (note.in_note_folder) {
+      return navigate({ ...options, to: '/notes/$noteId', params: { noteId: note.id } });
     }
-  }, []);
+    return navigate({
+      ...options, to: '/drive',
+      search: { folder: note.parent_id || undefined, file: note.id },
+    });
+  }
 
-  const loadDocument = useCallback(async (signal?: AbortSignal, afterMove = false) => {
-    if (!afterMove) setLoadState('loading');
-    setLoadError('');
-    clearTimers();
-    try {
-      const loaded = await getNoteRequest(itemID, signal);
-      if (signal?.aborted || !mountedRef.current || activeItemRef.current !== itemID) return;
-
-      // Enforce Notes vs Drive standalone routing by live Note Folder membership.
-      if (surface === 'drive' && loaded.in_note_folder) {
-        void navigate({ to: '/notes/$noteId', params: { noteId: loaded.id }, replace: true });
-        return;
-      }
-      if (surface === 'notes' && !loaded.in_note_folder) {
-        void navigate({
-          to: '/drive',
-          search: { folder: loaded.parent_id || undefined, file: loaded.id },
-          replace: true,
-        });
-        return;
-      }
-
-      if (afterMove && loaded.content === savedContentRef.current && loaded.name === savedNameRef.current) {
-        etagRef.current = loaded.etag;
-        setDoc(loaded);
-      } else {
-        applyLoadedDocument(loaded, true);
-      }
-      onOpen?.(loaded);
-    } catch (error) {
-      if (signal?.aborted || !mountedRef.current || activeItemRef.current !== itemID) return;
-      if (isIndexing(error)) {
-        setLoadState('indexing');
-        return;
-      }
-      if (error instanceof APIError && error.status === 404) {
-        setLoadState('not_found');
-        return;
-      }
-      setLoadState('error');
-      setLoadError(error instanceof APIError ? error.message : 'Could not open this Markdown file.');
+  useEffect(() => {
+    if (!doc || problem || working || session.dirty()) return;
+    if ((surface === 'notes') !== doc.in_note_folder ||
+        (surface === 'drive' && backFolder !== (doc.parent_id || undefined))) {
+      void navigateToNote(doc);
     }
-  }, [applyLoadedDocument, clearTimers, itemID, navigate, onOpen, surface]);
+  }, [doc, surface, backFolder, problem, working]);
 
   useEffect(() => {
-    activeItemRef.current = itemID;
-    const controller = new AbortController();
-    void loadDocument(controller.signal);
-    return () => {
-      controller.abort();
-      clearTimers();
-    };
-  }, [itemID, loadDocument, clearTimers]);
-
-  // Retry cleanly while Workspace startup scan is still indexing.
-  useEffect(() => {
-    if (loadState !== 'indexing') return;
-    const timer = setTimeout(() => {
-      void loadDocument();
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [loadState, loadDocument]);
-
-  // Focus and select the inline title immediately when capturing a new Untitled note.
-  useEffect(() => {
-    if (loadState !== 'ready' || !doc || !shouldFocusTitleRef.current) return;
-    const input = titleInputRef.current;
-    if (!input) return;
-    input.focus();
-    input.select();
+    if (!autoFocusTitle || !doc) return;
+    titleInputRef.current?.focus();
+    titleInputRef.current?.select();
     onTitleFocused?.();
-  }, [loadState, doc, onTitleFocused]);
+  }, [autoFocusTitle, doc, onTitleFocused]);
 
-  const flushSave = useCallback(async () => {
-    if (conflictRef.current) return;
-    if (savingRef.current || renamingRef.current) {
-      queuedSaveRef.current = true;
-      return;
-    }
-    const contentToSave = draftContentRef.current;
-    if (contentToSave === savedContentRef.current) {
-      setSaveState((prev) => (prev === 'dirty' ? 'idle' : prev));
-      return;
-    }
-    const etagToSend = etagRef.current;
-    if (!etagToSend) return;
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
-    const currentItem = itemID;
-    savingRef.current = true;
-    queuedSaveRef.current = false;
-    setSaveState('saving');
-    setSaveError('');
-    if (savedBadgeTimerRef.current) {
-      clearTimeout(savedBadgeTimerRef.current);
-      savedBadgeTimerRef.current = null;
-    }
-
-    const runSave = (async () => {
-      try {
-        const result = await saveNoteRequest(currentItem, contentToSave, etagToSend);
-        if (!mountedRef.current || activeItemRef.current !== currentItem) return;
-        etagRef.current = result.etag;
-        savedContentRef.current = contentToSave;
-        setDoc((prev) => (prev ? { ...prev, ...result, content: contentToSave } : prev));
-        void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
-        void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
-
-        if (draftContentRef.current !== savedContentRef.current || queuedSaveRef.current) {
-          queuedSaveRef.current = false;
-          saveTimerRef.current = setTimeout(() => {
-            saveTimerRef.current = null;
-            void flushSave();
-          }, AUTOSAVE_DELAY_MS);
-          setSaveState('dirty');
-        } else {
-          setSaveState('saved');
-          savedBadgeTimerRef.current = setTimeout(() => {
-            savedBadgeTimerRef.current = null;
-            if (mountedRef.current && activeItemRef.current === currentItem) {
-              setSaveState((prev) => (prev === 'saved' ? 'idle' : prev));
-            }
-          }, 2000);
-        }
-      } catch (error) {
-        if (!mountedRef.current || activeItemRef.current !== currentItem) return;
-        if (error instanceof NoteConflictError) {
-          clearTimers();
-          queuedSaveRef.current = false;
-          conflictRef.current = error.conflict;
-          setConflict(error.conflict);
-          setSaveState('conflict');
-          setSaveError('');
-        } else {
-          setSaveState('error');
-          setSaveError(error instanceof APIError ? error.message : 'Could not save changes.');
-        }
-      } finally {
-        savingRef.current = false;
-        inFlightSaveRef.current = null;
-        if (
-          mountedRef.current &&
-          activeItemRef.current === currentItem &&
-          !conflictRef.current &&
-          queuedSaveRef.current &&
-          !renamingRef.current &&
-          !saveTimerRef.current
-        ) {
-          queuedSaveRef.current = false;
-          saveTimerRef.current = setTimeout(() => {
-            saveTimerRef.current = null;
-            void flushSave();
-          }, AUTOSAVE_DELAY_MS);
-        }
-      }
-    })();
-    inFlightSaveRef.current = runSave;
-    await runSave;
-  }, [clearTimers, itemID, queryClient, userID]);
-
-  const scheduleAutosave = useCallback(() => {
-    if (conflictRef.current) return;
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (draftContentRef.current === savedContentRef.current) {
-      if (!savingRef.current) setSaveState('idle');
-      return;
-    }
-    if (!savingRef.current) setSaveState('dirty');
-    saveTimerRef.current = setTimeout(() => {
-      saveTimerRef.current = null;
-      void flushSave();
-    }, AUTOSAVE_DELAY_MS);
-  }, [flushSave]);
-
-  const handleEditorChange = useCallback((nextContent: string) => {
-    draftContentRef.current = nextContent;
-    if (conflictRef.current) {
-      return;
-    }
-    scheduleAutosave();
-  }, [scheduleAutosave]);
-
-  // Flush pending clean edits before in-app navigation, require explicit
-  // discard confirmation when a conflict or failed save has unsaved text, and
-  // warn on browser unload while edits are unsaved or conflicted.
   const navBlocker = useBlocker({
     shouldBlockFn: async () => {
-      if (conflictRef.current) return true;
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (inFlightSaveRef.current) {
-        await inFlightSaveRef.current;
-      }
-      if (!conflictRef.current && draftContentRef.current !== savedContentRef.current && etagRef.current) {
-        await flushSave();
-      }
-      return Boolean(conflictRef.current) || draftContentRef.current !== savedContentRef.current;
+      await session.flushSave();
+      return session.dirty();
     },
-    enableBeforeUnload: () =>
-      Boolean(conflictRef.current) ||
-      savingRef.current ||
-      draftContentRef.current !== savedContentRef.current,
+    enableBeforeUnload: () => session.dirty() || session.pending(),
     withResolver: true,
   });
 
   useEffect(() => {
     const dialog = leaveDialogRef.current;
-    if (!dialog) return;
-    if (navBlocker.status === 'blocked') {
-      if (!dialog.open) {
-        dialog.showModal();
-        stayButtonRef.current?.focus();
-      }
-    } else if (dialog.open) {
+    if (navBlocker.status === 'blocked' && !dialog?.open) {
+      dialog?.showModal();
+      stayButtonRef.current?.focus();
+    } else if (navBlocker.status !== 'blocked' && dialog?.open) {
       dialog.close();
     }
   }, [navBlocker.status]);
@@ -393,76 +148,26 @@ export function NoteEditorPane({
     setMode((prev) => (prev === 'styled' ? 'raw' : 'styled'));
   }, []);
 
-  const commitRename = useCallback(async (focusBodyAfter = false) => {
-    if (!doc || renamingRef.current || conflictRef.current) return;
+  async function commitRename(focusBodyAfter = false) {
+    if (!doc || problem || session.offline) return;
     const nextFileName = toMarkdownFilename(titleValue);
     if (!nextFileName) {
       setRenameError('Enter a note title.');
       return;
     }
-    if (nextFileName === savedNameRef.current) {
+    if (nextFileName === doc.name) {
+      setTitleValue(doc.title);
       setRenameError('');
-      if (titleValue !== savedTitleRef.current) {
-        setTitleValue(savedTitleRef.current);
-      }
       if (focusBodyAfter) editorViewRef.current?.focus();
       return;
     }
-
-    // Pause any pending debounced body save while renaming so the rename does
-    // not race with a body write or rewrite any bytes.
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const currentItem = itemID;
-    renamingRef.current = true;
-    setRenaming(true);
     setRenameError('');
-    if (inFlightSaveRef.current) {
-      await inFlightSaveRef.current;
-      if (!mountedRef.current || activeItemRef.current !== currentItem || conflictRef.current) {
-        renamingRef.current = false;
-        setRenaming(false);
-        return;
-      }
-    }
     try {
-      const result = await renameNoteRequest(currentItem, nextFileName, etagRef.current || undefined);
-      if (!mountedRef.current || activeItemRef.current !== currentItem) return;
-      etagRef.current = result.etag;
-      savedNameRef.current = result.name;
-      savedTitleRef.current = result.title;
-      setTitleValue(result.title);
-      setDoc((prev) => (prev ? { ...prev, ...result } : prev));
-      void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
-      if (focusBodyAfter) editorViewRef.current?.focus();
+      if (await session.rename(nextFileName) && focusBodyAfter) editorViewRef.current?.focus();
     } catch (error) {
-      if (!mountedRef.current || activeItemRef.current !== currentItem) return;
-      if (error instanceof NoteConflictError) {
-        clearTimers();
-        queuedSaveRef.current = false;
-        conflictRef.current = error.conflict;
-        setConflict(error.conflict);
-        setSaveState('conflict');
-        setRenameError('');
-      } else {
-        setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
-      }
-    } finally {
-      renamingRef.current = false;
-      setRenaming(false);
-      if (
-        mountedRef.current &&
-        activeItemRef.current === currentItem &&
-        !conflictRef.current &&
-        draftContentRef.current !== savedContentRef.current
-      ) {
-        scheduleAutosave();
-      }
+      setRenameError(error instanceof APIError ? error.message : 'Could not rename this note.');
     }
-  }, [clearTimers, doc, itemID, queryClient, scheduleAutosave, titleValue, userID]);
+  }
 
   const handleTitleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -472,14 +177,14 @@ export function NoteEditorPane({
   const handleTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      setTitleValue(savedTitleRef.current);
+      setTitleValue(doc?.title ?? '');
       setRenameError('');
       editorViewRef.current?.focus();
     }
   };
 
   const handleCopyUnsaved = async () => {
-    const text = draftContentRef.current;
+    const text = session.draft();
     let ok = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -492,10 +197,7 @@ export function NoteEditorPane({
       ok = legacyCopyText(text);
     }
 
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
+    clearTimeout(copyTimerRef.current);
     let message = ok ? 'Copied' : 'Copy failed';
     if (message === lastCopyAnnouncement) {
       message += '\u00A0';
@@ -503,49 +205,45 @@ export function NoteEditorPane({
     lastCopyAnnouncement = message;
     setCopyFeedback({ state: ok ? 'copied' : 'failed', message });
     copyTimerRef.current = setTimeout(() => {
-      copyTimerRef.current = null;
-      if (mountedRef.current) {
-        setCopyFeedback({ state: 'idle', message: '' });
-      }
+      setCopyFeedback({ state: 'idle', message: '' });
     }, 2500);
   };
 
-  const openReloadConfirm = () => {
-    setReloadError('');
-    const dialog = reloadDialogRef.current;
-    if (dialog && !dialog.open) {
-      dialog.showModal();
-      cancelReloadButtonRef.current?.focus();
-    }
-  };
+  function confirmResolution(action: NonNullable<typeof confirmation>) {
+    setConfirmError('');
+    setConfirmation(action);
+    confirmationRef.current?.showModal();
+    cancelConfirmationRef.current?.focus();
+  }
 
-  const closeReloadConfirm = () => {
-    const dialog = reloadDialogRef.current;
-    if (dialog?.open) {
-      dialog.close();
+  async function resolveConfirmation() {
+    if (!confirmation || session.pending()) return;
+    if (confirmation.kind === 'overwrite') {
+      await session.overwrite(confirmation.etag);
+      confirmationRef.current?.close();
+      return;
     }
-  };
-
-  const confirmReloadLatest = async () => {
-    if (reloadingLatest) return;
-    setReloadingLatest(true);
-    setReloadError('');
     try {
-      const fresh = await getNoteRequest(itemID);
-      if (!mountedRef.current || activeItemRef.current !== itemID) return;
-      applyLoadedDocument(fresh, true);
-      closeReloadConfirm();
-      void queryClient.invalidateQueries({ queryKey: ['notes', userID] });
-      void queryClient.invalidateQueries({ queryKey: ['drive', userID] });
+      if (await session.reloadLatest()) confirmationRef.current?.close();
     } catch (error) {
-      if (!mountedRef.current || activeItemRef.current !== itemID) return;
-      setReloadError(error instanceof APIError ? error.message : 'Could not load the latest version from storage.');
-    } finally {
-      if (mountedRef.current) {
-        setReloadingLatest(false);
-      }
+      setConfirmError(error instanceof APIError ? error.message : 'Could not load the latest version from storage.');
     }
-  };
+  }
+
+  async function saveRecovery(action: 'copy' | 'recreate') {
+    const created = await session.createRecovery(action);
+    if (created) void navigateToNote(created);
+  }
+
+  function closeNote() {
+    session.discard();
+    const options = { replace: true, ignoreBlocker: true };
+    if (surface === 'notes') {
+      void navigate({ ...options, to: '/notes' });
+    } else {
+      void navigate({ ...options, to: '/drive', search: { folder: doc?.parent_id || backFolder } });
+    }
+  }
 
   async function refreshLocations() {
     await Promise.all([
@@ -556,37 +254,20 @@ export function NoteEditorPane({
 
   async function moveNote(destination?: string) {
     if (!doc) return;
-    clearTimers();
-    await inFlightSaveRef.current;
-    if (!conflictRef.current && draftContentRef.current !== savedContentRef.current) await flushSave();
-    if (renamingRef.current || conflictRef.current || draftContentRef.current !== savedContentRef.current) {
-      throw new Error('Finish saving the note before moving it.');
-    }
+    await session.flushSave();
+    if (session.pending() || session.dirty() || problem) throw new Error('Finish saving the note before moving it.');
     await runDriveAction({ kind: 'move', items: [doc] }, destination);
-    await loadDocument(undefined, true);
+    session.refresh();
     void refreshLocations();
   }
 
-  const backTarget = backFolder ?? (doc?.parent_id || undefined);
+  const backTarget = doc?.parent_id || undefined;
+  const missing = problem?.kind === 'missing';
+  const conflict = problem?.kind === 'conflict' ? problem : null;
+  const recovering = missing && session.dirty();
+  const overwriting = confirmation?.kind === 'overwrite';
 
-  if (loadState === 'loading' || loadState === 'indexing') {
-    return (
-      <section className="work-surface notes-editor-surface" aria-label="Markdown editor">
-        {surface === 'drive' && (
-          <div className="notes-drive-bar">
-            <Link to="/drive" search={{ folder: backFolder }} className="drive-back">
-              <ArrowLeft size={16} aria-hidden="true" />Back to folder
-            </Link>
-          </div>
-        )}
-        <p className="notes-editor-status" role="status">
-          {loadState === 'indexing' ? 'Indexing files…' : 'Opening note…'}
-        </p>
-      </section>
-    );
-  }
-
-  if (loadState === 'not_found' || loadState === 'error' || !doc) {
+  if (!doc || (missing && !recovering)) {
     return (
       <section className="work-surface notes-editor-surface" aria-label="Markdown editor">
         {surface === 'drive' && (
@@ -597,13 +278,14 @@ export function NoteEditorPane({
           </div>
         )}
         <div className="notes-editor-message">
-          <p role="alert">
-            {loadState === 'not_found' ? 'This Markdown file is no longer available.' : (loadError || 'Could not open this Markdown file.')}
-          </p>
-          {loadState === 'error' && (
-            <button type="button" className="secondary-button" onClick={() => void loadDocument()}>
-              Try again
-            </button>
+          {session.loading === 'opening' || session.loading === 'indexing' ? (
+            <p role="status">{session.loading === 'indexing' ? 'Indexing files…' : 'Opening note…'}</p>
+          ) : missing ? (
+            <><p role="status">This Markdown file was deleted or is no longer available.</p>
+              <button type="button" className="secondary-button" onClick={closeNote}>Close note</button></>
+          ) : (
+            <><p role="alert">{session.error || 'Could not open this Markdown file.'}</p>
+              <button type="button" className="secondary-button" onClick={session.refresh}>Try again</button></>
           )}
         </div>
       </section>
@@ -624,11 +306,13 @@ export function NoteEditorPane({
 
         <div className="notes-editor-controls">
           <span className="notes-save-status" role="status" data-testid="note-save-status">
-            {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'conflict' ? 'Autosave paused' : ''}
+            {problem ? 'Autosave paused' : session.offline
+              ? session.dirty() && session.local === 'stored' ? 'Offline · saved locally' : 'Offline'
+              : session.status === 'saving' ? 'Saving…' : session.status === 'saved' ? 'Saved' : session.notice}
           </span>
           <div role="toolbar" aria-label="Note editor controls" className="notes-toolbar">
             {surface === 'notes' && <button type="button" className="icon-button" aria-label="Move note" title="Move note"
-              disabled={renaming || Boolean(conflict)} onClick={() => setMoveOpen(true)}>
+              disabled={working || Boolean(problem) || session.offline} onClick={() => setMoveOpen(true)}>
               <FolderInput size={17} aria-hidden="true" />
             </button>}
             <div role="group" aria-label="Editor mode" className="notes-mode-group">
@@ -658,14 +342,37 @@ export function NoteEditorPane({
       {moveOpen && <DriveOrganizeDialog userID={userID} action={{ kind: 'move', items: [doc] }}
         close={() => setMoveOpen(false)} refresh={refreshLocations} submit={async (_, destination) => moveNote(destination)} />}
 
-      {conflict && (
-        <div className="notes-conflict-banner" role="alert" data-testid="note-conflict-banner">
+      {problem && (
+        <div className="notes-conflict-banner" data-testid={conflict ? 'note-conflict-banner' : 'note-deleted-banner'}>
           <AlertTriangle size={18} aria-hidden="true" />
           <div className="notes-conflict-copy">
-            <strong>This note changed in storage</strong>
-            <p>{conflict.detail} Autosave is paused so the external version is preserved.</p>
+            <div role="alert">
+              <strong>{conflict ? 'This note changed in storage' : 'This note is missing from storage'}</strong>
+              <p>{conflict ? 'Choose which version to keep. Your edits are still open.'
+                : 'Your edits are still open. Recreate the file or save them in a new file.'}</p>
+            </div>
+            {conflict && <NoteConflictDiff latest={conflict.latest?.content} draft={session.comparisonDraft} />}
           </div>
           <div className="notes-conflict-actions">
+            {conflict && <button type="button" className="primary-button" disabled={working}
+              onClick={() => confirmResolution({ kind: 'reload' })}>
+              <RotateCcw size={15} aria-hidden="true" />Reload latest
+            </button>}
+            {session.dirty() && <button type="button" className="secondary-button" disabled={working}
+              onClick={() => void saveRecovery('copy')}>
+              {conflict ? 'Save as Conflict Copy' : 'Save as copy'}
+            </button>}
+            {conflict && session.dirty() && <button type="button" className="secondary-button"
+              disabled={working || !conflict.latest || session.offline}
+              onClick={() => conflict.latest && confirmResolution({ kind: 'overwrite', etag: conflict.latest.etag })}>
+              Overwrite
+            </button>}
+            {recovering && <>
+              <button type="button" className="primary-button" disabled={working}
+                onClick={() => void saveRecovery('recreate')}>Recreate file</button>
+              <button type="button" className="secondary-button" disabled={working}
+                onClick={closeNote}>Discard &amp; close</button>
+            </>}
             <span className="notes-copy-wrap">
               <button
                 type="button"
@@ -681,20 +388,19 @@ export function NoteEditorPane({
                 {copyFeedback.message}
               </span>
             </span>
-            <button type="button" className="primary-button" onClick={openReloadConfirm}>
-              <RotateCcw size={15} aria-hidden="true" />Reload latest
-            </button>
           </div>
         </div>
       )}
 
-      {saveState === 'error' && saveError && (
+      {session.error && (
         <div className="notes-error-banner" role="alert">
-          <span>{saveError}</span>
-          <button type="button" className="secondary-button" onClick={() => void flushSave()}>
-            Retry save
-          </button>
+          <span>{session.error}</span>
+          {!problem && session.dirty() && <button type="button" className="secondary-button"
+            onClick={() => void session.flushSave()}>Retry save</button>}
         </div>
+      )}
+      {session.dirty() && session.local === 'failed' && (
+        <p className="notes-error-banner" role="alert">This browser could not store a recovery draft. Keep this note open until it saves.</p>
       )}
 
       <div className="notes-editor-column">
@@ -707,7 +413,8 @@ export function NoteEditorPane({
             className="notes-title-input"
             data-testid="note-title-input"
             value={titleValue}
-            disabled={renaming || !!conflict}
+            disabled={Boolean(problem) || session.offline}
+            readOnly={working}
             aria-invalid={renameError ? 'true' : undefined}
             aria-describedby={renameError ? titleErrorID : undefined}
             placeholder="Untitled"
@@ -728,14 +435,13 @@ export function NoteEditorPane({
 
         <Suspense fallback={<p className="notes-editor-status" role="status">Loading editor…</p>}>
           <MarkdownEditor
-            key={`${doc.id}:${reloadEpoch}`}
-            docKey={`${doc.id}:${reloadEpoch}`}
             note={doc}
             userID={userID}
-            initialContent={doc.content}
+            docKey={`${doc.id}:${session.source.revision}`}
+            initialContent={session.source.content}
             mode={mode}
-            propertiesDisabled={Boolean(conflict)}
-            onChange={handleEditorChange}
+            propertiesDisabled={Boolean(problem)}
+            onChange={session.onChange}
             onToggleMode={toggleMode}
             editorViewRef={editorViewRef}
             openTemplate={prefs?.notes_templates_folder_id ? openTemplate : undefined}
@@ -748,35 +454,23 @@ export function NoteEditorPane({
         action={{ kind: 'insert', itemID, insert: insertTemplate }} close={() => setInsertTemplate(undefined)} />}
 
       <dialog
-        ref={reloadDialogRef}
+        ref={confirmationRef}
         className="notes-confirm-dialog"
-        aria-labelledby={reloadDialogTitleID}
-        data-testid="reload-latest-dialog"
+        aria-labelledby={confirmationTitleID}
+        data-testid={overwriting ? 'overwrite-note-dialog' : 'reload-latest-dialog'}
+        onCancel={(event) => { if (session.pending()) event.preventDefault(); }}
       >
         <div className="notes-confirm-content">
-          <h1 id={reloadDialogTitleID}>Reload latest version?</h1>
-          <p>
-            Reloading from storage will permanently discard your unsaved edits in this browser tab.
-            Copy your unsaved text first if you want to keep it.
-          </p>
-          {reloadError && <p className="inline-error" role="alert">{reloadError}</p>}
+          <h1 id={confirmationTitleID}>{overwriting ? 'Overwrite the version in storage?' : 'Reload latest version?'}</h1>
+          <p>{overwriting ? 'Your draft will replace the version shown in the comparison.'
+            : 'Reloading from storage will discard your unsaved edits.'}</p>
+          {confirmError && <p className="inline-error" role="alert">{confirmError}</p>}
           <div className="account-actions">
-            <button
-              ref={cancelReloadButtonRef}
-              type="button"
-              className="secondary-button"
-              disabled={reloadingLatest}
-              onClick={closeReloadConfirm}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="primary-button"
-              disabled={reloadingLatest}
-              onClick={() => void confirmReloadLatest()}
-            >
-              {reloadingLatest ? 'Reloading…' : 'Discard and reload'}
+            <button ref={cancelConfirmationRef} type="button" className="secondary-button" disabled={working}
+              onClick={() => confirmationRef.current?.close()}>Cancel</button>
+            <button type="button" className="primary-button" disabled={working}
+              onClick={() => void resolveConfirmation()}>
+              {overwriting ? 'Overwrite version in storage' : 'Discard and reload'}
             </button>
           </div>
         </div>
@@ -809,7 +503,7 @@ export function NoteEditorPane({
             <button
               type="button"
               className="primary-button"
-              onClick={() => navBlocker.proceed?.()}
+              onClick={() => { session.discard(); navBlocker.proceed?.(); }}
             >
               Discard and leave
             </button>

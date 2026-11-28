@@ -277,7 +277,7 @@
   }
 
   .notes-conflict-copy {
-    @apply grid min-w-0 flex-1 gap-0.5;
+    @apply grid min-w-0 grow basis-64 gap-0.5;
   }
 
   .notes-conflict-copy p {
@@ -290,6 +290,26 @@
 
   .notes-conflict-actions button {
     @apply inline-flex items-center gap-1.5;
+  }
+
+  .notes-conflict-diff {
+    @apply mt-2 min-w-0;
+  }
+
+  .notes-conflict-diff summary {
+    @apply cursor-pointer;
+  }
+
+  .notes-diff-versions {
+    @apply mt-2 grid gap-2;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  }
+
+  .notes-diff-versions pre {
+    @apply mt-1 max-h-40 overflow-auto rounded p-2 text-xs;
+    background: var(--bg-canvas);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .notes-copy-wrap {

@@ -255,9 +255,13 @@ func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, st
 
 	target := name
 	token := uuid.NewString()
+	lookup := m.s3.uploadConflict
+	if options.exactName {
+		lookup = m.s3.exactFileConflict
+	}
 	for n := 2; ; n++ {
 		replacing := options.IfMatch != ""
-		conflict, current, err := m.s3.uploadConflict(ctx, parent, target, replacing)
+		conflict, current, err := lookup(ctx, parent, target, replacing)
 		if err != nil {
 			return "", err
 		}
@@ -282,8 +286,11 @@ func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, st
 				target = numberedUploadName(name, n)
 				continue
 			}
-			latest, _, lookupErr := m.s3.uploadConflict(ctx, parent, target, replacing)
-			return "", errors.Join(latest, lookupErr)
+			latest, _, lookupErr := lookup(ctx, parent, target, replacing)
+			if lookupErr != nil {
+				return "", lookupErr
+			}
+			return "", latest
 		}
 		meta, err := m.s3.verifyWrite(ctx, key, token, info.Size(), err)
 		if err != nil {
@@ -302,6 +309,14 @@ func (m *storageMutation) commitS3File(ctx context.Context, staging *os.Root, st
 		m.applied = append(m.applied, appliedMutation{entries: []foundItem{found}, uploaded: true})
 		return s3ContentETag(meta), nil
 	}
+}
+
+func (m *s3Mutation) exactFileConflict(ctx context.Context, parent, name string, stale bool) (*UploadConflict, s3ObjectMeta, error) {
+	meta, err := m.liveFile(ctx, sqlcgen.DriveItem{RelPath: itemPath(parent, name)})
+	if err != nil {
+		return nil, s3ObjectMeta{}, err
+	}
+	return &UploadConflict{Stale: stale, Name: name, ETag: s3ContentETag(meta), ModifiedAt: meta.LastModified}, meta, nil
 }
 
 func (m *s3Mutation) putFile(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
