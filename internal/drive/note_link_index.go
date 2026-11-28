@@ -60,7 +60,7 @@ func writeNoteReferencesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID,
 	if err != nil || count == 0 {
 		return false, err
 	}
-	if _, err := q.DB().ExecContext(ctx, `DELETE FROM note_links WHERE workspace_id = ? AND item_id = ?`, workspaceID, itemID); err != nil {
+	if err := q.DeleteNoteLinks(ctx, sqlcgen.DeleteNoteLinksParams{WorkspaceID: workspaceID, ItemID: itemID}); err != nil {
 		return false, err
 	}
 	if len(refs) > 0 {
