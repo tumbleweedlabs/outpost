@@ -33,21 +33,23 @@ import (
 )
 
 const (
-	tokenByteLength   = 16
-	tokenCharLength   = 22 // base64.RawURLEncoding length of 16 bytes
-	shareTokenPurpose = "share_token"
-	maxLabelLength    = 128
+	tokenByteLength      = 16
+	tokenCharLength      = 22 // base64.RawURLEncoding length of 16 bytes
+	shareTokenPurpose    = "share_token"
+	sharePasswordPurpose = "share_password"
+	maxLabelLength       = 128
 )
 
 var (
-	ErrNotFound          = errors.New("shares: share link not found")
-	ErrUnavailable       = errors.New("shares: share link unavailable")
-	ErrLocked            = errors.New("shares: share link is locked")
-	ErrSharingPaused     = errors.New("shares: sharing is paused by an Instance Admin")
-	ErrUnsupportedTarget = errors.New("shares: only Drive files and folders can be shared")
-	ErrShareExpired      = errors.New("shares: expired share link cannot be edited")
-	ErrShareRevoked      = errors.New("shares: revoked share link cannot be edited")
-	ErrValidation        = errors.New("shares: validation failed")
+	ErrNotFound                = errors.New("shares: share link not found")
+	ErrUnavailable             = errors.New("shares: share link unavailable")
+	ErrLocked                  = errors.New("shares: share link is locked")
+	ErrSharingPaused           = errors.New("shares: sharing is paused by an Instance Admin")
+	ErrUnsupportedTarget       = errors.New("shares: only Drive files and folders can be shared")
+	ErrPasswordCopyUnavailable = errors.New("shares: saved password unavailable")
+	ErrShareExpired            = errors.New("shares: expired share link cannot be edited")
+	ErrShareRevoked            = errors.New("shares: revoked share link cannot be edited")
+	ErrValidation              = errors.New("shares: validation failed")
 )
 
 const (
@@ -71,6 +73,7 @@ type ShareLink struct {
 	URL               string     `json:"url,omitempty" doc:"Full share URL when an encrypted copy is available and the link has neither expired nor been revoked."`
 	CanCopy           bool       `json:"can_copy" doc:"True when the full share URL can be re-copied from the Workspace."`
 	PasswordProtected bool       `json:"password_protected" doc:"True when recipients must unlock this Share Link with a password."`
+	CanRevealPassword bool       `json:"can_reveal_password,omitempty" doc:"True when the owner can reveal an unexpired Share Link password after Step-up Re-authentication."`
 	ViewCount         int64      `json:"view_count" doc:"Successful recipient metadata requests, updated in batches."`
 	DownloadCount     int64      `json:"download_count" doc:"Successful full or partial recipient download requests, updated in batches."`
 	LastAccessedAt    *time.Time `json:"last_accessed_at,omitempty" doc:"Most recent counted recipient access (UTC RFC 3339)."`
@@ -279,20 +282,25 @@ func (s *Service) CreateTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.P
 	if err != nil {
 		return zero, err
 	}
+	passwordCopy, err := s.encryptPasswordCopy(ctx, p.UserID, shareID, input.Password)
+	if err != nil {
+		return zero, err
+	}
 
 	nowStr := db.FormatTime(now)
 	row, err := q.InsertShareLink(ctx, sqlcgen.InsertShareLinkParams{
-		ID:              shareID,
-		WorkspaceID:     p.WorkspaceID,
-		UserID:          p.UserID,
-		ItemID:          item.ID,
-		TokenHash:       tokenHash,
-		TokenCiphertext: sql.NullString{String: ciphertext, Valid: true},
-		Label:           label,
-		PasswordHash:    passwordHash,
-		ExpiresAt:       expiresAt,
-		CreatedAt:       nowStr,
-		UpdatedAt:       nowStr,
+		ID:                 shareID,
+		WorkspaceID:        p.WorkspaceID,
+		UserID:             p.UserID,
+		ItemID:             item.ID,
+		TokenHash:          tokenHash,
+		TokenCiphertext:    sql.NullString{String: ciphertext, Valid: true},
+		Label:              label,
+		PasswordHash:       passwordHash,
+		PasswordCiphertext: passwordCopy,
+		ExpiresAt:          expiresAt,
+		CreatedAt:          nowStr,
+		UpdatedAt:          nowStr,
 	})
 	if err != nil {
 		return zero, err
@@ -332,6 +340,7 @@ func (s *Service) CreateTx(ctx context.Context, q *sqlcgen.Queries, p *authctx.P
 		Permission:        row.Permission,
 		Status:            StatusActive,
 		PasswordProtected: row.PasswordHash.Valid,
+		CanRevealPassword: row.PasswordCiphertext.Valid,
 		URL:               buildShareURL(cfg, token),
 		CanCopy:           true,
 		CreatedAt:         now,
@@ -491,17 +500,17 @@ func (s *Service) Update(ctx context.Context, p *authctx.Principal, shareID stri
 		if err != nil {
 			return err
 		}
+		if row.UserID != p.UserID {
+			return ErrNotFound
+		}
 		if row.RevokedAt.Valid {
 			return ErrShareRevoked
 		}
 
 		now := s.clock.Now().UTC()
 		// Final expiry also prevents old unlock cookies from becoming usable again.
-		if row.ExpiresAt.Valid {
-			exp, err := parseTimestamp(row.ExpiresAt.String)
-			if err != nil || !exp.After(now) {
-				return ErrShareExpired
-			}
+		if shareHasExpired(row.ExpiresAt, now) {
+			return ErrShareExpired
 		}
 		label := row.Label
 		if nextLabel != nil {
@@ -525,19 +534,24 @@ func (s *Service) Update(ctx context.Context, p *authctx.Principal, shareID stri
 
 		passwordChanged := input.Password != nil || (input.ClearPassword && row.PasswordHash.Valid)
 		if passwordChanged {
+			row.PasswordCiphertext, err = s.encryptPasswordCopy(ctx, p.UserID, shareID, input.Password)
+			if err != nil {
+				return err
+			}
 			row.PasswordHash = passwordHash
 			row.PasswordVersion++
 		}
 
 		nowStr := db.FormatTime(now)
 		affected, err := q.UpdateShareLinkForWorkspace(ctx, sqlcgen.UpdateShareLinkForWorkspaceParams{
-			Label:           label,
-			ExpiresAt:       expiresAt,
-			PasswordHash:    row.PasswordHash,
-			PasswordVersion: row.PasswordVersion,
-			UpdatedAt:       nowStr,
-			WorkspaceID:     p.WorkspaceID,
-			ID:              shareID,
+			Label:              label,
+			ExpiresAt:          expiresAt,
+			PasswordHash:       row.PasswordHash,
+			PasswordCiphertext: row.PasswordCiphertext,
+			PasswordVersion:    row.PasswordVersion,
+			UpdatedAt:          nowStr,
+			WorkspaceID:        p.WorkspaceID,
+			ID:                 shareID,
 		})
 		if err != nil {
 			return err
@@ -961,6 +975,7 @@ type ownerShareRow struct {
 	UpdatedAt               string
 	OwnerStatus             string
 	PasswordProtected       bool
+	HasPasswordCopy         bool
 	ViewCount               int64
 	DownloadCount           int64
 	LastAccessedAt          sql.NullString
@@ -978,7 +993,8 @@ func ownerRowFromGet(r sqlcgen.GetShareLinkForWorkspaceRow) ownerShareRow {
 		TokenCiphertext: r.TokenCiphertext, Label: r.Label, Permission: r.Permission,
 		ExpiresAt: r.ExpiresAt, RevokedAt: r.RevokedAt, RevokedReason: r.RevokedReason,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, OwnerStatus: r.OwnerStatus, PasswordProtected: r.PasswordHash.Valid,
-		ViewCount: r.ViewCount, DownloadCount: r.DownloadCount, LastAccessedAt: r.LastAccessedAt,
+		HasPasswordCopy: r.PasswordCiphertext.Valid,
+		ViewCount:       r.ViewCount, DownloadCount: r.DownloadCount, LastAccessedAt: r.LastAccessedAt,
 		DriveItemID: r.DriveItemID, DriveItemName: r.DriveItemName, DriveItemKind: r.DriveItemKind,
 		DriveItemPath: r.DriveItemPath, DriveItemClassification: r.DriveItemClassification,
 		DriveItemMissingSince: r.DriveItemMissingSince,
@@ -991,7 +1007,8 @@ func ownerRowFromList(r sqlcgen.ListShareLinksForWorkspaceRow) ownerShareRow {
 		TokenCiphertext: r.TokenCiphertext, Label: r.Label, Permission: r.Permission,
 		ExpiresAt: r.ExpiresAt, RevokedAt: r.RevokedAt, RevokedReason: r.RevokedReason,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, OwnerStatus: r.OwnerStatus, PasswordProtected: r.PasswordHash.Valid,
-		ViewCount: r.ViewCount, DownloadCount: r.DownloadCount, LastAccessedAt: r.LastAccessedAt,
+		HasPasswordCopy: r.HasPasswordCopy != 0,
+		ViewCount:       r.ViewCount, DownloadCount: r.DownloadCount, LastAccessedAt: r.LastAccessedAt,
 		DriveItemID: r.DriveItemID, DriveItemName: r.DriveItemName, DriveItemKind: r.DriveItemKind,
 		DriveItemPath: r.DriveItemPath, DriveItemClassification: r.DriveItemClassification,
 		DriveItemMissingSince: r.DriveItemMissingSince,
@@ -1034,7 +1051,11 @@ func (s *Service) toOwnerView(ctx context.Context, cfg *config.Config, now time.
 	}
 
 	view.Status = computeStatus(cfg, now, row, view.ExpiresAt)
-	if view.Status != StatusRevoked && view.Status != StatusExpired && row.TokenCiphertext.Valid && row.TokenCiphertext.String != "" {
+	if view.Status == StatusRevoked || view.Status == StatusExpired {
+		return view
+	}
+	view.CanRevealPassword = row.UserID == userID && row.PasswordProtected && row.HasPasswordCopy
+	if row.TokenCiphertext.Valid && row.TokenCiphertext.String != "" {
 		plain, err := s.crypto.DecryptForUser(ctx, userID, row.ID, shareTokenPurpose, row.TokenCiphertext.String)
 		if err == nil && len(plain) > 0 {
 			view.URL = buildShareURL(cfg, string(plain))
@@ -1044,6 +1065,14 @@ func (s *Service) toOwnerView(ctx context.Context, cfg *config.Config, now time.
 		}
 	}
 	return view
+}
+
+func shareHasExpired(expiresAt sql.NullString, now time.Time) bool {
+	if !expiresAt.Valid {
+		return false
+	}
+	expires, err := parseTimestamp(expiresAt.String)
+	return err != nil || !expires.After(now)
 }
 
 func computeStatus(cfg *config.Config, now time.Time, row ownerShareRow, expiresAt *time.Time) string {
