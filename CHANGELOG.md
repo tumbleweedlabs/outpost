@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Unnamed Share Links follow the current item name. Expired and revoked links
+  appear in a read-only Archive with dates.
+- Share Link expiry is final. The v0.1.0-alpha API allowed an expired link to
+  be revived by changing its expiry. Now `PATCH /api/v1/shares/{id}` returns
+  `409 share_expired` for expired links. Create a new Share Link to share
+  the item again.
+
 - Calendar offers Day, Week, Month, and Agenda with shareable date and view
   links. Week opens on desktop and Agenda opens on narrow screens. Day and Week
   show all-day and multi-day events, overlapping appointments, and the current
