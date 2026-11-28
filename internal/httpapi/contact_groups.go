@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -100,7 +102,7 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 		if err := updateGroupMembers(ctx, q, row.ID, projected.MemberUIDs, nil); err != nil {
 			return nil, err
 		}
-		return groupResponse(row), recordContactGroup(ctx, deps, q, row, wsync.OpUpsert)
+		return groupResponse(row), recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, projected.MemberUIDs)
 	})
 	huma.Register(api, contactsOperation("listContactGroups", "GET", bookGroups, "List Contact Groups in an Address Book"), func(ctx context.Context, in *listContactGroupsInput) (*groupPageOutput, error) {
 		p, store, err := contactsStore(ctx, deps)
@@ -225,7 +227,11 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 			if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
-			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete)
+			projected, err := contacts.ParseGroupCard(current.Card)
+			if err != nil {
+				return err
+			}
+			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete, projected.MemberUIDs)
 		}
 		row, err = editContactGroup(ctx, deps, q, current, *edit)
 		return err
@@ -233,7 +239,10 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 	return row, err
 }
 
-func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op) error {
+func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op, affectedUIDs []string) error {
+	if err := db.RefreshContactSearchGroups(ctx, q, row.WorkspaceID, row.AddressBookID, affectedUIDs); err != nil {
+		return err
+	}
 	in := wsync.AppendInput{WorkspaceID: row.WorkspaceID, ResourceType: "contact_group", ResourceID: row.ID, ParentID: row.AddressBookID, Op: op}
 	if op == wsync.OpUpsert {
 		in.ETag = contactGroupETag(row.ID, row.Version)
@@ -392,7 +401,15 @@ func updateContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	if err := updateGroupMembers(ctx, q, row.ID, add, remove); err != nil {
 		return row, err
 	}
-	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert)
+	affected := slices.Concat(add, remove)
+	if name != nil {
+		projected, err := contacts.ParseGroupCard(row.Card)
+		if err != nil {
+			return row, err
+		}
+		affected = slices.Concat(projected.MemberUIDs, remove)
+	}
+	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, affected)
 }
 
 func updateGroupMembers(ctx context.Context, q *sqlcgen.Queries, groupID string, add, remove []string) error {

@@ -355,6 +355,9 @@ func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput
 func recordContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact, op wsync.Op) error {
 	in := wsync.AppendInput{WorkspaceID: row.WorkspaceID, ResourceType: "contact", ResourceID: row.ID, ParentID: row.AddressBookID, Op: op}
 	if op == wsync.OpUpsert {
+		if err := db.IndexContacts(ctx, q, row.WorkspaceID, row.ID); err != nil {
+			return err
+		}
 		in.ETag = contactETag(row)
 	}
 	return appendContactChange(ctx, deps, q, in)

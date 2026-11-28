@@ -29,12 +29,14 @@ export async function refreshContactGroups(cache: ReturnType<typeof useQueryClie
     cache.invalidateQueries({ queryKey: groupKey(scope) }),
     cache.invalidateQueries({ queryKey: membershipKey(scope) }),
     cache.invalidateQueries({ queryKey: ['contacts', scope.userID, 'list', scope.bookID] }),
+    cache.invalidateQueries({ queryKey: ['contacts', scope.userID, 'search'] }),
   ]);
 }
 
-function useBookGroups(scope: Scope) {
+export function useBookGroups(scope: Scope) {
   const query = useInfiniteQuery({
     queryKey: groupKey(scope),
+    enabled: !!scope.bookID,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books/{id}/groups', {
       params: { path: { id: scope.bookID }, query: { cursor: pageParam } }, signal,

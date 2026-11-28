@@ -657,6 +657,23 @@ export interface paths {
         patch: operations["editContactGroup"];
         trace?: never;
     };
+    "/api/v1/contacts/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search Contacts in the authenticated Workspace */
+        get: operations["searchContacts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contacts/{id}": {
         parameters: {
             query?: never;
@@ -1987,8 +2004,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search Drive and Notes in the authenticated Workspace
-         * @description Returns up to five relevance-ranked matches per pillar with plain-text excerpts and highlight spans. Use a leading drive: or notes: prefix to select a pillar. Paginate with the dedicated Drive or Notes search endpoint.
+         * Search Drive, Notes and Contacts in the authenticated Workspace
+         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
          */
         get: operations["searchWorkspace"];
         put?: never;
@@ -2327,6 +2344,26 @@ export interface components {
             name_prefix?: string;
             name_suffix?: string;
             organization: string;
+        };
+        ContactSearchHit: {
+            address_book: string;
+            address_book_id: string;
+            id: string;
+            name_highlight: components["schemas"]["HighlightedText"];
+            snippet?: components["schemas"]["HighlightedText"];
+        };
+        ContactSearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["ContactSearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total matching Contacts in the authenticated Workspace.
+             */
+            total_count: number;
         };
         ContactSummary: {
             department?: string;
@@ -4261,6 +4298,8 @@ export interface components {
             write: boolean;
         };
         WorkspaceSearchResults: {
+            /** @description Contact matches in relevance order. */
+            contacts: components["schemas"]["ContactSearchHit"][];
             /** @description Drive matches in relevance order, with duplicates of returned Notes removed. */
             drive: components["schemas"]["SearchHit"][];
             /** @description Registered Note matches in relevance order. */
@@ -8085,6 +8124,99 @@ export interface operations {
             };
             /** @description Precondition Required */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchContacts: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+                /** @description Search names, contact details, groups and notes. Supports prefixes, quoted phrases and exclusions. */
+                q?: string;
+                /** @description Restrict results to this Address Book. */
+                address_book_id?: string;
+                /** @description Restrict results to members of this Contact Group. */
+                group_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactSearchResults"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14993,7 +15125,7 @@ export interface operations {
     searchWorkspace: {
         parameters: {
             query?: {
-                /** @description Search query using each pillar's terms and filters. Start with drive: or notes: to search only that pillar, especially when using a pillar-specific filter. */
+                /** @description Search query using each pillar's terms and filters. Start with drive:, notes:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
                 q?: string;
                 /** @description Maximum number of results per pillar. */
                 limit?: number;

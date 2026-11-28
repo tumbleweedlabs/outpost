@@ -52,6 +52,11 @@
   `/api/v1/address-books/{id}/groups` and `/api/v1/contact-groups/{id}`.
   Use `group_id` to filter an Address Book’s Contacts.
 
+- Search Contacts by name, details, notes, or Group, with optional Address
+  Book and Group filters. The Command Palette includes Contacts results and
+  supports the `contacts:` selector. The authenticated Contacts search API is
+  available at `GET /api/v1/contacts/search`.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

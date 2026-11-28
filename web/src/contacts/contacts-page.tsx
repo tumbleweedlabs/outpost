@@ -7,6 +7,7 @@ import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
+import { ContactSearch } from './search';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -63,11 +64,13 @@ function ContactEmail({ value }: { value: string }) {
   return <a className="contact-email" href={`mailto:${recipient}`}>{value}</a>;
 }
 
-export function ContactsPage({ userID }: { userID: string }) {
+export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange }: {
+  userID: string; contactID: string; onSelectContact: (contact: string) => void;
+  query: string; onQueryChange: (query: string) => void;
+}) {
   const cache = useQueryClient();
   const root = ['contacts', userID];
   const [bookID, setBookID] = useState('');
-  const [contactID, setContactID] = useState('');
   const [groupID, setGroupID] = useState('');
   const [selection, setSelection] = useState<string[]>([]);
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
@@ -85,7 +88,18 @@ export function ContactsPage({ userID }: { userID: string }) {
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
-  const activeBook = bookID || addressBooks[0]?.id || '';
+
+  const detail = useQuery({
+    queryKey: [...root, 'card', contactID],
+    enabled: !!contactID,
+    queryFn: async ({ signal }) => {
+      const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
+      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
+    },
+  });
+  const card = detail.data?.card;
+  const activeBook = card?.address_book_id || bookID ||
+    (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const list = useInfiniteQuery({
     queryKey: [...root, 'list', activeBook, sort, groupID],
@@ -96,26 +110,27 @@ export function ContactsPage({ userID }: { userID: string }) {
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
-  const detail = useQuery({
-    queryKey: [...root, 'card', contactID],
-    enabled: !!contactID,
-    queryFn: async ({ signal }) => {
-      const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
-      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
-    },
-  });
 
-  function select(id: string) {
+  function select(id: string, book = activeBook) {
     save.reset();
     remove.reset();
-    setContactID(id);
+    setBookID(book);
+    onSelectContact(id);
     setMode(undefined);
   }
-  function selectGroup(id: string) {
+  function selectGroup(id: string, book = activeBook) {
     setGroupID(id);
     setSelection([]);
     setAssignmentGroupID('');
-    select('');
+    select('', book);
+  }
+  function selectSearchHit(id: string, book: string) {
+    if (book !== activeBook) {
+      setGroupID('');
+      setSelection([]);
+      setAssignmentGroupID('');
+    }
+    select(id, book);
   }
   async function refreshAfterConflict(error: Error) {
     if (isStale(error)) {
@@ -129,8 +144,7 @@ export function ContactsPage({ userID }: { userID: string }) {
     })),
     onSuccess: (book) => {
       bookKey.current = undefined;
-      setBookID(book.id);
-      selectGroup('');
+      selectGroup('', book.id);
       void cache.invalidateQueries({ queryKey: [...root, 'books'] });
     },
   });
@@ -149,7 +163,8 @@ export function ContactsPage({ userID }: { userID: string }) {
     onSuccess: (result) => {
       cache.setQueryData([...root, 'card', result.card.id], result);
       select(result.card.id);
-      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+      void cache.invalidateQueries({ queryKey: [...root, 'list', result.card.address_book_id] });
+      void cache.invalidateQueries({ queryKey: [...root, 'search'] });
     },
   });
   const remove = useMutation({
@@ -168,7 +183,6 @@ export function ContactsPage({ userID }: { userID: string }) {
   const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const changed = isStale(save.error) || isStale(remove.error);
   const error = createBook.error || books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
-  const card = detail.data?.card;
 
   async function reloadContact() {
     const latest = detail.isSuccess ? detail : await detail.refetch();
@@ -188,7 +202,7 @@ export function ContactsPage({ userID }: { userID: string }) {
               <button type="button" className="section-link"
                 aria-current={book.id === activeBook ? 'true' : undefined}
                 aria-expanded={book.id === activeBook} disabled={busy}
-                onClick={() => { setBookID(book.id); selectGroup(''); }}>{book.name}</button>
+                onClick={() => selectGroup('', book.id)}>{book.name}</button>
               {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy}
                 select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>
@@ -212,7 +226,10 @@ export function ContactsPage({ userID }: { userID: string }) {
         {error && <p role="alert">{error.message}</p>}
         <div className="contacts-panes" data-detail={!!(contactID || mode)}>
           <section className="contacts-list" aria-label="Contact list">
-            {activeBook && <>
+            <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
+              moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
+              selected={contactID} disabled={busy} onSelect={selectSearchHit} />
+            {!query.trim() && activeBook && <>
               <div className="contacts-list-actions">
                 <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>
                 <label htmlFor="contact-sort">Sort by</label>
@@ -241,7 +258,7 @@ export function ContactsPage({ userID }: { userID: string }) {
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
-            {books.isSuccess && !activeBook && <p>Create an Address Book to add Contacts.</p>}
+            {!query.trim() && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
           <section className="contacts-detail" aria-label="Contact details">
             {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
