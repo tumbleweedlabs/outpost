@@ -7931,7 +7931,7 @@
         "operationId": "downloadDriveSelection",
         "parameters": [
           {
-            "description": "Repeat for distinct Workspace item IDs. Omit descendants of selected folders.",
+            "description": "Repeat for distinct Workspace item IDs. Omit descendants of selected folders. A multi-item selection cannot include every visible top-level item.",
             "in": "query",
             "name": "item_id",
             "required": true,
@@ -7946,7 +7946,7 @@
             "style": "form"
           },
           {
-            "description": "Check live availability and archive limits. Returns 204 without starting the download.",
+            "description": "Check live availability, selection rules, and archive limits. Returns 204 without starting the download.",
             "in": "query",
             "name": "check",
             "schema": {
@@ -9641,7 +9641,7 @@
             }
           },
           {
-            "description": "Check live availability and archive limits. Returns 204 without starting the download.",
+            "description": "Check live availability, selection rules, and archive limits. Returns 204 without starting the download.",
             "in": "query",
             "name": "check",
             "schema": {
@@ -9707,7 +9707,7 @@
                 }
               }
             },
-            "description": "File bytes or a bounded ZIP containing the selected folder.",
+            "description": "File bytes or a bounded ZIP of the named folder’s contents, with paths relative to that folder.",
             "headers": {
               "Accept-Ranges": {
                 "description": "Bytes for a file, none for an archive.",

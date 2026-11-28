@@ -173,10 +173,19 @@ test.describe('Drive downloads', () => {
   test('downloads a file, folder and selection through the browser', async ({ page, context, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await page.goto('/drive');
-    await page.getByRole('table', { name: 'All Files list' }).getByRole('link', { name: 'Files', exact: true }).click();
-    await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).click();
-    const reports = page.getByRole('table', { name: 'Reports list' });
+    const root = page.getByRole('table', { name: 'All Files list' });
+    await expect(root.getByRole('link', { name: 'Files', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Download folder', exact: true })).toHaveCount(0);
+    for (const checkbox of await root.getByRole('checkbox').all()) {
+      await checkbox.check();
+    }
     const selection = page.getByRole('group', { name: 'Selection actions' });
+    await selection.getByRole('button', { name: 'Download ZIP' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'The entire Workspace cannot be downloaded as one ZIP. Choose a folder or a smaller selection.' })).toBeVisible();
+
+    await root.getByRole('link', { name: 'Files', exact: true }).click();
+    const files = page.getByRole('table', { name: 'Files list' });
+    const reports = page.getByRole('table', { name: 'Reports list' });
     const download = async (link: ReturnType<Page['getByRole']>, filename: string) => {
       const started = page.waitForEvent('download');
       await link.focus();
@@ -187,13 +196,20 @@ test.describe('Drive downloads', () => {
       return readFile(await result.path());
     };
 
+    await files.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+    const selectedFolder = await download(selection.getByRole('button', { name: 'Download folder', exact: true }), 'Reports.zip');
+    expect(selectedFolder.includes('Reports/Budget [draft].txt')).toBe(false);
+    expect(selectedFolder.includes('Budget [draft].txt')).toBe(true);
+    await files.getByRole('link', { name: 'Reports', exact: true }).click();
+
     await reports.getByRole('checkbox', { name: 'Select Budget [draft].txt', exact: true }).check();
     const file = await download(selection.getByRole('button', { name: 'Download', exact: true }), 'Budget [draft].txt');
     expect(file.toString()).toBe('Existing test file');
     const downloadFolder = page.getByRole('button', { name: 'Download folder' });
     const folder = await download(downloadFolder, 'Reports.zip');
-    expect(folder.includes('Reports/Budget [draft].txt')).toBe(true);
-    expect(folder.includes('Reports/Summary.txt')).toBe(true);
+    expect(folder.includes('Reports/Budget [draft].txt')).toBe(false);
+    expect(folder.includes('Budget [draft].txt')).toBe(true);
+    expect(folder.includes('Summary.txt')).toBe(true);
     await reports.getByRole('checkbox', { name: 'Select Summary.txt', exact: true }).check();
     const archive = await download(selection.getByRole('button', { name: 'Download ZIP' }), 'Drive selection.zip');
     expect(archive.includes('Budget [draft].txt')).toBe(true);
