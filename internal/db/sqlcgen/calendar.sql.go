@@ -114,11 +114,12 @@ func (q *Queries) DeleteCalendarEvent(ctx context.Context, arg DeleteCalendarEve
 }
 
 const editCalendarEvent = `-- name: EditCalendarEvent :one
-UPDATE calendar_events SET ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, recurring = ?, version = version + 1
+UPDATE calendar_events SET calendar_id = ?, ical = ?, summary = ?, starts_at = ?, unresolved_start_zone = ?, ends_at = ?, unresolved_end_zone = ?, editable_start = ?, recurring = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name
 `
 
 type EditCalendarEventParams struct {
+	CalendarID          string `json:"calendar_id"`
 	Ical                string `json:"ical"`
 	Summary             string `json:"summary"`
 	StartsAt            string `json:"starts_at"`
@@ -133,6 +134,7 @@ type EditCalendarEventParams struct {
 
 func (q *Queries) EditCalendarEvent(ctx context.Context, arg EditCalendarEventParams) (CalendarEvent, error) {
 	row := q.db.QueryRowContext(ctx, editCalendarEvent,
+		arg.CalendarID,
 		arg.Ical,
 		arg.Summary,
 		arg.StartsAt,

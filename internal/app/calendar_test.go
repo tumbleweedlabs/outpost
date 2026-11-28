@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -93,7 +95,7 @@ func TestCalendarAgendaHTTP(t *testing.T) {
 		t.Fatalf("unexpected event: %+v", first)
 	}
 	readChange(first)
-	if replay := createCalendarEventHTTP(t, f, payload, key); replay != first {
+	if replay := createCalendarEventHTTP(t, f, payload, key); !reflect.DeepEqual(replay, first) {
 		t.Fatalf("retry returned %+v, want %+v", replay, first)
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
@@ -257,7 +259,7 @@ func TestCalendarStartProjectionHTTP(t *testing.T) {
 		ids = append(ids, event.ID)
 		headers := sameOriginHeaders(f.ti)
 		headers["If-Match"] = event.ETag
-		resp, body := doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+event.ID, map[string]string{"start": "2027-03-14T10:00"}, f.aliceCookie, headers)
+		resp, body := doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+event.ID, map[string]string{"start": "2027-03-14T25:00"}, f.aliceCookie, headers)
 		assertAccountStatus(t, resp, body, 422, "invalid_calendar_event")
 	}
 	resp, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
@@ -333,11 +335,11 @@ func TestCalendarStartPatchPreservesEventHTTP(t *testing.T) {
 	raw = strings.Replace(raw, "fixture@example.test", "end@example.test", 1)
 	withEnd := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": raw}, "")
 	headers["If-Match"] = withEnd.ETag
-	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+withEnd.ID, map[string]string{"start": "2027-03-15"}, f.aliceCookie, headers)
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+withEnd.ID, map[string]string{"start": "2027-03-16"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 422, "invalid_calendar_event")
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+withEnd.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	if event := decodeIsolation[httpapi.CalendarEventDocument](t, body); event != withEnd {
+	if event := decodeIsolation[httpapi.CalendarEventDocument](t, body); !reflect.DeepEqual(event, withEnd) {
 		t.Fatalf("rejected start patch changed the event: %+v", event)
 	}
 }
@@ -361,8 +363,15 @@ func TestCalendarRejectsRecurringMutationHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, 409, "recurring_event")
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	if live := decodeIsolation[httpapi.CalendarEventDocument](t, body); live != event {
+	if live := decodeIsolation[httpapi.CalendarEventDocument](t, body); !reflect.DeepEqual(live, event) {
 		t.Fatalf("rejected mutation changed payload: %+v", live)
+	}
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, path+"/duplicate", map[string]string{"calendar_id": cal.ID}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	copy := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if !copy.Recurring || copy.ID == event.ID || copy.ICalendar != strings.ReplaceAll(raw, "UID:fixture@example.test", "UID:"+copy.ID) {
+		t.Fatalf("series duplicate must preserve exceptions with a new UID: %s", body)
 	}
 }
 
@@ -555,4 +564,151 @@ func TestCalendarAgendaKeysetHTTP(t *testing.T) {
 	if len(second.Items) != 1 || second.Items[0].ID != timed.ID || second.Next != "" || second.HasMore {
 		t.Fatalf("unexpected second Agenda page: %s", body)
 	}
+}
+
+func TestCalendarFullEditorHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	source := createCalendarHTTP(t, f)
+	target := createCalendarHTTP(t, f)
+	foreign := createCalendarHTTP(t, isolationFixture{ti: f.ti, aliceCookie: f.bobCookie})
+	raw := strings.Replace(gardenEvent, "DTSTART;VALUE=DATE:20270314", "DTSTART;TZID=America/New_York:20270314T090000\r\nDURATION:PT1H", 1)
+	raw = strings.Replace(raw, "BEGIN:VALARM",
+		"DESCRIPTION;LANGUAGE=en;ALTREP=\"cid:desc;a\":Old text\r\n"+
+			"X-ALT-DESC;FMTTYPE=text/html:<p>Old text</p>\r\n"+
+			"LOCATION;ALTREP=\"cid:location\":Old room\r\n"+
+			"ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.test\r\n"+
+			"ATTENDEE;CN=Dial-in:urn:uuid:room\r\nBEGIN:VALARM", 1)
+	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": source.ID, "icalendar": raw}, "")
+	path := calendarEventsPath + "/" + event.ID
+	headers := sameOriginHeaders(f.ti)
+	description := "Review results\n" + strings.Repeat("é", 100)
+	edit := map[string]any{
+		"calendar_id": target.ID, "summary": "Planning", "start": "2027-03-14T10:30", "end": "2027-03-14T11:45",
+		"timezone": "America/Los_Angeles", "location": "Room 3, west", "url": "https://meet.example.test/team",
+		"description": description, "availability": "free",
+		"attendees": []string{"alice@EXAMPLE.TEST", "bob@example.test"},
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, edit, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 428, "precondition_required")
+	headers["If-Match"] = event.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{"calendar_id": foreign.ID}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 404, "not_found")
+	for _, invalid := range []map[string]any{
+		{"url": "javascript:alert(1)"},
+		{"attendees": []string{"a@example.test\r\nSUMMARY:Injected"}},
+		{"timezone": "Not/AZone"},
+		{"start": "2027-03-14T09:00", "end": "2027-03-14T08:00", "timezone": "UTC"},
+	} {
+		resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, invalid, f.aliceCookie, headers)
+		assertAccountStatus(t, resp, body, 422, "invalid_calendar_event")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, edit, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	saved := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if saved.ID != event.ID || saved.ETag == event.ETag || saved.CalendarID != target.ID ||
+		saved.Start != "2027-03-14T17:30:00Z" || saved.End != "2027-03-14T18:45:00Z" {
+		t.Fatalf("unexpected edited event: %s", body)
+	}
+	expected := map[string]any{
+		"summary": "Planning", "wall_start": "2027-03-14T10:30:00", "wall_end": "2027-03-14T11:45:00",
+		"timezone": "America/Los_Angeles", "location": "Room 3, west", "url": "https://meet.example.test/team",
+		"description": description, "availability": "free",
+		"attendees": []any{"alice@example.test", "bob@example.test"},
+	}
+	for key, value := range expected {
+		if actual := decodeIsolation[map[string]any](t, body)[key]; !reflect.DeepEqual(value, actual) {
+			t.Fatalf("%s = %#v, want %#v", key, actual, value)
+		}
+	}
+	for _, untouched := range []string{
+		"UID:fixture@example.test\r\n", "X-CUSTOM;X-PARAM=\"a:b\":folded\r\n content\r\n",
+		"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n",
+		"ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.test\r\n",
+		"ATTENDEE;CN=Dial-in:urn:uuid:room\r\n",
+	} {
+		if !strings.Contains(saved.ICalendar, untouched) {
+			t.Fatalf("lost untouched iCalendar %q: %s", untouched, saved.ICalendar)
+		}
+	}
+	if strings.Contains(saved.ICalendar, "DURATION:") {
+		t.Fatal("explicit end must replace DURATION")
+	}
+	if strings.Contains(saved.ICalendar, "ALTREP") || strings.Contains(saved.ICalendar, "X-ALT-DESC") ||
+		!strings.Contains(saved.ICalendar, "DESCRIPTION;LANGUAGE=en:") {
+		t.Fatalf("editing text must remove stale alternatives and retain unrelated parameters: %s", saved.ICalendar)
+	}
+	for _, physicalLine := range strings.Split(saved.ICalendar, "\r\n") {
+		if len(physicalLine) > 75 || !utf8.ValidString(physicalLine) {
+			t.Fatalf("content line is too long or splits UTF-8: %q", physicalLine)
+		}
+	}
+	if strings.Index(saved.ICalendar, "LOCATION:") >= strings.Index(saved.ICalendar, "BEGIN:VALARM") {
+		t.Fatal("new VEVENT properties must precede nested alarms")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, edit, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 412, "precondition_failed")
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	if live := decodeIsolation[httpapi.CalendarEventDocument](t, body); !reflect.DeepEqual(live, saved) {
+		t.Fatalf("GET returned a different event: %s", body)
+	}
+
+	headers["If-Match"] = saved.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"start": "2027-03-14", "end": "2027-03-16", "timezone": "", "location": "", "attendees": []string{},
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	allDay := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	if allDay.Start != "2027-03-14" || allDay.End != "2027-03-16" ||
+		!strings.Contains(allDay.ICalendar, "DTEND;VALUE=DATE:20270316\r\n") ||
+		strings.Contains(allDay.ICalendar, "LOCATION:") || strings.Contains(allDay.ICalendar, "mailto:") ||
+		!strings.Contains(allDay.ICalendar, "ATTENDEE;CN=Dial-in:urn:uuid:room\r\n") {
+		t.Fatalf("unexpected all-day conversion: %s", body)
+	}
+}
+
+func TestCalendarDuplicateHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	source := createCalendarHTTP(t, f)
+	target := createCalendarHTTP(t, f)
+	foreign := createCalendarHTTP(t, isolationFixture{ti: f.ti, aliceCookie: f.bobCookie})
+	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": source.ID, "icalendar": gardenEvent}, "")
+	path := calendarEventsPath + "/" + event.ID + "/duplicate"
+	headers := sameOriginHeaders(f.ti)
+	payload := map[string]string{"calendar_id": target.ID}
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, path, payload, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 428, "precondition_required")
+	headers["If-Match"] = "\"stale\""
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, path, payload, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 412, "precondition_failed")
+	headers["If-Match"] = event.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, path, map[string]string{"calendar_id": foreign.ID}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 404, "not_found")
+	headers["Idempotency-Key"] = uuid.NewString()
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, path, payload, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	copy := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	expected := strings.Replace(gardenEvent, "UID:fixture@example.test", "UID:"+copy.ID, 1)
+	if copy.ID == event.ID || copy.CalendarID != target.ID || copy.ICalendar != expected ||
+		copy.ETag == event.ETag || copy.ETag != resp.Header.Get("ETag") {
+		t.Fatalf("unexpected duplicate: %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, path, payload, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	if replay := decodeIsolation[httpapi.CalendarEventDocument](t, body); !reflect.DeepEqual(replay, copy) {
+		t.Fatalf("retry duplicated the event twice: %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+event.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	if live := decodeIsolation[httpapi.CalendarEventDocument](t, body); !reflect.DeepEqual(live, event) {
+		t.Fatalf("duplicate changed the source: %s", body)
+	}
+}
+
+func duplicateCalendarEventIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	target := calendarEventIsolationTarget(t, f)
+	target.payload = map[string]string{"calendar_id": createCalendarHTTP(t, f).ID}
+	return target
 }

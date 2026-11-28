@@ -55,12 +55,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	discovered := authenticatedIDOperations(t)
 	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
-		{http.MethodGet, calendarsPath + "/{id}"}:         {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarsPath + "/{id}"}:       {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath}:             {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodGet, calendarEventsPath + "/{id}"}:    {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarEventsPath + "/{id}"}:  {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodDelete, calendarEventsPath + "/{id}"}: {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
+		{http.MethodGet, calendarsPath + "/{id}"}:                 {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarsPath + "/{id}"}:               {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath}:                     {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodGet, calendarEventsPath + "/{id}"}:            {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarEventsPath + "/{id}"}:          {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
 
 		{"GET", addressBooksPath + "/{id}/contacts"}:  {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}: {target: contactIsolationTarget(false), allowed: 201},
