@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Frame, Page } from '@playwright/test';
 import { blockExternalRequests, expect, post, test } from './instance';
 import { FakeS3Fixture } from './s3-fixture';
 import type { components } from '../src/api/schema';
@@ -1410,6 +1410,105 @@ test.describe('Notes and standalone Drive Markdown', () => {
     await expect(map).toBeVisible();
     await page.getByRole('button', { name: 'Remove tag #field/wood' }).click();
     await expect(results.getByRole('status')).toHaveText('2 results');
+  });
+
+  test('opens grouped Command Palette results in Notes and Drive', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Notes', 'Ridgeline Log.md'), '# Ridgeline\n');
+    await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/mail');
+    await expect(page.getByTestId('workspace-shell')).toBeVisible();
+
+    const palette = page.getByRole('dialog', { name: 'Search and commands' });
+    const input = palette.getByRole('combobox');
+    const notes = palette.getByRole('group', { name: 'Notes', exact: true });
+    const drive = palette.getByRole('group', { name: 'Drive', exact: true });
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(input).toBeFocused();
+    await input.fill('ridgeline');
+    const note = notes.getByRole('option', { name: /Ridgeline Log/ });
+    await expect(note).toBeVisible();
+    await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /Ridgeline Log/ })).toHaveCount(1);
+    await input.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await input.fill('drive: ridgeline');
+    await expect(notes).toHaveCount(0);
+    await drive.getByRole('option', { name: /Ridgeline\.txt/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Ridgeline.txt', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Close preview' }).click();
+    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await input.fill('Drive: file contents');
+    await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
+    await drive.getByRole('option', { name: 'See all in Drive' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
+    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('link', { name: 'Ridgeline.txt' })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await input.fill('drive: ridgeline');
+    const paths: string[] = [];
+    const recordNavigation = (frame: Frame) => {
+      if (frame === page.mainFrame()) paths.push(new URL(frame.url()).pathname);
+    };
+    page.on('framenavigated', recordNavigation);
+    await drive.getByRole('option', { name: /Ridgeline Log\.md/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
+    page.off('framenavigated', recordNavigation);
+    expect(paths).toEqual([expect.stringMatching(/^\/notes\/itm_/)]);
+  });
+
+  test('keeps Command Palette search scoped when switching Workspaces', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Files', 'Reports', 'Private Observatory.txt'), 'Same term in both Workspaces');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/admin/users', regularUser);
+    await post(context, origin, '/notes', { name: 'Private Observatory.md', content: 'Admin note body' });
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/mail');
+    await expect(page.getByTestId('workspace-shell')).toBeVisible();
+
+    const palette = page.getByRole('dialog', { name: 'Search and commands' });
+    const input = palette.getByRole('combobox');
+    const openSearch = async (q: string) => {
+      await page.keyboard.press('ControlOrMeta+k');
+      await expect(input).toBeFocused();
+      await input.fill(q);
+    };
+    await openSearch('observatory');
+    await expect(palette.getByRole('option', { name: /Private Observatory\.txt/ })).toBeVisible();
+    await expect(palette.getByRole('group', { name: 'Notes', exact: true })
+      .getByRole('option', { name: /Private Observatory/ })).toBeVisible();
+    await input.press('Escape');
+
+    await page.getByRole('button', { name: 'Profile menu' }).click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await page.getByLabel('Email or username', { exact: true }).fill(regularUser.email);
+    await page.getByLabel('Password', { exact: true }).fill(regularUser.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByTestId('workspace-shell')).toBeVisible();
+    await post(context, origin, '/notes', { name: 'Public-facing log.md', content: 'An observatory is visible from here.' });
+
+    await openSearch('observatory');
+    await expect(palette.getByRole('option', { name: /Public-facing log/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /Private Observatory/ })).toHaveCount(0);
+    await input.fill('notes: observatory');
+    await expect(palette.getByRole('group', { name: 'Drive', exact: true })).toHaveCount(0);
+    await palette.getByRole('option', { name: 'See all in Notes' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('observatory');
+    await expect(page.getByRole('region', { name: 'Notes search results' })
+      .getByRole('link', { name: 'Public-facing log' })).toBeVisible();
+
+    await openSearch('> keyboard');
+    await expect(palette.getByRole('option')).toHaveCount(1);
+    await input.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
   });
 
   test('edits Properties without changing unrelated bytes and navigates by tag and heading', async ({ page, context, origin, dataDir }) => {
