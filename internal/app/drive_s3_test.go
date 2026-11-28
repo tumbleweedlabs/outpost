@@ -1,7 +1,6 @@
 package app_test
 
 import (
-	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -358,6 +357,7 @@ func TestDriveBackendReadConformance(t *testing.T) {
 		root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
 		driveFixtureFile(t, filepath.Join(root, "Reports", fileName), []byte(original))
 		driveFixtureFile(t, filepath.Join(root, "Reports", "Summary.txt"), []byte("summary bytes"))
+		driveFixtureFile(t, filepath.Join(root, "Reports", "Nested", "Detail.txt"), []byte("nested bytes"))
 		driveFixtureFile(t, filepath.Join(root, "Reports", ".hidden.txt"), []byte("hidden"))
 		driveFixtureFile(t, filepath.Join(root, "Reports", ".git", "config"), []byte("git"))
 		driveFixtureFile(t, filepath.Join(root, "Reports", ".DS_Store"), []byte("junk"))
@@ -398,6 +398,7 @@ func TestDriveBackendReadConformance(t *testing.T) {
 		mod := time.Date(2026, 4, 2, 12, 0, 0, 123400000, time.UTC)
 		s3.Put("conformance", "ws/Reports/"+fileName, []byte(original), mod)
 		s3.Put("conformance", "ws/Reports/Summary.txt", []byte("summary bytes"), mod)
+		s3.Put("conformance", "ws/Reports/Nested/Detail.txt", []byte("nested bytes"), mod)
 		s3.Put("conformance", "ws/Reports/.hidden.txt", []byte("hidden"), mod)
 		s3.Put("conformance", "ws/Reports/.git/config", []byte("git"), mod)
 		s3.Put("conformance", "ws/Reports/.DS_Store", []byte("junk"), mod)
@@ -572,27 +573,34 @@ func TestDriveBackendReadConformance(t *testing.T) {
 			res, raw = get(http.MethodGet, map[string]string{"If-None-Match": tag})
 			assertAccountStatus(t, res, raw, http.StatusNotModified, "")
 
-			// Folder ZIP and Selection ZIP downloads through Outpost.
+			// Check direct and preflight requests against the effective Workspace root.
+			var rootIDs []string
+			for _, item := range rootItems {
+				rootIDs = append(rootIDs, item.ID)
+			}
+			fullRoot := selectionDownloadPath(rootIDs...)
+			for _, endpoint := range []string{fullRoot, fullRoot + "&check=true"} {
+				res, raw = doJSONReq(t, f.ti, http.MethodGet, endpoint, nil, f.aliceCookie, nil)
+				assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "workspace_root_export")
+				downloadProblem(t, res, raw)
+			}
+			for _, rootID := range []string{"root", "."} {
+				res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDownloadPath(rootID), nil, f.aliceCookie, nil)
+				assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+			}
+			res, raw = doJSONReq(t, f.ti, http.MethodGet, selectionDownloadPath(emptyDir.ID, driveItemNamed(t, rootItems, "Notes").ID), nil, f.aliceCookie, nil)
+			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			assertArchiveEntries(t, raw, map[string]string{"EmptyFolder/": "", "Notes/": ""})
+
 			res, raw = doJSONReq(t, f.ti, http.MethodGet, itemDownloadPath(reports.ID), nil, f.aliceCookie, nil)
 			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-			if err != nil {
-				t.Fatalf("folder zip invalid: %v", err)
-			}
-			var zipNames []string
-			for _, zf := range zr.File {
-				zipNames = append(zipNames, zf.Name)
-			}
-			if !slices.Contains(zipNames, "Reports/"+fileName) || !slices.Contains(zipNames, "Reports/Summary.txt") {
-				t.Fatalf("folder zip missing files: %v", zipNames)
-			}
+			assertArchiveEntries(t, raw, map[string]string{
+				fileName: original, "Summary.txt": "summary bytes", "Nested/": "", "Nested/Detail.txt": "nested bytes",
+			})
 
 			res, raw = doJSONReq(t, f.ti, http.MethodGet, selectionDownloadPath(item.ID, summary.ID), nil, f.aliceCookie, nil)
 			assertAccountStatus(t, res, raw, http.StatusOK, "")
-			zr, err = zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-			if err != nil || len(zr.File) != 2 {
-				t.Fatalf("selection zip invalid: len=%d err=%v", len(zr.File), err)
-			}
+			assertArchiveEntries(t, raw, map[string]string{fileName: original, "Summary.txt": "summary bytes"})
 
 			// Mid-read change detection (ErrContentChanged) + stale If-Match / If-Range.
 			opened, err := f.ti.Instance.Drive().OpenContent(t.Context(), f.alice.WorkspaceID, item.ID)

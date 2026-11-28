@@ -201,7 +201,7 @@ func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 	if res.Header.Get("Accept-Ranges") != "none" {
 		t.Fatal("ZIP advertised byte ranges")
 	}
-	assertArchiveEntries(t, raw, want)
+	assertArchiveEntries(t, raw, map[string]string{"Empty/": "", "Budget.txt": "budget"})
 	res, raw = doJSONReq(t, f.ti, http.MethodHead, itemDownloadPath(folder.ID), nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	assertAttachment(t, res, "Reports.zip", "application/zip")
@@ -233,7 +233,7 @@ func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 	}
 
 	// A planned ZIP rechecks its sources before sending their bytes.
-	plan, err := f.ti.Instance.Drive().PrepareArchive(t.Context(), f.alice.WorkspaceID, []string{folder.ID}, f.ti.Instance.Config())
+	plan, err := f.ti.Instance.Drive().PrepareArchive(t.Context(), f.alice.WorkspaceID, []string{folder.ID}, f.ti.Instance.Config(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,6 +263,28 @@ func TestDriveDownloadsStreamFoldersAndSelections(t *testing.T) {
 	}
 }
 
+func TestDriveDownloadsNamedFolderCanBeOnlyRootItem(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	driveFixtureFile(t, filepath.Join(root, "Notes", "Welcome.md"), []byte("# Welcome"))
+	scanDriveDownloads(t, f.ti)
+	items := listDrive(t, f.ti, f.aliceCookie, "").Items
+	if len(items) != 1 || items[0].Name != "Notes" {
+		t.Fatalf("expected Notes to be the only root item, got %+v", items)
+	}
+	folder := items[0]
+	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemDownloadPath(folder.ID), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	assertAttachment(t, res, "Notes.zip", "application/zip")
+	assertArchiveEntries(t, raw, map[string]string{"Welcome.md": "# Welcome"})
+
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, selectionDownloadPath(folder.ID), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	assertAttachment(t, res, "Drive selection.zip", "application/zip")
+	assertArchiveEntries(t, raw, map[string]string{"Notes/": "", "Notes/Welcome.md": "# Welcome"})
+}
+
 func TestDriveDownloadsEnforceConfiguredArchiveBounds(t *testing.T) {
 	t.Parallel()
 	ti := testutil.NewTestInstance(t, testutil.WithEnv(map[string]string{
@@ -278,7 +300,7 @@ func TestDriveDownloadsEnforceConfiguredArchiveBounds(t *testing.T) {
 	endpoint := itemDownloadPath(folder.ID)
 	res, raw := doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
-	assertArchiveEntries(t, raw, map[string]string{"Files/": "", "Files/first.txt": "1234", "Files/second.txt": "5678"})
+	assertArchiveEntries(t, raw, map[string]string{"first.txt": "1234", "second.txt": "5678"})
 	assertLimit := func() {
 		t.Helper()
 		for _, path := range []string{endpoint, endpoint + "?check=true"} {
