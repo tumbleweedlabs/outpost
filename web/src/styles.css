@@ -964,7 +964,7 @@
   .public-share-breadcrumbs li + li::before { content: "/" / ""; color: var(--text-secondary); }
   .public-share-breadcrumbs a[aria-current="page"] { @apply font-semibold; }
   .public-share-folder-tools { @apply flex flex-wrap items-end gap-3; }
-  .public-share-folder-tools label { @apply flex-1; min-inline-size: min(100%, 14rem); }
+  .public-share-folder-tools search { @apply flex-1; min-inline-size: min(100%, 14rem); }
   .public-share-entries li {
     @apply grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b py-2 text-sm;
     border-color: var(--border-hairline);

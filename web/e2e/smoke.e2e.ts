@@ -2106,6 +2106,7 @@ test.describe('Read-only Share Links', () => {
     await writeFile(join(root, 'Notes', 'Plan.md'), '# Route plan');
     await writeFile(join(root, 'Notes', 'Meeting 2024.01.05.md'), '# Meeting');
     await writeFile(join(root, 'Notes', 'Supplies.txt'), 'Pack water');
+    await writeFile(join(root, 'Notes', 'Équipement Straße.txt'), 'Pack water');
 
     await page.goto('/drive');
     await page.getByRole('checkbox', { name: 'Select Notes', exact: true }).check();
@@ -2119,16 +2120,40 @@ test.describe('Read-only Share Links', () => {
     const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', acceptDownloads: true });
     try {
       const externalRequests = await blockExternalRequests(anon, origin);
+      const listingRequests: URL[] = [];
+      await anon.route(/\/entries(?:\?|$)/, async (route) => {
+        const url = new URL(route.request().url());
+        listingRequests.push(new URL(route.request().url()));
+        url.searchParams.set('limit', '2');
+        await route.continue({ url: url.href });
+      });
       const recipient = await anon.newPage();
       await recipient.goto(new URL((await link.textContent())!.trim()).pathname);
       await recipient.getByLabel('Password', { exact: true }).fill('folder recipient password');
       await recipient.getByRole('button', { name: 'Unlock' }).click();
 
       const filter = recipient.getByLabel('Filter by filename');
-      await filter.fill('suppl');
-      await expect(recipient.getByRole('link', { name: 'Supplies.txt', exact: true })).toBeVisible();
+      const loadMore = recipient.getByRole('button', { name: 'Load more' });
+      await expect(loadMore).toBeVisible();
+      const initialRequests = listingRequests.length;
+      await filter.fill('e\u0301QUIPEMENT STRASSE');
+      await expect(recipient.getByText('No filenames match in loaded entries. Load more to keep searching.')).toBeVisible();
+      expect(listingRequests).toHaveLength(initialRequests);
+      const match = recipient.getByRole('link', { name: 'Équipement Straße.txt', exact: true });
+      while (await loadMore.isVisible()) {
+        const nextPage = recipient.waitForResponse((response) => new URL(response.url()).searchParams.has('cursor'));
+        await loadMore.click();
+        await nextPage;
+        await expect(loadMore.and(recipient.locator(':disabled'))).toHaveCount(0);
+      }
+      await expect(match).toBeVisible();
       await expect(recipient.getByRole('link', { name: 'Plan.md', exact: true })).toHaveCount(0);
+      const pagedRequests = listingRequests.length;
       await filter.clear();
+      await expect(recipient.getByRole('link', { name: 'Supplies.txt', exact: true })).toBeVisible();
+      expect(listingRequests).toHaveLength(pagedRequests);
+      expect(listingRequests.every((url) => !url.searchParams.has('filter'))).toBe(true);
+      await anon.unroute(/\/entries(?:\?|$)/);
       await recipient.getByRole('link', { name: 'Field trip', exact: true }).click();
       await recipient.getByRole('link', { name: 'Journal.md', exact: true }).click();
       const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
