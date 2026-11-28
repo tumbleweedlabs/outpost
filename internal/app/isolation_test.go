@@ -66,6 +66,7 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{"GET", addressBooksPath + "/{id}/contacts"}:  {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}: {target: contactIsolationTarget(false), allowed: 201},
 		{"GET", contactsPath + "/{id}"}:               {target: contactIsolationTarget(true), allowed: 200},
+		{"GET", contactsPath + "/{id}/vcard"}:         {target: contactIsolationTarget(true), allowed: 200},
 		{"PATCH", contactsPath + "/{id}"}:             {target: contactIsolationTarget(true), allowed: 200},
 		{"DELETE", contactsPath + "/{id}"}:            {target: contactIsolationTarget(true), allowed: 204},
 
