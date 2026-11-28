@@ -6,6 +6,7 @@ import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
+import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -67,6 +68,9 @@ export function ContactsPage({ userID }: { userID: string }) {
   const root = ['contacts', userID];
   const [bookID, setBookID] = useState('');
   const [contactID, setContactID] = useState('');
+  const [groupID, setGroupID] = useState('');
+  const [selection, setSelection] = useState<string[]>([]);
+  const [assignmentGroupID, setAssignmentGroupID] = useState('');
   const [sort, setSort] = useState<'first' | 'last'>('first');
   const [deleteETag, setDeleteETag] = useState('');
   const [formRevision, setFormRevision] = useState(0);
@@ -82,12 +86,13 @@ export function ContactsPage({ userID }: { userID: string }) {
   });
   const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const activeBook = bookID || addressBooks[0]?.id || '';
+  const groupScope = { userID, bookID: activeBook };
   const list = useInfiniteQuery({
-    queryKey: [...root, 'list', activeBook, sort],
+    queryKey: [...root, 'list', activeBook, sort, groupID],
     enabled: !!activeBook,
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => requireData(await apiClient.GET('/api/v1/address-books/{id}/contacts', {
-      params: { path: { id: activeBook }, query: { cursor: pageParam, sort } }, signal,
+      params: { path: { id: activeBook }, query: { cursor: pageParam, sort, group_id: groupID || undefined } }, signal,
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
@@ -106,6 +111,12 @@ export function ContactsPage({ userID }: { userID: string }) {
     setContactID(id);
     setMode(undefined);
   }
+  function selectGroup(id: string) {
+    setGroupID(id);
+    setSelection([]);
+    setAssignmentGroupID('');
+    select('');
+  }
   async function refreshAfterConflict(error: Error) {
     if (isStale(error)) {
       await detail.refetch();
@@ -119,7 +130,7 @@ export function ContactsPage({ userID }: { userID: string }) {
     onSuccess: (book) => {
       bookKey.current = undefined;
       setBookID(book.id);
-      select('');
+      selectGroup('');
       void cache.invalidateQueries({ queryKey: [...root, 'books'] });
     },
   });
@@ -149,7 +160,8 @@ export function ContactsPage({ userID }: { userID: string }) {
     onSuccess: () => {
       select('');
       cache.removeQueries({ queryKey: [...root, 'card', contactID] });
-      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+      setSelection((current) => current.filter((id) => id !== contactID));
+      void refreshContactGroups(cache, groupScope);
     },
   });
   const busy = save.isPending || remove.isPending;
@@ -172,9 +184,14 @@ export function ContactsPage({ userID }: { userID: string }) {
         <h2 id="address-books-heading">Address Books</h2>
         <nav aria-labelledby="address-books-heading">
           {addressBooks.map((book) => (
-            <button type="button" className="section-link" key={book.id}
-              aria-current={book.id === activeBook ? 'true' : undefined} disabled={busy}
-              onClick={() => { setBookID(book.id); select(''); }}>{book.name}</button>
+            <div key={book.id}>
+              <button type="button" className="section-link"
+                aria-current={book.id === activeBook ? 'true' : undefined}
+                aria-expanded={book.id === activeBook} disabled={busy}
+                onClick={() => { setBookID(book.id); selectGroup(''); }}>{book.name}</button>
+              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy}
+                select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
+            </div>
           ))}
         </nav>
         {books.hasNextPage && <button onClick={() => void books.fetchNextPage()} disabled={books.isFetchingNextPage}>More Address Books</button>}
@@ -203,9 +220,24 @@ export function ContactsPage({ userID }: { userID: string }) {
                   <option value="first">First name</option><option value="last">Last name</option>
                 </select>
               </div>
-              {list.isSuccess && rows.length === 0 && <p>No contacts in this Address Book</p>}
-              <ContactList key={activeBook + sort} rows={rows} selected={contactID} disabled={busy}
-                onSelect={select} />
+              {(selection.length > 0 || assignmentGroupID) && (
+                <div className="contact-bulk-assignment">
+                  <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
+                  <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selection} bulk disabled={busy}
+                    initialGroupID={assignmentGroupID} complete={(assigned) => {
+                      setSelection((current) => current.filter((id) => !assigned.includes(id)));
+                      setAssignmentGroupID('');
+                    }} />
+                  <button type="button" disabled={busy} onClick={() => { setSelection([]); setAssignmentGroupID(''); }}>
+                    Clear selection
+                  </button>
+                </div>
+              )}
+              {list.isSuccess && rows.length === 0 && <p>{groupID ? 'No Contacts in this Group' : 'No contacts in this Address Book'}</p>}
+              <ContactList key={activeBook + sort + groupID} rows={rows} selected={contactID} disabled={busy}
+                selection={selection} onToggle={(id) => setSelection((current) => current.includes(id)
+                  ? current.filter((item) => item !== id)
+                  : current.length < groupSelectionLimit ? [...current, id] : current)} onSelect={select} />
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
@@ -230,6 +262,7 @@ export function ContactsPage({ userID }: { userID: string }) {
                 <h2>{displayName(card)}</h2>
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
+                {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} />}
                 <dl>{card.details?.map((d) => (
                   <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
                     <dd>{d.address
@@ -289,8 +322,13 @@ function RawVCardSource({ userID, contactID }: { userID: string; contactID: stri
 const rowHeight = 44;
 const overscan = 6;
 
-function ContactList({ rows, selected, disabled, onSelect }: {
-  rows: Summary[]; selected: string; disabled: boolean; onSelect: (id: string) => void;
+function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }: {
+  rows: Summary[];
+  selected: string;
+  disabled: boolean;
+  selection: string[];
+  onToggle: (id: string) => void;
+  onSelect: (id: string) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ offset: 0, height: 480 });
@@ -325,9 +363,16 @@ function ContactList({ rows, selected, disabled, onSelect }: {
     }}>
       <ul style={{ height: rows.length * rowHeight }}>
         {visible.map(({ row, index }) => (
-          <li key={row.id} aria-posinset={index + 1} aria-setsize={rows.length} style={{ top: index * rowHeight, height: rowHeight }}>
+          <li key={row.id} aria-posinset={index + 1} aria-setsize={rows.length} style={{ top: index * rowHeight, height: rowHeight }}
+            onFocus={() => setFocused(index)} onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setFocused(-1);
+            }}>
+            <label className="contact-checkbox">
+              <input type="checkbox" aria-label={'Select ' + displayName(row)} checked={selection.includes(row.id)}
+                disabled={disabled || (selection.length >= groupSelectionLimit && !selection.includes(row.id))}
+                onChange={() => onToggle(row.id)} />
+            </label>
             <button data-contact-index={index} type="button" disabled={disabled} aria-current={selected === row.id ? 'true' : undefined}
-              onFocus={() => setFocused(index)} onBlur={() => setFocused(-1)}
               onKeyDown={(event) => {
                 if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
                 event.preventDefault();

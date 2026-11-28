@@ -68,6 +68,12 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{"GET", contactsPath + "/{id}/vcard"}:         {target: contactIsolationTarget(true), allowed: 200},
 		{"PATCH", contactsPath + "/{id}"}:             {target: contactIsolationTarget(true), allowed: 200},
 		{"DELETE", contactsPath + "/{id}"}:            {target: contactIsolationTarget(true), allowed: 204},
+		{"GET", contactsPath + "/{id}/groups"}:        {target: contactIsolationTarget(true), allowed: 200},
+		{"GET", addressBooksPath + "/{id}/groups"}:    {target: contactGroupIsolationTarget(false), allowed: 200},
+		{"POST", addressBooksPath + "/{id}/groups"}:   {target: contactGroupIsolationTarget(false), allowed: 201},
+		{"GET", contactGroupsPath + "/{id}"}:          {target: contactGroupIsolationTarget(true), allowed: 200},
+		{"PATCH", contactGroupsPath + "/{id}"}:        {target: contactGroupIsolationTarget(true), allowed: 200},
+		{"DELETE", contactGroupsPath + "/{id}"}:       {target: contactGroupIsolationTarget(true), allowed: 204},
 
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {

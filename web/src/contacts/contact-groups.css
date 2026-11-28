@@ -1,0 +1,67 @@
+.contact-groups-sidebar {
+  padding-inline-start: .625rem;
+  margin-inline-start: .75rem;
+  margin-block: .25rem .75rem;
+  border-inline-start: 1px solid var(--border-hairline);
+}
+.contact-groups-sidebar h3, .contact-imported-categories h3 {
+  margin-block: .5rem .25rem;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.contact-groups-sidebar ul, .contact-group-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.contact-groups-sidebar .section-link {
+  overflow-wrap: anywhere;
+}
+.contact-groups-actions, .contact-group-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .375rem;
+}
+.contact-card-groups, .contact-group-assignment {
+  display: grid;
+  gap: .375rem;
+  margin-block: .5rem;
+}
+.contact-group-chips li {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: .25rem;
+  padding-inline: .5rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 1rem;
+  overflow-wrap: anywhere;
+}
+.contacts-surface .contact-group-chips button {
+  padding-inline: .375rem;
+}
+.contact-group-chips li > span {
+  min-width: 0;
+}
+.contacts-list-scroll li:has(.contact-checkbox) {
+  display: flex;
+  align-items: center;
+}
+.contact-checkbox {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 2.75rem;
+  min-height: 100%;
+  cursor: pointer;
+}
+.contacts-surface .contact-checkbox input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent-text);
+}
+.contacts-list-scroll .contact-checkbox + button {
+  flex: 1;
+  min-width: 0;
+}

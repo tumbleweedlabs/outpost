@@ -39,8 +39,8 @@ func (q *Queries) CreateAddressBook(ctx context.Context, arg CreateAddressBookPa
 }
 
 const createContact = `-- name: CreateContact :one
-INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card)
-VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version
+INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid
 `
 
 type CreateContactParams struct {
@@ -51,6 +51,7 @@ type CreateContactParams struct {
 	LastName      string `json:"last_name"`
 	Organization  string `json:"organization"`
 	Card          string `json:"card"`
+	Uid           string `json:"uid"`
 }
 
 func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (Contact, error) {
@@ -62,6 +63,7 @@ func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (C
 		arg.LastName,
 		arg.Organization,
 		arg.Card,
+		arg.Uid,
 	)
 	var i Contact
 	err := row.Scan(
@@ -73,6 +75,7 @@ func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (C
 		&i.Organization,
 		&i.Card,
 		&i.Version,
+		&i.Uid,
 	)
 	return i, err
 }
@@ -113,7 +116,7 @@ func (q *Queries) GetAddressBook(ctx context.Context, arg GetAddressBookParams) 
 }
 
 const getContact = `-- name: GetContact :one
-SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version FROM contacts WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid FROM contacts WHERE workspace_id = ? AND id = ?
 `
 
 type GetContactParams struct {
@@ -133,6 +136,7 @@ func (q *Queries) GetContact(ctx context.Context, arg GetContactParams) (Contact
 		&i.Organization,
 		&i.Card,
 		&i.Version,
+		&i.Uid,
 	)
 	return i, err
 }
@@ -179,17 +183,21 @@ const listContactsFirstName = `-- name: ListContactsFirstName :many
 SELECT id, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
-AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (?3, ?4, ?5)
-ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT ?6
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (?4, ?5, ?6)
+ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT ?7
 `
 
 type ListContactsFirstNameParams struct {
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	FirstCursor   string `json:"first_cursor"`
-	LastCursor    string `json:"last_cursor"`
-	IDCursor      string `json:"id_cursor"`
-	PageLimit     int64  `json:"page_limit"`
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+	FirstCursor   string      `json:"first_cursor"`
+	LastCursor    string      `json:"last_cursor"`
+	IDCursor      string      `json:"id_cursor"`
+	PageLimit     int64       `json:"page_limit"`
 }
 
 type ListContactsFirstNameRow struct {
@@ -205,6 +213,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 	rows, err := q.db.QueryContext(ctx, listContactsFirstName,
 		arg.WorkspaceID,
 		arg.AddressBookID,
+		arg.GroupID,
 		arg.FirstCursor,
 		arg.LastCursor,
 		arg.IDCursor,
@@ -241,17 +250,21 @@ const listContactsLastName = `-- name: ListContactsLastName :many
 SELECT id, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = ?1 AND address_book_id = ?2
-AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (?3, ?4, ?5)
-ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT ?6
+AND (?3 = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = ?3 AND m.member_uid = contacts.uid
+))
+AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (?4, ?5, ?6)
+ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT ?7
 `
 
 type ListContactsLastNameParams struct {
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	LastCursor    string `json:"last_cursor"`
-	FirstCursor   string `json:"first_cursor"`
-	IDCursor      string `json:"id_cursor"`
-	PageLimit     int64  `json:"page_limit"`
+	WorkspaceID   string      `json:"workspace_id"`
+	AddressBookID string      `json:"address_book_id"`
+	GroupID       interface{} `json:"group_id"`
+	LastCursor    string      `json:"last_cursor"`
+	FirstCursor   string      `json:"first_cursor"`
+	IDCursor      string      `json:"id_cursor"`
+	PageLimit     int64       `json:"page_limit"`
 }
 
 type ListContactsLastNameRow struct {
@@ -266,6 +279,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 	rows, err := q.db.QueryContext(ctx, listContactsLastName,
 		arg.WorkspaceID,
 		arg.AddressBookID,
+		arg.GroupID,
 		arg.LastCursor,
 		arg.FirstCursor,
 		arg.IDCursor,
@@ -300,7 +314,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 
 const updateContact = `-- name: UpdateContact :one
 UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid
 `
 
 type UpdateContactParams struct {
@@ -331,6 +345,7 @@ func (q *Queries) UpdateContact(ctx context.Context, arg UpdateContactParams) (C
 		&i.Organization,
 		&i.Card,
 		&i.Version,
+		&i.Uid,
 	)
 	return i, err
 }
