@@ -51,6 +51,26 @@ Use `GET /api/v1/notes/{id}` to load the latest source bytes and ETag. Send that
 
 `POST /api/v1/notes` creates a new file. Set `drive_destination: true` to recover Markdown in a visible Drive folder already scoped to the current Workspace. Omitting `parent_id` with that flag selects the Drive root. Use `auto_number: true` for a collision-safe copy, or omit it to recreate a specific name and receive `409 already_exists` if it is occupied. An `Idempotency-Key` allows a retry of the same creation.
 
+## Unified Workspace search
+
+`GET /api/v1/search` uses a web session or OAuth Bearer token with
+`workspace:read` to search the caller's Workspace. Pass the search in `q`.
+A leading `drive:` or `notes:` selects one pillar, regardless of case. Each
+pillar uses its existing query grammar for phrases, exclusions, and filters.
+Use `drive:` with Drive-specific filters such as `ext:` and `notes:` with
+Notes-specific filters such as `tag:`. An unprefixed query goes to both
+parsers, so an operator one pillar does not recognize may match as text.
+If either parser rejects a query, the request returns `422`.
+
+The response has `drive` and `notes` arrays in each pillar's relevance order.
+`limit` caps each array at one to five results and defaults to five. When
+both arrays would include the same item ID, the Notes hit takes precedence.
+Blank queries and unselected pillars return empty arrays. For full paginated
+results, use `GET /api/v1/drive/search` and `GET /api/v1/notes/search`.
+
+Excerpts contain plain text and half-open Unicode code point spans. Render
+the text as text, including any literal HTML characters.
+
 ## Share Link protection and activity
 
 Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file or folder. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
