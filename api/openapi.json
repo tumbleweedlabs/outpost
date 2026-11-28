@@ -4577,6 +4577,25 @@
         ],
         "type": "object"
       },
+      "SuggestNotePropertiesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "names": {
+            "description": "Up to 20 matching names with their existing spelling.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "type": "object"
+      },
       "SyncChangeItem": {
         "additionalProperties": false,
         "properties": {
@@ -13767,18 +13786,97 @@
         ]
       }
     },
-    "/api/v1/notes/search": {
+    "/api/v1/notes/property-suggestions": {
       "get": {
-        "description": "Searches Note titles, filenames, headings, tags, aliases, paths, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.",
-        "operationId": "searchNotes",
+        "operationId": "suggestNoteProperties",
         "parameters": [
           {
-            "description": "Prefix/accent-insensitive terms, quoted phrases, exclusions, and folder: or tag: filters.",
+            "description": "Case-insensitive prefix of a top-level property name.",
             "explode": false,
             "in": "query",
             "name": "q",
             "schema": {
-              "description": "Prefix/accent-insensitive terms, quoted phrases, exclusions, and folder: or tag: filters.",
+              "description": "Case-insensitive prefix of a top-level property name.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestNotePropertiesOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Suggest property names in the authenticated Workspace Notes tree",
+        "tags": [
+          "Notes"
+        ]
+      }
+    },
+    "/api/v1/notes/search": {
+      "get": {
+        "description": "Searches Note titles, filenames, headings, tags, aliases, paths, top-level property names and scalar values, and available Markdown text. Only visible, active Notes in the Workspace Notes tree are eligible.",
+        "operationId": "searchNotes",
+        "parameters": [
+          {
+            "description": "Prefix/accent-insensitive terms, quoted phrases, exclusions, folder: or tag: filters, or a standalone property equality such as status = draft.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Prefix/accent-insensitive terms, quoted phrases, exclusions, folder: or tag: filters, or a standalone property equality such as status = draft.",
               "maxLength": 1024,
               "type": "string"
             }
