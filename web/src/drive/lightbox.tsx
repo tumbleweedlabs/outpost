@@ -8,6 +8,8 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { contentItemURL, downloadItemURL, DriveDownloadButton } from './download';
 import type { Item } from './listing';
+import { MediaPreview } from './media-preview';
+import { PDFPreview } from './pdf-preview';
 import {
   decodeBoundedText, MAX_PREVIEW_BYTES, MAX_TABLE_ROWS, parseContentRangeTotal, parseDelimitedTable, tokenizeSource,
 } from './preview-parsers';
@@ -115,6 +117,20 @@ function isHorizontalScrollTarget(target: EventTarget | null): boolean {
 }
 
 function fallbackCopy(meta: PreviewMetadata): { heading: string; detail: string; icon: 'office' | 'archive' | 'file' } {
+  if (meta.handler === 'pdf') {
+    return {
+      heading: 'Could not open this PDF',
+      detail: 'Download the original to open it in a PDF reader.',
+      icon: 'file',
+    };
+  }
+  if (meta.handler === 'audio' || meta.handler === 'video') {
+    return {
+      heading: 'Cannot play this file in the browser',
+      detail: 'Download the original to open it in a media player.',
+      icon: 'file',
+    };
+  }
   switch (meta.fallback_reason) {
     case 'office':
       return {
@@ -267,6 +283,7 @@ export function DriveLightbox({ items, active, onSelect, close }: {
 
   function onDialogKeyDown(event: React.KeyboardEvent<HTMLDialogElement>) {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target instanceof HTMLMediaElement) return;
     if (isEditableElement(event.target)) return;
     if (event.key === 'ArrowLeft' && !isHorizontalScrollTarget(event.target)) {
       if (prevItem) {
@@ -288,6 +305,20 @@ export function DriveLightbox({ items, active, onSelect, close }: {
   const contentHref = meta
     ? contentItemURL(active.id, active.hidden) + (active.hidden ? '&' : '?') + 'v=' + encodeURIComponent(meta.etag)
     : contentItemURL(active.id, active.hidden);
+  const mediaHref = meta
+    ? contentItemURL(active.id, active.hidden) + (active.hidden ? '&' : '?') + 'version=' + encodeURIComponent(meta.etag)
+    : contentHref;
+  const previewKey = active.id + ':' + meta?.etag;
+  const canReloadPreview = meta?.handler === 'pdf' || meta?.handler === 'audio' || meta?.handler === 'video';
+  const fallback = meta && (
+    <PreviewFallback
+      meta={meta}
+      href={downloadHref}
+      setNotice={setDownloadNotice}
+      versionCheckURL={canReloadPreview ? contentHref : undefined}
+      reload={() => void metaQuery.refetch()}
+    />
+  );
   const displayWidth = meta?.width ?? (naturalSize?.id === active.id ? naturalSize.width : undefined);
   const displayHeight = meta?.height ?? (naturalSize?.id === active.id ? naturalSize.height : undefined);
 
@@ -401,7 +432,7 @@ export function DriveLightbox({ items, active, onSelect, close }: {
                 </div>
               ) : (
                 <figure className="drive-lightbox-figure">
-                  {/* SVG is rendered strictly inside <img> so scripts and external subresources never execute. */}
+                  {/* Rendering SVG as an image disables scripts and external subresources. */}
                   <img
                     key={active.id + meta.etag}
                     src={contentHref}
@@ -565,28 +596,11 @@ export function DriveLightbox({ items, active, onSelect, close }: {
             </div>
           )}
 
-          {meta && meta.handler === 'fallback' && (() => {
-            const copy = fallbackCopy(meta);
-            return (
-              <div className="drive-lightbox-fallback" data-fallback={meta.fallback_reason ?? 'unsupported'}>
-                <div className="drive-lightbox-fallback-icon" aria-hidden="true">
-                  {copy.icon === 'archive' ? <FileArchive size={36} /> : copy.icon === 'office' ? <FileSpreadsheet size={36} /> : <File size={36} />}
-                </div>
-                <h2>{copy.heading}</h2>
-                <p>{copy.detail}</p>
-                <dl className="drive-lightbox-fallback-meta">
-                  <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
-                  <div><dt>Path</dt><dd><bdi>/{meta.path}</bdi></dd></div>
-                  <div><dt>Type</dt><dd>{meta.media_type}</dd></div>
-                  <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
-                  <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>
-                </dl>
-                <div className="drive-lightbox-fallback-actions">
-                  <DriveDownloadButton href={downloadHref} label="Download original" setNotice={setDownloadNotice} />
-                </div>
-              </div>
-            );
-          })()}
+          {meta?.handler === 'pdf' && <PDFPreview key={previewKey} href={contentHref} etag={meta.etag} fallback={fallback} />}
+          {(meta?.handler === 'audio' || meta?.handler === 'video') && (
+            <MediaPreview key={previewKey} href={mediaHref} metadata={meta} fallback={fallback} />
+          )}
+          {meta?.handler === 'fallback' && fallback}
         </div>
 
         {metadataOpen && (
@@ -609,6 +623,7 @@ export function DriveLightbox({ items, active, onSelect, close }: {
               {meta?.language && <div><dt>Language</dt><dd>{meta.language}</dd></div>}
               {meta?.delimiter && <div><dt>Delimiter</dt><dd>{meta.delimiter === 'tab' ? 'Tab (TSV)' : 'Comma (CSV)'}</dd></div>}
               {parsedTable && <div><dt>Rows shown</dt><dd>{parsedTable.shownRows.toLocaleString()}</dd></div>}
+              <AudioTagRows audio={meta?.audio} />
               {meta?.handler === 'svg' && <div><dt>Sandbox</dt><dd>Static image rendering; scripts disabled</dd></div>}
             </dl>
           </aside>
@@ -624,5 +639,60 @@ export function DriveLightbox({ items, active, onSelect, close }: {
         {meta?.modified_at && <span>Modified {modifiedTime(meta.modified_at)}</span>}
       </footer>
     </dialog>
+  );
+}
+
+function AudioTagRows({ audio }: { audio: PreviewMetadata['audio'] }) {
+  return (
+    <>
+      {audio?.title && <div><dt>Title</dt><dd><bdi>{audio.title}</bdi></dd></div>}
+      {audio?.artist && <div><dt>Artist</dt><dd><bdi>{audio.artist}</bdi></dd></div>}
+      {audio?.album && <div><dt>Album</dt><dd><bdi>{audio.album}</bdi></dd></div>}
+    </>
+  );
+}
+
+function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
+  meta: PreviewMetadata;
+  href: string;
+  setNotice: (notice: string) => void;
+  versionCheckURL?: string;
+  reload: () => void;
+}) {
+  const copy = fallbackCopy(meta);
+  const versionCheck = useQuery({
+    queryKey: ['drive', 'preview-version-check', versionCheckURL, meta.etag],
+    enabled: !!versionCheckURL,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const response = await fetch(versionCheckURL!, {
+        method: 'HEAD',
+        headers: { 'If-Match': meta.etag },
+        signal,
+      });
+      return response.status === 412;
+    },
+  });
+  const changed = versionCheck.data === true;
+  return (
+    <div className="drive-lightbox-fallback" data-fallback={meta.fallback_reason ?? 'unsupported'}>
+      <div className="drive-lightbox-fallback-icon" aria-hidden="true">
+        {copy.icon === 'archive' ? <FileArchive size={36} /> : copy.icon === 'office' ? <FileSpreadsheet size={36} /> : <File size={36} />}
+      </div>
+      <h2 aria-live={versionCheckURL ? 'polite' : undefined}>{changed ? 'This file changed' : copy.heading}</h2>
+      <p>{changed ? 'Reload the preview to open the latest version.' : copy.detail}</p>
+      <dl className="drive-lightbox-fallback-meta">
+        <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
+        <div><dt>Path</dt><dd><bdi>/{meta.path}</bdi></dd></div>
+        <div><dt>Type</dt><dd>{meta.media_type}</dd></div>
+        <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
+        <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>
+        <AudioTagRows audio={meta.audio} />
+      </dl>
+      <div className="drive-lightbox-fallback-actions">
+        {changed && <button type="button" className="secondary-button" onClick={reload}>Reload preview</button>}
+        <DriveDownloadButton href={href} label="Download original" setNotice={setNotice} />
+      </div>
+    </div>
   );
 }

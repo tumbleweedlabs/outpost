@@ -65,6 +65,14 @@ func serveDrivePreviewContent(w http.ResponseWriter, r *http.Request, deps Depen
 	}
 	defer content.Reader.Close()
 
+	// Native media elements cannot set If-Match. The URL pins every
+	// request from a player to the version inspected by the lightbox.
+	if version := r.URL.Query().Get("version"); version != "" && version != content.ETag {
+		w.Header().Set("ETag", content.ETag)
+		WriteProblem(w, r, NewProblem(http.StatusPreconditionFailed, "version_conflict", "The file has a newer version"))
+		return
+	}
+
 	contentType := meta.InlineContentType()
 	if meta.Handler == "svg" {
 		w.Header().Add("Vary", "Sec-Fetch-Dest")
