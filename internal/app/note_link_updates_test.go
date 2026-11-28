@@ -144,6 +144,53 @@ func TestS3IncomingLinkUpdatesUseConditionalWrite(t *testing.T) {
 	}
 }
 
+func TestS3AttachmentRenameRewritesExternallyEditedNote(t *testing.T) {
+	t.Parallel()
+	const bucket = "note-external-edit"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Notes/", nil, time.Time{})
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	waitDriveWatch(t, f.ti, f.aliceCookie, "polling", "ready", time.Time{})
+	notes := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
+	headers := sameOriginHeaders(f.ti)
+	asset := successfulUpload(t, f, notes.ID, "Old.png", []byte("image"), nil)
+	source := createNoteHTTP(t, f, map[string]any{
+		"name": "Source.md", "parent_id": notes.ID, "content": "Before the external edit.",
+	}, nil)
+	const external = "\uFEFF# External edit\r\n![[Old.png|120]]\r\n![Alt](Old.png?query#Fragment)"
+	s3.Put(bucket, "ws/"+source.Path, []byte(external), time.Time{})
+	if got := getNoteHTTP(t, f.ti, f.aliceCookie, source.ID).Content; got != external {
+		t.Fatalf("opened Note = %q, want %q", got, external)
+	}
+	unreadable := createNoteHTTP(t, f, map[string]any{
+		"name": "Changing.md", "parent_id": notes.ID, "content": "![[Old.png]]",
+	}, nil)
+	s3.Put(bucket, "ws/"+unreadable.Path, []byte("Observed edit. ![[Old.png]]"), time.Time{})
+	if got := getNoteHTTP(t, f.ti, f.aliceCookie, unreadable.ID).Content; got != "Observed edit. ![[Old.png]]" {
+		t.Fatalf("opened changing Note = %q", got)
+	}
+	const newer = "Another external edit. ![[Old.png]]"
+	s3.Put(bucket, "ws/"+unreadable.Path, []byte(newer), time.Time{})
+	resp, raw := doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+asset.ID, map[string]string{"name": "New.png"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+	job := awaitS3Job(t, f, resp.Header.Get("Location"), "succeeded")
+	progress := decodeIsolation[rewriteResponse](t, job.Progress)
+	if progress.LinkUpdates.Updated != 2 || progress.LinkUpdates.Skipped != 1 {
+		t.Fatalf("expected two updates and one skip, got %s", job.Progress)
+	}
+	if renamed := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+notes.ID).Items, "New.png"); renamed.ID != asset.ID {
+		t.Fatalf("renamed attachment ID = %s, want %s", renamed.ID, asset.ID)
+	}
+	const want = "\uFEFF# External edit\r\n![[New.png|120]]\r\n![Alt](New.png?query#Fragment)"
+	if got, _ := s3.Object(bucket, "ws/"+source.Path); string(got) != want {
+		t.Fatalf("S3 link rewrite bytes = %q, want %q", got, want)
+	}
+	if got, _ := s3.Object(bucket, "ws/"+unreadable.Path); string(got) != newer {
+		t.Fatalf("S3 write overwrote the unobserved version: %q", got)
+	}
+}
+
 func TestIncomingLinkRewritePreservesSharedObsidianCorpus(t *testing.T) {
 	t.Parallel()
 	f := newIsolationFixture(t)

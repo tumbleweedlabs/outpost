@@ -64,7 +64,7 @@ func (s *Service) collectLinkUpdates(ctx context.Context, m *storageMutation, ro
 				continue
 			}
 			destination := newPath + strings.TrimPrefix(target.RelPath, row.RelPath)
-			err := IncomingNoteReferencesTx(ctx, q, m.workspaceID, target.ID, func(ref IndexedNoteReference) bool {
+			err := incomingNoteReferencesTx(ctx, q, m.workspaceID, target.ID, m.s3 != nil, func(ref IndexedNoteReference) bool {
 				if ref.Target != "" {
 					m.linkUpdates = append(m.linkUpdates, incomingLinkUpdate{
 						SourceID: ref.Note.ID, ContentVersion: ref.ContentVersion,
@@ -347,10 +347,16 @@ func (s *Service) commitS3LinkSource(ctx context.Context, write *storageMutation
 	return write.commitS3File(ctx, staging, stage, path.Dir(row.RelPath), row.Name, FileCommitOptions{IfMatch: etag, exactName: true})
 }
 
-func (s *Service) collectS3LinkUpdates(ctx context.Context, workspaceID string, payload *s3MutationPayload) error {
+func (s *Service) collectS3LinkUpdates(ctx context.Context, workspaceID string, remote *s3Mutation, payload *s3MutationPayload) error {
+	if !s.noteLinksEnabled {
+		return nil
+	}
+	if err := s.refreshS3NoteMetadataForMove(ctx, workspaceID, remote); err != nil {
+		return err
+	}
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
-	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries()}
+	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries(), s3: remote}
 	for _, plan := range payload.Plans {
 		row, err := findVisibleItem(ctx, m.queries, workspaceID, plan.ItemID)
 		if err != nil || row.RelPath != plan.Source {

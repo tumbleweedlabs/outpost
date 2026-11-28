@@ -233,7 +233,8 @@ func (s *Service) refreshNoteMetadata(ctx context.Context, workspaceID string, t
 			}
 			meta, err := read(row.DriveItem)
 			if err != nil {
-				if !errors.Is(err, ErrSourceChanged) && !errors.Is(err, ErrNotFound) {
+				if !errors.Is(err, ErrSourceChanged) && !errors.Is(err, ErrNotFound) &&
+					!errors.Is(err, ErrNoteTooLarge) && !errors.Is(err, ErrInvalidUTF8) {
 					s.logger.WarnContext(ctx, "could not read Note metadata", "workspace_id", workspaceID, "item_id", row.DriveItem.ID, scanErrorAttr(err))
 				}
 				continue // Retry this version on the next scan.
@@ -353,6 +354,25 @@ func (s *Service) refreshS3NoteMetadata(ctx context.Context, workspaceID string,
 		reader := newS3ContentReader(ctx, client, target.objectKey(row.RelPath), s3ObjectMeta{ETag: etag, Size: row.SizeBytes})
 		defer reader.Close()
 		return readNoteMetadata(reader, row.SizeBytes, s.noteProjectionOptions())
+	})
+}
+
+// Keep the last recognizable links if the current bytes cannot be parsed
+// safely. The move will report those occurrences as skipped.
+func (s *Service) refreshS3NoteMetadataForMove(ctx context.Context, workspaceID string, remote *s3Mutation) error {
+	reader := storageMutation{s3: remote}
+	return s.refreshNoteMetadata(ctx, workspaceID, &remote.target, func(row sqlcgen.DriveItem) (noteProjection, error) {
+		if row.SizeBytes > maxIndexedNoteBytes {
+			return noteProjection{}, ErrNoteTooLarge
+		}
+		doc, err := reader.readIndexedNote(ctx, row, nil)
+		if err != nil {
+			return noteProjection{}, err
+		}
+		if doc.ETag != contentETag(row.LocalVersion) || int64(len(doc.Content)) != row.SizeBytes {
+			return noteProjection{}, ErrSourceChanged
+		}
+		return parseNoteProjection([]byte(doc.Content), s.noteProjectionOptions()), nil
 	})
 }
 
