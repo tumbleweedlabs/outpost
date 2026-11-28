@@ -30,20 +30,28 @@ func serveDriveThumbnail(w http.ResponseWriter, r *http.Request, deps Dependenci
 	}
 	showHidden := r.URL.Query().Get("show_hidden") == "true"
 	thumbnail, err := svc.OpenThumbnail(r.Context(), principal.WorkspaceID, chi.URLParam(r, "id"), showHidden)
-	switch {
-	case errors.Is(err, drive.ErrThumbnailTooLarge):
-		err = NewProblem(http.StatusRequestEntityTooLarge, "thumbnail_input_too_large", "This image exceeds the thumbnail input limits")
-	case errors.Is(err, drive.ErrThumbnailUnsupported):
-		err = NewProblem(http.StatusUnsupportedMediaType, "thumbnail_unsupported", "A thumbnail is unavailable for this file")
-	case errors.Is(err, drive.ErrThumbnailTimedOut):
-		err = NewProblem(http.StatusUnsupportedMediaType, "thumbnail_timed_out", "This image exceeded the thumbnail processing time limit")
-	case errors.Is(err, drive.ErrThumbnailBusy):
-		err = NewProblem(http.StatusServiceUnavailable, "thumbnail_busy", "The thumbnail queue is full").WithHeader("Retry-After", "1")
-	}
-	if err != nil {
+	if err := thumbnailProblem(err); err != nil {
 		writeDownloadProblem(w, r, deps, err)
 		return
 	}
+	servePreviewThumbnail(w, r, thumbnail)
+}
+
+func thumbnailProblem(err error) error {
+	switch {
+	case errors.Is(err, drive.ErrThumbnailTooLarge):
+		return NewProblem(http.StatusRequestEntityTooLarge, "thumbnail_input_too_large", "This image exceeds the thumbnail input limits")
+	case errors.Is(err, drive.ErrThumbnailUnsupported):
+		return NewProblem(http.StatusUnsupportedMediaType, "thumbnail_unsupported", "A thumbnail is unavailable for this file")
+	case errors.Is(err, drive.ErrThumbnailTimedOut):
+		return NewProblem(http.StatusUnsupportedMediaType, "thumbnail_timed_out", "This image exceeded the thumbnail processing time limit")
+	case errors.Is(err, drive.ErrThumbnailBusy):
+		return NewProblem(http.StatusServiceUnavailable, "thumbnail_busy", "The thumbnail queue is full").WithHeader("Retry-After", "1")
+	}
+	return err
+}
+
+func servePreviewThumbnail(w http.ResponseWriter, r *http.Request, thumbnail *drive.Thumbnail) {
 	if thumbnail == nil {
 		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(http.StatusAccepted)

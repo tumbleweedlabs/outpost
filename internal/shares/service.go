@@ -780,17 +780,13 @@ func (s *Service) ResolvePublicPage(ctx context.Context, rawToken, clientIP stri
 }
 
 func (s *Service) resolveLivePublic(ctx context.Context, rawToken, clientIP string) (ResolvedPublic, error) {
-	resolved, err := s.lookupLimited(ctx, rawToken, clientIP)
+	resolved, err := s.lookupLimited(ctx, rawToken, clientIP, shareRequest)
 	if err != nil {
 		return ResolvedPublic{}, err
 	}
 	live, err := s.drive.InspectLiveFile(ctx, resolved.WorkspaceID, resolved.ItemID)
 	if err != nil {
-		if isLiveMissingError(err) {
-			s.limiter.RecordFailure(clientIP)
-			return ResolvedPublic{}, ErrUnavailable
-		}
-		return ResolvedPublic{}, err
+		return ResolvedPublic{}, s.publicFileError(clientIP, err)
 	}
 	resolved.Share.Name = live.Name
 	resolved.Share.SizeBytes = live.Size
@@ -802,29 +798,13 @@ func (s *Service) resolveLivePublic(ctx context.Context, rawToken, clientIP stri
 // OpenPublicDownload validates an anonymous token and opens the live file
 // stream on the Storage Backend.
 func (s *Service) OpenPublicDownload(ctx context.Context, rawToken, clientIP, unlockCookie string) (ResolvedPublic, *drive.Content, error) {
-	resolved, err := s.lookupLimited(ctx, rawToken, clientIP)
+	resolved, err := s.authorizePublicFile(ctx, rawToken, clientIP, unlockCookie, shareRequest)
 	if err != nil {
 		return ResolvedPublic{}, nil, err
-	}
-	if resolved.PasswordProtected && !s.validUnlock(resolved, unlockCookie) {
-		// Check live availability before showing the same locked response used
-		// by metadata. Missing targets are unavailable even without a cookie.
-		if _, err := s.drive.InspectLiveFile(ctx, resolved.WorkspaceID, resolved.ItemID); err != nil {
-			if isLiveMissingError(err) {
-				s.limiter.RecordFailure(clientIP)
-				return ResolvedPublic{}, nil, ErrUnavailable
-			}
-			return ResolvedPublic{}, nil, err
-		}
-		return ResolvedPublic{}, nil, ErrLocked
 	}
 	content, err := s.drive.OpenContent(ctx, resolved.WorkspaceID, resolved.ItemID)
 	if err != nil {
-		if isLiveMissingError(err) {
-			s.limiter.RecordFailure(clientIP)
-			return ResolvedPublic{}, nil, ErrUnavailable
-		}
-		return ResolvedPublic{}, nil, err
+		return ResolvedPublic{}, nil, s.publicFileError(clientIP, err)
 	}
 	resolved.Share.Name = content.Name
 	resolved.Share.SizeBytes = content.Size
@@ -832,8 +812,36 @@ func (s *Service) OpenPublicDownload(ctx context.Context, rawToken, clientIP, un
 	return resolved, content, nil
 }
 
-func (s *Service) lookupLimited(ctx context.Context, rawToken, clientIP string) (ResolvedPublic, error) {
-	if err := s.limiter.Allow(clientIP); err != nil {
+// authorizePublicFile checks the Share Link and unlock grant. The caller must
+// use a Drive operation that validates the live file before returning data.
+func (s *Service) authorizePublicFile(ctx context.Context, token, clientIP, unlock string, kind publicRequestKind) (ResolvedPublic, error) {
+	resolved, err := s.lookupLimited(ctx, token, clientIP, kind)
+	if err != nil {
+		return ResolvedPublic{}, err
+	}
+	if resolved.PasswordProtected && !s.validUnlock(resolved, unlock) {
+		// Missing targets are unavailable even without a cookie.
+		if _, err := s.drive.InspectLiveFile(ctx, resolved.WorkspaceID, resolved.ItemID); err != nil {
+			return ResolvedPublic{}, s.publicFileError(clientIP, err)
+		}
+		if kind == previewStreamRequest {
+			s.limiter.RecordFailure(clientIP)
+		}
+		return ResolvedPublic{}, ErrLocked
+	}
+	return resolved, nil
+}
+
+func (s *Service) publicFileError(clientIP string, err error) error {
+	if isLiveMissingError(err) {
+		s.limiter.RecordFailure(clientIP)
+		return ErrUnavailable
+	}
+	return err
+}
+
+func (s *Service) lookupLimited(ctx context.Context, rawToken, clientIP string, kind publicRequestKind) (ResolvedPublic, error) {
+	if err := s.limiter.Allow(clientIP, kind); err != nil {
 		return ResolvedPublic{}, err
 	}
 	resolved, err := s.lookupPublic(ctx, rawToken)

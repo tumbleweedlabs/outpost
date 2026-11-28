@@ -127,6 +127,12 @@ func (f *fakeS3Server) HeadCount() int {
 	return f.headCount
 }
 
+func (f *fakeS3Server) GetCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.getCount
+}
+
 func (f *fakeS3Server) ResetStats() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

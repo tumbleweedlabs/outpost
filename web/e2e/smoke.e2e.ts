@@ -1490,6 +1490,110 @@ test.describe('Read-only file Share Links', () => {
     }
   });
 
+  test('recipients read an isolated Note and preview shared PDF and video over byte ranges', async ({ context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const note = [
+      '# Field notes',
+      '',
+      'Shared **read-only** text.',
+      '',
+      '[Other note](Sibling.md) and [[Sibling|Related note]].',
+      '',
+      '![Private picture](private-card.png)',
+      '',
+      '![[private-card.png]]',
+      '',
+      '![External picture](https://example.test/remote.png)',
+      '',
+      '<script>document.body.dataset.rawMarkdown = "executed"</script>',
+      '',
+      '<img src="private-card.png" alt="Raw HTML image">',
+    ].join('\n');
+    await writeFile(join(root, 'Notes', 'Shared.md'), note);
+    const pdf = previewPDF();
+    await writeFile(join(root, 'Notes', 'Shared.pdf'), pdf);
+    await writeFile(join(root, 'Notes', 'Shared.webm'), await readFile(new URL('../../testdata/previews/seek.webm', import.meta.url)));
+
+    async function driveItems(parent?: string): Promise<components['schemas']['Item'][]> {
+      const res = await context.request.get(origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''));
+      await expect(res).toBeOK();
+      return (await res.json()).items;
+    }
+    const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
+    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm']));
+    const items = await driveItems(folder.id);
+    const password = 'private note passphrase';
+    const shareNote = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.md')!.id, password,
+    });
+    const sharePDF = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.pdf')!.id,
+    });
+
+    const shareVideo = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.webm')!.id,
+    });
+
+    const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const externalRequests = await blockExternalRequests(anon, origin);
+      const recipient = await anon.newPage();
+      const requests: string[] = [];
+      recipient.on('request', (req) => requests.push(new URL(req.url()).pathname));
+      const notePage = new URL(shareNote.url!).pathname;
+      const noteAPI = '/api/v1/public/shares/' + notePage.slice(3);
+      const shell = await recipient.goto(notePage);
+      expect(await shell?.text()).not.toContain('Field notes');
+      await expect(recipient.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
+      expect(requests.filter((path) => path.startsWith(noteAPI + '/'))).toEqual([]);
+      await recipient.getByLabel('Password', { exact: true }).fill(password);
+      await recipient.getByRole('button', { name: 'Unlock' }).click();
+      const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
+      await expect(rendered.getByRole('heading', { name: 'Field notes', exact: true })).toBeVisible();
+      await expect(rendered.locator('strong')).toHaveText('read-only');
+      await expect(rendered.getByText('Other note', { exact: true })).toBeVisible();
+      await expect(rendered.getByText('Related note', { exact: true })).toBeVisible();
+      await expect(rendered.getByText(/Attachment unavailable/)).toHaveCount(3);
+      await expect(rendered.locator('a[href], img, script, iframe, [contenteditable]')).toHaveCount(0);
+      await expect(recipient.locator('body')).not.toHaveAttribute('data-raw-markdown');
+      expect(requests.filter((path) => /private-card|Sibling|\/api\/v1\/drive/.test(path))).toEqual([]);
+      expect(externalRequests).toEqual([]);
+
+      const revoked = await context.request.delete(origin + '/api/v1/shares/' + shareNote.id, { headers: { Origin: origin } });
+      expect(revoked.status()).toBe(204);
+      expect((await anon.request.get(noteAPI + '/content')).status()).toBe(404);
+      await recipient.reload();
+      await expect(recipient.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(rendered).toHaveCount(0);
+
+      const pdfPage = new URL(sharePDF.url!).pathname;
+      const range = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + pdfPage.slice(3) + '/content') && res.status() === 206);
+      await recipient.goto(pdfPage);
+      expect(Number((await range).headers()['content-length'])).toBeLessThan(pdf.length);
+      await expect(recipient.getByRole('img', { name: 'PDF page 1', exact: true })).toBeVisible();
+      await recipient.getByRole('button', { name: 'Next page' }).click();
+      await expect(recipient.getByText('Page 2 of 2', { exact: true })).toBeVisible();
+
+      const videoPage = new URL(shareVideo.url!).pathname;
+      const videoRange = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + videoPage.slice(3) + '/content') && res.status() === 206);
+      await recipient.goto(videoPage);
+      const videoBytes = await videoRange;
+      expect(new URL(videoBytes.url()).searchParams.get('version')).toBe(videoBytes.headers()['etag']);
+      const player = recipient.getByLabel('Video player for Shared.webm');
+      await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
+      expect(await player.evaluate(async (el: HTMLMediaElement) => {
+        const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
+        el.currentTime = 4;
+        await sought;
+        return el.currentTime;
+      })).toBeCloseTo(4);
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await anon.close();
+    }
+  });
+
   test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
 
