@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
@@ -12,17 +13,239 @@ import (
 	"image/png"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 func itemMetadataPath(id string) string { return driveItemsPath + "/" + id + "/metadata" }
 func itemContentPath(id string) string  { return driveItemsPath + "/" + id + "/content" }
+
+func TestDrivePDFAndMediaPreviews(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+
+	for _, tc := range []struct {
+		name, handler, contentType string
+		data                       []byte
+	}{
+		{"report.bin", "pdf", "application/pdf", []byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")},
+		{"seek.mp3", "audio", "audio/mpeg", previewFixture(t, "seek.mp3")},
+		{"seek.webm", "video", "video/webm", previewFixture(t, "seek.webm")},
+		{"legacy.avi", "video", "video/x-msvideo", []byte("RIFF\x04\x00\x00\x00AVI ")},
+		{"theora.ogv", "video", "video/ogg", append(append([]byte("OggS"), make([]byte, 23)...), []byte("\x80theora")...)},
+		{"modern.mp4", "video", "video/mp4", []byte("\x00\x00\x00\x14ftypiso6\x00\x00\x00\x00av01")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := seedPreviewBytes(t, f, tc.name, tc.data)
+			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
+			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			type previewResponse struct {
+				Handler string
+				ETag    string
+				Audio   struct {
+					Title, Artist, Album string
+					CoverArt             struct {
+						MediaType string `json:"media_type"`
+						Data      []byte
+					} `json:"cover_art"`
+				}
+			}
+			meta := decodeIsolation[previewResponse](t, raw)
+			if meta.Handler != tc.handler || meta.ETag == "" || meta.ETag != res.Header.Get("ETag") {
+				t.Fatalf("unexpected preview metadata: %s", raw)
+			}
+			if tc.handler == "audio" {
+				audio := meta.Audio
+				if audio.Title != "Blue Tone" || audio.Artist != "Outpost Test" || audio.Album != "Preview Samples" ||
+					audio.CoverArt.MediaType != "image/png" {
+					t.Fatalf("unexpected audio tags: %+v", audio)
+				}
+				cfg, err := png.DecodeConfig(bytes.NewReader(audio.CoverArt.Data))
+				if err != nil || cfg.Width != 32 || cfg.Height != 32 {
+					t.Fatalf("embedded artwork is not the fixture PNG: %+v, %v", cfg, err)
+				}
+			}
+
+			path := itemContentPath(item.ID)
+			res, raw = doJSONReq(t, f.ti, http.MethodHead, path, nil, f.aliceCookie, nil)
+			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			if res.Header.Get("Content-Type") != tc.contentType || res.Header.Get("ETag") != meta.ETag ||
+				res.Header.Get("Accept-Ranges") != "bytes" || res.Header.Get("X-Content-Type-Options") != "nosniff" ||
+				res.ContentLength != int64(len(tc.data)) || len(raw) != 0 {
+				t.Fatalf("invalid preview headers: %v", res.Header)
+			}
+			res, raw = doJSONReq(t, f.ti, http.MethodGet, path+"?version="+url.QueryEscape(meta.ETag), nil, f.aliceCookie,
+				map[string]string{"Range": "bytes=4-7", "If-Range": meta.ETag})
+			assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+			if !bytes.Equal(raw, tc.data[4:8]) || res.Header.Get("ETag") != meta.ETag ||
+				res.Header.Get("Content-Range") != fmt.Sprintf("bytes 4-7/%d", len(tc.data)) {
+				t.Fatalf("unexpected preview range: %q, %v", raw, res.Header)
+			}
+			res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie,
+				map[string]string{"Range": "bytes=4-7", "If-Range": `"stale"`})
+			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			if !bytes.Equal(raw, tc.data) {
+				t.Fatal("stale If-Range did not return full bytes")
+			}
+			res, raw = doJSONReq(t, f.ti, http.MethodGet, path+"?version=%22stale%22", nil, f.aliceCookie,
+				map[string]string{"Range": "bytes=4-7"})
+			assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+
+			res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, map[string]string{"Range": "bytes=999999-"})
+			assertAccountStatus(t, res, raw, http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable")
+			if res.Header.Get("ETag") != meta.ETag || res.Header.Get("Content-Range") != fmt.Sprintf("bytes */%d", len(tc.data)) {
+				t.Fatalf("invalid unsatisfiable range headers: %v", res.Header)
+			}
+		})
+	}
+}
+
+func previewFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "previews", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestDriveAudioPreviewTagsAcrossContainers(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	chunk := func(name string, data []byte) []byte {
+		out := binary.LittleEndian.AppendUint32([]byte(name), uint32(len(data)))
+		out = append(out, data...)
+		if len(data)%2 != 0 {
+			out = append(out, 0)
+		}
+		return out
+	}
+	wav := func(metadata []byte) []byte {
+		// Mono 8 kHz, 8-bit PCM. The metadata follows more than 2 MiB of audio.
+		format := []byte{1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 1, 0, 8, 0}
+		body := append([]byte("WAVE"), chunk("fmt ", format)...)
+		body = append(body, chunk("data", bytes.Repeat([]byte{128}, 3<<20))...)
+		return chunk("RIFF", append(body, metadata...))
+	}
+	info := []byte("INFO")
+	for _, field := range [][2]string{{"INAM", "Fixture track"}, {"IART", "Fixture artist"}, {"IPRD", "Fixture album"}} {
+		info = append(info, chunk(field[0], []byte(field[1]+"\x00"))...)
+	}
+	mp3 := previewFixture(t, "seek.mp3")
+	tagSize := int(mp3[6])<<21 | int(mp3[7])<<14 | int(mp3[8])<<7 | int(mp3[9])
+
+	for _, tc := range []struct {
+		name, mimeType, title, artist, album string
+		data                                 []byte
+		cover                                bool
+	}{
+		{"tags.flac", "audio/flac", "Fixture track", "Fixture artist", "Fixture album", previewFixture(t, "tags.flac"), true},
+		{"tags.opus", "audio/ogg", "Fixture track", "Fixture artist", "Fixture album", previewFixture(t, "tags.opus"), true},
+		{"tags.m4a", "audio/mp4", "Fixture track", "Fixture artist", "Fixture album", previewFixture(t, "tags.m4a"), true},
+		{"info-tail.wav", "audio/wav", "Fixture track", "Fixture artist", "Fixture album", wav(chunk("LIST", info)), false},
+		{"id3-tail.wav", "audio/wav", "Blue Tone", "Outpost Test", "Preview Samples", wav(chunk("id3 ", mp3[:10+tagSize])), true},
+		{"sample.aac", "audio/aac", "", "", "", previewFixture(t, "sample.aac"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := seedPreviewBytes(t, f, tc.name, tc.data)
+			res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
+			assertAccountStatus(t, res, raw, http.StatusOK, "")
+			meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+			if meta.Handler != "audio" || meta.MediaType != tc.mimeType {
+				t.Fatalf("unexpected media classification: %s, %s", meta.Handler, meta.MediaType)
+			}
+			audio := meta.Audio
+			if tc.title == "" {
+				if audio != nil {
+					t.Fatal("untagged audio reported metadata")
+				}
+				return
+			}
+			if audio == nil || audio.Title != tc.title || audio.Artist != tc.artist || audio.Album != tc.album {
+				t.Fatalf("unexpected title, artist, and album for %s", tc.name)
+			}
+			if (audio.CoverArt != nil) != tc.cover {
+				t.Fatalf("cover art presence = %t, want %t", audio.CoverArt != nil, tc.cover)
+			}
+			if tc.cover {
+				cfg, err := png.DecodeConfig(bytes.NewReader(audio.CoverArt.Data))
+				if err != nil || cfg.Width != 32 || cfg.Height != 32 {
+					t.Fatalf("embedded artwork is not the fixture PNG: %+v, %v", cfg, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDriveS3MediaPreviewRangesStayOnTheInspectedVersion(t *testing.T) {
+	t.Parallel()
+	const bucket = "media-preview"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	data := previewFixture(t, "seek.webm")
+	now := time.Now().UTC()
+	s3.Put(bucket, "ws/seek.webm", data, now)
+	m4a := previewFixture(t, "tags.m4a")
+	moovStart := bytes.Index(m4a, []byte("moov")) - 4
+	if moovStart < 0 {
+		t.Fatal("M4A fixture lacks a movie box")
+	}
+	padding := make([]byte, 64<<10)
+	binary.BigEndian.PutUint32(padding, uint32(len(padding)))
+	copy(padding[4:], "free")
+	paddedM4A := append(append(append([]byte(nil), m4a[:moovStart]...), padding...), m4a[moovStart:]...)
+	s3.Put(bucket, "ws/tags.m4a", paddedM4A, now)
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	items := listDrive(t, f.ti, f.aliceCookie, "").Items
+	item := driveItemNamed(t, items, "seek.webm")
+
+	res, raw := doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(item.ID), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	meta := decodeIsolation[drive.PreviewMetadata](t, raw)
+	if meta.Handler != "video" || meta.MediaType != "video/webm" || meta.ETag == "" {
+		t.Fatalf("unexpected S3 preview metadata: %+v", meta)
+	}
+	s3.ResetStats()
+	path := itemContentPath(item.ID) + "?version=" + url.QueryEscape(meta.ETag)
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, map[string]string{"Range": "bytes=18000-18031"})
+	assertAccountStatus(t, res, raw, http.StatusPartialContent, "")
+	if !bytes.Equal(raw, data[18000:18032]) || res.Header.Get("ETag") != meta.ETag {
+		t.Fatalf("unexpected S3 bytes or validator: %x, %v", raw, res.Header)
+	}
+	ranges := s3.RangeHeaders()
+	if len(ranges) != 2 || ranges[0] != "bytes=0-8191" || ranges[1] != "bytes=18000-18031" {
+		t.Fatalf("expected a bounded sniff and exact S3 seek range, got %v", ranges)
+	}
+
+	s3.Put(bucket, "ws/seek.webm", append(data, 0), now.Add(time.Second))
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, map[string]string{"Range": "bytes=20000-20031"})
+	assertAccountStatus(t, res, raw, http.StatusPreconditionFailed, "version_conflict")
+	if res.Header.Get("ETag") == "" || res.Header.Get("ETag") == meta.ETag {
+		t.Fatalf("version conflict must advertise the live S3 ETag: %v", res.Header)
+	}
+
+	m4aItem := driveItemNamed(t, items, "tags.m4a")
+	s3.ResetStats()
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, itemMetadataPath(m4aItem.ID), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	audioMeta := decodeIsolation[drive.PreviewMetadata](t, raw)
+	if audioMeta.Audio == nil || audioMeta.Audio.Title != "Fixture track" || audioMeta.Audio.CoverArt == nil {
+		t.Fatal("S3 tail metadata did not return the track title and cover")
+	}
+	ranges = s3.RangeHeaders()
+	if len(ranges) != 2 || ranges[0] != "bytes=0-8191" ||
+		ranges[1] != fmt.Sprintf("bytes=%d-%d", moovStart+len(padding), len(paddedM4A)-1) {
+		t.Fatalf("expected a bounded sniff and one tail metadata read, got %v", ranges)
+	}
+}
 
 func makeTestPNG(t *testing.T, w, h int) []byte {
 	t.Helper()

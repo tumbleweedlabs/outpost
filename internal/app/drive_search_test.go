@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -418,13 +419,7 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 		t.Fatalf("expected ExternalBefore indexed: %+v", beforeMove)
 	}
 	movedID := beforeMove.Items[0].ID
-	// Seed synthetic body_text on the FTS row to prove unchanged content is preserved across reconciled move.
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
-		`UPDATE drive_fts SET body_text = 'preserved extracted text' WHERE rowid IN (SELECT fts_rowid FROM drive_fts_entries WHERE workspace_id = ? AND item_id = ?)`,
-		f.alice.WorkspaceID, movedID,
-	); err != nil {
-		t.Fatalf("seed body_text: %v", err)
-	}
+	waitForDriveBodyHit(t, f, "stable content", movedID)
 	if err := os.Rename(extSrc, extDst); err != nil {
 		t.Fatal(err)
 	}
@@ -436,15 +431,8 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 	if afterMove.TotalCount != 1 || afterMove.Items[0].ID != movedID {
 		t.Fatalf("reconciled external move lost identity or searchability: %+v", afterMove)
 	}
-	var preservedBody string
-	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
-		`SELECT body_text FROM drive_fts WHERE rowid IN (SELECT fts_rowid FROM drive_fts_entries WHERE workspace_id = ? AND item_id = ?)`,
-		f.alice.WorkspaceID, movedID,
-	).Scan(&preservedBody); err != nil {
-		t.Fatalf("read preserved body_text: %v", err)
-	}
-	if preservedBody != "preserved extracted text" {
-		t.Fatalf("reconciled external move did not preserve body_text: got %q", preservedBody)
+	if preserved := searchDrive(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"stable content"}}); preserved.TotalCount != 1 || preserved.Items[0].ID != movedID {
+		t.Fatalf("reconciled external move did not preserve body search: %+v", preserved)
 	}
 
 	// 4. External deletion hides immediately on scan, then removes FTS row after grace expiry.
@@ -493,13 +481,19 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	trashDriveSelection(t, f, trashKeep.ID)
-	// Wipe drive_fts and set schema_version = 0 while stopped (simulating an upgrade or FTS schema bump).
+	// Simulate an older search index while the Instance is stopped.
 	start := f.ti.Clock.Now()
-	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM drive_fts; DELETE FROM drive_fts_entries; UPDATE drive_search_state SET schema_version = 0 WHERE workspace_id = ?`, f.alice.WorkspaceID); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.ti.Instance.Close(); err != nil {
 		t.Fatal(err)
+	}
+	stopped, err := db.Open(t.Context(), db.OpenOptions{DataDir: f.ti.DataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wipeErr := stopped.Writer().ExecContext(t.Context(), `DELETE FROM drive_fts; DELETE FROM drive_fts_entries; UPDATE drive_search_state SET schema_version = 0 WHERE workspace_id = ?`, f.alice.WorkspaceID)
+	closeErr := stopped.Close()
+	if wipeErr != nil || closeErr != nil {
+		t.Fatalf("reset stopped search index: %v, close: %v", wipeErr, closeErr)
 	}
 	restarted := testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir), testutil.WithStartTime(start))
 	f.ti = restarted
@@ -523,7 +517,10 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	// Also verify explicit EnqueueSearchRebuild deduplicates concurrent requests.
+	// With dispatch stopped, both enqueue calls must target the same active job.
+	if err := f.ti.Jobs.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	job1, err := f.ti.Instance.Drive().EnqueueSearchRebuild(t.Context(), f.alice.WorkspaceID)
 	if err != nil {
 		t.Fatal(err)
@@ -532,8 +529,11 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if job1.ID != job2.ID && job1.Status != "succeeded" {
-		t.Fatalf("expected deduplicated rebuild job, got %s and %s (status %s)", job1.ID, job2.ID, job1.Status)
+	if job1.ID != job2.ID {
+		t.Fatalf("expected deduplicated rebuild job, got %s and %s", job1.ID, job2.ID)
+	}
+	if err := f.ti.Jobs.Start(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	deadline = time.Now().Add(10 * time.Second)
 	for {

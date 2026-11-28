@@ -50,11 +50,12 @@ func documentDrivePreviewContent(api huma.API) {
 	}
 	ifNoneMatch := &huma.Param{Name: "If-None-Match", In: "header", Description: "Return 304 if the file ETag matches.", Schema: stringType}
 	ifMatch := &huma.Param{Name: "If-Match", In: "header", Description: "Return 412 if the file ETag has changed.", Schema: stringType}
+	version := &huma.Param{Name: "version", In: "query", Description: "Require this strong ETag on requests from native media players.", Schema: stringType}
 	contentErrors := []int{401, 403, 404, 412, 500, 503}
 
 	get := operation("getDriveItemContent", http.MethodGet, "Stream a Drive file for inline preview",
 		[]*huma.Param{
-			itemParam, showHiddenParam,
+			itemParam, showHiddenParam, version,
 			{Name: "Range", In: "header", Description: "Byte ranges for bounded preview reads or media seeking.", Schema: stringType},
 			{Name: "If-Range", In: "header", Description: "Resume a range if this strong ETag still matches. Otherwise return the full file.", Schema: stringType},
 			ifNoneMatch, ifMatch,
@@ -64,8 +65,11 @@ func documentDrivePreviewContent(api huma.API) {
 			Headers:     contentHeaders,
 			Content: map[string]*huma.MediaType{
 				"application/octet-stream": binary,
+				"application/pdf":          binary,
+				"audio/*":                  binary,
 				"image/*":                  binary,
 				"text/plain":               binary,
+				"video/*":                  binary,
 			},
 		}, append(contentErrors, 416)...)
 	get.Responses["206"] = &huma.Response{
@@ -83,8 +87,11 @@ func documentDrivePreviewContent(api huma.API) {
 		},
 		Content: map[string]*huma.MediaType{
 			"application/octet-stream": binary,
+			"application/pdf":          binary,
+			"audio/*":                  binary,
 			"image/*":                  binary,
 			"text/plain":               binary,
+			"video/*":                  binary,
 			"multipart/byteranges":     binary,
 		},
 	}
@@ -98,7 +105,7 @@ func documentDrivePreviewContent(api huma.API) {
 	}
 
 	head := operation("headDriveItemContent", http.MethodHead, "Inspect inline preview content headers",
-		[]*huma.Param{itemParam, showHiddenParam, ifNoneMatch, ifMatch},
+		[]*huma.Param{itemParam, showHiddenParam, version, ifNoneMatch, ifMatch},
 		&huma.Response{Description: "Headers for the live file preview representation.", Headers: contentHeaders},
 		contentErrors...)
 	head.Responses["304"] = get.Responses["304"]

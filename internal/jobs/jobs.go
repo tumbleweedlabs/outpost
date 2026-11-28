@@ -384,6 +384,21 @@ func (m *Manager) Abort() {
 // If DedupeKey is non-empty and an active (queued or running) job with that
 // key already exists, the existing job is returned without creating a duplicate.
 func (m *Manager) Enqueue(ctx context.Context, in EnqueueInput) (Job, error) {
+	var job Job
+	err := m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		job, err = m.EnqueueTx(ctx, q, in)
+		return err
+	})
+	if err != nil {
+		return Job{}, err
+	}
+	return job, nil
+}
+
+// EnqueueTx persists a job alongside its source mutation in a Store.WriteTx.
+// Workers and event subscribers are notified only after a successful commit.
+func (m *Manager) EnqueueTx(ctx context.Context, q *sqlcgen.Queries, in EnqueueInput) (Job, error) {
 	if in.Kind == "" {
 		return Job{}, errors.New("jobs: kind is required")
 	}
@@ -418,67 +433,54 @@ func (m *Manager) Enqueue(ctx context.Context, in EnqueueInput) (Job, error) {
 		runAt = now
 	}
 
-	var result Job
-	var created bool
-
-	err := m.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if in.DedupeKey != "" {
-			existing, err := q.GetActiveJobByDedupeKey(ctx, sqlcgen.GetActiveJobByDedupeKeyParams{
-				Column1:   in.WorkspaceID,
-				DedupeKey: sql.NullString{String: in.DedupeKey, Valid: true},
-			})
-			if err == nil {
-				j, perr := jobFromRow(existing)
-				if perr != nil {
-					return perr
-				}
-				result = j
-				return nil
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("jobs: check active dedupe_key: %w", err)
-			}
-		}
-
-		jobID, err := id.New(id.PrefixJob)
-		if err != nil {
-			return fmt.Errorf("jobs: generate id: %w", err)
-		}
-		nowStr := now.Format(TimestampFormat)
-		row, err := q.InsertJob(ctx, sqlcgen.InsertJobParams{
-			ID:          jobID,
-			WorkspaceID: nullString(in.WorkspaceID),
-			Pool:        string(pool),
-			Kind:        in.Kind,
-			DedupeKey:   nullString(in.DedupeKey),
-			PayloadJson: payload,
-			Status:      string(StatusQueued),
-			Attempts:    0,
-			MaxAttempts: int64(maxAttempts),
-			RunAt:       runAt.Format(TimestampFormat),
-			CreatedAt:   nowStr,
-			UpdatedAt:   nowStr,
+	if in.DedupeKey != "" {
+		existing, err := q.GetActiveJobByDedupeKey(ctx, sqlcgen.GetActiveJobByDedupeKeyParams{
+			Column1:   in.WorkspaceID,
+			DedupeKey: sql.NullString{String: in.DedupeKey, Valid: true},
 		})
-		if err != nil {
-			return fmt.Errorf("jobs: insert job: %w", err)
+		if err == nil {
+			j, perr := jobFromRow(existing)
+			if perr != nil {
+				return Job{}, perr
+			}
+			return j, nil
 		}
-		j, err := jobFromRow(row)
-		if err != nil {
-			return err
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Job{}, fmt.Errorf("jobs: check active dedupe_key: %w", err)
 		}
-		result = j
-		created = true
-		return nil
+	}
+
+	jobID, err := id.New(id.PrefixJob)
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: generate id: %w", err)
+	}
+	nowStr := now.Format(TimestampFormat)
+	row, err := q.InsertJob(ctx, sqlcgen.InsertJobParams{
+		ID:          jobID,
+		WorkspaceID: nullString(in.WorkspaceID),
+		Pool:        string(pool),
+		Kind:        in.Kind,
+		DedupeKey:   nullString(in.DedupeKey),
+		PayloadJson: payload,
+		Status:      string(StatusQueued),
+		Attempts:    0,
+		MaxAttempts: int64(maxAttempts),
+		RunAt:       runAt.Format(TimestampFormat),
+		CreatedAt:   nowStr,
+		UpdatedAt:   nowStr,
 	})
+	if err != nil {
+		return Job{}, fmt.Errorf("jobs: insert job: %w", err)
+	}
+	j, err := jobFromRow(row)
 	if err != nil {
 		return Job{}, err
 	}
-
-	if created {
+	db.AfterCommit(ctx, func() {
 		m.wakePool(pool)
-		m.notifyUpdated(result)
-	}
-	return result, nil
+		m.notifyUpdated(j)
+	})
+	return j, nil
 }
 
 // GetJob returns a job by ID without workspace filtering (internal/admin use).

@@ -89,6 +89,23 @@ echo "Checking persistence after restart"
 "${compose[@]}" restart outpost
 verify_persistence
 
+echo "Checking embedded PDF text search in the packaged image"
+drive_items="$OUTPOST_PUBLIC_URL/api/v1/drive/items"
+files_id=$(request -b "$scratch/cookies" "$drive_items" |
+    jq -er '.items[] | select(.name == "Files" and .kind == "folder") | .id')
+pdf_id=$(request -b "$scratch/cookies" -H 'Content-Type: application/octet-stream' \
+    --data-binary @testdata/search/embedded-text.pdf \
+    "$drive_items/upload?parent_id=$files_id&name=itinerary.pdf" | jq -er '.id')
+deadline=$((SECONDS + 30))
+until request -b "$scratch/cookies" "$OUTPOST_PUBLIC_URL/api/v1/drive/search?q=marigoldcompass" |
+    jq -e --arg id "$pdf_id" '.items[] | select(.id == $id) | .body_snippet.text | contains("marigoldcompass")' >/dev/null; do
+    if ((SECONDS >= deadline)); then
+        echo "Packaged Drive search did not extract the uploaded PDF" >&2
+        exit 1
+    fi
+    sleep 1
+done
+
 echo "Checking persistence after container replacement"
 "${compose[@]}" up -d --force-recreate outpost
 verify_persistence
