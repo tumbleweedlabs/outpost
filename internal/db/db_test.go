@@ -160,10 +160,9 @@ func TestPreMigrationBackupAndFailingMigrationRollback(t *testing.T) {
 	if err := store1.SetOperationalSetting(ctx, "instance.name", "Before Upgrade"); err != nil {
 		t.Fatalf("SetOperationalSetting error = %v", err)
 	}
-	var baseVersion int
-	if err := store1.Reader().QueryRowContext(ctx,
-		"SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&baseVersion); err != nil {
-		t.Fatalf("read pre-upgrade migration version: %v", err)
+	var baseVersion int64
+	if err := store1.Reader().QueryRowContext(ctx, "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&baseVersion); err != nil {
+		t.Fatalf("get applied migration version: %v", err)
 	}
 	if err := store1.Close(); err != nil {
 		t.Fatalf("Close(1) error = %v", err)
@@ -229,7 +228,7 @@ DROP TABLE IF EXISTS should_not_exist;
 		t.Fatalf("instance.name after rollback = %q, want %q", got, "Before Upgrade")
 	}
 
-	// Verify pre-migration backup snapshot from the applied version to 99999 exists, passes integrity_check,
+	// Verify pre-migration backup snapshot for the upgrade to 99999 exists, passes integrity_check,
 	// and contains the exact pre-migration state.
 	entries, err := os.ReadDir(store2.PreMigrationBackupDir())
 	if err != nil {

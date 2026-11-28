@@ -18,6 +18,8 @@ import { General } from '../admin/general';
 import { Invites } from '../admin/invites';
 import { AdminLayout } from '../admin/layout';
 import { OIDC } from '../admin/oidc';
+import { UserStorageSettings } from '../settings/storage';
+import { AdminStorageUsage } from '../admin/storage-usage';
 import { StorageSettings } from '../admin/storage';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
@@ -152,6 +154,12 @@ const appearance = createRoute({
   component: () => <LoadingSettings><ProfileAndAppearance user={appearance.useRouteContext().user} /></LoadingSettings>,
 });
 
+const storageSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/storage',
+  component: () => <UserStorageSettings userID={storageSettings.useRouteContext().user.id} />,
+});
+
 const notesSettings = createRoute({
   getParentRoute: () => settings,
   path: '/notes',
@@ -211,7 +219,15 @@ const adminGeneral = createRoute({
 const adminStorage = createRoute({
   getParentRoute: () => admin,
   path: '/storage',
-  component: () => <LoadingSettings><StorageSettings userID={adminStorage.useRouteContext().user.id} /></LoadingSettings>,
+  component: () => {
+    const { user } = adminStorage.useRouteContext();
+    return (
+      <>
+        <AdminStorageUsage userID={user.id} />
+        <LoadingSettings><StorageSettings userID={user.id} /></LoadingSettings>
+      </>
+    );
+  },
 });
 
 const adminOIDC = createRoute({
@@ -295,7 +311,7 @@ const publicShareCatchAll = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, drive, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
-    settings.addChildren([appearance, notesSettings, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, storageSettings, notesSettings, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
   login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
