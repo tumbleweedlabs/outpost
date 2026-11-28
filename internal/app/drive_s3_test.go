@@ -885,7 +885,9 @@ func TestDriveS3CapabilitiesAndConditionalWrites(t *testing.T) {
 		} `json:"drive"`
 	}
 
-	// Both storage backends expose the same write capabilities.
+	// The background scan checks write conformance before indexing the new binding.
+	doc := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "ledger.txt")
+	// Both storage backends expose the same write capabilities once ready.
 	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/capabilities", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	if res.Header.Get("Cache-Control") != "private, no-store" {
@@ -903,7 +905,6 @@ func TestDriveS3CapabilitiesAndConditionalWrites(t *testing.T) {
 		t.Fatalf("unexpected local capabilities: %+v", bobCap)
 	}
 
-	doc := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "ledger.txt")
 	docSearch := url.Values{"q": {"ledger"}}
 	if hits := searchDrive(t, f.ti, f.aliceCookie, nil, docSearch).Items; len(hits) != 1 || hits[0].ID != doc.ID {
 		t.Fatalf("S3 file missing from Workspace search: %+v", hits)
