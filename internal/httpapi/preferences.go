@@ -93,6 +93,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 				}
 				out.Body.Features.Drive = true
 				out.Body.Features.Previews = true
+				out.Body.Features.SoftQuota = true
 				out.Body.Drive.Backend = caps.Backend
 				out.Body.Drive.ReadOnly = caps.ReadOnly
 				out.Body.Features.DriveWrite = !caps.ReadOnly

@@ -7,6 +7,8 @@ import { StepUpProvider } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
 import { applyAppearance } from '../appearance/use-appearance';
+import { AdminStorageNotice } from '../admin/storage-usage';
+import { WorkspaceStorageNotice } from '../settings/storage';
 import { DriveUploads } from '../drive/uploads';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
@@ -138,6 +140,8 @@ function WorkspaceChrome({ user }: { user: User }) {
           <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
           <main id="workspace-main" className="workspace-main" tabIndex={-1}>
             {user.is_admin && <AdminNotices userID={user.id} />}
+            <WorkspaceStorageNotice userID={user.id} />
+            {user.is_admin && <AdminStorageNotice userID={user.id} />}
             <Outlet />
             {signOut.error && <p className="connection-notice" role="alert">{signOut.error.message}</p>}
             <div role="status" className="connection-notice" data-testid="connection-status">
