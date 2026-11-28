@@ -148,3 +148,9 @@ WHERE drive_items.workspace_id = sqlc.arg(workspace_id) AND drive_items.id > CAS
   AND (m.item_id IS NULL OR m.content_version <> e.content_version OR f.fts_rowid IS NULL)
 ORDER BY drive_items.id
 LIMIT sqlc.arg(page_size);
+
+-- name: DeleteNoteLinks :exec
+DELETE FROM note_links WHERE workspace_id = ? AND item_id = ?;
+
+-- name: DeleteNoteTagPaths :exec
+DELETE FROM note_tag_paths WHERE workspace_id = ? AND item_id = ?;

@@ -427,6 +427,9 @@ func (f *fakeS3Server) serveWrite(w http.ResponseWriter, r *http.Request, bucket
 	requestKey := r.Method + " " + key
 	before := f.beforeWrite[requestKey]
 	failure := f.writeFailure[requestKey]
+	if failure == 0 {
+		failure = f.writeFailure[r.Method+" *"]
+	}
 	delete(f.beforeWrite, requestKey)
 	f.mu.Unlock()
 	if before != nil {

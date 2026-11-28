@@ -493,6 +493,7 @@ type WorkspaceS3Override struct {
 	AccessKeyIDEnc     string `json:"access_key_id_enc"`
 	SecretAccessKeyEnc string `json:"secret_access_key_enc"`
 	UpdatedAt          string `json:"updated_at"`
+	Permissions        int64  `json:"permissions"`
 }
 
 type WorkspaceSyncState struct {
