@@ -141,6 +141,47 @@
         ],
         "type": "object"
       },
+      "AudioCoverArt": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "contentEncoding": "base64",
+            "description": "Base64-encoded embedded raster artwork, up to 512 KiB.",
+            "type": "string"
+          },
+          "media_type": {
+            "enum": [
+              "image/jpeg",
+              "image/png",
+              "image/gif"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_type",
+          "data"
+        ],
+        "type": "object"
+      },
+      "AudioPreviewMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "cover_art": {
+            "$ref": "#/components/schemas/AudioCoverArt"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Breadcrumb": {
         "additionalProperties": false,
         "properties": {
@@ -2086,6 +2127,10 @@
       "PreviewMetadata": {
         "additionalProperties": false,
         "properties": {
+          "audio": {
+            "$ref": "#/components/schemas/AudioPreviewMetadata",
+            "description": "Basic audio tags and embedded cover art when available."
+          },
           "category": {
             "enum": [
               "image",
@@ -2129,6 +2174,9 @@
               "svg",
               "text",
               "table",
+              "pdf",
+              "audio",
+              "video",
               "fallback"
             ],
             "type": "string"
@@ -7088,6 +7136,14 @@
             }
           },
           {
+            "description": "Require this strong ETag on requests from native media players.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Byte ranges for bounded preview reads or media seeking.",
             "in": "header",
             "name": "Range",
@@ -7130,6 +7186,20 @@
                   "type": "string"
                 }
               },
+              "application/pdf": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "audio/*": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
               "image/*": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
@@ -7138,6 +7208,13 @@
                 }
               },
               "text/plain": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "video/*": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
                   "format": "binary",
@@ -7207,6 +7284,20 @@
                   "type": "string"
                 }
               },
+              "application/pdf": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "audio/*": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
               "image/*": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
@@ -7222,6 +7313,13 @@
                 }
               },
               "text/plain": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "video/*": {
                 "schema": {
                   "contentMediaType": "application/octet-stream",
                   "format": "binary",
@@ -7414,6 +7512,14 @@
             "name": "show_hidden",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Require this strong ETag on requests from native media players.",
+            "in": "query",
+            "name": "version",
+            "schema": {
+              "type": "string"
             }
           },
           {
