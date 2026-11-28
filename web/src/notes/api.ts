@@ -107,6 +107,7 @@ function localTimeZone(): string {
 
 export async function createNoteRequest(params: {
   parentID?: string; name?: string; content?: string; templateID?: string; idempotencyKey?: string;
+  driveDestination?: boolean; autoNumber?: boolean;
 } = {}): Promise<NoteDocument> {
   return requireData(await apiClient.POST('/api/v1/notes', {
     params: {
@@ -116,6 +117,8 @@ export async function createNoteRequest(params: {
       parent_id: params.parentID,
       name: params.name,
       content: params.content,
+      drive_destination: params.driveDestination,
+      auto_number: params.autoNumber,
       template_id: params.templateID,
       time_zone: params.templateID ? localTimeZone() : undefined,
     },

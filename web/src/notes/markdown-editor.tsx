@@ -1,6 +1,6 @@
-import { Compartment } from '@codemirror/state';
+import { Compartment, EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { lazy, Suspense, useDeferredValue, useEffect, useId, useRef, useState } from 'react';
+import { lazy, Suspense, useDeferredValue, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { frontmatterRange } from './frontmatter';
 import { NoteOutline } from './note-outline';
 import type { SourcePatch } from './note-properties';
@@ -27,7 +27,7 @@ function editorPosition(view: EditorView, source: string, position: number) {
 }
 
 export interface MarkdownEditorProps {
-  /** Changing docKey mounts a fresh single-buffer EditorView (e.g. switching notes or explicit Reload latest). */
+  /** Changing docKey replaces the source and its history inside the open editor. */
   docKey: string;
   userID: string;
   note: NoteDocument;
@@ -65,6 +65,7 @@ export function MarkdownEditor({
   const modeCompartmentRef = useRef<Compartment | null>(null);
   const initialModeRef = useRef(mode);
   const initialContentRef = useRef(initialContent);
+  const currentKey = useRef(docKey);
   const onChangeRef = useRef(onChange);
   const onToggleModeRef = useRef(onToggleMode);
   const openTemplateRef = useRef(openTemplate);
@@ -75,25 +76,28 @@ export function MarkdownEditor({
   onToggleModeRef.current = onToggleMode;
   openTemplateRef.current = openTemplate;
 
-  useEffect(() => {
+  function buildState(doc: string, mode: EditorMode, compartment: Compartment) {
+    return createMarkdownEditorState({
+      doc,
+      mode,
+      modeCompartment: compartment,
+      attachmentExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
+      openTemplate: openTemplateRef.current,
+      onToggleMode: () => onToggleModeRef.current(),
+      onDocChange(nextDoc) {
+        setSource(nextDoc);
+        onChangeRef.current(nextDoc);
+      },
+    });
+  }
+
+  useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const modeCompartment = new Compartment();
     modeCompartmentRef.current = modeCompartment;
 
-    const state = createMarkdownEditorState({
-      doc: initialContentRef.current,
-      mode: initialModeRef.current,
-      modeCompartment,
-      attachmentExtensions: [attachments.extensions, scopeCompartment.current.of(scopeRef.current)],
-      onToggleMode: () => onToggleModeRef.current(),
-      onDocChange: (nextDoc) => {
-        setSource(nextDoc);
-        onChangeRef.current(nextDoc);
-      },
-      openTemplate: openTemplateRef.current,
-    });
-
+    const state = buildState(initialContentRef.current, initialModeRef.current, modeCompartment);
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
     if (editorViewRef) editorViewRef.current = view;
@@ -104,7 +108,27 @@ export function MarkdownEditor({
       modeCompartmentRef.current = null;
       if (editorViewRef) editorViewRef.current = null;
     };
-  }, [docKey, editorViewRef, attachments.extensions]);
+  }, [editorViewRef, attachments.extensions]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    const compartment = modeCompartmentRef.current;
+    if (!view || !compartment || currentKey.current === docKey) return;
+    currentKey.current = docKey;
+
+    const state = buildState(initialContent, initialModeRef.current, compartment);
+    const previous = view.state.selection;
+    const clamp = (position: number) => Math.min(position, state.doc.length);
+    const selection = EditorSelection.create(
+      previous.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+      previous.mainIndex,
+    );
+    const { scrollTop, scrollLeft } = view.scrollDOM;
+    view.setState(state.update({ selection }).state);
+    view.scrollDOM.scrollTop = scrollTop;
+    view.scrollDOM.scrollLeft = scrollLeft;
+    setSource(initialContent);
+  }, [docKey, initialContent]);
 
   // Single-buffer Compartment reconfiguration: preserves cursor, selection,
   // viewport scroll anchor, undo/redo history, and untouched document bytes.

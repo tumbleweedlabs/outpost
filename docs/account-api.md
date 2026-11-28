@@ -45,6 +45,12 @@ The Drive lightbox opens PDFs with a locally bundled PDF.js worker. Audio and vi
 
 Use the metadata ETag as `If-Match` when reading PDF ranges through `GET /api/v1/drive/items/{id}/content`. Native media elements can use the equivalent `version` query parameter because they cannot set request headers. Outpost returns `412` for a stale version. Unpinned requests with a stale `If-Range` still receive the live file in full.
 
+## Notes and Drive Markdown recovery
+
+Use `GET /api/v1/notes/{id}` to load the latest source bytes and ETag. Send that ETag in `If-Match` on `PUT /api/v1/notes/{id}`. A stale save returns `412 version_conflict`. An explicit overwrite uses the ETag of the version the User approved, so a second edit can still return `412`.
+
+`POST /api/v1/notes` creates a new file. Set `drive_destination: true` to recover Markdown in a visible Drive folder already scoped to the current Workspace. Omitting `parent_id` with that flag selects the Drive root. Use `auto_number: true` for a collision-safe copy, or omit it to recreate a specific name and receive `409 already_exists` if it is occupied. An `Idempotency-Key` allows a retry of the same creation.
+
 ## Share Link protection and activity
 
 Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file or folder. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.

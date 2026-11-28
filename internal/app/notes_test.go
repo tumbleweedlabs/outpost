@@ -263,6 +263,57 @@ func TestNotesConditionalAutosaveDirectEdit412PreservesExternalBytes(t *testing.
 	}
 }
 
+func TestNoteRecoveryCreatesWithoutReplacingDriveMarkdown(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
+	live := filepath.Join(root, "Files", "Draft.md")
+	if err := os.WriteFile(live, []byte("new external file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	draft := "\uFEFF---\r\ntitle: Before # preserve\r\n---\r\n\n[[Keep|alias]]"
+	request := map[string]any{"parent_id": files.ID, "name": "Draft.md", "content": draft, "drive_destination": true}
+	status, bobWrite := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read workspace:write"))
+	if status != http.StatusOK {
+		t.Fatalf("test Bearer exchange returned %d", status)
+	}
+	for _, credentials := range []struct {
+		cookie  *http.Cookie
+		headers map[string]string
+	}{
+		{f.bobCookie, sameOriginHeaders(f.ti)},
+		{nil, bearer(bobWrite.Access)},
+	} {
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath, request, credentials.cookie, credentials.headers)
+		assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, notesBasePath, request, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusConflict, "already_exists")
+	assertDriveBytes(t, live, []byte("new external file\n"))
+
+	request["auto_number"] = true
+	headers := map[string]string{"Idempotency-Key": uuid.NewString()}
+	recovered := createNoteHTTP(t, f, request, headers)
+	if recovered.InNoteFolder || recovered.Path != "Files/Draft 2.md" || recovered.Content != draft {
+		t.Fatalf("unexpected recovered Markdown: %+v", recovered)
+	}
+	assertDriveBytes(t, filepath.Join(root, filepath.FromSlash(recovered.Path)), []byte(draft))
+	replay := createNoteHTTP(t, f, request, headers)
+	if replay.ID != recovered.ID {
+		t.Fatalf("retry created a second recovery copy: %s", replay.ID)
+	}
+
+	delete(request, "parent_id")
+	request["name"] = "Recovered at root.md"
+	atRoot := createNoteHTTP(t, f, request, nil)
+	if atRoot.InNoteFolder || atRoot.ParentID != "" || atRoot.Path != "Recovered at root.md" {
+		t.Fatalf("recovery did not use the Drive root: %+v", atRoot)
+	}
+	assertDriveBytes(t, filepath.Join(root, atRoot.Path), []byte(draft))
+}
+
 func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 	t.Parallel()
 	type fixtureEntry struct {
