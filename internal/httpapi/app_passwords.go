@@ -125,3 +125,30 @@ func registerAppPasswords(authedAPI huma.API, deps Dependencies) {
 		return nil, nil
 	})
 }
+
+type davSetupOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		ServerURL string `json:"server_url" format:"uri" doc:"Stable CalDAV principal URL on the configured public origin."`
+		Username  string `json:"username" doc:"Stable username for CalDAV Basic authentication with an App Password."`
+	}
+}
+
+func registerDAVSetup(api huma.API, deps Dependencies) {
+	op := accountOperation("getMyDAVSetup", http.MethodGet, "/api/v1/me/dav", "Get CalDAV setup details", "Account")
+	op.Errors = []int{401, 403, 500, 503}
+	huma.Register(api, op, func(ctx context.Context, _ *struct{}) (*davSetupOutput, error) {
+		accounts, principal, err := accountService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		handle, err := accounts.DAVHandle(ctx, principal.UserID, principal.WorkspaceID)
+		if err != nil {
+			return nil, mapAuthError(ctx, deps.Logger, err)
+		}
+		out := &davSetupOutput{CacheControl: "private, no-store"}
+		out.Body.ServerURL = deps.Config().PublicURL + davPrincipalPath(handle)
+		out.Body.Username = handle
+		return out, nil
+	})
+}
