@@ -69,6 +69,19 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, "/api/v1/drive/jobs/{id}/retry"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
+					WorkspaceID: f.alice.WorkspaceID, Kind: "drive.s3_mutation",
+					RunAt: f.ti.Clock.Now().Add(time.Hour),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return isolationTarget{id: job.ID}
+			},
+			allowed: http.StatusConflict, // The fixture Workspace is currently local.
+		},
 		{http.MethodGet, driveItemsPath}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")

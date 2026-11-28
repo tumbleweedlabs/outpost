@@ -277,12 +277,28 @@ same S3 fields plus `access_key_id` and `secret_access_key`. Settings saved
 through Admin encrypt both credentials in SQLite.
 
 Outpost needs permission to list the configured prefix and read its objects.
-Drive infers folders from keys and recognizes zero-byte trailing-slash folder
-markers. S3 Workspaces are read-only, so seed folders and change files using
-your storage tools. Drive checks active Workspaces every 30 seconds and idle
-ones every 10 minutes. Use **Rescan** to check immediately. File opens validate
-against S3 and stream through Outpost, including byte ranges. A uniquely
-matched size and ETag can preserve an item's ID when a key moves.
+Grant object write and delete permissions to enable writes. Outpost checks
+conditional PUT and DELETE against a private object under the Workspace
+prefix before enabling writes. An endpoint that denies or ignores those
+conditions remains read-only. Large uploads also require multipart upload
+permissions and conditional completion. A bucket lifecycle rule can abort
+incomplete multipart uploads left behind by a process interruption.
+
+Drive infers folders from object keys and stores explicit empty folders as
+zero-byte trailing-slash markers. Uploads stage locally before publishing
+to S3 with a precondition. Move, copy, rename, Trash, restore, and permanent
+deletion on S3 appear in **Activity & Uploads**. Outpost publishes and indexes a complete destination
+copy before deleting source objects. A failed deletion leaves the destination
+recoverable and preserves any source object that changed. Outpost rolls back
+unpublished partial copies when it can verify the originals, retries temporary
+interruptions, and resumes eligible jobs after a restart. A failed job can be retried from the tray
+after the storage failure is resolved. Outpost runs one such operation per
+Workspace at a time.
+
+Drive checks active Workspaces every 30 seconds and idle ones every 10
+minutes. Use **Rescan** to check immediately. File opens validate against S3
+and stream through Outpost, including byte ranges. A uniquely matched size
+and ETag can preserve an item's ID when a key moves.
 
 ## Phase 0 verification
 

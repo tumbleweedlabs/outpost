@@ -67,7 +67,9 @@ export function DriveTrash({ userID, title, readOnly = false }: {
     setError('');
     setRestored(undefined);
     try {
-      setRestored(requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: item.id } } })));
+      const result = requireData(await apiClient.POST('/api/v1/drive/trash/{id}/restore', { params: { path: { id: item.id } } }));
+      if ('job_id' in result) setNotice('Restore queued in Activity & Uploads.');
+      else setRestored(result);
       title.current?.focus();
     } catch (reason) {
       setError(reason instanceof APIError ? reason.message : 'Could not restore the item.');
@@ -83,7 +85,9 @@ export function DriveTrash({ userID, title, readOnly = false }: {
       : await apiClient.DELETE('/api/v1/drive/trash/{id}', { params: { path: { id: action.item.id } } });
     checkResponse(result);
     setRestored(undefined);
-    setNotice(action.kind === 'all' ? 'Trash emptied.' : 'Item permanently deleted.');
+    setNotice(result.response.status === 202
+      ? 'Deletion queued in Activity & Uploads.'
+      : action.kind === 'all' ? 'Trash emptied.' : 'Item permanently deleted.');
     await refresh();
   }
 

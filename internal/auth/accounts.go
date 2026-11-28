@@ -285,6 +285,11 @@ func (s *Service) DeleteUser(ctx context.Context, p *authctx.Principal, userID, 
 			return err
 		}
 		workspaceID = row.WorkspaceID
+		if s.drive != nil {
+			if err := s.drive.RequireIdleS3StorageTx(ctx, q, workspaceID); err != nil {
+				return err
+			}
+		}
 		for _, remove := range []func(context.Context, string) error{
 			q.DeleteWorkspaceIdempotencyKeys, q.DeleteWorkspaceChanges, q.DeleteWorkspaceSyncState,
 		} {

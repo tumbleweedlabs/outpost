@@ -44,6 +44,7 @@ func (s *Service) lockWorkspace(workspaceID string) func() {
 
 type storageMutation struct {
 	root        *os.Root
+	s3          *s3Mutation
 	workspaceID string
 	queries     *sqlcgen.Queries
 	applied     []appliedMutation
@@ -68,7 +69,7 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	if err != nil {
 		return nil, err
 	}
-	defer m.root.Close()
+	defer m.close()
 	applyErr := apply(m)
 	if len(m.applied) == 0 {
 		if m.needsScan {
@@ -82,7 +83,11 @@ func (s *Service) mutate(ctx context.Context, workspaceID string, apply func(*st
 	indexCtx := context.WithoutCancel(ctx)
 	items, err := s.commitMutation(indexCtx, m)
 	if err != nil {
-		clean, rollbackErr := s.rollbackMoves(indexCtx, m)
+		var clean bool
+		var rollbackErr error
+		if m.s3 == nil {
+			clean, rollbackErr = s.rollbackMoves(indexCtx, m)
+		}
 		s.logger.ErrorContext(indexCtx, "could not index committed Drive mutation", "workspace_id", workspaceID, "error", err)
 		if !clean {
 			return nil, errors.Join(ErrPartialMutation, applyErr, err, rollbackErr, s.recoverMutation(indexCtx, m))
@@ -105,7 +110,7 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 	for _, op := range m.applied {
 		for i := range op.entries {
 			found := &op.entries[i]
-			if !found.info.IsDir() {
+			if found.info != nil && !found.info.IsDir() {
 				found.contentHash, _ = hashObservation(ctx, m.root, *found)
 			}
 		}
@@ -135,6 +140,10 @@ func (s *Service) commitMutation(ctx context.Context, m *storageMutation) ([]Ite
 // scan leaves the Workspace available. Persistent storage/index errors can
 // still be retried by the next reconciliation or restart.
 func (s *Service) recoverMutation(ctx context.Context, m *storageMutation) error {
+	if m.s3 != nil {
+		s.queueS3Scan(m.workspaceID)
+		return nil
+	}
 	s.unavailable.Store(m.workspaceID, struct{}{})
 	ctx = context.WithoutCancel(ctx)
 	if _, err := s.scan(ctx, m.root, m.workspaceID, false, nil); err != nil {
@@ -152,7 +161,23 @@ func (s *Service) openMutation(ctx context.Context, q *sqlcgen.Queries, workspac
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, err := s.openWorkspaceStorage(ctx, q, workspaceID)
+	slug, err := q.GetDriveStorageSlug(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target, ok := s.resolveS3Target(workspaceID, slug); ok {
+		if !s.s3Writable(ctx, target) {
+			return nil, ErrReadOnly
+		}
+		if err := s.RequireIdleS3StorageTx(ctx, q, workspaceID); err != nil {
+			return nil, err
+		}
+		return &storageMutation{workspaceID: workspaceID, queries: q, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}, nil
+	}
+	root, err := s.openWorkspace(workspaceID, slug)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrUnavailable
 	}
@@ -160,6 +185,12 @@ func (s *Service) openMutation(ctx context.Context, q *sqlcgen.Queries, workspac
 		return nil, err
 	}
 	return &storageMutation{root: root, workspaceID: workspaceID, queries: q}, nil
+}
+
+func (m *storageMutation) close() {
+	if m.root != nil {
+		_ = m.root.Close()
+	}
 }
 
 func (m *storageMutation) folderPath(ctx context.Context, folderID string) (string, error) {
@@ -177,6 +208,9 @@ func (m *storageMutation) folderPath(ctx context.Context, folderID string) (stri
 }
 
 func (m *storageMutation) openFolder(rel string) (*os.Root, error) {
+	if m.s3 != nil {
+		return nil, ErrReadOnly
+	}
 	folder, err := openRelativeDirectory(m.root, rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNotFound
@@ -197,7 +231,7 @@ func (s *Service) indexMutation(ctx context.Context, q *sqlcgen.Queries, m *stor
 			changes = append(changes, removed...)
 		}
 		if op.move != nil {
-			row, moved, err := s.relocateSubtree(ctx, q, m.workspaceID, *op.move, op.entries[0], op.trashTransition == trashMoving)
+			row, moved, err := s.relocateSubtree(ctx, q, m.workspaceID, *op.move, op.entries, op.trashTransition == trashMoving)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -257,7 +291,8 @@ func (s *Service) removeStaleSubtree(ctx context.Context, q *sqlcgen.Queries, wo
 	return changes, nil
 }
 
-func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, workspaceID string, old sqlcgen.DriveItem, target foundItem, toTrash bool) (sqlcgen.DriveItem, []wsync.Change, error) {
+func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, workspaceID string, old sqlcgen.DriveItem, entries []foundItem, toTrash bool) (sqlcgen.DriveItem, []wsync.Change, error) {
+	target := entries[0]
 	rows, err := driveSubtree(ctx, q, workspaceID, old.RelPath)
 	if err != nil {
 		return old, nil, err
@@ -274,7 +309,30 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 	}
 	classes := make(map[string]string, len(rows))
 	var changes []wsync.Change
+	var remote map[string]foundItem
+	if target.info == nil {
+		remote = make(map[string]foundItem, len(entries))
+		for _, found := range entries {
+			remote[found.relPath] = found
+		}
+		for i := len(rows) - 1; i > 0; i-- {
+			row := rows[i]
+			rel := target.relPath + strings.TrimPrefix(row.RelPath, old.RelPath)
+			found, exists := remote[rel]
+			if !exists || row.Kind != found.kind() {
+				extra, err := s.expireDriveItem(ctx, q, row)
+				if err != nil {
+					return old, nil, err
+				}
+				changes = append(changes, extra...)
+				rows[i].ID = ""
+			}
+		}
+	}
 	for i, row := range rows {
+		if row.ID == "" {
+			continue
+		}
 		previousParent := row.ParentID
 		originalName, originalPath, originalClass := row.Name, row.RelPath, row.Classification
 		preserveBody := true
@@ -283,7 +341,7 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 		if i == 0 {
 			row.ParentID, row.Classification = parentID, target.class
 			if row.Kind == "file" {
-				size, modified := target.info.Size(), target.info.ModTime().UnixNano()
+				size, modified := target.size(), target.modified()
 				preserveBody = row.SizeBytes == size && row.ModifiedNs == modified
 				if row.ContentHash != "" && target.contentHash != "" {
 					preserveBody = row.ContentHash == target.contentHash
@@ -293,6 +351,13 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 			row.SelfWrite = selfWriteFingerprint(target.info)
 		} else {
 			row.Classification = classify(row.Name, row.Kind == "folder", classes[row.ParentID])
+		}
+		found, remoteEntry := remote[row.RelPath]
+		if remoteEntry {
+			delete(remote, row.RelPath)
+			preserveBody = row.ContentHash == found.contentHash
+			row.SizeBytes, row.ModifiedNs = found.size(), found.modified()
+			row.SelfWrite = ""
 		}
 		classes[row.ID] = row.Classification
 		updated, err := q.RelocateDriveItem(ctx, sqlcgen.RelocateDriveItemParams{
@@ -306,8 +371,11 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 		if updated != 1 {
 			return old, nil, sql.ErrNoRows
 		}
-		if i == 0 {
-			if err := setDriveObservation(ctx, q, workspaceID, row.ID, target); err != nil {
+		if remoteEntry || i == 0 {
+			if !remoteEntry {
+				found = target
+			}
+			if err := setDriveObservation(ctx, q, workspaceID, row.ID, found); err != nil {
 				return old, nil, err
 			}
 		}
@@ -337,10 +405,23 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 		}
 		changes = append(changes, change)
 	}
+	if !toTrash {
+		for _, found := range entries[1:] {
+			if _, needsIndex := remote[found.relPath]; needsIndex {
+				_, extra, err := s.indexItemTx(ctx, q, workspaceID, 0, found, true)
+				if err != nil {
+					return old, nil, err
+				}
+				changes = append(changes, extra...)
+			}
+		}
+	}
 	if toTrash && s.onItemsInvalidated != nil {
-		itemIDs := make([]string, len(rows))
-		for i, row := range rows {
-			itemIDs[i] = row.ID
+		itemIDs := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.ID != "" {
+				itemIDs = append(itemIDs, row.ID)
+			}
 		}
 		extra, err := s.onItemsInvalidated(ctx, q, workspaceID, itemIDs, "trashed")
 		if err != nil {
