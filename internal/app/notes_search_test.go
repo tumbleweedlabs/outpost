@@ -304,7 +304,7 @@ func TestNotesSearchDualWorkspaceIsolation(t *testing.T) {
 
 func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 	t.Parallel()
-	for _, cutoff := range []string{"00018_", "00023_"} {
+	for _, cutoff := range []string{"00018_", "00024_"} {
 		t.Run(cutoff, func(t *testing.T) { testNotesSearchUpgrade(t, cutoff) })
 	}
 }
