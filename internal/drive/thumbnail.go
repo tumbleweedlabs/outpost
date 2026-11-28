@@ -35,6 +35,7 @@ type thumbnailItem struct {
 	workspaceID string
 	itemID      string
 	showHidden  bool
+	shared      SharedLocation
 }
 
 type thumbnailSource struct {
@@ -122,7 +123,7 @@ func (s *Service) SetOnThumbnailReady(fn func(workspaceID, itemID string)) {
 
 func (s *Service) queueUploadedThumbnail(workspaceID string, item Item) {
 	if item.Kind == "file" && item.SizeBytes > 0 && item.SizeBytes <= maxThumbnailBytes {
-		s.thumbnails.queue(thumbnailItem{workspaceID, item.ID, item.Hidden}, s.thumbnails.eager, thumbnailProbe{})
+		s.thumbnails.queue(thumbnailItem{workspaceID: workspaceID, itemID: item.ID, showHidden: item.Hidden}, s.thumbnails.eager, thumbnailProbe{})
 	}
 }
 
@@ -174,13 +175,33 @@ func (s *Service) runThumbnails(ctx context.Context) {
 }
 
 func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string, showHidden bool) (*Thumbnail, error) {
-	item := thumbnailItem{workspaceID, itemID, showHidden}
+	return s.openThumbnail(ctx, thumbnailItem{workspaceID: workspaceID, itemID: itemID, showHidden: showHidden})
+}
+
+func (s *Service) OpenSharedThumbnail(ctx context.Context, loc SharedLocation) (*Thumbnail, error) {
+	return s.openThumbnail(ctx, thumbnailItem{workspaceID: loc.WorkspaceID, shared: loc})
+}
+
+func (s *Service) openThumbnailInput(ctx context.Context, item thumbnailItem) (*Content, error) {
+	if item.shared.FolderID == "" {
+		return s.OpenBrowsableContent(ctx, item.workspaceID, item.itemID, item.showHidden)
+	}
+	content, err := s.OpenSharedContent(ctx, item.shared)
+	if err == nil && item.itemID != "" && content.ID != item.itemID {
+		_ = content.Reader.Close()
+		return nil, ErrNotFound
+	}
+	return content, err
+}
+
+func (s *Service) openThumbnail(ctx context.Context, item thumbnailItem) (*Thumbnail, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, thumbnailWait)
 	defer cancel()
-	content, err := s.OpenBrowsableContent(waitCtx, workspaceID, itemID, showHidden)
+	content, err := s.openThumbnailInput(waitCtx, item)
 	if err != nil {
 		return nil, err
 	}
+	item.itemID = content.ID
 	defer content.Reader.Close()
 	if content.Size > maxThumbnailBytes {
 		return nil, ErrThumbnailTooLarge
@@ -227,7 +248,7 @@ func (s *Service) OpenThumbnail(ctx context.Context, workspaceID, itemID string,
 			return nil, job.err
 		}
 		// The item could have moved, disappeared, or changed while waiting.
-		live, err := s.OpenBrowsableContent(waitCtx, workspaceID, itemID, showHidden)
+		live, err := s.openThumbnailInput(waitCtx, item)
 		if err != nil {
 			if waitCtx.Err() != nil {
 				return nil, ctx.Err()
@@ -264,7 +285,7 @@ func probeThumbnail(content *Content) (string, error) {
 }
 
 func (s *Service) generateThumbnail(ctx context.Context, item thumbnailItem, probe thumbnailProbe) (thumbnailSource, *Thumbnail, error) {
-	content, err := s.OpenBrowsableContent(ctx, item.workspaceID, item.itemID, item.showHidden)
+	content, err := s.openThumbnailInput(ctx, item)
 	if err != nil {
 		return thumbnailSource{}, nil, err
 	}

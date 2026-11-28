@@ -71,3 +71,23 @@ ORDER BY rel_path;
 UPDATE drive_items
 SET rel_path = ?, parent_id = ?, name = ?, size_bytes = ?, modified_ns = ?, classification = ?, self_write = ?
 WHERE workspace_id = ? AND id = ?;
+
+-- name: ListSharedDriveChildren :many
+SELECT * FROM drive_items
+WHERE workspace_id = ? AND parent_id = ? AND classification = 'visible' AND missing_since = 0
+AND (sort_key, name) > (sqlc.arg(after_sort_key), sqlc.arg(after_name))
+AND (CAST(sqlc.arg(name_filter) AS TEXT) = '' OR instr(outpost_filename_key(name), outpost_filename_key(sqlc.arg(name_filter))) > 0)
+ORDER BY sort_key, name LIMIT sqlc.arg(page_size);
+
+-- name: ListSharedReferenceCandidates :many
+SELECT sqlc.embed(drive_items), parent_id = CAST(sqlc.arg(source_parent) AS TEXT) AS same_parent
+FROM drive_items
+WHERE workspace_id = sqlc.arg(workspace)
+AND rel_path >= sqlc.arg(child_start) AND rel_path < sqlc.arg(child_end)
+AND classification = 'visible' AND missing_since = 0 AND kind = 'file'
+AND outpost_filename_key(name) IN (
+    outpost_filename_key(CAST(sqlc.arg(target_name) AS TEXT)),
+    outpost_filename_key(CAST(sqlc.arg(markdown_name) AS TEXT)),
+    outpost_filename_key(CAST(sqlc.arg(alternate_markdown_name) AS TEXT)))
+ORDER BY same_parent DESC, rel_path
+LIMIT sqlc.arg(page_size);
