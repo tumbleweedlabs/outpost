@@ -20,10 +20,14 @@ export function useNotesPreferences(userID: string) {
   return {
     layout: preferences?.notes_layout ?? 'compact',
     sort: preferences?.notes_sort ?? 'modified',
+    templatesFolderID: preferences?.notes_templates_folder_id,
+    dailyFolderID: preferences?.notes_daily_folder_id,
+    dailyTemplateID: preferences?.notes_daily_template_id ?? '',
     disabled: !preferences || save.isPending,
     error: save.error ?? error,
     setLayout: (layout: NotesLayout) => save.mutate({ notes_layout: layout }),
     setSort: (sort: NotesSort) => save.mutate({ notes_sort: sort }),
+    save: save.mutate,
   };
 }
 
