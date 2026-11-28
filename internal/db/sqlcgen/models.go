@@ -463,24 +463,25 @@ type Session struct {
 }
 
 type ShareLink struct {
-	ID              string         `json:"id"`
-	WorkspaceID     string         `json:"workspace_id"`
-	UserID          string         `json:"user_id"`
-	ItemID          string         `json:"item_id"`
-	TokenHash       string         `json:"token_hash"`
-	TokenCiphertext sql.NullString `json:"token_ciphertext"`
-	Label           string         `json:"label"`
-	Permission      string         `json:"permission"`
-	PasswordHash    sql.NullString `json:"password_hash"`
-	PasswordVersion int64          `json:"password_version"`
-	ExpiresAt       sql.NullString `json:"expires_at"`
-	RevokedAt       sql.NullString `json:"revoked_at"`
-	RevokedReason   string         `json:"revoked_reason"`
-	ViewCount       int64          `json:"view_count"`
-	DownloadCount   int64          `json:"download_count"`
-	LastAccessedAt  sql.NullString `json:"last_accessed_at"`
-	CreatedAt       string         `json:"created_at"`
-	UpdatedAt       string         `json:"updated_at"`
+	ID                 string         `json:"id"`
+	WorkspaceID        string         `json:"workspace_id"`
+	UserID             string         `json:"user_id"`
+	ItemID             string         `json:"item_id"`
+	TokenHash          string         `json:"token_hash"`
+	TokenCiphertext    sql.NullString `json:"token_ciphertext"`
+	Label              string         `json:"label"`
+	Permission         string         `json:"permission"`
+	PasswordHash       sql.NullString `json:"password_hash"`
+	PasswordVersion    int64          `json:"password_version"`
+	ExpiresAt          sql.NullString `json:"expires_at"`
+	RevokedAt          sql.NullString `json:"revoked_at"`
+	RevokedReason      string         `json:"revoked_reason"`
+	ViewCount          int64          `json:"view_count"`
+	DownloadCount      int64          `json:"download_count"`
+	LastAccessedAt     sql.NullString `json:"last_accessed_at"`
+	CreatedAt          string         `json:"created_at"`
+	UpdatedAt          string         `json:"updated_at"`
+	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
 }
 
 type User struct {

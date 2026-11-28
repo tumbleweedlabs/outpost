@@ -375,7 +375,7 @@ func TestContactGroupLosslessCards(t *testing.T) {
 func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 	migrations := fstest.MapFS{}
 	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00028_" {
+		if entry.Name() >= "00029_" {
 			continue
 		}
 		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
@@ -401,9 +401,9 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v27-*.db"))
+	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v28-*.db"))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version 27 pre-migration backup, got %v (%v)", backups, err)
+		t.Fatalf("expected one version 28 pre-migration backup, got %v (%v)", backups, err)
 	}
 	headers := sameOriginHeaders(upgraded)
 	resp, body := doJSONReq(t, upgraded, "POST", book+"/groups", map[string]string{"name": "Friends"}, cookie, headers)

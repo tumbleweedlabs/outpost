@@ -51,6 +51,7 @@ type CalendarEventResource struct {
 type CalendarEventDocument struct {
 	CalendarEventResource
 	ICalendar string `json:"icalendar"`
+	agenda.Details
 }
 
 type calendarOutput struct {
@@ -118,10 +119,21 @@ func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 
 func eventJSON(row sqlcgen.CalendarEvent) *calendarEventOutput {
 	tag := calendarETag(row.ID, row.Version)
-	end, zone := calendarEnd(row.StartsAt, row.UnresolvedStartZone, row.EndsAt, row.UnresolvedEndZone, row.Ical)
+	payload, err := agenda.Inspect(row.Ical)
+	if err != nil {
+		payload.Details = agenda.Details{WallStart: row.StartsAt, Availability: "busy", Attendees: []string{}}
+	}
+	end, zone := row.EndsAt, row.UnresolvedEndZone
+	if end == "" {
+		end, zone = payload.End, payload.EndZone
+		if end == "" {
+			end, zone = row.StartsAt, row.UnresolvedStartZone
+		}
+	}
 	return &calendarEventOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarEventDocument{
 		CalendarEventResource: CalendarEventResource{ID: row.ID, CalendarID: row.CalendarID, Summary: row.Summary, Start: row.StartsAt, StartZone: row.UnresolvedStartZone, End: end, EndZone: zone, EditableStart: row.EditableStart, Recurring: row.Recurring, ETag: tag},
-		ICalendar:             row.Ical}}
+		ICalendar:             row.Ical, Details: payload.Details,
+	}}
 }
 
 func calendarEnd(start, startZone, end, zone, raw string) (string, string) {
@@ -235,6 +247,7 @@ func calendarOperation(name, method, path, summary string) huma.Operation {
 func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendars(api, deps)
 	registerCalendarEvents(api, deps)
+	registerCalendarEventDuplicate(api, deps)
 }
 
 func registerCalendars(api huma.API, deps Dependencies) {
@@ -400,11 +413,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := id.Parse(id.PrefixCalendar, in.Body.CalendarID); err != nil {
-			return nil, NewProblem(422, "invalid_calendar_event", "Supply a valid Calendar ID.")
-		}
 		q := creationQueries(ctx)
-		if _, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: in.Body.CalendarID}); err != nil {
+		if err := requireEventCalendar(ctx, q, p.WorkspaceID, in.Body.CalendarID); err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
 		entityID, err := id.New(id.PrefixEvent)
@@ -434,7 +444,10 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 	})
 	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit a single event"), func(ctx context.Context, in *struct {
 		CalendarConditional
-		Body agenda.Fields
+		Body struct {
+			agenda.Fields
+			CalendarID *string `json:"calendar_id,omitempty" doc:"Move the event to this local Calendar."`
+		}
 	}) (*calendarEventOutput, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarEventOutput, error) {
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
@@ -444,11 +457,15 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
-			payload, err := agenda.Patch(row.Ical, in.Body)
+			payload, err := agenda.Patch(row.Ical, in.Body.Fields)
 			if err != nil {
 				return nil, calendarFieldsError(err)
 			}
-			row, err = replaceCalendarEventTx(ctx, deps, q, row, payload)
+			calendarID := row.CalendarID
+			if in.Body.CalendarID != nil {
+				calendarID = *in.Body.CalendarID
+			}
+			row, err = replaceCalendarEventTx(ctx, deps, q, row, calendarID, payload)
 			if err != nil {
 				return nil, err
 			}
@@ -472,4 +489,12 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, deleteCalendarEventTx(ctx, deps, q, row)
 		})
 	})
+}
+
+func requireEventCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, calendarID string) error {
+	if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
+		return NewProblem(422, "invalid_calendar_event", "Supply a valid Calendar ID.")
+	}
+	_, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
+	return err
 }
