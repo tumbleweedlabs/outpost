@@ -95,22 +95,33 @@ export function DriveOrganizeDialog({ userID, action, close, submit, refresh }: 
   }
 
   const title = action.kind === 'rename' ? 'Rename item' : 'New folder';
+  const originalName = action.kind === 'rename' ? action.item.name : '';
+  const lastDot = action.kind === 'rename' && action.item.kind === 'file' ? originalName.lastIndexOf('.') : -1;
+  const hasExtension = lastDot > 0 && lastDot < originalName.length - 1;
+  const basename = hasExtension ? originalName.slice(0, lastDot) : originalName;
+  const extension = hasExtension ? originalName.slice(lastDot) : '';
+  const extensionID = nameID + '-extension';
+  const hiddenID = nameID + '-hidden';
+  const description = [extension && extensionID, hiddenName && hiddenID].filter(Boolean).join(' ') || undefined;
+
   function submitName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = firstField.current?.value;
-    if (name) void run(name);
+    if (name) void run(name + extension);
   }
   return (
     <Dialog title={title} testID="drive-name" variant="account"
       initialFocus={firstField} close={() => { if (!pending) close(); }}>
       <form className="account-form" onSubmit={submitName}>
-        <label className="account-field" htmlFor={nameID}>Name
+        <div className={extension ? 'account-field grid-cols-[minmax(0,1fr)_fit-content(40%)] items-center gap-x-2' : 'account-field'}>
+          <label className="col-span-full" htmlFor={nameID}>Name</label>
           <input ref={firstField} id={nameID} required autoComplete="off"
-            aria-describedby={hiddenName ? nameID + '-hidden' : undefined}
+            aria-describedby={description}
             onChange={(event) => setHiddenName(event.target.value.startsWith('.'))}
-            defaultValue={action.kind === 'rename' ? action.item.name : undefined} disabled={pending} />
-        </label>
-        {hiddenName && <p id={nameID + '-hidden'} className="muted" role="status">This name starts with a dot and will be hidden in Drive.</p>}
+            defaultValue={basename} disabled={pending} />
+          {extension && <span id={extensionID} className="muted min-w-0 wrap-anywhere" dir="auto">{extension}</span>}
+        </div>
+        {hiddenName && <p id={hiddenID} className="muted" role="status">This name starts with a dot and will be hidden in Drive.</p>}
         {error && <p className="drive-error" role="alert">{error}</p>}
         <div className="account-actions">
           <button type="submit" className="primary-button" disabled={pending}>{action.kind === 'rename' ? 'Rename' : 'Create folder'}</button>
