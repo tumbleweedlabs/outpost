@@ -277,12 +277,18 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 	for i, row := range rows {
 		previousParent := row.ParentID
 		originalName, originalPath, originalClass := row.Name, row.RelPath, row.Classification
+		preserveBody := true
 		row.RelPath = target.relPath + strings.TrimPrefix(row.RelPath, old.RelPath)
 		row.Name = path.Base(row.RelPath)
 		if i == 0 {
 			row.ParentID, row.Classification = parentID, target.class
 			if row.Kind == "file" {
-				row.SizeBytes, row.ModifiedNs = target.info.Size(), target.info.ModTime().UnixNano()
+				size, modified := target.info.Size(), target.info.ModTime().UnixNano()
+				preserveBody = row.SizeBytes == size && row.ModifiedNs == modified
+				if row.ContentHash != "" && target.contentHash != "" {
+					preserveBody = row.ContentHash == target.contentHash
+				}
+				row.SizeBytes, row.ModifiedNs = size, modified
 			}
 			row.SelfWrite = selfWriteFingerprint(target.info)
 		} else {
@@ -307,7 +313,7 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 		}
 		if toTrash {
 			if i == 0 {
-				if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, originalName, originalPath, row.Kind, originalClass, false, true); err != nil {
+				if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, originalName, originalPath, row.Kind, originalClass, false, preserveBody); err != nil {
 					return old, nil, err
 				}
 			} else {
@@ -316,7 +322,7 @@ func (s *Service) relocateSubtree(ctx context.Context, q *sqlcgen.Queries, works
 				}
 			}
 		} else {
-			if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, row.Name, row.RelPath, row.Kind, row.Classification, false, true); err != nil {
+			if err := s.syncDriveFTSTx(ctx, q, workspaceID, row.ID, row.Name, row.RelPath, row.Kind, row.Classification, false, preserveBody); err != nil {
 				return old, nil, err
 			}
 		}

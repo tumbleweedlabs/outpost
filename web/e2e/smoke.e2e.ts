@@ -763,7 +763,7 @@ test.describe('Drive', () => {
     const root = join(dataDir, 'storage', 'users', 'drive-smoke');
     await writeFile(join(root, 'Files', 'Reports', 'Café Quarterly Report.pdf'), 'pdf bytes');
     await writeFile(join(root, 'Files', 'Reports', 'Quarterly Draft.txt'), 'draft bytes');
-    await writeFile(join(root, 'Files', 'Reports', '<img src=x> Memo.txt'), 'memo bytes');
+    await writeFile(join(root, 'Files', 'Reports', '<img src=x> Memo.txt'), 'Notes on <img src=x> citrusatlas.');
     await mkdir(join(root, '.git'), { recursive: true });
     await writeFile(join(root, '.git', 'Quarterly-internal.txt'), 'tool dir');
 
@@ -812,6 +812,12 @@ test.describe('Drive', () => {
     await expect(results.getByRole('rowheader', { name: '<img src=x> Memo.txt' })).toBeVisible();
     await expect(results.locator('img')).toHaveCount(0);
     await expect(results.locator('mark').first()).toHaveText('Memo');
+
+    await searchBox.fill('citrusatlas');
+    const bodyMatch = results.getByRole('row').filter({ has: page.getByRole('link', { name: '<img src=x> Memo.txt' }) });
+    await expect(bodyMatch).toContainText('Notes on <img src=x> citrusatlas.');
+    await expect(bodyMatch.locator('mark')).toHaveText('citrusatlas');
+    await expect(bodyMatch.locator('img')).toHaveCount(0);
 
     // Exclusions + sorting + filter chips + dotfile/tool-dir rules.
     await searchBox.fill('quarterly -draft');

@@ -387,6 +387,9 @@ export function DriveSearchResults({
                         {hit.in_trash && <span className="drive-badge">Trash</span>}
                         {hit.hidden && <span className="drive-badge">Hidden</span>}
                       </div>
+                      {hit.body_snippet && (
+                        <p className="drive-search-snippet"><bdi><HighlightedTextView value={hit.body_snippet} /></bdi></p>
+                      )}
                     </th>
                     <td className="drive-search-path"><bdi><HighlightedTextView value={hit.path_highlight} /></bdi></td>
                     <td>{formatHitType(hit)}</td>
