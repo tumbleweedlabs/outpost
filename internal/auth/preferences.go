@@ -38,6 +38,7 @@ type Preferences struct {
 	CalendarWeekStart          string                     `json:"calendar_week_start" enum:"sunday,monday"`
 	CalendarTimeFormat         string                     `json:"calendar_time_format" enum:"12h,24h"`
 	CalendarTimezone           string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
+	CalendarBirthdaysHidden    bool                       `json:"calendar_birthdays_hidden" doc:"Hide the local read-only Birthdays Calendar."`
 	ShowHiddenFiles            bool                       `json:"show_hidden_files"`
 	Shortcuts                  map[string]string          `json:"shortcuts"`
 	ETag                       string                     `json:"etag"`
@@ -61,6 +62,7 @@ type PreferencePatch struct {
 	CalendarWeekStart          *string                     `json:"calendar_week_start,omitempty" enum:"sunday,monday"`
 	CalendarTimeFormat         *string                     `json:"calendar_time_format,omitempty" enum:"12h,24h"`
 	CalendarTimezone           *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
+	CalendarBirthdaysHidden    *bool                       `json:"calendar_birthdays_hidden,omitempty"`
 	ShowHiddenFiles            *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -209,6 +211,9 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 				}
 			}
 			prefs.CalendarTimezone = *zone
+		}
+		if patch.CalendarBirthdaysHidden != nil {
+			prefs.CalendarBirthdaysHidden = *patch.CalendarBirthdaysHidden
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

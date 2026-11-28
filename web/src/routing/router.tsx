@@ -96,7 +96,13 @@ const calendar = createRoute({
 const contacts = createRoute({
   getParentRoute: () => workspace,
   path: '/contacts',
-  component: () => <ContactsPage userID={contacts.useRouteContext().user.id} />,
+  validateSearch: ({ contact }: Record<string, unknown>): { contact?: string } =>
+    typeof contact === 'string' && /^cnt_[0-9a-f-]{36}$/.test(contact) ? { contact } : {},
+  component: () => {
+    const navigate = contacts.useNavigate();
+    return <ContactsPage userID={contacts.useRouteContext().user.id} contactID={contacts.useSearch().contact ?? ''}
+      onSelectContact={(contact) => { void navigate({ search: { contact: contact || undefined }, replace: true, resetScroll: false }); }} />;
+  },
 });
 
 const notes = createRoute({
