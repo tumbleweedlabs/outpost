@@ -11,6 +11,8 @@ export type NotesLayout = components['schemas']['Preferences']['notes_layout'];
 export type NoteDocument = components['schemas']['NoteDocument'];
 export type NoteSaveResult = components['schemas']['NoteSaveResult'];
 export type NoteList = components['schemas']['NoteList'];
+export type NoteTag = components['schemas']['NoteTag'];
+type NoteTagList = components['schemas']['NoteTagList'];
 
 export interface NoteConflictDetails {
   detail: string;
@@ -62,9 +64,23 @@ export function useNoteFolders(userID: string, enabled = true) {
   });
 }
 
-export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false) {
+export function useNoteTags(userID: string, enabled: boolean) {
+  return useInfiniteQuery<NoteTagList, Error, InfiniteData<NoteTagList>, QueryKey, string | undefined>({
+    queryKey: ['notes', userID, 'tags'],
+    enabled,
+    initialPageParam: undefined,
+    retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
+    refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    queryFn: async ({ signal, pageParam }) => requireData(await apiClient.GET('/api/v1/notes/tags', {
+      signal, params: { query: { cursor: pageParam } },
+    })),
+  });
+}
+
+export function useNotesList(userID: string, sort: NotesSort, parentID?: string, direct = false, preview = false, tag?: string) {
   return useInfiniteQuery<NoteList, Error, InfiniteData<NoteList>, QueryKey, string | undefined>({
-    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview],
+    queryKey: ['notes', userID, 'list', parentID ?? null, sort, direct, preview, tag ?? null],
     initialPageParam: undefined,
     retry: (failureCount, error) => !isIndexing(error) && failureCount < 1,
     refetchInterval: (query) => (isIndexing(query.state.error) ? 1000 : false),
@@ -72,7 +88,7 @@ export function useNotesList(userID: string, sort: NotesSort, parentID?: string,
     queryFn: async ({ signal, pageParam }): Promise<NoteList> => requireData(
       await apiClient.GET('/api/v1/notes', {
         signal,
-        params: { query: { parent_id: parentID, sort, direct, preview, cursor: pageParam } },
+        params: { query: { parent_id: parentID, sort, direct, preview, tag, cursor: pageParam } },
       }),
     ),
   });

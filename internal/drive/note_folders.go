@@ -96,11 +96,19 @@ func (s *Service) UnregisterNoteFolder(ctx context.Context, workspaceID, itemID 
 		deleted, err := q.DeleteNoteFolderRegistration(ctx, sqlcgen.DeleteNoteFolderRegistrationParams{
 			WorkspaceID: workspaceID, ItemID: itemID,
 		})
-		if err == nil && deleted == 0 {
+		if err != nil {
+			return false, err
+		}
+		if deleted == 0 {
 			return false, ErrNotFound
 		}
-		if err != nil || lookupErr != nil || strings.HasPrefix(folder.RelPath, trashDirectory+"/") {
-			return deleted != 0, err
+		if s.noteMetadataEnabled {
+			if err := pruneUnregisteredNoteMetadataTx(ctx, q, workspaceID); err != nil {
+				return false, err
+			}
+		}
+		if lookupErr != nil || strings.HasPrefix(folder.RelPath, trashDirectory+"/") {
+			return true, nil
 		}
 		return true, s.syncDriveNoteFolderBodiesTx(ctx, q, workspaceID, folder.RelPath)
 	})
@@ -111,8 +119,8 @@ func (s *Service) changeNoteMetadata(ctx context.Context, workspaceID, resourceT
 	update func(context.Context, *sqlcgen.Queries) (bool, error),
 ) error {
 	unlock := s.lockWorkspace(workspaceID)
-	defer unlock()
 	if err := s.workspaceStatus(workspaceID); err != nil {
+		unlock()
 		return err
 	}
 	var change wsync.Change
@@ -131,6 +139,12 @@ func (s *Service) changeNoteMetadata(ctx context.Context, workspaceID, resourceT
 	})
 	if err == nil && change.Seq != 0 {
 		s.sync.NotifyChange(change)
+	}
+	unlock()
+	if err == nil && change.Seq != 0 && s.noteMetadataEnabled && resourceType == "note_folder" && op == wsync.OpUpsert {
+		if refreshErr := s.refreshRegisteredNoteMetadata(context.WithoutCancel(ctx), workspaceID); refreshErr != nil {
+			s.logger.WarnContext(ctx, "could not refresh Notes after changing Note Folders", "error", refreshErr)
+		}
 	}
 	return err
 }

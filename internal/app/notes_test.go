@@ -3,14 +3,20 @@ package app_test
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -351,5 +357,157 @@ func TestObsidianFixtureCorpusRoundTripPreservesExactBytes(t *testing.T) {
 				t.Fatalf("surgical save mutated untouched prefix bytes for %s", entry.File)
 			}
 		})
+	}
+}
+
+func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
+	content := "\xef\xbb\xbf---\r\ntitle: \"Indexed title\" # keep\r\ntags: [Project/Alpha, project/beta]\r\naliases:\r\n  - Another name\r\n---\r\n# Heading\r\n\r\nSetext heading\r\n--------------\r\n\r\n#project/alpha #local\r\n\r\n`#code` %% #comment %% \\#escaped [[Other#fragment]]\r\n\r\n~~~\r\n# Not a heading #fenced\r\n~~~\r\n"
+	doc := createNoteHTTP(t, f, map[string]any{"name": "Metadata.md", "content": content}, nil)
+	createNoteHTTP(t, f, map[string]any{"name": "Second.md", "content": "#project/gamma"}, nil)
+
+	type tag struct {
+		Path  string `json:"path"`
+		Count int    `json:"count"`
+	}
+	path := notesBasePath + "/tags"
+	tags := func(cookie *http.Cookie, headers map[string]string) []tag {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, headers)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		return decodeIsolation[struct{ Items []tag }](t, body).Items
+	}
+	if got := tags(f.aliceCookie, nil); !slices.Equal(got, []tag{
+		{"local", 1}, {"project", 2}, {"project/alpha", 1}, {"project/beta", 1}, {"project/gamma", 1},
+	}) {
+		t.Fatalf("unexpected nested tag counts: %+v", got)
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, path+"?limit=2", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	tagPage := decodeIsolation[drive.NoteTagList](t, body)
+	if len(tagPage.Items) != 2 || !tagPage.HasMore || tagPage.NextCursor == nil {
+		t.Fatalf("expected a paginated tag list: %+v", tagPage)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, path+"?cursor="+url.QueryEscape(*tagPage.NextCursor), nil, f.bobCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+	if got := tags(f.bobCookie, nil); len(got) != 0 {
+		t.Fatalf("another Workspace received tags: %+v", got)
+	}
+	if got := tags(f.adminCookie, nil); len(got) != 0 {
+		t.Fatalf("Admin received tags from another Workspace: %+v", got)
+	}
+	status, bobToken := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
+	if status != http.StatusOK {
+		t.Fatalf("test Bearer exchange returned %d", status)
+	}
+	if got := tags(nil, bearer(bobToken.Access)); len(got) != 0 {
+		t.Fatalf("another Workspace received tags via Bearer: %+v", got)
+	}
+
+	list := func(query string) drive.NoteList {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, notesBasePath+query, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusOK, "")
+		return decodeIsolation[drive.NoteList](t, body)
+	}
+	if got := list("?tag=PROJECT%2FALPHA&parent_id=" + folder.ID); len(got.Items) != 1 || got.Items[0].ID != doc.ID {
+		t.Fatalf("tag filter did not find the tagged note: %+v", got)
+	}
+	page := list("?tag=project&limit=1")
+	if len(page.Items) != 1 || !page.HasMore || page.NextCursor == nil || len(list("?tag=project&limit=1&cursor="+url.QueryEscape(*page.NextCursor)).Items) != 1 {
+		t.Fatalf("parent tag matches must paginate: %+v", page)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"?tag=local&cursor="+url.QueryEscape(*page.NextCursor), nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "")
+
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, notesBasePath+"/"+doc.ID+"/metadata", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	metadata := decodeIsolation[struct {
+		Title    string
+		Aliases  []string
+		Headings []struct {
+			Text string
+			Line int
+		}
+	}](t, body)
+	if metadata.Title != "Indexed title" || !slices.Equal(metadata.Aliases, []string{"Another name"}) ||
+		len(metadata.Headings) != 2 || metadata.Headings[0].Text != "Heading" || metadata.Headings[0].Line != 7 ||
+		metadata.Headings[1].Text != "Setext heading" || metadata.Headings[1].Line != 9 {
+		t.Fatalf("unexpected parsed metadata: %+v", metadata)
+	}
+
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = doc.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+doc.ID, map[string]any{"content": "# Saved\n\n#saved"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if got := list("?tag=saved").Items; len(got) != 1 || got[0].ID != doc.ID || len(list("?tag=local").Items) != 0 {
+		t.Fatalf("save did not replace tag membership: %+v", got)
+	}
+
+	root := f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID)
+	notePath := filepath.Join(root, filepath.FromSlash(doc.Path))
+	if err := os.WriteFile(notePath, []byte("---\ntags: [External/New]\n---\n# Updated elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyDrive(t, 10*time.Second, "external tag refresh", func() bool {
+		got := list("?tag=external").Items
+		return len(got) == 1 && got[0].ID == doc.ID && len(list("?tag=saved").Items) == 0
+	})
+	if err := os.Remove(notePath); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyDrive(t, 10*time.Second, "external tag removal", func() bool {
+		return len(list("?tag=external").Items) == 0
+	})
+
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, notesBasePath+"/folders/"+folder.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	if got := tags(f.aliceCookie, nil); len(got) != 0 {
+		t.Fatalf("unregistered folder contributed tags: %+v", got)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+folder.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
+	if got := tags(f.aliceCookie, nil); !slices.Equal(got, []tag{{"project", 1}, {"project/gamma", 1}}) {
+		t.Fatalf("registering a folder did not index existing Notes: %+v", got)
+	}
+}
+
+func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
+	t.Parallel()
+	migrations := fstest.MapFS{}
+	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
+		if entry.Name() >= "00016_" {
+			continue
+		}
+		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
+	}
+	dataDir := t.TempDir()
+	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
+	_, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
+	source, err := os.ReadFile("../../testdata/obsidian/01-lf-frontmatter-ofm.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := isolationFixture{ti: older, aliceCookie: cookie}
+	doc := createNoteHTTP(t, f, map[string]any{"name": "Existing.md", "content": string(source)}, nil)
+	if err := older.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	resp, body := driveGetAfterIndex(t, upgraded, cookie, notesBasePath+"?tag=architecture")
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	items := decodeIsolation[drive.NoteList](t, body).Items
+	if len(items) != 1 || items[0].ID != doc.ID {
+		t.Fatalf("upgrade failed to index the existing note under its original identity: %+v", items)
+	}
+	if got := getNoteHTTP(t, upgraded, cookie, doc.ID).Content; got != string(source) {
+		t.Fatal("metadata upgrade changed existing Markdown bytes")
 	}
 }

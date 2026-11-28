@@ -129,6 +129,13 @@ type DriveWorkspace struct {
 	LocalRootInode          string `json:"local_root_inode"`
 }
 
+type EligibleNote struct {
+	WorkspaceID    string      `json:"workspace_id"`
+	ItemID         string      `json:"item_id"`
+	NoteFolderID   string      `json:"note_folder_id"`
+	ContentVersion interface{} `json:"content_version"`
+}
+
 type EncryptionKey struct {
 	OwnerID    string `json:"owner_id"`
 	WrappedDek string `json:"wrapped_dek"`
@@ -148,6 +155,20 @@ type IdempotencyKey struct {
 	ResponseBody        []byte `json:"response_body"`
 	CreatedAt           string `json:"created_at"`
 	ExpiresAt           string `json:"expires_at"`
+}
+
+type IndexedNoteMetadatum struct {
+	WorkspaceID    string      `json:"workspace_id"`
+	ItemID         string      `json:"item_id"`
+	NoteFolderID   string      `json:"note_folder_id"`
+	ContentVersion interface{} `json:"content_version"`
+	Name           string      `json:"name"`
+	RelPath        string      `json:"rel_path"`
+	ModifiedNs     int64       `json:"modified_ns"`
+	Title          interface{} `json:"title"`
+	Headings       string      `json:"headings"`
+	Tags           string      `json:"tags"`
+	Aliases        string      `json:"aliases"`
 }
 
 type InstanceBootstrap struct {
@@ -210,9 +231,25 @@ type NoteFolder struct {
 	Position    int64  `json:"position"`
 }
 
+type NoteMetadatum struct {
+	WorkspaceID    string `json:"workspace_id"`
+	ItemID         string `json:"item_id"`
+	ContentVersion string `json:"content_version"`
+	Title          string `json:"title"`
+	Headings       string `json:"headings"`
+	Tags           string `json:"tags"`
+	Aliases        string `json:"aliases"`
+}
+
 type NotePin struct {
 	WorkspaceID string `json:"workspace_id"`
 	ItemID      string `json:"item_id"`
+}
+
+type NoteTagPath struct {
+	WorkspaceID string `json:"workspace_id"`
+	ItemID      string `json:"item_id"`
+	Path        string `json:"path"`
 }
 
 type OauthApproval struct {
