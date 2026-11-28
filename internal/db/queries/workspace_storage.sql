@@ -12,14 +12,14 @@ WHERE workspaces.local_root_override <> '';
 UPDATE workspaces SET local_root_override = ? WHERE id = ?;
 
 -- name: GetWorkspaceS3Override :one
-SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at
+SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at, w.permissions
 FROM workspace_s3_overrides AS w
 JOIN workspaces AS ws ON ws.id = w.workspace_id
 JOIN users AS u ON u.id = ws.user_id
 WHERE w.workspace_id = ?;
 
 -- name: ListWorkspaceS3Overrides :many
-SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at
+SELECT w.workspace_id, ws.user_id, u.storage_slug, w.endpoint, w.region, w.bucket, w.prefix, w.path_style, w.access_key_id_enc, w.secret_access_key_enc, w.updated_at, w.permissions
 FROM workspace_s3_overrides AS w
 JOIN workspaces AS ws ON ws.id = w.workspace_id
 JOIN users AS u ON u.id = ws.user_id
@@ -27,8 +27,8 @@ ORDER BY w.workspace_id;
 
 -- name: UpsertWorkspaceS3Override :exec
 INSERT INTO workspace_s3_overrides (
-    workspace_id, endpoint, region, bucket, prefix, path_style, access_key_id_enc, secret_access_key_enc, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    workspace_id, endpoint, region, bucket, prefix, path_style, access_key_id_enc, secret_access_key_enc, updated_at, permissions
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (workspace_id) DO UPDATE SET
     endpoint = excluded.endpoint,
     region = excluded.region,
@@ -37,7 +37,8 @@ ON CONFLICT (workspace_id) DO UPDATE SET
     path_style = excluded.path_style,
     access_key_id_enc = excluded.access_key_id_enc,
     secret_access_key_enc = excluded.secret_access_key_enc,
-    updated_at = excluded.updated_at;
+    updated_at = excluded.updated_at,
+    permissions = excluded.permissions;
 
 -- name: DeleteWorkspaceS3Override :exec
 DELETE FROM workspace_s3_overrides WHERE workspace_id = ?;

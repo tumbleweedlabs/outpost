@@ -29,7 +29,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
   const { noteId: noteID } = useParams({ strict: false });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { canWrite, readOnly } = useDriveUploads();
+  const { canWrite, canDelete, readOnly } = useDriveUploads();
   const [justCreatedID, setJustCreatedID] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<NoteFolder>();
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -101,7 +101,7 @@ export function NotesPage({ userID, search }: { userID: string; search: NoteSear
     pin: (note) => pin.mutate(note),
     pinPending: pin.isPending,
     startDrag: (event, note) => {
-      if (!canWrite || dropMove.isPending || note.id === noteID) {
+      if (!canDelete || dropMove.isPending || note.id === noteID) {
         event.preventDefault();
         return;
       }

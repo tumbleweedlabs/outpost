@@ -13,7 +13,7 @@ type WorkspaceStorage = components['schemas']['WorkspaceStorage'];
 type WorkspaceS3View = components['schemas']['WorkspaceS3View'];
 
 function formatS3Summary(s3: WorkspaceS3View) {
-  const path = s3.prefix ? `${s3.bucket}/${s3.prefix}` : s3.bucket;
+  const path = s3.prefix ? `${s3.bucket}/${s3.prefix}` : `${s3.bucket}/ (bucket root)`;
   return `${s3.endpoint} · ${path}`;
 }
 
@@ -60,6 +60,10 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
   const action = useAction();
   const stepUp = useStepUp();
   const [mode, setMode] = useState<'local' | 's3'>(storage.s3 ? 's3' : 'local');
+  const [bucket, setBucket] = useState(storage.s3?.bucket ?? '');
+  const [prefix, setPrefix] = useState(storage.s3?.prefix ?? '');
+  const [write, setWrite] = useState(storage.s3?.write ?? false);
+  const [remove, setRemove] = useState(storage.s3?.delete ?? false);
   const localFieldID = useId();
   const s3EndpointID = useId();
   const errorID = useId();
@@ -85,6 +89,14 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
           <dt>Effective backend</dt>
           <dd>{storage.backend === 's3' ? 'S3-compatible storage' : 'Local directory'}</dd>
         </div>
+        {storage.backend === 's3' && (
+          <div><dt>Write and Delete verification</dt>
+            <dd>{storage.verified_write ? (storage.verified_delete ? 'Write and Delete verified' : 'Write verified') : 'Write and Delete unavailable'}</dd>
+          </div>
+        )}
+        {storage.s3 && (
+          <div><dt>Effective S3 location</dt><dd><code className="break-all">{formatS3Summary(storage.s3)}</code></dd></div>
+        )}
         {storage.default_backend === 's3' && storage.default_s3 ? (
           <div><dt>Instance default S3</dt><dd><code className="break-all">{formatS3Summary(storage.default_s3)}</code></dd></div>
         ) : storage.default_path ? (
@@ -123,6 +135,8 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
                   region: value(form, 's3_region').trim(),
                   bucket: value(form, 's3_bucket').trim(),
                   prefix: value(form, 's3_prefix').trim(),
+                  write,
+                  delete: remove,
                   path_style: form.has('s3_path_style'),
                   ...(accessKeyID ? { access_key_id: accessKeyID } : {}),
                   ...(secretAccessKey ? { secret_access_key: secretAccessKey } : {}),
@@ -213,7 +227,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
             <Field
               label="Bucket"
               name="s3_bucket"
-              defaultValue={storage.s3?.bucket ?? ''}
+              value={bucket}
               readOnly={storage.locked}
               disabled={action.pending}
               required={!storage.locked}
@@ -221,20 +235,41 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              onChange={() => { action.clearError(); clearSaved(); }}
+              onChange={(event) => { setBucket(event.target.value); action.clearError(); clearSaved(); }}
             />
             <Field
               label="Prefix (optional)"
               name="s3_prefix"
-              defaultValue={storage.s3?.prefix ?? ''}
+              value={prefix}
               readOnly={storage.locked}
               disabled={action.pending}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
-              onChange={() => { action.clearError(); clearSaved(); }}
+              onChange={(event) => { setPrefix(event.target.value); action.clearError(); clearSaved(); }}
+              hint="Leave blank to use the bucket root."
             />
+            {bucket.trim() && <p>Effective S3 location <code className="break-all">{bucket.trim()}/{prefix.trim().replace(/^\/+|\/+$/g, '') || ' (bucket root)'}</code></p>}
+            <label className="check-field">
+              <input type="checkbox" checked disabled />
+              <span>Read (required)</span>
+            </label>
+            <label className="check-field">
+              <input type="checkbox" checked={write} disabled={storage.locked || action.pending}
+                onChange={(event) => {
+                  setWrite(event.target.checked);
+                  if (!event.target.checked) setRemove(false);
+                  action.clearError();
+                  clearSaved();
+                }} />
+              <span>Write</span>
+            </label>
+            <label className="check-field">
+              <input type="checkbox" checked={remove} disabled={!write || storage.locked || action.pending}
+                onChange={(event) => { setRemove(event.target.checked); action.clearError(); clearSaved(); }} />
+              <span>Delete</span>
+            </label>
             <label className="check-field">
               <input
                 type="checkbox"
@@ -247,7 +282,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
             </label>
             {!storage.locked && <>
               <Field
-                label="Access key ID"
+                label="Access key ID (keyID)"
                 name="s3_access_key_id"
                 required={!storage.s3?.access_key_id_set}
                 disabled={action.pending}
@@ -261,7 +296,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
                   : 'Required for authenticating to S3.'}
               />
               <Field
-                label="Secret access key"
+                label="Secret access key (applicationKey)"
                 name="s3_secret_access_key"
                 type="password"
                 required={!storage.s3?.secret_access_key_set}
@@ -277,11 +312,7 @@ function WorkspaceStorageForm({ userID, storage, saved, clearSaved, onSaved }: {
         )}
 
         {!storage.locked && <>
-          <p>
-            {mode === 's3'
-              ? 'Saving binds Drive to this S3 bucket. Existing files stay where they are.'
-              : 'Saving switches which storage appears in Drive. Existing files stay where they are.'}
-          </p>
+          <p>Changing the storage location points Drive and Notes at the new location. Existing files stay at the old location.</p>
           <SubmitButton pending={action.pending}>Save Workspace storage</SubmitButton>
         </>}
         {fieldError

@@ -44,6 +44,7 @@ func registerAdminWorkspaceStorage(adminAPI, stepUpAPI huma.API, deps Dependenci
 	})
 
 	update := accountOperation("updateAdminWorkspaceStorage", http.MethodPut, path, "Set or clear a Workspace storage override", adminTag)
+	update.Description = "S3 assignments require ListBucket and GetObject at the effective prefix. Write and Delete are optional, and Delete requires Write. Capability failures leave the current assignment active. An empty override prefix selects the bucket root. Reassignment changes the location used by Drive and Notes. Existing bytes stay in the old location."
 	update.Errors = []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusBadGateway, http.StatusServiceUnavailable}
 	huma.Register(stepUpAPI, update, func(ctx context.Context, input *workspaceStorageInput) (*workspaceStorageOutput, error) {
 		svc, p, err := accountService(ctx, deps)
@@ -64,6 +65,7 @@ func registerAdminWorkspaceStorage(adminAPI, stepUpAPI huma.API, deps Dependenci
 
 func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error) error {
 	var problem *Problem
+	var permissionError drive.S3PermissionError
 	switch {
 	case errors.Is(err, drive.ErrNotFound):
 		return mapAuthError(ctx, deps.Logger, auth.ErrNotFound)
@@ -73,6 +75,8 @@ func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error)
 		problem = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, drive.ErrStorageOverlap):
 		problem = NewProblem(http.StatusConflict, "workspace_storage_overlap", err.Error())
+	case errors.As(err, &permissionError):
+		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", permissionError.Error())
 	case errors.Is(err, drive.ErrStorageS3Connect):
 		problem = NewProblem(http.StatusBadGateway, "storage_connection_failed", "Could not connect to S3-compatible storage with those settings.")
 	default:

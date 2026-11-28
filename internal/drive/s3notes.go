@@ -68,6 +68,9 @@ func readS3NoteContent(row sqlcgen.DriveItem, folders []sqlcgen.DriveItem, conte
 }
 
 func (s *Service) renameS3Note(ctx context.Context, m *storageMutation, row sqlcgen.DriveItem, source s3ObjectMeta, name string) (string, error) {
+	if !s.s3Deletable(ctx, m.s3.target) {
+		return "", ErrReadOnly
+	}
 	parent := path.Dir(row.RelPath)
 	child, err := m.s3.equivalentChild(ctx, parent, name, row.Name)
 	if err != nil {

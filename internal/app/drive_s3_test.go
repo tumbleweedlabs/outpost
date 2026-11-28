@@ -91,8 +91,9 @@ func putWorkspaceStorageBody(t *testing.T, ti *testutil.TestInstance, cookie *ht
 	return doJSONReq(t, ti, http.MethodPut, path, body, cookie, sameOriginHeaders(ti))
 }
 
-func attachWorkspaceS3(t *testing.T, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakeS3Server, bucket, prefix string) drive.WorkspaceStorage {
+func attachWorkspaceS3(t *testing.T, ti *testutil.TestInstance, adminCookie *http.Cookie, userID string, s3 *fakeS3Server, bucket, prefix string, readOnly ...bool) drive.WorkspaceStorage {
 	t.Helper()
+	writable := len(readOnly) == 0
 	res, raw := putWorkspaceStorageBody(t, ti, adminCookie, adminUserPath+"/"+userID+"/storage", map[string]any{
 		"backend": "s3",
 		"s3": map[string]any{
@@ -100,6 +101,8 @@ func attachWorkspaceS3(t *testing.T, ti *testutil.TestInstance, adminCookie *htt
 			"region":            s3TestRegion,
 			"bucket":            bucket,
 			"prefix":            prefix,
+			"write":             writable,
+			"delete":            writable,
 			"path_style":        true,
 			"access_key_id":     s3TestAccessKey,
 			"secret_access_key": s3TestSecretKey,
@@ -1228,7 +1231,18 @@ func TestDriveS3RequiresConditionalWriteConformance(t *testing.T) {
 	s3.Put(bucket, "ws/Existing.md", []byte("keep"), time.Time{})
 	s3.IgnoreWriteConditions()
 	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
-	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws", true)
+	// A pre-permission assignment receives zero during the schema migration.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(),
+		"UPDATE workspace_s3_overrides SET permissions = 0 WHERE workspace_id = ?", f.alice.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(f.ti.DataDir), testutil.WithS3HTTPClient(s3.Client()))
+	waitDriveWatch(t, f.ti, f.aliceCookie, "polling", "ready", time.Time{})
+
 	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Existing.md")
 
 	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/capabilities", nil, f.aliceCookie, nil)
@@ -1533,5 +1547,83 @@ func TestDriveS3ProvisioningFailureLeavesAccountUsable(t *testing.T) {
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	if _, exists := s3.Object(bucket, "users/alice/Files/"); exists {
 		t.Fatal("fixture did not fail the starter-folder PUT")
+	}
+}
+
+func TestDriveS3AssignmentPermissions(t *testing.T) {
+	t.Parallel()
+	const bucket = "workspace-permissions"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.FailWrite(http.MethodDelete, "*", http.StatusForbidden)
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	storagePath := adminUserPath + "/" + f.alice.ID + "/storage"
+	settings := map[string]any{
+		"endpoint": s3.URL(), "region": s3TestRegion, "bucket": bucket,
+		"prefix": "", "access_key_id": s3TestAccessKey, "secret_access_key": s3TestSecretKey,
+		"write": false, "delete": true,
+	}
+	save := func() (*http.Response, []byte) {
+		return putWorkspaceStorageBody(t, f.ti, f.adminCookie, storagePath, map[string]any{"backend": "s3", "s3": settings})
+	}
+	res, raw := save()
+	assertAccountStatus(t, res, raw, http.StatusUnprocessableEntity, "validation_failed")
+	settings["delete"] = false
+	res, raw = save()
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	root := decodeIsolation[drive.WorkspaceStorage](t, raw)
+	if root.S3.Prefix != "" || root.S3.Write || root.S3.Delete {
+		t.Fatalf("unexpected Read assignment: %+v", root.S3)
+	}
+	headers := sameOriginHeaders(f.ti)
+	upload := uploadURL("", "Permissions.txt", "")
+	listDrive(t, f.ti, f.aliceCookie, "")
+	res, raw = uploadBytes(t, f.ti, upload, []byte("one"), f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
+
+	settings["write"] = true
+	res, raw = save()
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	listDrive(t, f.ti, f.aliceCookie, "")
+	res, raw = uploadBytes(t, f.ti, upload, []byte("one"), f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	item := decodeIsolation[drive.UploadResult](t, raw)
+	if stored, _ := s3.Object(bucket, "Permissions.txt"); string(stored) != "one" {
+		t.Fatalf("upload did not reach bucket root: %q", stored)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/trash", map[string]any{
+		"item_ids": []string{item.ID},
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
+
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+item.ID,
+		map[string]any{"name": "Renamed.txt"}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
+
+	s3.SetListFail(http.StatusForbidden)
+	res, raw = save()
+	assertAccountStatus(t, res, raw, http.StatusBadGateway, "storage_connection_failed")
+	if !bytes.Contains(raw, []byte("Read check failed")) || bytes.Contains(raw, []byte(s3TestSecretKey)) {
+		t.Fatalf("unexpected Read diagnostic: %s", raw)
+	}
+	s3.SetListFail(0)
+
+	s3.Put(bucket, "External.txt", []byte("external"), time.Now().UTC())
+	if err := f.ti.Instance.Drive().ScanExisting(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "External.txt")
+
+	settings["delete"] = true
+	res, raw = save()
+	assertAccountStatus(t, res, raw, http.StatusBadGateway, "storage_connection_failed")
+	if !bytes.Contains(raw, []byte("Delete check failed")) || bytes.Contains(raw, []byte(s3TestSecretKey)) ||
+		bytes.Contains(raw, []byte(s3TestAccessKey)) || bytes.Contains(raw, []byte("Permissions.txt")) {
+		t.Fatalf("unexpected capability diagnostic: %s", raw)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, storagePath, nil, f.adminCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	active := decodeIsolation[drive.WorkspaceStorage](t, raw)
+	if !active.S3.Write || active.S3.Delete || active.S3.Prefix != "" {
+		t.Fatalf("failed validation changed the assignment: %+v", active.S3)
 	}
 }
