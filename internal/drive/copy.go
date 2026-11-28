@@ -28,7 +28,7 @@ func (s *Service) copySelection(ctx context.Context, workspaceID, folderID strin
 	if err != nil {
 		return TransferResult{}, err
 	}
-	defer m.root.Close()
+	defer m.close()
 	destPath, err := m.folderPath(ctx, folderID)
 	if err != nil {
 		return TransferResult{}, err

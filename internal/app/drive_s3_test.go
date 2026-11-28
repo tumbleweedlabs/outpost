@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -46,6 +48,14 @@ func TestDriveS3DefaultReapsLocalUploadStaging(t *testing.T) {
 	})
 	client := testutil.WithS3HTTPClient(s3.Client())
 	f := newIsolationFixture(t, env, client)
+	driveUploadEventually(t, "S3 starter folders are indexed", func() bool {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath, nil, f.aliceCookie, nil)
+		if res.StatusCode != http.StatusOK {
+			return false
+		}
+		items := decodeIsolation[drive.Listing](t, raw).Items
+		return slices.ContainsFunc(items, func(item drive.Item) bool { return item.Name == "Notes" })
+	})
 	local := t.TempDir()
 	res, raw := putWorkspaceStorageBody(t, f.ti, f.adminCookie, adminUserPath+"/"+f.alice.ID+"/storage", map[string]any{
 		"backend": "local", "local_root": local,
@@ -771,7 +781,7 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "RecoveredAfterOutage.txt")
 }
 
-func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
+func TestDriveS3CapabilitiesAndConditionalWrites(t *testing.T) {
 	t.Parallel()
 	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, "ro-bucket", "ro-bucket-2")
 	mod := time.Date(2026, 4, 6, 8, 0, 0, 0, time.UTC)
@@ -793,14 +803,14 @@ func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
 		} `json:"drive"`
 	}
 
-	// Alice (S3) sees read-only capabilities; Bob (local) sees writable capabilities.
+	// Both storage backends expose the same write capabilities.
 	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/capabilities", nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	if res.Header.Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("capabilities Cache-Control = %q, want private, no-store", res.Header.Get("Cache-Control"))
 	}
 	aliceCap := decodeIsolation[capResp](t, raw)
-	if aliceCap.Drive.Backend != "s3" || !aliceCap.Drive.ReadOnly || aliceCap.Features.DriveWrite || aliceCap.Features.Uploads || !aliceCap.Features.Drive {
+	if aliceCap.Drive.Backend != "s3" || aliceCap.Drive.ReadOnly || !aliceCap.Features.DriveWrite || !aliceCap.Features.Uploads || !aliceCap.Features.Drive {
 		t.Fatalf("unexpected S3 capabilities: %+v", aliceCap)
 	}
 
@@ -819,89 +829,42 @@ func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
 	if hits := searchDrive(t, f.ti, f.bobCookie, nil, docSearch).Items; len(hits) != 0 {
 		t.Fatalf("S3 search hit leaked to another Workspace: %+v", hits)
 	}
-	assertReadOnly := func(name string, res *http.Response, raw []byte) {
-		t.Helper()
-		assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
-		if res.Header.Get("Content-Type") != httpapi.ProblemContentType {
-			t.Fatalf("%s: content-type = %q, want %q", name, res.Header.Get("Content-Type"), httpapi.ProblemContentType)
-		}
-		var prob httpapi.Problem
-		if err := json.Unmarshal(raw, &prob); err != nil || prob.RequestID == "" {
-			t.Fatalf("%s: invalid problem response %s", name, raw)
-		}
+	created, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders",
+		map[string]string{"name": "Empty"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, created, raw, http.StatusCreated, "")
+	if _, ok := s3.Object("ro-bucket", "ws/Empty/"); !ok {
+		t.Fatal("empty folder placeholder was not stored")
 	}
 
-	// Reject every Storage Backend write route with RFC 9457 403 storage_read_only.
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/folders", map[string]string{"name": "New"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("create folder", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, driveItemsPath+"/"+doc.ID, map[string]string{"name": "renamed.txt"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("rename", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
-		"operation": "move", "item_ids": []string{doc.ID},
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("transfer move", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
-		"operation": "copy", "item_ids": []string{doc.ID},
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("transfer copy", res, raw)
-
-	uploadReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+driveItemsPath+"/upload?name=blocked.txt", strings.NewReader("payload"))
-	if err != nil {
-		t.Fatal(err)
+	upload := uploadURL("", "draft.md", "")
+	response, raw := uploadBytes(t, f.ti, upload, []byte("---\nkind: draft\n---\n[[Other]]\n"), f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, response, raw, http.StatusCreated, "")
+	first := decodeIsolation[drive.UploadResult](t, raw)
+	initial, ok := s3.Object("ro-bucket", "ws/draft.md")
+	if !ok || string(initial) != "---\nkind: draft\n---\n[[Other]]\n" || first.ETag == "" {
+		t.Fatalf("initial Markdown bytes or ETag missing: %q, %+v", initial, first)
 	}
-	uploadReq.Header.Set("Content-Type", "application/octet-stream")
-	uploadReq.Header.Set("Origin", f.ti.URL)
-	uploadReq.AddCookie(f.aliceCookie)
-	uploadRes, err := f.ti.Client.Do(uploadReq)
-	if err != nil {
-		t.Fatal(err)
+
+	s3.BeforeWrite(http.MethodPut, "ws/draft.md", func() {
+		s3.Put("ro-bucket", "ws/draft.md", []byte("external edit"), mod)
+	})
+	response, raw = uploadBytes(t, f.ti, upload, []byte("stale rewrite"), f.aliceCookie, map[string]string{"Origin": f.ti.URL, "If-Match": first.ETag})
+	assertAccountStatus(t, response, raw, http.StatusPreconditionFailed, "version_conflict")
+	conflict, ok := s3.Object("ro-bucket", "ws/draft.md")
+	if !ok || string(conflict) != "external edit" {
+		t.Fatalf("conditional commit overwrote the external edit: %q", conflict)
 	}
-	uploadRaw, _ := io.ReadAll(uploadRes.Body)
-	_ = uploadRes.Body.Close()
-	assertReadOnly("upload", uploadRes, uploadRaw)
-
-	tusReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.ti.URL+"/api/v1/uploads", nil)
-	if err != nil {
-		t.Fatal(err)
+	get, _ := doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+first.ID+"/content", nil, f.aliceCookie, nil)
+	etag := get.Header.Get("ETag")
+	response, raw = uploadBytes(t, f.ti, upload, []byte("updated [[Renamed]]\n"), f.aliceCookie, map[string]string{"Origin": f.ti.URL, "If-Match": etag})
+	assertAccountStatus(t, response, raw, http.StatusOK, "")
+	result := decodeIsolation[drive.UploadResult](t, raw)
+	if result.ID != first.ID {
+		t.Fatalf("conditional save changed the item ID: %q != %q", result.ID, first.ID)
 	}
-	tusReq.Header.Set("Tus-Resumable", "1.0.0")
-	tusReq.Header.Set("Upload-Length", "10")
-	tusReq.Header.Set("Upload-Metadata", "filename YmxvY2tlZC50eHQ=")
-	tusReq.Header.Set("Origin", f.ti.URL)
-	tusReq.AddCookie(f.aliceCookie)
-	tusRes, err := f.ti.Client.Do(tusReq)
-	if err != nil {
-		t.Fatal(err)
+	if data, _ := s3.Object("ro-bucket", "ws/draft.md"); string(data) != "updated [[Renamed]]\n" {
+		t.Fatalf("rewritten Markdown = %q", data)
 	}
-	tusRaw, _ := io.ReadAll(tusRes.Body)
-	_ = tusRes.Body.Close()
-	assertReadOnly("tus create", tusRes, tusRaw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/trash", map[string]any{
-		"item_ids": []string{doc.ID},
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("move to trash", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/trash/"+doc.ID+"/restore", nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("restore trash", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodDelete, "/api/v1/drive/trash/"+doc.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("purge trash item", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodDelete, "/api/v1/drive/trash", nil, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("empty trash", res, raw)
-
-	res, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/notes", map[string]string{"name": "Blocked.md"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("create note", res, raw)
-	noteHeaders := sameOriginHeaders(f.ti)
-	noteHeaders["If-Match"] = `"previous"`
-	res, raw = doJSONReq(t, f.ti, http.MethodPut, "/api/v1/notes/"+doc.ID, map[string]string{"content": "blocked"}, f.aliceCookie, noteHeaders)
-	assertReadOnly("save note", res, raw)
-	res, raw = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/notes/"+doc.ID, map[string]string{"name": "Blocked.md"}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertReadOnly("rename note", res, raw)
 
 	// Rebind Alice to a different S3 bucket -> old ID invalidates, new file appears.
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, "ro-bucket-2", "other")
@@ -922,5 +885,526 @@ func TestDriveS3CapabilitiesAndReadOnlyWriteRejection(t *testing.T) {
 	aliceCap = decodeIsolation[capResp](t, raw)
 	if aliceCap.Drive.Backend != "local" || aliceCap.Drive.ReadOnly || !aliceCap.Features.DriveWrite || !aliceCap.Features.Uploads {
 		t.Fatalf("expected local writable capabilities after detach: %+v", aliceCap)
+	}
+}
+
+func TestDriveS3FolderMoveRecoversAfterRestart(t *testing.T) {
+	t.Parallel()
+	const bucket = "jobs-bucket"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Project/Markdown.md", []byte("# Heading\n[[Asset]]\n"), time.Time{})
+	s3.Put(bucket, "ws/Project/Empty/", nil, time.Time{})
+	s3.Put(bucket, "ws/Archive/", nil, time.Time{})
+
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithJobBaseBackoff(time.Minute))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	root := listDrive(t, f.ti, f.aliceCookie, "")
+	project := driveItemNamed(t, root.Items, "Project")
+	archive := driveItemNamed(t, root.Items, "Archive")
+	note := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+project.ID).Items, "Markdown.md")
+
+	s3.FailWrite(http.MethodDelete, "ws/Project/Markdown.md", http.StatusServiceUnavailable)
+	response, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+		"operation": "move", "item_ids": []string{project.ID}, "destination_id": archive.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, response, raw, http.StatusAccepted, "")
+	loc := response.Header.Get("Location")
+	if !strings.HasPrefix(loc, "/api/v1/jobs/job_") {
+		t.Fatalf("job Location = %q", loc)
+	}
+	job := func(ti *testutil.TestInstance, cookie *http.Cookie, status int) httpapi.JobResponseBody {
+		res, body := doJSONReq(t, ti, http.MethodGet, loc, nil, cookie, nil)
+		assertAccountStatus(t, res, body, status, "")
+		if status != http.StatusOK {
+			return httpapi.JobResponseBody{}
+		}
+		return decodeIsolation[httpapi.JobResponseBody](t, body)
+	}
+	driveUploadEventually(t, "folder move is queued again after interrupted deletion", func() bool {
+		current := job(f.ti, f.aliceCookie, http.StatusOK)
+		return current.Status == "queued" && current.Attempts == 1
+	})
+	job(f.ti, f.bobCookie, http.StatusNotFound)
+	if data, ok := s3.Object(bucket, "ws/Archive/Project/Markdown.md"); !ok || string(data) != "# Heading\n[[Asset]]\n" {
+		t.Fatalf("copied Markdown missing from S3: %q", data)
+	}
+	if _, ok := s3.Object(bucket, "ws/Project/Markdown.md"); !ok {
+		t.Fatal("failed deletion removed source bytes")
+	}
+
+	dataDir := f.ti.DataDir
+	now := f.ti.Clock.Now()
+	f.ti.Server.Close()
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s3.FailWrite(http.MethodDelete, "ws/Project/Markdown.md", 0)
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(now.Add(2*time.Minute)), testutil.WithS3HTTPClient(s3.Client()))
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	driveUploadEventually(t, "folder move finishes after restart", func() bool {
+		current := job(f.ti, f.aliceCookie, http.StatusOK)
+		return current.Status == "succeeded" && current.Attempts == 2
+	})
+	moved := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+archive.ID).Items, "Project")
+	if moved.ID != project.ID || driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+moved.ID).Items, "Markdown.md").ID != note.ID {
+		t.Fatal("remote move changed item identities")
+	}
+	if _, ok := s3.Object(bucket, "ws/Archive/Project/Empty/"); !ok {
+		t.Fatal("move lost the empty folder placeholder")
+	}
+	if _, ok := s3.Object(bucket, "ws/Project/Markdown.md"); ok {
+		t.Fatal("move left original Markdown bytes after recovery")
+	}
+}
+
+func TestDriveS3TUSAndNoteBytes(t *testing.T) {
+	t.Parallel()
+	const bucket = "notes-bucket"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Vault/", nil, time.Time{})
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	vault := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Vault")
+	res, body := doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/folders/"+vault.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, body, http.StatusNoContent, "")
+
+	markdown := "---\r\nstatus: draft\r\n---\r\n![[Attachment.bin]]\r\n[[Previous title]]\r\n"
+	note := createNoteHTTP(t, f, map[string]any{"parent_id": vault.ID, "name": "Links.md", "content": markdown}, nil)
+	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != markdown {
+		t.Fatalf("created Markdown = %q", data)
+	}
+	if got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID); got.Content != markdown || got.ETag != note.ETag {
+		t.Fatalf("Note read disagrees with committed version: %+v", got)
+	}
+	rewritten := strings.Replace(markdown, "[[Previous title]]", "[[New title]]", 1)
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = note.ETag
+	res, body = doJSONReq(t, f.ti, http.MethodPut, notesBasePath+"/"+note.ID, map[string]string{"content": rewritten}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, body, http.StatusOK, "")
+	if data, _ := s3.Object(bucket, "ws/Vault/Links.md"); string(data) != rewritten {
+		t.Fatalf("link rewrite changed unrelated Markdown bytes: %q", data)
+	}
+
+	attachment := []byte{0x00, 0xff, 0x01, 0x80, 0x09, 0x04}
+	uploadID := createTUSUploadID(t, f, f.aliceCookie, vault.ID, "Attachment.bin", int64(len(attachment)), "", "")
+	loc := tusUploadsPath + "/" + uploadID
+	res, body = tusPatch(t, f.ti, loc, 0, attachment[:3], f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, http.StatusNoContent, "")
+	if _, ok := s3.Object(bucket, "ws/Vault/Attachment.bin"); ok {
+		t.Fatal("tus stage was visible before completion")
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodHead, loc, nil, f.bobCookie, map[string]string{"Tus-Resumable": "1.0.0"})
+	assertAccountStatus(t, res, body, http.StatusNotFound, "")
+	res, body = doJSONReq(t, f.ti, http.MethodHead, loc, nil, f.aliceCookie, map[string]string{"Tus-Resumable": "1.0.0"})
+	assertAccountStatus(t, res, body, http.StatusOK, "")
+	if res.Header.Get("Upload-Offset") != "3" {
+		t.Fatalf("resumable offset = %s", res.Header.Get("Upload-Offset"))
+	}
+	res, body = tusPatch(t, f.ti, loc, 3, attachment[3:], f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, http.StatusNoContent, "")
+	if data, _ := s3.Object(bucket, "ws/Vault/Attachment.bin"); !bytes.Equal(data, attachment) {
+		t.Fatalf("committed attachment = %x", data)
+	}
+
+	etag := res.Header.Get("ETag")
+	replacement := createTUSUploadID(t, f, f.aliceCookie, vault.ID, "Attachment.bin", 4, "", etag)
+	s3.BeforeWrite(http.MethodPut, "ws/Vault/Attachment.bin", func() {
+		s3.Put(bucket, "ws/Vault/Attachment.bin", []byte("external"), time.Time{})
+	})
+	res, body = tusPatch(t, f.ti, tusUploadsPath+"/"+replacement, 0, []byte("ours"), f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, http.StatusPreconditionFailed, "version_conflict")
+	if data, _ := s3.Object(bucket, "ws/Vault/Attachment.bin"); string(data) != "external" {
+		t.Fatalf("stale resumable upload replaced %q", data)
+	}
+}
+
+func TestDriveS3CopyTrashRestorePurgeAndRetention(t *testing.T) {
+	t.Parallel()
+	const bucket = "trash-bucket"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Project/Keep.md", []byte("[[Reference]]\n"), time.Time{})
+	s3.Put(bucket, "ws/Project/.obsidian/config", []byte("vault settings"), time.Time{})
+	s3.Put(bucket, "ws/Destination/", nil, time.Time{})
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	root := listDrive(t, f.ti, f.aliceCookie, "")
+	project := driveItemNamed(t, root.Items, "Project")
+	dest := driveItemNamed(t, root.Items, "Destination")
+	run := func(method, route string, input any) {
+		t.Helper()
+		res, body := doJSONReq(t, f.ti, method, route, input, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, res, body, http.StatusAccepted, "")
+		loc := res.Header.Get("Location")
+		driveUploadEventually(t, "durable S3 mutation completes", func() bool {
+			res, body := doJSONReq(t, f.ti, http.MethodGet, loc, nil, f.aliceCookie, nil)
+			assertAccountStatus(t, res, body, http.StatusOK, "")
+			job := decodeIsolation[httpapi.JobResponseBody](t, body)
+			if job.LastError != nil {
+				t.Fatalf("S3 job interrupted: %s", *job.LastError)
+			}
+			return job.Status == "succeeded"
+		})
+	}
+	run(http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+		"operation": "copy", "item_ids": []string{project.ID}, "destination_id": dest.ID,
+	})
+	copy := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+dest.ID).Items, "Project")
+	if project.ID == copy.ID {
+		t.Fatal("copy reused the source identity")
+	}
+	if data, _ := s3.Object(bucket, "ws/Destination/Project/Keep.md"); string(data) != "[[Reference]]\n" {
+		t.Fatalf("copied Markdown = %q", data)
+	}
+	if _, ok := s3.Object(bucket, "ws/Destination/Project/.obsidian/config"); ok {
+		t.Fatal("copy included an ignored tool directory")
+	}
+
+	const trash = "/api/v1/drive/trash"
+	run(http.MethodPost, trash, map[string]any{"item_ids": []string{project.ID}})
+	stash := "ws/.trash/" + project.ID
+	if data, _ := s3.Object(bucket, stash+"/.obsidian/config"); string(data) != "vault settings" {
+		t.Fatalf("Trash lost tool data: %q", data)
+	}
+	if _, ok := s3.Object(bucket, "ws/Project/Keep.md"); ok {
+		t.Fatal("trashed bytes remain at their original key")
+	}
+	s3.Put(bucket, "ws/Project/new.md", []byte("external"), time.Time{})
+	run(http.MethodPost, trash+"/"+project.ID+"/restore", nil)
+	restored := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Project (restored)")
+	if restored.ID != project.ID {
+		t.Fatalf("restore changed ID: %s != %s", restored.ID, project.ID)
+	}
+	if data, _ := s3.Object(bucket, "ws/Project (restored)/Keep.md"); string(data) != "[[Reference]]\n" {
+		t.Fatalf("restored Markdown = %q", data)
+	}
+	if data, _ := s3.Object(bucket, "ws/Project/new.md"); string(data) != "external" {
+		t.Fatalf("restore touched external bytes: %q", data)
+	}
+	run(http.MethodPost, trash, map[string]any{"item_ids": []string{copy.ID}})
+	run(http.MethodDelete, trash+"/"+copy.ID, nil)
+	if _, ok := s3.Object(bucket, "ws/.trash/"+copy.ID+"/Keep.md"); ok {
+		t.Fatal("permanent deletion left copied bytes in Trash")
+	}
+	run(http.MethodPost, trash, map[string]any{"item_ids": []string{restored.ID}})
+	f.ti.Clock.Advance(100 * 24 * time.Hour)
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	res, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, body, http.StatusAccepted, "")
+	driveUploadEventually(t, "expired S3 Trash bytes are removed", func() bool {
+		_, ok := s3.Object(bucket, stash+"/Keep.md")
+		return !ok
+	})
+}
+
+func TestDriveS3RequiresConditionalWriteConformance(t *testing.T) {
+	t.Parallel()
+	const bucket = "ignore-conditions"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Existing.md", []byte("keep"), time.Time{})
+	s3.IgnoreWriteConditions()
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Existing.md")
+
+	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/capabilities", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	var capabilities struct {
+		Features struct {
+			DriveWrite bool `json:"drive_write"`
+			Uploads    bool `json:"uploads"`
+		} `json:"features"`
+		Drive struct {
+			ReadOnly bool `json:"read_only"`
+		} `json:"drive"`
+	}
+	if err := json.Unmarshal(raw, &capabilities); err != nil {
+		t.Fatal(err)
+	}
+	if !capabilities.Drive.ReadOnly || capabilities.Features.DriveWrite || capabilities.Features.Uploads {
+		t.Fatalf("endpoint ignored conditions and was advertised as writable: %s", raw)
+	}
+	res, raw = uploadBytes(t, f.ti, uploadURL("", "Existing.md", ""), []byte("replace"), f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusForbidden, "storage_read_only")
+	if data, _ := s3.Object(bucket, "ws/Existing.md"); string(data) != "keep" {
+		t.Fatalf("probe or upload touched original bytes: %q", data)
+	}
+}
+
+func TestDriveS3JobManualRetrySignalsAcrossWorkspaceBoundary(t *testing.T) {
+	t.Parallel()
+	const bucket = "retry"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Project/A.md", []byte("copied first"), time.Time{})
+	s3.Put(bucket, "ws/Project/Note.md", []byte("[[Page]]"), time.Time{})
+	s3.Put(bucket, "ws/Destination/", nil, time.Time{})
+	s3.FailWrite(http.MethodPut, "ws/Destination/Project/Note.md", http.StatusServiceUnavailable)
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithJobBaseBackoff(time.Second))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	root := listDrive(t, f.ti, f.aliceCookie, "")
+	project := driveItemNamed(t, root.Items, "Project")
+	dest := driveItemNamed(t, root.Items, "Destination")
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+		"operation": "copy", "item_ids": []string{project.ID}, "destination_id": dest.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	loc := res.Header.Get("Location")
+	jobID := strings.TrimPrefix(loc, "/api/v1/jobs/")
+	driveUploadEventually(t, "job exhausts automatic retries", func() bool {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, loc, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		job := decodeIsolation[httpapi.JobResponseBody](t, raw)
+		if job.Status == "queued" && job.LastError != nil {
+			f.ti.Clock.Advance(time.Minute)
+		}
+		return job.Status == "failed"
+	})
+
+	driveUploadEventually(t, "terminal failure removed the unpublished partial copy", func() bool {
+		_, exists := s3.Object(bucket, "ws/Destination/Project/A.md")
+		return !exists
+	})
+
+	const list = "/api/v1/drive/jobs"
+	status, tokens := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "workspace:read"))
+	if status != http.StatusOK || tokens.Access == "" {
+		t.Fatalf("Bob OAuth exchange returned %d", status)
+	}
+	for _, v := range []struct {
+		cookie *http.Cookie
+		auth   map[string]string
+	}{
+		{cookie: f.bobCookie},
+		{cookie: f.adminCookie},
+		{auth: bearer(tokens.Access)},
+	} {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, list, nil, v.cookie, v.auth)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		if got := decodeIsolation[struct{ Jobs []drive.S3JobActivity }](t, raw); len(got.Jobs) != 0 {
+			t.Fatalf("job list leaked another Workspace: %+v", got.Jobs)
+		}
+		res, raw = doJSONReq(t, f.ti, http.MethodGet, loc, nil, v.cookie, v.auth)
+		assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	aliceEvents := openWorkspaceStream(t, ctx, f.ti, f.aliceCookie, nil, latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID))
+	bobEvents := openWorkspaceStream(t, ctx, f.ti, nil, bearer(tokens.Access), latestWorkspaceChange(t, f.ti, f.bob.WorkspaceID))
+	s3.FailWrite(http.MethodPut, "ws/Destination/Project/Note.md", 0)
+	retryPath := list + "/" + jobID + "/retry"
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, retryPath, nil, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, retryPath, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	if res.Header.Get("Location") != loc {
+		t.Fatal("manual retry changed the job identity")
+	}
+	if event := untilS3JobSignal(t, aliceEvents, jobID, ""); event.Status != "succeeded" {
+		t.Fatalf("owner did not receive job completion: %+v", event)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences", map[string]string{"mode": "dark"}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	untilS3JobSignal(t, bobEvents, jobID, f.bob.ID)
+	if data, _ := s3.Object(bucket, "ws/Destination/Project/Note.md"); string(data) != "[[Page]]" {
+		t.Fatalf("manual retry copied %q", data)
+	}
+}
+
+func untilS3JobSignal(t *testing.T, stream *bufio.Scanner, jobID, sentinel string) sse.JobUpdatedEvent {
+	t.Helper()
+	var event string
+	for stream.Scan() {
+		if name, ok := strings.CutPrefix(stream.Text(), "event: "); ok {
+			event = name
+			continue
+		}
+		data, ok := strings.CutPrefix(stream.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		switch event {
+		case "job.updated":
+			update := decodeIsolation[sse.JobUpdatedEvent](t, []byte(data))
+			if update.JobID == jobID {
+				if sentinel != "" {
+					t.Fatal("job event leaked to another Workspace")
+				}
+				if update.Status == "succeeded" {
+					return update
+				}
+			}
+		case "item.changed":
+			change := decodeIsolation[httpapi.SyncChangeItem](t, []byte(data))
+			if sentinel != "" && change.ResourceID == sentinel {
+				return sse.JobUpdatedEvent{}
+			}
+		}
+	}
+	t.Fatalf("expected Workspace event: %v", stream.Err())
+	return sse.JobUpdatedEvent{}
+}
+
+func TestDriveS3FailedTrashKeepsDeletedBytesRecoverable(t *testing.T) {
+	t.Parallel()
+	const bucket = "recover-trash"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Project/A.md", []byte("delete first"), time.Time{})
+	s3.Put(bucket, "ws/Project/Z.md", []byte("snapshot"), time.Time{})
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	project := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Project")
+	s3.BeforeWrite(http.MethodDelete, "ws/Project/Z.md", func() {
+		s3.Put(bucket, "ws/Project/Z.md", []byte("external edit"), time.Time{})
+	})
+	const trash = "/api/v1/drive/trash"
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, trash, map[string]any{"item_ids": []string{project.ID}}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	failed := awaitS3Job(t, f, res.Header.Get("Location"), "failed")
+	if failed.Attempts != 1 {
+		t.Fatalf("permanent source conflict was automatically retried: %+v", failed)
+	}
+	if _, exists := s3.Object(bucket, "ws/Project/A.md"); exists {
+		t.Fatal("fixture did not interrupt Trash after the first deletion")
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodGet, trash, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if entries := decodeIsolation[drive.TrashListing](t, raw).Items; len(entries) != 1 || entries[0].ID != project.ID {
+		t.Fatalf("Trash cannot recover the deleted bytes: %+v", entries)
+	}
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, trash+"/"+project.ID+"/restore", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	awaitS3Job(t, f, res.Header.Get("Location"), "succeeded")
+	restored := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Project (restored)")
+	if restored.ID != project.ID {
+		t.Fatalf("restore lost identity: %s != %s", restored.ID, project.ID)
+	}
+	for key, want := range map[string]string{
+		"ws/Project (restored)/A.md": "delete first",
+		"ws/Project (restored)/Z.md": "snapshot",
+		"ws/Project/Z.md":            "external edit",
+	} {
+		if data, _ := s3.Object(bucket, key); string(data) != want {
+			t.Errorf("%s = %q, want %q", key, data, want)
+		}
+	}
+}
+
+func TestDriveS3FailedRetentionDoesNotBlockOtherWrites(t *testing.T) {
+	t.Parallel()
+	const bucket = "failed-retention"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Original.txt", []byte("before trash"), time.Time{})
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	doc := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Original.txt")
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/trash", map[string]any{"item_ids": []string{doc.ID}}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	awaitS3Job(t, f, res.Header.Get("Location"), "succeeded")
+	key := "ws/.trash/" + doc.ID
+	s3.Put(bucket, key, []byte("external replacement"), time.Time{})
+	f.ti.Clock.Advance(100 * 24 * time.Hour)
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	list := func() []drive.S3JobActivity {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/drive/jobs", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		return decodeIsolation[struct{ Jobs []drive.S3JobActivity }](t, raw).Jobs
+	}
+	driveUploadEventually(t, "retention records a terminal conflict", func() bool {
+		for _, job := range list() {
+			if job.Operation == drive.S3Purge && job.Status == "failed" && job.Attempts == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	res, raw = uploadBytes(t, f.ti, uploadURL("", "Unrelated.txt", ""), []byte("new file"), f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusCreated, "")
+	if data, _ := s3.Object(bucket, key); string(data) != "external replacement" {
+		t.Fatalf("retention removed the outside replacement: %q", data)
+	}
+	jobs := list()
+	if len(jobs) != 2 {
+		t.Fatalf("retention requeued the same failed cleanup: %+v", jobs)
+	}
+}
+
+func awaitS3Job(t *testing.T, f isolationFixture, location, status string) httpapi.JobResponseBody {
+	t.Helper()
+	var job httpapi.JobResponseBody
+	driveUploadEventually(t, "S3 job reaches "+status, func() bool {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		job = decodeIsolation[httpapi.JobResponseBody](t, raw)
+		if job.Status == "failed" && status != "failed" {
+			t.Fatalf("S3 job failed: %+v", string(raw))
+		}
+		return job.Status == status
+	})
+	return job
+}
+
+func TestDriveS3ManualMoveRetryKeepsPublishedIdentity(t *testing.T) {
+	t.Parallel()
+	const bucket = "retry-move"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.Put(bucket, "ws/Project/A.md", []byte("first"), time.Time{})
+	s3.Put(bucket, "ws/Project/Z.md", []byte("second"), time.Time{})
+	s3.Put(bucket, "ws/Archive/", nil, time.Time{})
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithJobBaseBackoff(time.Second))
+	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	root := listDrive(t, f.ti, f.aliceCookie, "")
+	project := driveItemNamed(t, root.Items, "Project")
+	archive := driveItemNamed(t, root.Items, "Archive")
+	note := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+project.ID).Items, "A.md")
+	s3.FailWrite(http.MethodDelete, "ws/Project/Z.md", http.StatusServiceUnavailable)
+	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveItemsPath+"/transfer", map[string]any{
+		"operation": "move", "item_ids": []string{project.ID}, "destination_id": archive.ID,
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	location := res.Header.Get("Location")
+	driveUploadEventually(t, "move is terminally interrupted after publishing", func() bool {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, http.StatusOK, "")
+		job := decodeIsolation[httpapi.JobResponseBody](t, raw)
+		if job.Status == "queued" && job.LastError != nil {
+			f.ti.Clock.Advance(time.Minute)
+		}
+		return job.Status == "failed"
+	})
+	if _, exists := s3.Object(bucket, "ws/Project/A.md"); exists {
+		t.Fatal("fixture did not interrupt the move after a deletion")
+	}
+	moved := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+archive.ID).Items, "Project")
+	if moved.ID != project.ID || driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "?parent_id="+moved.ID).Items, "A.md").ID != note.ID {
+		t.Fatal("terminal failure changed the published folder or file identity")
+	}
+	s3.FailWrite(http.MethodDelete, "ws/Project/Z.md", 0)
+	jobID := strings.TrimPrefix(location, "/api/v1/jobs/")
+	res, raw = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/jobs/"+jobID+"/retry", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	awaitS3Job(t, f, location, "succeeded")
+	if _, exists := s3.Object(bucket, "ws/Project/Z.md"); exists {
+		t.Fatal("manual retry left the original object")
+	}
+}
+
+func TestDriveS3ProvisioningFailureLeavesAccountUsable(t *testing.T) {
+	t.Parallel()
+	const bucket = "seed-failure"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.FailWrite(http.MethodPut, "users/alice/Files/", http.StatusServiceUnavailable)
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()), testutil.WithEnv(map[string]string{
+		"OUTPOST_STORAGE_BACKEND":              "s3",
+		"OUTPOST_STORAGE_S3_ENDPOINT":          s3.URL(),
+		"OUTPOST_STORAGE_S3_BUCKET":            bucket,
+		"OUTPOST_STORAGE_S3_ACCESS_KEY_ID":     s3TestAccessKey,
+		"OUTPOST_STORAGE_S3_SECRET_ACCESS_KEY": s3TestSecretKey,
+	}))
+	res, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, raw, http.StatusOK, "")
+	if _, exists := s3.Object(bucket, "users/alice/Files/"); exists {
+		t.Fatal("fixture did not fail the starter-folder PUT")
 	}
 }

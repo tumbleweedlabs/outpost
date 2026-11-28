@@ -301,6 +301,9 @@ func (s *Service) UpdateWorkspaceStorage(ctx context.Context, workspaceID, path,
 func (s *Service) updateWorkspaceStorageToLocalOrDefault(ctx context.Context, workspaceID, path, nextDefault string, authorize func(context.Context, *sqlcgen.Queries) error) (WorkspaceStorage, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
+	if err := s.RequireIdleS3StorageTx(ctx, s.store.Queries(), workspaceID); err != nil {
+		return WorkspaceStorage{}, err
+	}
 	s.storageUpdates.Lock()
 	defer s.storageUpdates.Unlock()
 

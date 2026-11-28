@@ -237,10 +237,23 @@ func (s *Service) preflightTUSUpload(ctx context.Context, workspaceID, parentID,
 	if err != nil {
 		return err
 	}
-	defer m.root.Close()
+	defer m.close()
 	parentPath, err := m.folderPath(ctx, parentID)
 	if err != nil {
 		return err
+	}
+	if m.s3 != nil {
+		if err := m.s3.requireFolder(ctx, parentPath); err != nil {
+			return err
+		}
+		conflict, _, err := m.s3.uploadConflict(ctx, parentPath, name, ifMatch != "")
+		if err != nil {
+			return err
+		}
+		if ifMatch != "" && conflict.ETag != ifMatch || ifMatch == "" && collision == "" && conflict.Name != "" {
+			return conflict
+		}
+		return nil
 	}
 	parent, err := m.openFolder(parentPath)
 	if err != nil {
@@ -509,13 +522,8 @@ func (s *Service) PatchTUSUpload(
 		if err != nil {
 			return err
 		}
-		parent, err := m.openFolder(parentPath)
-		if err != nil {
-			return err
-		}
-		defer parent.Close()
 		sibling := s.uploadStagePrefix() + uuid.NewString() + ".tmp"
-		etag, err = m.commitFile(ctx, staging, parent, parentPath, row.StageName, sibling, row.Name, FileCommitOptions{
+		etag, err = m.commitStagedAt(ctx, staging, row.StageName, sibling, parentPath, row.Name, FileCommitOptions{
 			KeepBoth: row.Collision == "keep_both",
 			IfMatch:  row.IfMatch,
 		})

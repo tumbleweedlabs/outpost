@@ -67,7 +67,7 @@ func mapWorkspaceStorageError(ctx context.Context, deps Dependencies, err error)
 	switch {
 	case errors.Is(err, drive.ErrNotFound):
 		return mapAuthError(ctx, deps.Logger, auth.ErrNotFound)
-	case errors.Is(err, drive.ErrUnavailable):
+	case errors.Is(err, drive.ErrUnavailable), errors.Is(err, drive.ErrStorageBusy):
 		return mapDriveError(ctx, deps, err)
 	case errors.Is(err, drive.ErrStoragePath), errors.Is(err, drive.ErrStorageS3Config):
 		problem = NewProblem(http.StatusUnprocessableEntity, "validation_failed", err.Error())

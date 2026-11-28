@@ -325,6 +325,23 @@ func readNotePreview(root *os.Root, row sqlcgen.DriveItem) string {
 
 func (s *Service) GetNote(ctx context.Context, workspaceID, itemID string) (NoteDocument, error) {
 	unlock := s.lockWorkspace(workspaceID)
+	if err := s.workspaceStatus(workspaceID); err != nil {
+		unlock()
+		return NoteDocument{}, err
+	}
+	target, remote, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
+	if err != nil {
+		unlock()
+		return NoteDocument{}, err
+	}
+	if remote {
+		row, err := findVisibleItem(ctx, s.store.Queries(), workspaceID, itemID)
+		unlock()
+		if err != nil {
+			return NoteDocument{}, err
+		}
+		return s.getS3Note(ctx, workspaceID, target, row)
+	}
 	root, rows, err := s.resolveReadItems(ctx, workspaceID, []string{itemID})
 	if err != nil {
 		unlock()
@@ -452,24 +469,13 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 				return ErrNotFound
 			}
 		}
-		parent, err := m.openFolder(targetFolder.RelPath)
-		if err != nil {
-			return err
-		}
-		defer parent.Close()
-
 		for n := 1; n <= maxAutoNumberAttempts; n++ {
 			candidate := name
 			if n > 1 {
 				candidate = numberedNoteName(name, n)
 			}
-			info, err := commitStagedFile(ctx, staging, parent, stage, candidate, stage, nil)
-			if info != nil {
-				rel := itemPath(targetFolder.RelPath, candidate)
-				m.applied = append(m.applied, appliedMutation{entries: []foundItem{{
-					relPath: rel, info: info, class: classify(candidate, false, visible),
-				}}})
-				etag = uploadETag(workspaceID, rel, info)
+			etag, err = m.commitStagedAt(ctx, staging, stage, stage, targetFolder.RelPath, candidate, FileCommitOptions{})
+			if etag != "" {
 				if options.Remember != nil {
 					m.finalize = func(ctx context.Context, q *sqlcgen.Queries, committed []Item) error {
 						summary, inFolder := noteSummaryFromItem(firstItem(committed), folders)
@@ -555,6 +561,10 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 			return err
 		}
 		parentPath := path.Dir(row.RelPath)
+		if m.s3 != nil {
+			etag, err = m.commitS3File(ctx, staging, stage, parentPath, row.Name, FileCommitOptions{IfMatch: ifMatch})
+			return err
+		}
 		parent, err := m.openFolder(parentPath)
 		if err != nil {
 			return err
@@ -645,6 +655,24 @@ func (s *Service) RenameNote(ctx context.Context, workspaceID, itemID, rawName, 
 			return err
 		}
 		parentPath := path.Dir(row.RelPath)
+		if m.s3 != nil {
+			meta, err := m.s3.liveFile(ctx, row)
+			if err != nil {
+				return err
+			}
+			liveETag := s3ContentETag(meta)
+			if ifMatch != "" && liveETag != ifMatch {
+				return &UploadConflict{Stale: true, Name: row.Name, ETag: liveETag, ModifiedAt: meta.LastModified}
+			}
+			if row.Name == name {
+				summary, inFolder := noteSummaryView(row, folders)
+				summary.SizeBytes, summary.ModifiedAt = meta.Size, meta.LastModified
+				unchanged = &NoteSaveResult{NoteSummary: summary, ETag: liveETag, InNoteFolder: inFolder}
+				return nil
+			}
+			etag, err = s.renameS3Note(ctx, m, row, meta, name)
+			return err
+		}
 		parent, err := m.openFolder(parentPath)
 		if err != nil {
 			return err
