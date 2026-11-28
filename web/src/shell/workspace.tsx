@@ -8,6 +8,7 @@ import { apiClient } from '../api/client';
 import { endSession, instanceQuery, preferencesQuery, profileQuery } from '../api/queries';
 import { applyAppearance } from '../appearance/use-appearance';
 import { DriveUploads, useDriveCapabilities } from '../drive/uploads';
+import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
 import { validateNext } from '../routing/next';
@@ -95,6 +96,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       if (instance.oidc.available) {
         // A browser form follows the provider's logout redirect as a navigation.
         // For a 204, the revoked session will be detected by the event stream.
+        await clearNoteDrafts(user.id).catch(() => undefined);
         signOutForm.current?.requestSubmit();
         return false;
       }
@@ -102,6 +104,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       if (!response.ok && response.status !== 401) {
         throw new Error('Could not sign out. Try again.');
       }
+      await clearNoteDrafts(user.id).catch(() => undefined);
       return true;
     },
     onSuccess: (sessionEnded) => {

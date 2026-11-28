@@ -78,11 +78,12 @@ type NoteSaveResult struct {
 }
 
 type NoteCreateOptions struct {
-	AutoNumber   bool
-	Template     NoteTemplate
-	Before       func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
-	Remember     func(context.Context, *sqlcgen.Queries, NoteDocument) error
-	openExisting bool
+	AutoNumber       bool
+	DriveDestination bool
+	Template         NoteTemplate
+	Before           func(context.Context, *sqlcgen.Queries) (*NoteDocument, error)
+	Remember         func(context.Context, *sqlcgen.Queries, NoteDocument) error
+	openExisting     bool
 }
 
 // IsMarkdownName reports whether a filename represents a Markdown note.
@@ -474,7 +475,7 @@ func (s *Service) CreateNote(ctx context.Context, workspaceID, parentID, rawName
 				return err
 			}
 		}
-		destination, registered, err := noteDestination(ctx, m.queries, workspaceID, parentID, options.openExisting)
+		destination, registered, err := noteDestination(ctx, m.queries, workspaceID, parentID, options)
 		if err != nil {
 			return err
 		}
@@ -616,7 +617,7 @@ func (s *Service) SaveNoteContent(ctx context.Context, workspaceID, itemID, ifMa
 		}
 		parentPath := path.Dir(row.RelPath)
 		if m.s3 != nil {
-			etag, err = m.commitS3File(ctx, staging, stage, parentPath, row.Name, FileCommitOptions{IfMatch: ifMatch})
+			etag, err = m.commitS3File(ctx, staging, stage, parentPath, row.Name, FileCommitOptions{IfMatch: ifMatch, exactName: true})
 			return err
 		}
 		parent, err := m.openFolder(parentPath)

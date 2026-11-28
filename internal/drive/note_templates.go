@@ -23,12 +23,15 @@ type NoteTemplate struct {
 	At       time.Time
 }
 
-func noteDestination(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID string, daily bool) (string, []sqlcgen.DriveItem, error) {
+func noteDestination(ctx context.Context, q *sqlcgen.Queries, workspaceID, parentID string, options NoteCreateOptions) (string, []sqlcgen.DriveItem, error) {
 	folders, err := q.ListRegisteredNoteFolders(ctx, workspaceID)
 	if err != nil {
 		return "", nil, err
 	}
 	if parentID == "" {
+		if options.DriveDestination {
+			return ".", folders, nil
+		}
 		if len(folders) == 0 {
 			return "", nil, ErrNoNoteFolder
 		}
@@ -39,10 +42,10 @@ func noteDestination(ctx context.Context, q *sqlcgen.Queries, workspaceID, paren
 		return "", nil, err
 	}
 	_, registered := isWithinNoteFolder(target.RelPath, folders)
-	if err == nil && target.Kind == "folder" && registered {
+	if err == nil && target.Kind == "folder" && (registered || options.DriveDestination) {
 		return target.RelPath, folders, nil
 	}
-	if daily {
+	if options.openExisting {
 		return "", nil, ErrDailyNoteFolderUnavailable
 	}
 	return "", nil, ErrNotFound
@@ -78,7 +81,7 @@ func (s *Service) OpenTodayNote(ctx context.Context, workspaceID, parentID strin
 	if !remote {
 		return NoteDocument{}, ErrReadOnly
 	}
-	destination, folders, err := noteDestination(ctx, q, workspaceID, parentID, true)
+	destination, folders, err := noteDestination(ctx, q, workspaceID, parentID, NoteCreateOptions{openExisting: true})
 	if err != nil {
 		return NoteDocument{}, err
 	}

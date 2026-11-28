@@ -51,6 +51,9 @@ func (e *UploadConflict) Is(target error) bool {
 type FileCommitOptions struct {
 	KeepBoth bool
 	IfMatch  string
+	// Item-ID writes must use the indexed spelling, even when an equivalent
+	// S3 key independently exists.
+	exactName bool
 
 	// Before runs under the mutation lock after streaming. It can return an
 	// earlier result for the same request. Remember commits alongside the

@@ -133,6 +133,18 @@ by default. In Notes settings you can choose a destination within a Note Folder
 and a template to seed each new Daily Note. If the starter goes missing, Today
 creates a blank Note. Read-only storage can open an existing Daily Note.
 
+Open notes refresh when storage changes and follow a reconciled move. If both
+versions changed, autosave pauses so you can compare them, reload the latest
+version, save a Conflict Copy, or confirm an overwrite. A deleted file with
+unsaved edits can be recreated at its original location or saved as a copy.
+When the original folder is gone, **Save as copy** uses the Drive root.
+
+Keep editing during a brief disconnect. The browser keeps a recovery draft for
+the current User and tab for up to 24 hours. Reload the same tab and reopen the
+note to recover it. Outpost checks the live version before resuming saves and
+clears the recovery draft when the changes save or you discard them.
+Signing out explicitly also clears your recovery drafts from that browser.
+
 ## Local Drive storage
 
 Drive indexes regular files and folders under `<storage root>/users/<storage_slug>/`

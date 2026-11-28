@@ -53,12 +53,13 @@ type noteDocumentOutput struct {
 type createNoteInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key, retained for 24 hours."`
 	Body           struct {
-		ParentID   string `json:"parent_id,omitempty" doc:"Optional destination folder inside a registered Note Folder. Defaults to the first registered Note Folder."`
-		Name       string `json:"name,omitempty" doc:"Optional .md filename. Defaults to auto-numbered Untitled.md."`
-		AutoNumber bool   `json:"auto_number,omitempty" doc:"Number the filename when a collision exists."`
-		Content    string `json:"content,omitempty" doc:"Optional initial UTF-8 Markdown content."`
-		TemplateID string `json:"template_id,omitempty" maxLength:"64" doc:"Optional Markdown template ID in the configured Templates folder. Use in place of content."`
-		TimeZone   string `json:"time_zone,omitempty" maxLength:"128" doc:"IANA time zone for template placeholders. Defaults to UTC."`
+		ParentID         string `json:"parent_id,omitempty" doc:"Optional destination folder. Defaults to the first registered Note Folder, or the Drive root when drive_destination is true."`
+		Name             string `json:"name,omitempty" doc:"Optional .md filename. Defaults to auto-numbered Untitled.md."`
+		AutoNumber       bool   `json:"auto_number,omitempty" doc:"Number the filename when a collision exists."`
+		Content          string `json:"content,omitempty" doc:"Optional initial UTF-8 Markdown content."`
+		DriveDestination bool   `json:"drive_destination,omitempty" doc:"Allow a visible Drive folder outside registered Note Folders when recovering standalone Markdown."`
+		TemplateID       string `json:"template_id,omitempty" maxLength:"64" doc:"Optional Markdown template ID in the configured Templates folder. Use in place of content."`
+		TimeZone         string `json:"time_zone,omitempty" maxLength:"128" doc:"IANA time zone for template placeholders. Defaults to UTC."`
 	}
 }
 
@@ -191,7 +192,8 @@ func registerNotes(api huma.API, deps Dependencies) {
 		}
 
 		options := drive.NoteCreateOptions{
-			AutoNumber: input.Body.AutoNumber,
+			AutoNumber:       input.Body.AutoNumber,
+			DriveDestination: input.Body.DriveDestination,
 			Before: func(ctx context.Context, q *sqlcgen.Queries) (*drive.NoteDocument, error) {
 				if err := accounts.AuthorizeMutation(ctx, q, principal, false, false); err != nil {
 					return nil, mapAuthError(ctx, deps.Logger, err)
@@ -322,7 +324,7 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 		}
 		return problem
 	case errors.As(err, &conflict) && conflict.Stale && !errors.Is(err, drive.ErrPartialMutation):
-		p := NewProblem(http.StatusPreconditionFailed, "version_conflict", "This note changed in storage. Reload the latest version or copy your unsaved text.")
+		p := NewProblem(http.StatusPreconditionFailed, "version_conflict", "This note changed in storage.")
 		if conflict.Name != "" {
 			p.WithExtension("existing_name", conflict.Name)
 		}

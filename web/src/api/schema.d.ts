@@ -1705,9 +1705,11 @@ export interface components {
             auto_number?: boolean;
             /** @description Optional initial UTF-8 Markdown content. */
             content?: string;
+            /** @description Allow a visible Drive folder outside registered Note Folders when recovering standalone Markdown. */
+            drive_destination?: boolean;
             /** @description Optional .md filename. Defaults to auto-numbered Untitled.md. */
             name?: string;
-            /** @description Optional destination folder inside a registered Note Folder. Defaults to the first registered Note Folder. */
+            /** @description Optional destination folder. Defaults to the first registered Note Folder, or the Drive root when drive_destination is true. */
             parent_id?: string;
             /** @description Optional Markdown template ID in the configured Templates folder. Use in place of content. */
             template_id?: string;
