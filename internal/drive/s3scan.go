@@ -65,8 +65,8 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		return scanOutcome{}, err
 	}
 	started := s.clock.Now().UTC()
-	wasWritable := s.cachedS3Writable(target)
-	isWritable := s.s3Writable(ctx, target)
+	previousPermissions := s.cachedS3Permissions(target)
+	verifiedPermissions := s.s3VerifiedPermissions(ctx, target)
 	seen, listErr := s.listS3Items(ctx, workspaceID, target)
 
 	unlock = s.lockWorkspace(workspaceID)
@@ -75,7 +75,7 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	if !ok || current != target {
 		return scanOutcome{retryAt: s.clock.Now()}, nil
 	}
-	if wasWritable != isWritable {
+	if previousPermissions != verifiedPermissions {
 		defer s.signalS3Capabilities(ctx, workspaceID)
 	}
 	if listErr != nil {

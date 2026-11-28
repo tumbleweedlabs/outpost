@@ -42,6 +42,7 @@ const Uploads = createContext<{
   loading: boolean;
   readOnly: boolean;
   canWrite: boolean;
+  canDelete: boolean;
   backend?: 'local' | 's3';
   enqueue: (sources: UploadSelectionEntry[], parent?: string, onFinished?: UploadFinished) => void;
 } | null>(null);
@@ -65,6 +66,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   const backend = capabilities?.drive.backend;
   const readOnly = Boolean(capabilities && (capabilities.drive.read_only || !capabilities.features.drive_write));
   const canWrite = Boolean(capabilities?.features.drive_write && !capabilities?.drive.read_only);
+  const canDelete = canWrite && Boolean(capabilities?.drive.can_delete);
   const limit = canWrite && capabilities?.features.uploads ? capabilities.limits.max_simple_upload_bytes : undefined;
   const chunkBytes = capabilities?.limits.tus_chunk_bytes ?? defaultTusChunkBytes;
   const [jobs, setJobs] = useState<UploadJob[]>([]);
@@ -111,8 +113,8 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
     setOpen(true);
   }, [limit]);
   const controls = useMemo(
-    () => ({ limit, loading, readOnly, canWrite, backend, enqueue }),
-    [limit, loading, readOnly, canWrite, backend, enqueue],
+    () => ({ limit, loading, readOnly, canWrite, canDelete, backend, enqueue }),
+    [limit, loading, readOnly, canWrite, canDelete, backend, enqueue],
   );
 
   const updateByID = useCallback((id: string, patch: Partial<UploadJob> | ((entry: UploadJob) => Partial<UploadJob>)) => {

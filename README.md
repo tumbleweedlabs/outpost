@@ -306,8 +306,8 @@ existing bucket prefix to a single Workspace, use **Admin → Users → Workspac
 storage** and choose **S3-compatible storage**. The override takes effect
 after saving and starts a background scan. Outpost rejects overlapping
 Workspace prefixes in the same bucket and reserves the default `users/` tree.
-Changing a binding rebuilds the Drive index for that Workspace. Copy or move
-the file bytes separately when switching backends.
+Changing a binding points Drive and Notes at the new location and rebuilds
+the Workspace index. Existing bytes stay at their original location.
 
 The Instance default uses environment variables first, then `outpost.toml`,
 then settings saved in Admin. For example:
@@ -334,13 +334,26 @@ S3 overrides use `[storage.workspace_s3_overrides.<storage_slug>]` or the
 same S3 fields plus `access_key_id` and `secret_access_key`. Settings saved
 through Admin encrypt both credentials in SQLite.
 
-Outpost needs permission to list the configured prefix and read its objects.
-Grant object write and delete permissions to enable writes. Outpost checks
-conditional PUT and DELETE against a private object under the Workspace
-prefix before enabling writes. An endpoint that denies or ignores those
-conditions remains read-only. Large uploads also require multipart upload
-permissions and conditional completion. A bucket lifecycle rule can abort
-incomplete multipart uploads left behind by a process interruption.
+Workspace assignments require **Read** (`s3:ListBucket` for the effective
+prefix and `s3:GetObject` under it). **Write** enables uploads and edits
+with conditional `s3:PutObject`. **Delete** requires Write and conditional
+`s3:DeleteObject`. Trash, restore, rename, and move require both Write
+and Delete because they copy and remove the original object. Before saving,
+Outpost verifies the selected permissions against the proposed bucket and
+prefix. A failed check identifies the operation to fix and leaves the
+current assignment active. A blank override prefix selects the bucket root,
+subject to the same overlap checks. Backblaze B2 calls the access key ID
+`keyID` and the secret access key `applicationKey`.
+
+The Workspace storage API accepts optional `s3.write` and `s3.delete` flags.
+New overrides with both flags omitted are Read-only. Omitting both on an
+existing override keeps its policy. Existing overrides keep an omitted flag
+when the other is supplied, except disabling Write also clears Delete. Legacy, Instance-default, and
+config-managed assignments retain the existing combined PUT/DELETE checks
+for write access. Write-only assignments reuse reserved verification objects
+under `.outpost/` because their credentials may have no Delete access.
+Large uploads also require multipart upload permissions and conditional
+completion. A bucket lifecycle rule can abort incomplete multipart uploads.
 
 Drive infers folders from object keys and stores explicit empty folders as
 zero-byte trailing-slash markers. Uploads stage locally before publishing

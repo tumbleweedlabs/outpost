@@ -147,6 +147,13 @@ func (s *Service) RequireIdleS3StorageTx(ctx context.Context, q *sqlcgen.Queries
 	return nil
 }
 
+func (s *Service) canRunS3Action(ctx context.Context, target s3WorkspaceTarget, action S3Action) bool {
+	if action == S3Copy {
+		return s.s3Writable(ctx, target)
+	}
+	return s.s3Deletable(ctx, target)
+}
+
 // QueueS3Mutation validates scoped IDs and the destination before accepting a
 // durable operation. A blank job ID delegates to the existing local operation.
 func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S3MutationRequest) (string, error) {
@@ -159,7 +166,7 @@ func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S
 	if err := s.workspaceStatus(workspaceID); err != nil {
 		return "", err
 	}
-	if !s.s3Writable(ctx, target) {
+	if !s.canRunS3Action(ctx, target, req.Action) {
 		return "", ErrReadOnly
 	}
 	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries(), s3: &s3Mutation{
@@ -360,6 +367,9 @@ func (s *Service) RetryS3Job(ctx context.Context, workspaceID, jobID string) err
 	if err := s.RequireIdleS3StorageTx(ctx, s.store.Queries(), workspaceID); err != nil {
 		return err
 	}
+	if !s.canRunS3Action(ctx, target, payload.Action) {
+		return ErrReadOnly
+	}
 	if job.Status != jobs.StatusFailed {
 		return ErrStorageBusy
 	}
@@ -381,7 +391,7 @@ func (s *Service) queueS3Retention(ctx context.Context, workspaceID string, targ
 		return err
 	}
 	rows = slices.DeleteFunc(rows, func(row sqlcgen.DriveTrashItem) bool { return row.State != trashReady })
-	if len(rows) == 0 || !s.s3Writable(ctx, target) {
+	if len(rows) == 0 || !s.s3Deletable(ctx, target) {
 		return nil
 	}
 	failed, err := q.ListFailedS3RetentionItems(ctx, sqlcgen.ListFailedS3RetentionItemsParams{
