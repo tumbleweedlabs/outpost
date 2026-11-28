@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/fstest"
 	"testing/iotest"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -759,10 +760,10 @@ func driveGetAfterIndex(t *testing.T, ti *testutil.TestInstance, cookie *http.Co
 	t.Helper()
 	var res *http.Response
 	var raw []byte
-	waitUntilApp(t, func() bool {
+	eventuallyDrive(t, 15*time.Second, "Drive finished indexing", func() bool {
 		res, raw = doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
 		return res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(raw, []byte(`"code":"drive_indexing"`))
-	}, "Drive finished indexing")
+	})
 	return res, raw
 }
 
