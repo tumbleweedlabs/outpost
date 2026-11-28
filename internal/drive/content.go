@@ -131,6 +131,10 @@ func (s *Service) openBrowsableContent(ctx context.Context, workspaceID, itemID 
 		return nil, err
 	}
 	defer root.Close()
+	return openLocalContent(root, row)
+}
+
+func openLocalContent(root *os.Root, row sqlcgen.DriveItem) (*Content, error) {
 	if row.Kind != "file" {
 		return nil, ErrNotFound
 	}

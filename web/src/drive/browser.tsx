@@ -466,7 +466,7 @@ export function DriveBrowser({ userID, folder, view, file, search: requestedSear
                 <DriveDownloadButton href={singleItem ? downloadItemURL(singleItem.id) : downloadSelectionURL(selectedItems.map((item) => item.id))}
                   label={singleItem ? 'Download' : 'Download ZIP'} setNotice={setNotice} />
               )}
-              {singleItem && singleItem.kind === 'file' && canOrganize && (
+              {singleItem && !singleItem.hidden && canOrganize && (
                 <button type="button" className="secondary-button" disabled={busy}
                   onClick={() => { setNotice(''); setShareDialog({ location, item: singleItem }); }}>
                   <Link2 size={15} aria-hidden="true" />Share

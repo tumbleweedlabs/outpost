@@ -32,7 +32,7 @@ Use the metadata ETag as `If-Match` when reading PDF ranges through `GET /api/v1
 
 ## Share Link protection and activity
 
-Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
+Drive's **Shared** view lists Workspace Share Links, including revoked links. The Share dialog and Details inspector show the same status and activity for an individual file or folder. Owners can set or replace a password on creation or edit, and can remove protection without changing the URL.
 
 | Route | Behavior |
 | --- | --- |
@@ -42,7 +42,11 @@ Drive's **Shared** view lists Workspace Share Links, including revoked links. Th
 
 Live protected links return `401 share_locked` for metadata and downloads until unlocked. Unavailable links return `404 share_unavailable`. Changing the password, suspending the owner, pausing sharing across the Instance, or restarting Outpost invalidates previous unlock cookies. Protected HTML unfurls always use generic metadata.
 
-Activity counts successful public metadata requests as views and successful full or partial GET downloads as downloads. Page unfurls, HEAD requests, and rejected requests do not count. Outpost batches counts and the most recent counted request timestamp every five seconds, and flushes pending activity on graceful shutdown. The counters contain no visitor identities or IP addresses.
+Activity counts successful public metadata requests as views and successful full or partial GET file downloads and completed ZIP downloads as downloads. Page unfurls, HEAD requests, and rejected requests do not count. Outpost batches counts and the most recent counted request timestamp every five seconds, and flushes pending activity on graceful shutdown. The counters contain no visitor identities or IP addresses.
+
+In v0.1.0-alpha, `GET /api/v1/public/shares/{token}` can return `kind: "folder"` as well as `kind: "file"`. A folder has an archive download URL and a zero `size_bytes` field.
+
+Folder Share Links expose `GET /api/v1/public/shares/{token}/entries` with an optional share-relative `path`, Unicode case-insensitive filename `filter`, and pagination. The existing `metadata`, `content`, `thumbnail`, and `download` routes accept a share-relative file `path` for folder links. `GET .../archive` streams the shared root or the subfolder selected by `path` using the Drive ZIP entry and byte limits. Add `check=true` to validate the archive without streaming it. Hidden files and tool directories are excluded. Shared Markdown can resolve relative links and image embeds inside the shared folder. `GET .../reference` resolves bare wikilinks, preferring the Note’s directory and then a unique matching filename in the shared subtree. Individual Markdown Share Links expose only the shared file.
 
 ## External OpenID Connect
 
