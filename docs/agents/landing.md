@@ -57,7 +57,8 @@ Start the list with this header. Keep finished rows as the pilot record.
    another row. At an agreed handoff transfer the identity. When the queue drains, remove
    the identity file and use `rmdir "$landing/active-owner"` to release the claim.
 4. For a test failure, save the first failing assertion, logs and trace, mark
-   the row returned and let the implementer reproduce it locally. Resume with
+   the row returned and let the implementer reproduce and fix it locally. When
+   readmitted, push the verified fix to the same PR for one fresh CI run. Resume with
    the next eligible row. For flaky tests, repeat the focused test against fresh
    state and check the observable event, row or response involved. For a hosted
    outage or billing block, mark the queue paused and hold all publication
@@ -65,14 +66,13 @@ Start the list with this header. Keep finished rows as the pilot record.
 
 ## Ten-ticket pilot
 
-Keep strict branch protection, required go and contract checks, and full master
-push coverage throughout the pilot. Record the cause of each extra PR run.
+The protected master branch requires an up-to-date PR and passing go and
+contract jobs. CI runs on the PR candidate. Merging it ends verification.
+Record why each additional candidate or infrastructure retry was needed.
 After ten merges, compare hosted run counts, runner-minutes and ready-to-merge
-times with the preceding ten merges where data is available. Count superseded
-runs and master runs separately. Aim for a single hosted PR run on first-pass
+times with the preceding ten merges where data is available. Count superseded runs and historical
+post-merge runs separately. Aim for a single hosted PR run on first-pass
 clean tickets, zero refreshes of waiting tickets and green checks on every merge.
 Publish the ten-ticket summary and per-ticket timing and run counts on the pilot
 issue (#222) before archiving the local list. Keep local paths and diagnostics
 in the checkout.
-Evaluate removing duplicate master runs only after checking bypass pushes and
-downstream deployment dependencies.

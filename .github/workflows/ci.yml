@@ -2,13 +2,11 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [master]
 
-# Replace obsolete checks only within the same PR. Each master run has its own group.
+# A newer candidate supersedes only this PR’s previous run.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-pull_request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -50,7 +48,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Report OpenAPI breaking changes
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

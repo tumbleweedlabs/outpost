@@ -16,6 +16,7 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agent
 
 - **One ticket per isolated worktree & PR**: Implement each ticket in its own isolated git worktree on a dedicated branch (`feat/<issue>-<slug>`) branched from `origin/master`. Do not stack multiple tickets onto a shared long-lived branch in the main checkout.
 - **Verify locally and queue for landing.** Run the affected checks, settle the ticket review and commit locally. Hand the reviewed commit to the repository's landing owner. Only that owner publishes, refreshes or merges a ticket PR, one candidate at a time. For solo work, claim the same role. Follow [the landing procedure](docs/agents/landing.md) for handoff, existing PRs, failures and takeover.
+- **Run hosted CI once per PR candidate.** If checks fail, diagnose locally and push the verified fix. Merge when both required checks pass on the current, up-to-date candidate. Merging does not trigger a second CI run.
 - **Close the leaf ticket on merge.** Reference only `Closes #<issue>` in its PR, plus `Part of #<parent>` when applicable. Keep umbrella specs and unfinished siblings open.
 - **Umbrella specs**: Once a spec issue is decomposed into leaf tickets, remove `ready-for-agent` from the parent spec so only actionable leaf tickets carry it.
 
