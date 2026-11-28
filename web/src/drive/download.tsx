@@ -16,20 +16,18 @@ export function downloadSelectionURL(ids: string[]) {
   return '/api/v1/drive/downloads?' + query;
 }
 
-export function DriveDownloadButton({ href, label, setNotice }: {
-  href: string; label: string; setNotice: (notice: string) => void;
-}) {
+export function useDriveDownload(setNotice: (notice: string) => void, href?: string) {
   const request = useRef<AbortController | null>(null);
   const [checking, setChecking] = useState(false);
   useEffect(() => () => request.current?.abort(), [href]);
 
-  async function start() {
+  async function start(url: string) {
     if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setChecking(true);
     setNotice('');
-    const check = new URL(href, window.location.origin);
+    const check = new URL(url, window.location.origin);
     check.searchParams.set('check', 'true');
     try {
       const response = await fetch(check, { signal: controller.signal });
@@ -44,7 +42,7 @@ export function DriveDownloadButton({ href, label, setNotice }: {
 
       // Hand the transfer to the browser so large downloads never become JS blobs.
       const link = document.createElement('a');
-      link.href = href;
+      link.href = url;
       link.download = '';
       link.click();
     } catch (error) {
@@ -57,6 +55,13 @@ export function DriveDownloadButton({ href, label, setNotice }: {
     }
   }
 
+  return { start, checking };
+}
+
+export function DriveDownloadButton({ href, label, setNotice }: {
+  href: string; label: string; setNotice: (notice: string) => void;
+}) {
+  const { start, checking } = useDriveDownload(setNotice, href);
   return <button type="button" className="secondary-button" aria-disabled={checking}
-    onClick={() => void start()}>{label}</button>;
+    onClick={() => void start(href)}>{label}</button>;
 }

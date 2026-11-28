@@ -214,10 +214,6 @@
   }
 
   .drive-sidebar { @apply grid gap-1; }
-  .drive-tree-list { @apply grid gap-1; }
-  .drive-tree-list .drive-tree-list { padding-inline-start: 0.65rem; }
-  .drive-tree-row { @apply flex min-w-0 items-center; }
-  .drive-tree-row .drive-disclosure { @apply size-7 shrink-0; }
   .drive-tree-link {
     @apply flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm;
     color: var(--text-secondary);
@@ -250,9 +246,10 @@
   .drive-browser { @apply flex flex-col items-start gap-4 p-4; }
   .drive-browser h2 { @apply max-w-full text-xl font-semibold tracking-tight; }
   .drive-browser > p { @apply text-sm; color: var(--text-secondary); }
+  .drive-footer { @apply mt-auto w-full pt-2; border-block-start: 1px solid var(--border-hairline); }
   .drive-breadcrumbs { @apply max-w-full text-sm; color: var(--text-secondary); }
   .drive-breadcrumbs ol { @apply flex flex-wrap items-center gap-x-2 gap-y-1; }
-  .drive-breadcrumbs li + li::before { content: "/" / ""; margin-inline-end: 0.5rem; color: var(--text-muted); }
+  .drive-breadcrumbs li + li::before { content: "›" / ""; margin-inline-end: 0.5rem; color: var(--text-muted); }
   .drive-breadcrumbs a, .drive-back { @apply inline-flex min-h-6 items-center; }
   .drive-breadcrumbs a:hover, .drive-breadcrumbs a:focus-visible, .drive-back, a.drive-item-name:hover { text-decoration: underline; }
   .drive-breadcrumbs a[aria-current="page"] { color: var(--text-primary); font-weight: 600; }
@@ -268,8 +265,39 @@
   .drive-trash-table .drive-item-name { overflow-wrap: anywhere; }
   .drive-trash-table .drive-item-name svg { flex-shrink: 0; }
   .drive-trash-actions { @apply flex flex-wrap gap-2; }
-  .drive-actions, .drive-selection { @apply flex w-full flex-wrap items-center gap-2; }
-  .drive-actions { @apply gap-x-4; }
+  .drive-toolbar {
+    @apply grid w-full min-w-0 items-center gap-2;
+    grid-template-columns: max-content minmax(max-content, 1fr) max-content minmax(10rem, 14rem);
+    grid-template-areas: "display create selection search";
+  }
+  .drive-toolbar[data-mode="search"] { grid-template-columns: minmax(0, 14rem); grid-template-areas: "search"; justify-content: end; }
+  .drive-toolbar[data-mode="results"] {
+    grid-template-columns: max-content minmax(0, 14rem);
+    grid-template-areas: "selection search";
+    justify-content: end;
+  }
+  .drive-create { @apply flex min-h-9 items-center gap-1; grid-area: create; justify-content: center; }
+  .drive-selection { @apply flex min-h-9 items-center justify-end gap-1; grid-area: selection; min-inline-size: 11rem; }
+  .drive-entry-list { @apply w-full min-w-0; }
+  @container (max-width: 59rem) {
+    .drive-toolbar:not([data-mode]) {
+      grid-template-columns: minmax(0, 1fr) minmax(12rem, max-content);
+      grid-template-areas: "display create" "selection search";
+    }
+    .drive-create { justify-content: end; }
+    .drive-toolbar:not([data-mode]) .drive-search { max-inline-size: 19rem; justify-self: end; }
+  }
+  @container (max-width: 30rem) {
+    .drive-toolbar[data-mode="results"] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "selection" "search";
+    }
+    .drive-toolbar:not([data-mode]) {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "display" "create" "selection" "search";
+    }
+    .drive-create, .drive-selection { justify-content: start; }
+  }
   .drive-status-row { @apply flex flex-wrap items-center gap-x-3 gap-y-2; }
   .drive-readonly {
     @apply inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium;
@@ -279,7 +307,6 @@
   }
   .drive-watch { @apply flex flex-wrap items-center gap-x-3 gap-y-2 text-sm; color: var(--text-secondary); }
   .drive-watch button[aria-disabled='true'] { cursor: default; }
-  .drive-selection { @apply w-auto; }
   .drive-selection > span { @apply px-1 text-sm; color: var(--text-secondary); }
   .drive-table :is(th, td):first-child { @apply w-10 px-2; }
   .drive-checkbox { @apply grid min-h-7 min-w-7 cursor-pointer place-items-center; }
@@ -292,9 +319,8 @@
     outline: 2px solid var(--accent-text);
     outline-offset: -2px;
   }
-  .drive-folder-tree { @apply mt-2 pt-2; border-block-start: 1px solid var(--border-hairline); }
   .drive-browser { container-type: inline-size; }
-  .drive-display { @apply flex flex-wrap items-center gap-1; }
+  .drive-display { @apply flex flex-wrap items-center gap-1; grid-area: display; }
   .drive-sort { @apply flex items-center gap-2 text-sm; color: var(--text-secondary); }
   .drive-sort select { @apply min-h-9 rounded-md px-2; background: var(--bg-subtle); color: var(--text-primary); }
   .drive-menu-label { @apply px-2 pb-1 pt-2 text-xs font-medium; color: var(--text-muted); }
@@ -592,6 +618,8 @@
 
   .drive-search { @apply grid w-full gap-2; }
   .drive-search-form { @apply flex w-full flex-wrap items-center gap-2; }
+  .drive-toolbar .drive-search { @apply flex min-w-0 items-center gap-1; grid-area: search; }
+  .drive-toolbar .drive-search-form { @apply w-auto min-w-0 flex-1 flex-nowrap gap-0; }
   .drive-search-input-wrap {
     @apply flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5;
     background: var(--bg-elevated);
@@ -609,6 +637,7 @@
   }
   .drive-search-clear { @apply size-7 shrink-0; }
   .drive-search-chips { @apply flex flex-wrap items-center gap-1.5; }
+  .drive-search-filter[data-checked], .drive-search [data-active] { color: var(--accent-text); background: var(--selection-bg); }
   .drive-chip {
     @apply inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium;
     background: var(--bg-subtle);
@@ -626,9 +655,10 @@
   .drive-search-toolbar { @apply flex w-full flex-wrap items-center justify-between gap-2; }
   .drive-search-summary { @apply text-sm; color: var(--text-secondary); }
   .drive-search-controls { @apply flex flex-wrap items-center gap-2; }
-  .drive-search-table :is(th, td):first-child { width: auto; padding-inline: 0.75rem; }
+  .drive-search-table:not([data-selectable]) :is(th, td):first-child { width: auto; padding-inline: 0.75rem; }
   .drive-search-table tbody th { background: transparent; font-weight: 500; }
-  .drive-search-table td:nth-child(2) { white-space: normal; }
+  .drive-search-table td:has(.drive-checkbox) { padding-inline: 0.5rem; }
+  .drive-search-table td.drive-search-path { white-space: normal; }
   .drive-search-hit-name { @apply flex flex-wrap items-center gap-2; }
   .drive-search-snippet { @apply mt-1 text-sm font-normal; color: var(--text-secondary); max-inline-size: 36ch; white-space: normal; overflow-wrap: anywhere; }
   .drive-search-path { color: var(--text-secondary); overflow-wrap: anywhere; }
