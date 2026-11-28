@@ -10,6 +10,33 @@ import (
 	"database/sql"
 )
 
+const checkpointDriveS3Job = `-- name: CheckpointDriveS3Job :execrows
+UPDATE jobs
+SET payload_json = ?
+WHERE id = ? AND workspace_id = ? AND kind = 'drive.s3_mutation'
+  AND status = 'running' AND lease_owner = ?
+`
+
+type CheckpointDriveS3JobParams struct {
+	PayloadJson string         `json:"payload_json"`
+	ID          string         `json:"id"`
+	WorkspaceID sql.NullString `json:"workspace_id"`
+	LeaseOwner  sql.NullString `json:"lease_owner"`
+}
+
+func (q *Queries) CheckpointDriveS3Job(ctx context.Context, arg CheckpointDriveS3JobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, checkpointDriveS3Job,
+		arg.PayloadJson,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.LeaseOwner,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const claimJob = `-- name: ClaimJob :one
 UPDATE jobs
 SET status = 'running',
@@ -215,6 +242,21 @@ func (q *Queries) FindNextClaimableJob(ctx context.Context, arg FindNextClaimabl
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const finishFailedS3CopyCleanup = `-- name: FinishFailedS3CopyCleanup :exec
+UPDATE jobs SET payload_json = json_set(payload_json, '$.CleanupPending', json('false'))
+WHERE id = ? AND workspace_id = ? AND kind = 'drive.s3_mutation' AND status = 'failed'
+`
+
+type FinishFailedS3CopyCleanupParams struct {
+	ID          string         `json:"id"`
+	WorkspaceID sql.NullString `json:"workspace_id"`
+}
+
+func (q *Queries) FinishFailedS3CopyCleanup(ctx context.Context, arg FinishFailedS3CopyCleanupParams) error {
+	_, err := q.db.ExecContext(ctx, finishFailedS3CopyCleanup, arg.ID, arg.WorkspaceID)
+	return err
 }
 
 const getActiveJobByDedupeKey = `-- name: GetActiveJobByDedupeKey :one
@@ -431,6 +473,127 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) (Job, erro
 	return i, err
 }
 
+const listDriveS3Jobs = `-- name: ListDriveS3Jobs :many
+SELECT id, status, attempts, progress_json, last_error,
+       CAST(COALESCE(json_extract(payload_json, '$.Action'), '') AS TEXT) AS operation,
+       CAST(COALESCE(json_extract(payload_json, '$.Name'), '') AS TEXT) AS name
+FROM jobs
+WHERE workspace_id = ? AND kind = 'drive.s3_mutation'
+ORDER BY status IN ('queued', 'running') DESC, created_at DESC, id DESC
+LIMIT 25
+`
+
+type ListDriveS3JobsRow struct {
+	ID           string         `json:"id"`
+	Status       string         `json:"status"`
+	Attempts     int64          `json:"attempts"`
+	ProgressJson sql.NullString `json:"progress_json"`
+	LastError    sql.NullString `json:"last_error"`
+	Operation    string         `json:"operation"`
+	Name         string         `json:"name"`
+}
+
+func (q *Queries) ListDriveS3Jobs(ctx context.Context, workspaceID sql.NullString) ([]ListDriveS3JobsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDriveS3Jobs, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDriveS3JobsRow{}
+	for rows.Next() {
+		var i ListDriveS3JobsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.Attempts,
+			&i.ProgressJson,
+			&i.LastError,
+			&i.Operation,
+			&i.Name,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFailedS3CopyCleanups = `-- name: ListFailedS3CopyCleanups :many
+SELECT id, payload_json FROM jobs
+WHERE workspace_id = ? AND kind = 'drive.s3_mutation' AND status = 'failed'
+  AND json_extract(payload_json, '$.CleanupPending') = 1
+`
+
+type ListFailedS3CopyCleanupsRow struct {
+	ID          string `json:"id"`
+	PayloadJson string `json:"payload_json"`
+}
+
+func (q *Queries) ListFailedS3CopyCleanups(ctx context.Context, workspaceID sql.NullString) ([]ListFailedS3CopyCleanupsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedS3CopyCleanups, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFailedS3CopyCleanupsRow{}
+	for rows.Next() {
+		var i ListFailedS3CopyCleanupsRow
+		if err := rows.Scan(&i.ID, &i.PayloadJson); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFailedS3RetentionItems = `-- name: ListFailedS3RetentionItems :many
+SELECT DISTINCT CAST(json_extract(payload_json, '$.Plans[0].ItemID') AS TEXT) AS item_id
+FROM jobs
+WHERE workspace_id = ?1 AND kind = 'drive.s3_mutation' AND status = 'failed'
+  AND json_extract(payload_json, '$.Automatic') = 1
+  AND json_extract(payload_json, '$.Binding') = ?2
+`
+
+type ListFailedS3RetentionItemsParams struct {
+	WorkspaceID sql.NullString `json:"workspace_id"`
+	Binding     string         `json:"binding"`
+}
+
+func (q *Queries) ListFailedS3RetentionItems(ctx context.Context, arg ListFailedS3RetentionItemsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedS3RetentionItems, arg.WorkspaceID, arg.Binding)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var item_id string
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const renewJobLease = `-- name: RenewJobLease :execrows
 UPDATE jobs
 SET lease_expires_at = ?,
@@ -525,6 +688,39 @@ func (q *Queries) RequeueExpiredLeasedJobs(ctx context.Context, arg RequeueExpir
 		return nil, err
 	}
 	return items, nil
+}
+
+const requeueFailedDriveS3Job = `-- name: RequeueFailedDriveS3Job :execrows
+UPDATE jobs
+SET status = 'queued', max_attempts = jobs.attempts + ?1, run_at = ?2, updated_at = ?3, last_error = NULL
+WHERE jobs.id = ?4 AND jobs.workspace_id = ?5 AND jobs.kind = 'drive.s3_mutation' AND jobs.status = 'failed'
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs AS active
+    WHERE active.workspace_id = jobs.workspace_id AND active.dedupe_key = 'drive.s3_mutation'
+      AND active.status IN ('queued', 'running')
+  )
+`
+
+type RequeueFailedDriveS3JobParams struct {
+	ExtraAttempts int64          `json:"extra_attempts"`
+	RunAt         string         `json:"run_at"`
+	UpdatedAt     string         `json:"updated_at"`
+	ID            string         `json:"id"`
+	WorkspaceID   sql.NullString `json:"workspace_id"`
+}
+
+func (q *Queries) RequeueFailedDriveS3Job(ctx context.Context, arg RequeueFailedDriveS3JobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, requeueFailedDriveS3Job,
+		arg.ExtraAttempts,
+		arg.RunAt,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.WorkspaceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const retryJob = `-- name: RetryJob :execrows
