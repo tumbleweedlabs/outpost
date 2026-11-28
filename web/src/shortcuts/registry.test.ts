@@ -59,7 +59,7 @@ describe('workspace shortcuts', () => {
     expect(matcher.press('g', 0)).toEqual({ pending: true });
     expect(matcher.press('n', 250)).toEqual({ action: 'nav.notes' });
     matcher.press('g', 300);
-    expect(matcher.press('c', 1500)).toBeNull();
+    expect(matcher.press('c', 1500)).toEqual({ action: 'calendar.newEvent' });
   });
 
   it('cancels an unfinished chord when input editing begins', () => {

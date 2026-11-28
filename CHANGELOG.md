@@ -2,14 +2,18 @@
 
 ## Unreleased
 
-- Calendar now opens an Agenda with local Calendars and single-event editing. The
-  authenticated API exposes Calendar collections at `/api/v1/calendars` and
-  events at `/api/v1/calendar/events`. Timed events created in Agenda use local
-  wall-clock time. Agenda displays resolved zoned starts in the browser's time
-  zone and labels starts stored in custom time zones. Recurring events are
-  visible and require a series editor for editing or deletion. Changing an event
-  start that has an explicit end, duration, or time zone requires the full event
-  editor.
+- Calendar offers Day, Week, Month, and Agenda with shareable date and view
+  links. Week opens on desktop and Agenda opens on narrow screens. Day and Week
+  show all-day and multi-day events, overlapping appointments, and the current
+  time. Calendar visibility, colors, week start, time format, and time zone are
+  saved in the Workspace. Quick-created timed events use floating wall-clock
+  time. Changing starts with an end, duration, or time zone requires the full
+  editor. Editing or deleting a recurring event requires a series editor.
+- `/api/v1/calendars` includes `color` and `hidden`. The ETag-protected Calendar
+  PATCH accepts either setting alongside an optional rename. Calendar events
+  include an exclusive `end` and optional unresolved `end_zone`. The existing
+  preferences endpoint accepts `calendar_week_start`, `calendar_time_format`,
+  and `calendar_timezone`.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe
