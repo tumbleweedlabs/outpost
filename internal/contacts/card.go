@@ -63,15 +63,19 @@ var escape = strings.NewReplacer(`\`, `\\`, "\r\n", `\n`, "\r", `\n`, "\n", `\n`
 
 func physicalLines(card string) []string {
 	var lines []string
-	for _, line := range strings.SplitAfter(card, "\n") {
+	start, offset := 0, 0
+	for line := range strings.SplitAfterSeq(card, "\n") {
 		if line == "" {
 			continue
 		}
-		if len(lines) > 0 && (line[0] == ' ' || line[0] == '\t') {
-			lines[len(lines)-1] += line
-		} else {
-			lines = append(lines, line)
+		if offset != 0 && line[0] != ' ' && line[0] != '\t' {
+			lines = append(lines, card[start:offset])
+			start = offset
 		}
+		offset += len(line)
+	}
+	if offset > start {
+		lines = append(lines, card[start:offset])
 	}
 	return lines
 }

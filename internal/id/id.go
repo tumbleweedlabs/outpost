@@ -30,6 +30,7 @@ const (
 	PrefixEvent          Prefix = "evt"
 	PrefixAddressBook    Prefix = "abk"
 	PrefixContact        Prefix = "cnt"
+	PrefixContactGroup   Prefix = "cgr"
 	PrefixShareLink      Prefix = "shr"
 	PrefixSyncConnection Prefix = "syn"
 	PrefixUpload         Prefix = "upl"
@@ -58,6 +59,7 @@ var canonicalPrefixes = map[Prefix]struct{}{
 	PrefixEvent:          {},
 	PrefixAddressBook:    {},
 	PrefixContact:        {},
+	PrefixContactGroup:   {},
 	PrefixShareLink:      {},
 	PrefixSyncConnection: {},
 	PrefixUpload:         {},
@@ -81,6 +83,7 @@ func KnownPrefixes() []Prefix {
 		PrefixEvent,
 		PrefixAddressBook,
 		PrefixContact,
+		PrefixContactGroup,
 		PrefixShareLink,
 		PrefixSyncConnection,
 		PrefixUpload,

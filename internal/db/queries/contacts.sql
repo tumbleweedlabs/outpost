@@ -9,8 +9,8 @@ SELECT * FROM address_books WHERE workspace_id = ? AND id = ?;
 SELECT * FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?;
 
 -- name: CreateContact :one
-INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card)
-VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *;
+INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: GetContact :one
 SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
@@ -20,6 +20,9 @@ SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
 SELECT id, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
 AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id) > (sqlc.arg(first_cursor), sqlc.arg(last_cursor), sqlc.arg(id_cursor))
 ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
 
@@ -27,6 +30,9 @@ ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) C
 SELECT id, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
 WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+AND (sqlc.arg(group_id) = '' OR EXISTS (
+    SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
+))
 AND (coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id) > (sqlc.arg(last_cursor), sqlc.arg(first_cursor), sqlc.arg(id_cursor))
 ORDER BY coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
 
