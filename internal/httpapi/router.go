@@ -277,6 +277,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerDrive(authedAPI, deps)
 	registerNotes(authedAPI, deps)
 	registerCalendar(authedAPI, deps)
+	registerContacts(authedAPI, deps)
 	registerWorkspaceSearch(authedAPI, deps)
 	registerDriveUpload(root, api, deps)
 	registerDriveTUS(root, api, deps)

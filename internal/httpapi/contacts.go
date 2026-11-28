@@ -1,0 +1,428 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const booksPath = "/api/v1/address-books"
+const cardsPath = "/api/v1/contacts/{id}"
+
+type addressBook struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+type bookOutput struct{ Body addressBook }
+type bookInput struct {
+	Key  string `header:"Idempotency-Key"`
+	Body struct {
+		Name string `json:"name" minLength:"1" maxLength:"128"`
+	}
+}
+type ContactIDInput struct {
+	ID string `path:"id"`
+}
+type ContactPageInput struct {
+	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"200"`
+	Cursor string `query:"cursor" maxLength:"8192"`
+}
+type listContactsInput struct {
+	ContactIDInput
+	ContactPageInput
+	Sort string `query:"sort" default:"first" enum:"first,last"`
+}
+type bookPageOutput struct{ Body pagination.Page[addressBook] }
+type ContactSummary struct {
+	ID string `json:"id"`
+	contacts.Fields
+}
+type contactPageOutput struct {
+	Body pagination.Page[ContactSummary]
+}
+type contactOutput struct {
+	ETag string `header:"ETag"`
+	Body struct {
+		ContactSummary
+		AddressBookID string            `json:"address_book_id"`
+		Details       []contacts.Detail `json:"details"`
+	}
+}
+type createContactInput struct {
+	ContactIDInput
+	Key  string `header:"Idempotency-Key"`
+	Body contacts.Edit
+}
+type ChangeContactInput struct {
+	ContactIDInput
+	Match string `header:"If-Match"`
+}
+type editContactInput struct {
+	ChangeContactInput
+	Body contacts.Edit
+}
+
+func contactsOperation(operation, method, path, summary string) huma.Operation {
+	op := accountOperation(operation, method, path, summary, "Contacts")
+	op.Errors = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable}
+	return op
+}
+
+func registerContacts(api huma.API, deps Dependencies) {
+	book := contactsOperation("createAddressBook", "POST", booksPath, "Create an Address Book")
+	book.DefaultStatus = 201
+	book.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
+	huma.Register(api, book, func(ctx context.Context, in *bookInput) (*bookOutput, error) {
+		p, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(in.Body.Name)
+		if name == "" {
+			return nil, NewProblem(422, "invalid_address_book_name", "Enter an Address Book name")
+		}
+		bookID := id.MustNew(id.PrefixAddressBook)
+		q := creationQueries(ctx)
+		row, err := createAddressBook(ctx, q, p.WorkspaceID, bookID, name)
+		if err != nil {
+			return nil, err
+		}
+		err = appendContactChange(ctx, deps, q, wsync.AppendInput{
+			WorkspaceID: p.WorkspaceID, ResourceType: "address_book", ResourceID: bookID, Op: wsync.OpUpsert,
+		})
+		return &bookOutput{Body: addressBook{row.ID, row.Name, row.Slug}}, err
+	})
+	huma.Register(api, contactsOperation("listAddressBooks", "GET", booksPath, "List Address Books"), func(ctx context.Context, in *ContactPageInput) (*bookPageOutput, error) {
+		p, store, err := contactsStore(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		cursor, err := contactsCursor(in.Cursor, "books", id.PrefixAddressBook)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := store.Queries().ListAddressBooks(ctx, sqlcgen.ListAddressBooksParams{WorkspaceID: p.WorkspaceID, ID: cursor.ID, Limit: int64(in.Limit + 1)})
+		if err != nil {
+			return nil, err
+		}
+		items := make([]addressBook, 0, len(rows))
+		for _, r := range rows {
+			items = append(items, addressBook{r.ID, r.Name, r.Slug})
+		}
+		page, err := contactPage(items, in.Limit, func(r addressBook) (pagination.Cursor, error) {
+			return pagination.Cursor{Timestamp: "books", ID: r.ID}, nil
+		})
+		return &bookPageOutput{Body: page}, err
+	})
+	path := booksPath + "/{id}/contacts"
+	huma.Register(api, contactsOperation("listContacts", "GET", path, "List Contacts in an Address Book"), func(ctx context.Context, in *listContactsInput) (*contactPageOutput, error) {
+		return listContacts(ctx, deps, in)
+	})
+	create := contactsOperation("createContact", "POST", path, "Create a Contact")
+	create.DefaultStatus = 201
+	create.MaxBodyBytes = 5 << 20
+	create.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
+	huma.Register(api, create, func(ctx context.Context, in *createContactInput) (*contactOutput, error) {
+		p, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		q := creationQueries(ctx)
+		if err := checkAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
+			return nil, err
+		}
+		contactID := id.MustNew(id.PrefixContact)
+		card, err := editCard(contacts.NewCard(contactID), in.Body)
+		if err != nil {
+			return nil, err
+		}
+		fields, _ := contacts.Project(card)
+		row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
+			ID: contactID, WorkspaceID: p.WorkspaceID, AddressBookID: in.ID,
+			FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return contactResponse(row), recordContact(ctx, deps, q, row, wsync.OpUpsert)
+	})
+	huma.Register(api, contactsOperation("getContact", "GET", cardsPath, "Get a Contact"), func(ctx context.Context, in *ContactIDInput) (*contactOutput, error) {
+		p, store, err := contactsStore(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		row, err := getContact(ctx, store.Queries(), p.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		return contactResponse(row), nil
+	})
+	edit := contactsOperation("editContact", "PATCH", cardsPath, "Edit a Contact")
+	edit.Errors = append(edit.Errors, 412, 428)
+	edit.MaxBodyBytes = 5 << 20
+	huma.Register(api, edit, func(ctx context.Context, in *editContactInput) (*contactOutput, error) {
+		row, err := mutateContact(ctx, deps, in.ChangeContactInput, &in.Body)
+		if err != nil {
+			return nil, err
+		}
+		return contactResponse(row), nil
+	})
+	remove := contactsOperation("deleteContact", "DELETE", cardsPath, "Delete a Contact")
+	remove.DefaultStatus = 204
+	remove.Errors = append(remove.Errors, 412, 428)
+	huma.Register(api, remove, func(ctx context.Context, in *ChangeContactInput) (*struct{}, error) {
+		_, err := mutateContact(ctx, deps, *in, nil)
+		return nil, err
+	})
+}
+
+func createAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, name string) (sqlcgen.AddressBook, error) {
+	base := strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
+	}), "-")
+	if base == "" {
+		base = "address-book"
+	}
+	slug := base
+	for suffix := 2; ; suffix++ {
+		row, err := q.CreateAddressBook(ctx, sqlcgen.CreateAddressBookParams{
+			ID: bookID, WorkspaceID: workspace, Name: name, Slug: slug,
+		})
+		if !errors.Is(err, sql.ErrNoRows) {
+			return row, err
+		}
+		slug = base + "-" + strconv.Itoa(suffix)
+	}
+}
+
+func contactsStore(ctx context.Context, deps Dependencies) (*authctx.Principal, *db.Store, error) {
+	p, err := requirePrincipal(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if deps.Store != nil {
+		if store := deps.Store(); store != nil {
+			return p, store, nil
+		}
+	}
+	return nil, nil, NewProblem(503, "service_unavailable", "Storage unavailable")
+}
+
+func checkAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) error {
+	if !id.IsValid(id.PrefixAddressBook, bookID) {
+		return NewProblem(404, "not_found", "Address Book not found")
+	}
+	_, err := q.GetAddressBook(ctx, sqlcgen.GetAddressBookParams{WorkspaceID: workspace, ID: bookID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return NewProblem(404, "not_found", "Address Book not found")
+	}
+	return err
+}
+
+func getContact(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string) (sqlcgen.Contact, error) {
+	if !id.IsValid(id.PrefixContact, contactID) {
+		return sqlcgen.Contact{}, NewProblem(404, "not_found", "Contact not found")
+	}
+	row, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: workspace, ID: contactID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, NewProblem(404, "not_found", "Contact not found")
+	}
+	return row, err
+}
+
+func contactResponse(row sqlcgen.Contact) *contactOutput {
+	out := &contactOutput{ETag: contactETag(row)}
+	out.Body.ID = row.ID
+	out.Body.AddressBookID = row.AddressBookID
+	out.Body.Fields, out.Body.Details = contacts.Project(row.Card)
+	return out
+}
+
+func contactETag(row sqlcgen.Contact) string {
+	return fmt.Sprintf(`"%s-%d"`, row.ID, row.Version)
+}
+
+func editCard(card string, edit contacts.Edit) (string, error) {
+	result, err := contacts.Patch(card, edit)
+	if err != nil {
+		return "", NewProblem(422, "invalid_contact", err.Error())
+	}
+	if len(result) > 5<<20 {
+		return "", NewProblem(422, "contact_too_large", "The Contact exceeds 5 MiB")
+	}
+	fields, _ := contacts.Project(result)
+	if fields.FirstName == "" && fields.LastName == "" && fields.Organization == "" {
+		return "", NewProblem(422, "invalid_contact", "Enter a name or organization")
+	}
+	return result, nil
+}
+
+func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput, edit *contacts.Edit) (row sqlcgen.Contact, err error) {
+	p, store, err := contactsStore(ctx, deps)
+	if err != nil {
+		return row, err
+	}
+	svc, err := availableAuth(deps)
+	if err != nil {
+		return row, err
+	}
+	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := svc.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+			return mapAuthError(ctx, deps.Logger, err)
+		}
+		current, err := getContact(ctx, q, p.WorkspaceID, in.ID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case in.Match == "":
+			return NewProblem(428, "precondition_required", "Supply the Contact ETag in If-Match")
+		case in.Match != contactETag(current):
+			return NewProblem(412, "precondition_failed", "The Contact has changed").WithExtension("current_etag", contactETag(current))
+		}
+		if edit == nil {
+			if err := q.DeleteContact(ctx, sqlcgen.DeleteContactParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
+				return err
+			}
+			return recordContact(ctx, deps, q, current, wsync.OpDelete)
+		}
+		card, err := editCard(current.Card, *edit)
+		if err != nil {
+			return err
+		}
+		if card == current.Card {
+			row = current
+			return nil
+		}
+		fields, _ := contacts.Project(card)
+		row, err = q.UpdateContact(ctx, sqlcgen.UpdateContactParams{
+			WorkspaceID: p.WorkspaceID, ID: in.ID, FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
+		})
+		if err != nil {
+			return err
+		}
+		return recordContact(ctx, deps, q, row, wsync.OpUpsert)
+	})
+	return row, err
+}
+
+func recordContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact, op wsync.Op) error {
+	in := wsync.AppendInput{WorkspaceID: row.WorkspaceID, ResourceType: "contact", ResourceID: row.ID, ParentID: row.AddressBookID, Op: op}
+	if op == wsync.OpUpsert {
+		in.ETag = contactETag(row)
+	}
+	return appendContactChange(ctx, deps, q, in)
+}
+
+func appendContactChange(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, in wsync.AppendInput) error {
+	in.Pillar = "contacts"
+	change, err := wsync.AppendChangeTx(ctx, q, deps.Clock, in)
+	if err == nil && deps.Sync != nil {
+		if service := deps.Sync(); service != nil {
+			db.AfterCommit(ctx, func() { service.NotifyChange(change) })
+		}
+	}
+	return err
+}
+
+func contactsCursor(raw, scope string, prefix id.Prefix) (pagination.Cursor, error) {
+	if raw == "" {
+		return pagination.Cursor{}, nil
+	}
+	cursor, err := pagination.DecodeCursor(raw)
+	if err != nil || !id.IsValid(prefix, cursor.ID) || !strings.HasPrefix(cursor.Timestamp, scope) {
+		return pagination.Cursor{}, NewProblem(400, "invalid_cursor", "Invalid pagination cursor")
+	}
+	return cursor, nil
+}
+
+func contactPage[T any](items []T, limit int, next func(T) (pagination.Cursor, error)) (pagination.Page[T], error) {
+	result := pagination.Page[T]{Items: items, HasMore: len(items) > limit}
+	if result.HasMore {
+		result.Items = items[:limit]
+		cursor, err := next(result.Items[limit-1])
+		if err != nil {
+			return result, err
+		}
+		token, err := pagination.EncodeCursor(cursor)
+		if err != nil {
+			return result, err
+		}
+		result.NextCursor = &token
+	}
+	return result, nil
+}
+
+func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput) (*contactPageOutput, error) {
+	p, store, err := contactsStore(ctx, deps)
+	if err != nil {
+		return nil, err
+	}
+	q := store.Queries()
+	if err := checkAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
+		return nil, err
+	}
+	scope := in.ID + ":" + in.Sort + ":"
+	cursor, err := contactsCursor(in.Cursor, scope, id.PrefixContact)
+	if err != nil {
+		return nil, err
+	}
+	var names [2]string
+	if in.Cursor != "" {
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(cursor.Timestamp, scope)), &names); err != nil {
+			return nil, NewProblem(400, "invalid_cursor", "Invalid pagination cursor")
+		}
+	}
+	items := make([]ContactSummary, 0, in.Limit+1)
+	if in.Sort == "last" {
+		rows, err := q.ListContactsLastName(ctx, sqlcgen.ListContactsLastNameParams{
+			WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, FirstCursor: names[0], LastCursor: names[1], IDCursor: cursor.ID, PageLimit: int64(in.Limit + 1),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			items = append(items, ContactSummary{ID: r.ID, Fields: contacts.Fields{FirstName: r.FirstName, LastName: r.LastName, Organization: r.Organization}})
+		}
+	} else {
+		rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
+			WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, FirstCursor: names[0], LastCursor: names[1], IDCursor: cursor.ID, PageLimit: int64(in.Limit + 1),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			items = append(items, ContactSummary{ID: r.ID, Fields: contacts.Fields{FirstName: r.FirstName, LastName: r.LastName, Organization: r.Organization}})
+		}
+	}
+	page, err := contactPage(items, in.Limit, func(r ContactSummary) (pagination.Cursor, error) {
+		first, last := r.FirstName, r.LastName
+		if first == "" {
+			first = last
+		}
+		if last == "" {
+			last = first
+		}
+		if first == "" {
+			first, last = r.Organization, r.Organization
+		}
+		raw, err := json.Marshal([2]string{first, last})
+		return pagination.Cursor{Timestamp: scope + string(raw), ID: r.ID}, err
+	})
+	return &contactPageOutput{Body: page}, err
+}
