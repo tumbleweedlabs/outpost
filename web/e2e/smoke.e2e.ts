@@ -1737,14 +1737,14 @@ test.describe('Read-only file Share Links', () => {
 test.describe('S3-compatible storage', () => {
   test.use({ driveSeed: admin });
 
-  test('attaches read-only S3 storage, browses and streams through Outpost, and hides write UI', async ({ page, context, browser, origin }) => {
+  test('browses, uploads, and completes a durable S3 folder move through Outpost', async ({ page, context, browser, origin }) => {
     await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
     await post(context, origin, '/admin/users', regularUser);
 
     const s3 = new FakeS3Fixture();
     await s3.start();
     s3.put('ws/Reports/Quarterly.txt', 'Q1 S3 report bytes');
-    s3.put('ws/Reports/Readme.md', '# Read-only Markdown');
+    s3.put('ws/Reports/Readme.md', '# S3 Markdown');
     s3.put('ws/EmptyDir/', '');
     s3.put('ws/Reports/.hidden.txt', 'Hidden S3 file');
 
@@ -1756,14 +1756,14 @@ test.describe('S3-compatible storage', () => {
       await page.goto('/admin/storage');
       await expect(page.getByTestId('admin-storage')).toBeVisible();
       await expect(page.getByRole('radio', { name: 'Local directory' })).toBeChecked();
-      await expect(page.getByRole('radio', { name: 'S3-compatible storage (read-only)' })).toBeVisible();
+      await expect(page.getByRole('radio', { name: 'S3-compatible storage' })).toBeVisible();
 
       // Attach regularUser to the in-process S3 bucket via Admin UI.
       await page.goto('/admin');
       const owner = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
       await owner.getByRole('button', { name: 'Workspace storage' }).click();
       const dialog = page.getByTestId('workspace-storage-dialog');
-      await dialog.getByRole('radio', { name: 'S3-compatible storage (read-only)' }).check();
+      await dialog.getByRole('radio', { name: 'S3-compatible storage' }).check();
       await dialog.getByLabel('Endpoint URL').fill(s3.endpoint);
       await dialog.getByLabel('Region').fill(s3.region);
       await dialog.getByLabel('Bucket', { exact: true }).fill(s3.bucket);
@@ -1774,17 +1774,13 @@ test.describe('S3-compatible storage', () => {
       await dialog.getByRole('button', { name: 'Save Workspace storage' }).click();
       await expect(dialog.getByRole('status')).toHaveText(/Workspace storage saved/);
 
-      // Sign in as regularUser and verify read-only Drive UX and streaming through Outpost.
       await post(userContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
       const userPage = await userContext.newPage();
       await userPage.goto('/drive');
 
-      await expect(userPage.getByTestId('drive-readonly')).toHaveText('Read-only S3 storage');
       await expect(userPage.getByText('Polling for changes', { exact: true })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'Upload files' })).toHaveCount(0);
-      await expect(userPage.getByRole('button', { name: 'New folder' })).toHaveCount(0);
-      await expect(userPage.getByRole('navigation', { name: 'Drive folders' }).getByRole('link', { name: 'Trash', exact: true })).toHaveCount(0);
-      await expect(userPage.getByRole('complementary', { name: 'Activity and uploads' })).toHaveCount(0);
+      await expect(userPage.getByRole('button', { name: 'Upload files' })).toBeVisible();
+      await expect(userPage.getByRole('button', { name: 'New folder' })).toBeVisible();
 
       const rootTable = userPage.getByRole('table', { name: 'All Files list' });
       await expect(rootTable.getByRole('link', { name: 'EmptyDir', exact: true })).toBeVisible();
@@ -1794,7 +1790,6 @@ test.describe('S3-compatible storage', () => {
       await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toHaveCount(0);
 
       const search = userPage.getByRole('searchbox', { name: 'Search Drive' });
-      await expect(userPage.getByRole('button', { name: 'In Trash', exact: true })).toHaveCount(0);
       await search.fill('Quarterly');
       await expect(userPage.getByRole('table', { name: 'Drive search results' })
         .getByRole('link', { name: 'Quarterly.txt', exact: true })).toBeVisible();
@@ -1802,11 +1797,6 @@ test.describe('S3-compatible storage', () => {
 
       await reports.getByRole('checkbox', { name: 'Select Quarterly.txt', exact: true }).check();
       const selection = userPage.getByRole('group', { name: 'Selection actions' });
-      await expect(selection.getByRole('button', { name: 'Rename' })).toHaveCount(0);
-      await expect(selection.getByRole('button', { name: 'Move to…' })).toHaveCount(0);
-      await expect(selection.getByRole('button', { name: 'Copy to…' })).toHaveCount(0);
-      await expect(selection.getByRole('button', { name: 'Move to Trash' })).toHaveCount(0);
-
       // Stream file download strictly through Outpost origin (never direct S3).
       const downloadPromise = userPage.waitForEvent('download');
       await selection.getByRole('button', { name: 'Download', exact: true }).click();
@@ -1827,16 +1817,28 @@ test.describe('S3-compatible storage', () => {
       await userPage.getByRole('button', { name: 'Rescan', exact: true }).click();
       await expect(reports.getByRole('cell', { name: 'ExternalAdded.txt', exact: true })).toBeVisible();
 
-      await reports.getByRole('button', { name: 'Readme.md', exact: true }).click();
-      await expect(userPage.getByTestId('drive-lightbox').getByText('# Read-only Markdown')).toBeVisible();
-      await userPage.keyboard.press('Escape');
-      await userPage.goto('/notes');
-      await expect(userPage.getByRole('status').filter({ hasText: 'This Workspace is read-only.' })).toBeVisible();
-      await expect(userPage.getByRole('button', { name: 'New note' })).toHaveCount(0);
+      await expect(reports.getByRole('link', { name: 'Readme.md', exact: true })).toBeVisible();
+      await userPage.getByLabel('Files to upload').setInputFiles({
+        name: 'Attachment.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 9, 255, 128]),
+      });
+      const tray = userPage.getByRole('complementary', { name: 'Activity and uploads' });
+      await expect(tray.getByRole('list', { name: 'Uploads' }).getByText('Uploaded', { exact: true })).toBeVisible();
+      expect(s3.get('ws/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
 
-      // Direct navigation to /drive?view=trash shows read-only message.
-      await userPage.goto('/drive?view=trash');
-      await expect(userPage.getByText('Trash is not available because this Workspace uses read-only storage.')).toBeVisible();
+      await userPage.getByRole('navigation', { name: 'Drive folders' }).getByRole('link', { name: 'All Files', exact: true }).click();
+      await rootTable.getByRole('checkbox', { name: 'Select Reports', exact: true }).check();
+      await userPage.getByRole('button', { name: 'Move to…' }).click();
+      const picker = userPage.getByRole('dialog', { name: 'Move to folder' });
+      await picker.getByRole('button', { name: 'EmptyDir', exact: true }).click();
+      await picker.getByRole('button', { name: 'Move here', exact: true }).click();
+      const jobs = tray.getByRole('list', { name: 'Storage jobs' });
+      await expect(jobs.getByText('Move items', { exact: true })).toBeVisible();
+      await expect(jobs.getByText('Complete', { exact: true })).toBeVisible();
+      await expect(rootTable.getByRole('link', { name: 'Reports', exact: true })).toHaveCount(0);
+      await rootTable.getByRole('link', { name: 'EmptyDir', exact: true }).click();
+      await expect(userPage.getByRole('table', { name: 'EmptyDir list' }).getByRole('link', { name: 'Reports', exact: true })).toBeVisible();
+      expect(s3.get('ws/EmptyDir/Reports/Attachment.bin')).toEqual(Buffer.from([0, 9, 255, 128]));
+      expect(s3.get('ws/Reports/Attachment.bin')).toBeUndefined();
 
       expect(externalRequests, 'Browser must stream through Outpost, never directly from S3').toEqual([]);
     } finally {

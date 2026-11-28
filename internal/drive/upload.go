@@ -103,12 +103,7 @@ func (s *Service) CommitFile(ctx context.Context, workspaceID, parentID, rawName
 		if err != nil {
 			return err
 		}
-		parent, err := m.openFolder(parentPath)
-		if err != nil {
-			return err
-		}
-		defer parent.Close()
-		etag, err = m.commitFile(ctx, staging, parent, parentPath, stage, stage, name, options)
+		etag, err = m.commitStagedAt(ctx, staging, stage, stage, parentPath, name, options)
 		if etag != "" && options.Remember != nil {
 			m.finalize = func(ctx context.Context, q *sqlcgen.Queries, items []Item) error {
 				return options.Remember(ctx, q, UploadResult{Item: firstItem(items), ETag: etag})

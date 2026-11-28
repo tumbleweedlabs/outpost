@@ -50,6 +50,12 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		unlock()
 		return scanOutcome{retryAt: s.clock.Now()}, nil
 	}
+	active, err := s.activeS3Job(ctx, s.store.Queries(), workspaceID)
+	if err != nil || active {
+		s.indexing.Delete(workspaceID)
+		unlock()
+		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, err
+	}
 	seq, err := s.prepareS3Scan(ctx, workspaceID, target)
 	if err == nil {
 		s.unavailable.Delete(workspaceID)
@@ -59,6 +65,8 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		return scanOutcome{}, err
 	}
 	started := s.clock.Now().UTC()
+	wasWritable := s.cachedS3Writable(target)
+	isWritable := s.s3Writable(ctx, target)
 	seen, listErr := s.listS3Items(ctx, workspaceID, target)
 
 	unlock = s.lockWorkspace(workspaceID)
@@ -67,6 +75,9 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 	if !ok || current != target {
 		return scanOutcome{retryAt: s.clock.Now()}, nil
 	}
+	if wasWritable != isWritable {
+		defer s.signalS3Capabilities(ctx, workspaceID)
+	}
 	if listErr != nil {
 		// Keep the previously indexed tree available for live HEAD and GET
 		// even when listing is temporarily unavailable.
@@ -74,6 +85,11 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		return scanOutcome{}, listErr
 	}
 	q := s.store.Queries()
+	active, err = s.activeS3Job(ctx, q, workspaceID)
+	if err != nil || active {
+		s.indexing.Delete(workspaceID)
+		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, err
+	}
 	latest, err := q.GetWorkspaceLatestSeq(ctx, workspaceID)
 	if err != nil {
 		return scanOutcome{}, err
@@ -83,12 +99,19 @@ func (s *Service) scanS3Workspace(ctx context.Context, workspace sqlcgen.ListDri
 		// storage state than this listing. Discard the snapshot and retry.
 		return scanOutcome{retryAt: s.clock.Now().Add(time.Second)}, nil
 	}
+	seen, err = s.reconcileFailedS3Copies(ctx, workspaceID, target, seen)
+	if err != nil {
+		return scanOutcome{}, err
+	}
 	rows, err := q.ListDriveIndex(ctx, workspaceID)
 	if err != nil {
 		return scanOutcome{}, err
 	}
 	outcome, err := s.reconcileItems(ctx, workspaceID, rows, seen, nil, started, s.clock.Now().UTC(), s3MissingGrace)
 	s.indexing.Delete(workspaceID)
+	if err == nil {
+		err = s.queueS3Retention(ctx, workspaceID, target)
+	}
 	return outcome, err
 }
 
@@ -222,9 +245,10 @@ func (s *Service) buildS3Discovery(ctx context.Context, workspaceID, listPrefix 
 
 		if trailingSlash {
 			folders[rel] = foundItem{
-				relPath: rel,
-				isDir:   true,
-				class:   leafClass,
+				relPath:        rel,
+				isDir:          true,
+				explicitFolder: true,
+				class:          leafClass,
 			}
 		} else {
 			// Listings may carry fractional seconds. HeadObject's HTTP
@@ -310,6 +334,9 @@ func (s *Service) validateS3File(ctx context.Context, workspaceID string, target
 func (s *Service) recordReadThroughMissing(ctx context.Context, workspaceID string, row sqlcgen.DriveItem) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
+	if active, err := s.activeS3Job(ctx, s.store.Queries(), workspaceID); err != nil || active {
+		return
+	}
 	now := s.clock.Now().UTC().UnixNano()
 	var change wsync.Change
 	var changed bool

@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Upload } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
-import { APIError, requireData } from '../api/result';
+import { APIError, checkResponse, requireData } from '../api/result';
+import type { components } from '../api/schema';
 import { sendTusUpload, terminateTusUpload } from './tus-upload';
 import { resolveUploadFolder, type UploadSelectionEntry, type UploadSource } from './upload-folders';
 import { sendUpload, uploadAttempt, type Collision, type CollisionChoice, type UploadAttempt, type UploadOutcome, type UploadProgress } from './upload-request';
@@ -60,6 +61,15 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
   const [announcement, setAnnouncement] = useState('');
   const [progress, setProgress] = useState<{ jobID: string; runKey: string; value: UploadProgress }>();
   const panelID = useId();
+  const storage = useQuery({
+    queryKey: ['jobs', userID, 'drive-storage'],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/jobs', { signal })),
+    enabled: backend === 's3',
+    refetchInterval: (query) => query.state.data?.jobs?.some((job) =>
+      job.status === 'queued' || job.status === 'running') ? 5000 : false,
+  });
+  const storageJobs = storage.data?.jobs ?? [];
+  const storageActive = storageJobs.some((job) => job.status === 'queued' || job.status === 'running');
   const next = jobs.find((job) => job.status === 'queued' || job.status === 'collision');
   const active = next?.status === 'queued' ? next : undefined;
   const activeRunKey = active ? active.id + ':' + active.attempt.key + ':' + active.runSeq : undefined;
@@ -271,7 +281,7 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
       job.status === 'queued' || job.status === 'paused' || job.status === 'collision'));
   }
 
-  const showTray = !readOnly || jobs.length > 0;
+  const showTray = !readOnly || jobs.length > 0 || storageJobs.length > 0;
 
   return (
     <Uploads.Provider value={controls}>
@@ -284,11 +294,20 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
           Activity &amp; Uploads
           {next?.status === 'collision' && <span className="upload-attention">Needs a choice</span>}
           {active && <span className="upload-attention">Uploading</span>}
+          {storageActive && <span className="upload-attention">Storage job active</span>}
           {!active && next?.status !== 'collision' && hasPaused && <span className="upload-attention">Paused</span>}
           {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronUp size={16} aria-hidden="true" />}
         </button>
         <div id={panelID} className="upload-tray-panel" hidden={!open}>
-          {jobs.length === 0 ? <p>No upload activity.</p> : (
+          {storageJobs.length > 0 && (
+            <ul aria-label="Storage jobs">
+              {storageJobs.map((job) => <StorageJobRow key={job.id} job={job} canRetry={canWrite && !storageActive}
+                refresh={async () => { await storage.refetch(); }} />)}
+            </ul>
+          )}
+          {backend === 's3' && storage.isError && <p role="status">Could not load storage jobs.</p>}
+          {jobs.length === 0 && storageJobs.length === 0 && <p>{backend === 's3' ? 'No activity yet.' : 'No upload activity.'}</p>}
+          {jobs.length > 0 && (
             <ul aria-label="Uploads">
               {jobs.map((job) => <UploadRow key={job.id} job={job}
                 active={job.id === active?.id}
@@ -307,6 +326,67 @@ export function DriveUploads({ userID, children }: { userID: string; children: R
         </div>
       </aside>}
     </Uploads.Provider>
+  );
+}
+
+const operationLabel = {
+  move: 'Move items',
+  copy: 'Copy items',
+  rename: 'Rename item',
+  trash: 'Move to Trash',
+  restore: 'Restore from Trash',
+  purge: 'Delete from Trash',
+  empty: 'Empty Trash',
+};
+
+function StorageJobRow({ job, canRetry, refresh }: {
+  job: components['schemas']['S3JobActivity'];
+  canRetry: boolean;
+  refresh: () => Promise<void>;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const [error, setError] = useState('');
+  const label = operationLabel[job.operation];
+  const progressLabel = job.name ? label + ' progress for ' + job.name : label + ' progress';
+  const status = {
+    queued: job.attempts > 0 ? 'Waiting to retry' : 'Queued',
+    running: 'In progress',
+    succeeded: 'Complete',
+    failed: 'Failed',
+    cancelled: 'Canceled',
+  }[job.status];
+
+  async function retry() {
+    setRetrying(true);
+    setError('');
+    try {
+      checkResponse(await apiClient.POST('/api/v1/drive/jobs/{id}/retry', { params: { path: { id: job.id } } }));
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof APIError ? reason.message : 'Could not retry the storage job.');
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  return (
+    <li className="upload-entry">
+      <div className="upload-entry-heading"><span>{label}</span><span>{status}</span></div>
+      {job.name && <bdi>{job.name}</bdi>}
+      {job.status === 'running' && (
+        <progress aria-label={progressLabel} max={Math.max(job.progress?.total ?? 0, 1)}
+          value={job.progress?.total ? job.progress.completed : undefined} />
+      )}
+      {job.status === 'succeeded' && Boolean(job.progress?.skipped) && (
+        <small>Ignored entries skipped: {job.progress?.skipped}</small>
+      )}
+      {(error || job.error) && <p className="upload-error" role={error ? 'alert' : undefined}>{error || job.error}</p>}
+      {job.status === 'failed' && (
+        <button className="text-button" type="button" disabled={!canRetry || retrying} onClick={() => void retry()}>
+          Retry
+        </button>
+      )}
+    </li>
   );
 }
 

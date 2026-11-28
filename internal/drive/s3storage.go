@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -91,7 +90,7 @@ func (t s3WorkspaceTarget) objectKey(rel string) string {
 	if t.prefix == "" {
 		return rel
 	}
-	return path.Join(t.prefix, rel)
+	return t.prefix + "/" + rel
 }
 
 func (t s3WorkspaceTarget) listPrefix() string {
@@ -226,19 +225,19 @@ func (s *Service) WorkspaceCapabilities(ctx context.Context, workspaceID string)
 	if err != nil {
 		return WorkspaceCapabilities{}, err
 	}
-	if s.isS3Workspace(workspaceID, slug) {
-		return WorkspaceCapabilities{Backend: StorageBackendS3, ReadOnly: true}, nil
+	if target, ok := s.resolveS3Target(workspaceID, slug); ok {
+		return WorkspaceCapabilities{Backend: StorageBackendS3, ReadOnly: !s.cachedS3Writable(target)}, nil
 	}
 	return WorkspaceCapabilities{Backend: StorageBackendLocal, ReadOnly: false}, nil
 }
 
-// CheckWritable returns ErrReadOnly if the Workspace is currently backed by read-only S3 storage.
+// CheckWritable returns ErrReadOnly if the Workspace is currently backed by read-only storage.
 func (s *Service) CheckWritable(ctx context.Context, workspaceID string) error {
-	caps, err := s.WorkspaceCapabilities(ctx, workspaceID)
+	target, remote, err := s.resolveS3WorkspaceForRead(ctx, workspaceID)
 	if err != nil {
 		return err
 	}
-	if caps.ReadOnly {
+	if remote && !s.s3Writable(ctx, target) {
 		return ErrReadOnly
 	}
 	return nil
@@ -427,6 +426,9 @@ func (s *Service) updateWorkspaceStorageToS3(
 ) (WorkspaceStorage, error) {
 	unlock := s.lockWorkspace(workspaceID)
 	defer unlock()
+	if err := s.RequireIdleS3StorageTx(ctx, s.store.Queries(), workspaceID); err != nil {
+		return WorkspaceStorage{}, err
+	}
 	s.storageUpdates.Lock()
 	defer s.storageUpdates.Unlock()
 
