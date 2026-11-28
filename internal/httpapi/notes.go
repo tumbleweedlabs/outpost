@@ -57,6 +57,8 @@ type createNoteInput struct {
 		Name       string `json:"name,omitempty" doc:"Optional .md filename. Defaults to auto-numbered Untitled.md."`
 		AutoNumber bool   `json:"auto_number,omitempty" doc:"Number the filename when a collision exists."`
 		Content    string `json:"content,omitempty" doc:"Optional initial UTF-8 Markdown content."`
+		TemplateID string `json:"template_id,omitempty" maxLength:"64" doc:"Optional Markdown template ID in the configured Templates folder. Use in place of content."`
+		TimeZone   string `json:"time_zone,omitempty" maxLength:"128" doc:"IANA time zone for template placeholders. Defaults to UTC."`
 	}
 }
 
@@ -99,6 +101,8 @@ type noteMetadataOutput struct {
 
 func registerNotes(api huma.API, deps Dependencies) {
 	registerNoteFolderMutations(api, deps)
+	registerToday(api, deps)
+	registerInsertTemplate(api, deps)
 
 	tagsOp := accountOperation("listNoteTags", http.MethodGet, notesBasePath+"/tags", "List nested Note tags and counts", "Notes")
 	tagsOp.Errors = append(tagsOp.Errors, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
@@ -193,6 +197,20 @@ func registerNotes(api huma.API, deps Dependencies) {
 				}
 				return nil, nil
 			},
+		}
+		if input.Body.TemplateID != "" {
+			if input.Body.Content != "" {
+				return nil, mapNoteError(ctx, deps, NewProblem(http.StatusUnprocessableEntity, "template_with_content", "Choose a template or provide initial Markdown content."))
+			}
+			now, err := noteLocalTime(deps.Clock.Now(), input.Body.TimeZone)
+			if err != nil {
+				return nil, mapNoteError(ctx, deps, err)
+			}
+			prefs, err := accounts.Preferences(ctx, principal.WorkspaceID)
+			if err != nil {
+				return nil, mapAuthError(ctx, deps.Logger, err)
+			}
+			options.Template = drive.NoteTemplate{ID: input.Body.TemplateID, FolderID: prefs.NotesTemplatesFolderID, At: now}
 		}
 		if key != "" {
 			rawReq, _ := json.Marshal(input.Body)
@@ -302,7 +320,7 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 			problem.RequestID = logging.RequestIDFromContext(ctx)
 		}
 		return problem
-	case errors.As(err, &conflict) && !errors.Is(err, drive.ErrPartialMutation):
+	case errors.As(err, &conflict) && conflict.Stale && !errors.Is(err, drive.ErrPartialMutation):
 		p := NewProblem(http.StatusPreconditionFailed, "version_conflict", "This note changed in storage. Reload the latest version or copy your unsaved text.")
 		if conflict.Name != "" {
 			p.WithExtension("existing_name", conflict.Name)
@@ -325,6 +343,14 @@ func mapNoteError(ctx context.Context, deps Dependencies, err error) error {
 		return p
 	case errors.Is(err, drive.ErrNotMarkdown):
 		p := NewProblem(http.StatusUnprocessableEntity, "not_markdown", "Only Markdown (.md) files can be opened in the note editor.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrNoteTemplateNotFound):
+		p := NewProblem(http.StatusNotFound, "note_template_not_found", "Choose an available Markdown file in the configured Templates folder.")
+		p.RequestID = logging.RequestIDFromContext(ctx)
+		return p
+	case errors.Is(err, drive.ErrDailyNoteFolderUnavailable):
+		p := NewProblem(http.StatusNotFound, "daily_note_folder_unavailable", "The Daily Note folder is unavailable. Choose a folder in User Settings → Notes.")
 		p.RequestID = logging.RequestIDFromContext(ctx)
 		return p
 	case errors.Is(err, drive.ErrInvalidUTF8):

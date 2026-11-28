@@ -17,28 +17,34 @@ import (
 )
 
 type Preferences struct {
-	Theme           string            `json:"theme"`
-	Mode            string            `json:"mode"`
-	Surface         string            `json:"surface"`
-	DriveLayout     string            `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
-	DriveRootLayout string            `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
-	NotesLayout     string            `json:"notes_layout" enum:"compact,comfortable"`
-	NotesSort       string            `json:"notes_sort" enum:"modified,name,created"`
-	ShowHiddenFiles bool              `json:"show_hidden_files"`
-	Shortcuts       map[string]string `json:"shortcuts"`
-	ETag            string            `json:"etag"`
-	UpdatedAt       *time.Time        `json:"updated_at,omitempty"`
+	Theme                  string            `json:"theme"`
+	Mode                   string            `json:"mode"`
+	Surface                string            `json:"surface"`
+	DriveLayout            string            `json:"drive_layout" enum:"list,grid" doc:"Default Drive layout for folders without a media default or saved override."`
+	DriveRootLayout        string            `json:"drive_root_layout" enum:"default,list,grid" doc:"Layout override for All Files."`
+	NotesLayout            string            `json:"notes_layout" enum:"compact,comfortable"`
+	NotesSort              string            `json:"notes_sort" enum:"modified,name,created"`
+	NotesTemplatesFolderID string            `json:"notes_templates_folder_id,omitempty" doc:"Drive folder holding Markdown templates."`
+	NotesDailyFolderID     string            `json:"notes_daily_folder_id,omitempty" doc:"Destination inside a registered Note Folder. Defaults to the first registered Note Folder."`
+	NotesDailyTemplateID   string            `json:"notes_daily_template_id,omitempty" doc:"Markdown template used to start a new Daily Note."`
+	ShowHiddenFiles        bool              `json:"show_hidden_files"`
+	Shortcuts              map[string]string `json:"shortcuts"`
+	ETag                   string            `json:"etag"`
+	UpdatedAt              *time.Time        `json:"updated_at,omitempty"`
 }
 
 type PreferencePatch struct {
-	Theme           *string `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
-	Mode            *string `json:"mode,omitempty" enum:"system,light,dark"`
-	Surface         *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
-	DriveLayout     *string `json:"drive_layout,omitempty" enum:"list,grid"`
-	DriveRootLayout *string `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
-	NotesLayout     *string `json:"notes_layout,omitempty" enum:"compact,comfortable"`
-	NotesSort       *string `json:"notes_sort,omitempty" enum:"modified,name,created"`
-	ShowHiddenFiles *bool   `json:"show_hidden_files,omitempty"`
+	Theme                  *string `json:"theme,omitempty" enum:"graphite,cobalt,crimson,stone,evergreen,tokyo-night,catppuccin,nordic"`
+	Mode                   *string `json:"mode,omitempty" enum:"system,light,dark"`
+	Surface                *string `json:"surface,omitempty" enum:"inset,hybrid,flat"`
+	DriveLayout            *string `json:"drive_layout,omitempty" enum:"list,grid"`
+	DriveRootLayout        *string `json:"drive_root_layout,omitempty" enum:"default,list,grid"`
+	NotesLayout            *string `json:"notes_layout,omitempty" enum:"compact,comfortable"`
+	NotesSort              *string `json:"notes_sort,omitempty" enum:"modified,name,created"`
+	NotesTemplatesFolderID *string `json:"notes_templates_folder_id,omitempty" maxLength:"64" doc:"Drive folder ID. An empty string clears the folder."`
+	NotesDailyFolderID     *string `json:"notes_daily_folder_id,omitempty" maxLength:"64" doc:"Daily Note destination ID. An empty string restores the default."`
+	NotesDailyTemplateID   *string `json:"notes_daily_template_id,omitempty" maxLength:"64" doc:"Starter template ID. An empty string clears the starter."`
+	ShowHiddenFiles        *bool   `json:"show_hidden_files,omitempty"`
 }
 
 type PreferenceConflict struct {
@@ -130,6 +136,16 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.NotesSort != nil {
 			prefs.NotesSort = *patch.NotesSort
+		}
+		if patch.NotesTemplatesFolderID != nil && *patch.NotesTemplatesFolderID != prefs.NotesTemplatesFolderID {
+			prefs.NotesTemplatesFolderID = *patch.NotesTemplatesFolderID
+			prefs.NotesDailyTemplateID = ""
+		}
+		if patch.NotesDailyFolderID != nil {
+			prefs.NotesDailyFolderID = *patch.NotesDailyFolderID
+		}
+		if patch.NotesDailyTemplateID != nil {
+			prefs.NotesDailyTemplateID = *patch.NotesDailyTemplateID
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles
