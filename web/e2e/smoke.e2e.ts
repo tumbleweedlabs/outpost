@@ -3118,7 +3118,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await expect(editor.getByLabel('Event title')).toHaveValue('My draft title');
 });
 
-test('opens recurring Calendar details without exposing single-event changes or unsafe meeting links', async ({ page, context, origin }) => {
+test('preserves imported recurrence when editing details and hides unsafe meeting links', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
   const icalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT',
@@ -3130,17 +3130,16 @@ test('opens recurring Calendar details without exposing single-event changes or 
   await opener.press('Enter');
   const details = page.getByRole('dialog', { name: 'Weekly' });
   await expect(details.getByText('Advanced recurrence · weekly · 2 occurrences', { exact: true })).toBeVisible();
-  await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
-  await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
   await expect(details.getByRole('link', { name: 'Join meeting' })).toHaveCount(0);
   await expect(details.getByRole('button', { name: 'Duplicate series' })).toBeEnabled();
-  await expect(details.getByRole('button', { name: 'Edit series', exact: true })).toBeEnabled();
-  await expect(details.getByRole('button', { name: 'Delete series', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await expect(opener).toBeFocused();
 
   await opener.click();
-  await details.getByRole('button', { name: 'Edit series', exact: true }).click();
+  await details.getByRole('button', { name: 'Edit event', exact: true }).click();
+  const scope = page.getByRole('dialog', { name: 'Edit recurring event' });
+  await scope.getByRole('radio', { name: 'Entire series' }).check();
+  await scope.getByRole('button', { name: 'Continue' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit series' });
   const repeat = editor.getByRole('combobox', { name: 'Repeat', exact: true });
   const seriesStart = editor.getByLabel('Start', { exact: true });
@@ -3633,7 +3632,10 @@ test('authors and changes a recurring Calendar series from a later occurrence', 
   await occurrence.nth(1).click();
   const details = page.getByRole('dialog', { name: 'Studio hours' });
   await expect(details.locator('time').first()).toHaveAttribute('datetime', '2027-03-17');
-  await details.getByRole('button', { name: 'Edit series', exact: true }).click();
+  await details.getByRole('button', { name: 'Edit event', exact: true }).click();
+  const scope = page.getByRole('dialog', { name: 'Edit recurring event' });
+  await scope.getByRole('radio', { name: 'Entire series' }).check();
+  await scope.getByRole('button', { name: 'Continue' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit series' });
   await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-15');
   await editor.getByRole('combobox', { name: 'Repeat', exact: true }).selectOption('daily');
@@ -3642,9 +3644,64 @@ test('authors and changes a recurring Calendar series from a later occurrence', 
   await expect(occurrence).toHaveCount(4);
 
   await occurrence.nth(3).click();
-  await details.getByRole('button', { name: 'Delete series', exact: true }).click();
-  const confirm = page.getByRole('dialog', { name: 'Delete series?' });
+  await details.getByRole('button', { name: 'Delete event', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete recurring event?' });
+  await confirm.getByRole('radio', { name: 'Entire series' }).check();
   await expect(confirm.getByText('This deletes every occurrence in the series.')).toBeVisible();
   await confirm.getByRole('button', { name: 'Delete series', exact: true }).click();
   await expect(occurrence).toHaveCount(0);
+});
+
+test('changes and removes single and following Calendar occurrences', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: calendar.id, summary: 'Workshop', start: '2027-03-15',
+    recurrence: { frequency: 'daily', count: 6 },
+  });
+  await page.goto('/calendar?view=week&date=2027-03-15');
+  const workshop = page.getByRole('button', { name: 'Workshop', exact: true });
+  await expect(workshop).toHaveCount(6);
+
+  await workshop.nth(1).click();
+  const details = page.getByRole('dialog', { name: 'Workshop', exact: true });
+  await details.getByRole('button', { name: 'Edit event' }).click();
+  const scope = page.getByRole('dialog', { name: 'Edit recurring event' });
+  await expect(scope.getByRole('group', { name: 'Apply to' }).getByRole('radio')).toHaveCount(3);
+  await expect(scope.getByRole('radio', { name: 'This occurrence', exact: true })).toBeChecked();
+  await scope.getByRole('button', { name: 'Continue' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit event', exact: true });
+  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-16');
+  await expect(editor.getByRole('combobox', { name: 'Repeat', exact: true })).toHaveCount(0);
+  await editor.getByLabel('Event title').fill('Workshop exception');
+  await editor.getByRole('button', { name: 'Save event' }).click();
+  const exception = page.getByRole('button', { name: 'Workshop exception', exact: true });
+  await expect(exception).toHaveCount(1);
+  await expect(workshop).toHaveCount(5);
+
+  await workshop.nth(2).click();
+  await details.getByRole('button', { name: 'Edit event' }).click();
+  await scope.getByRole('radio', { name: 'This and following occurrences' }).check();
+  await scope.getByRole('button', { name: 'Continue' }).click();
+  await expect(editor.getByLabel('Start', { exact: true })).toHaveValue('2027-03-18');
+  await editor.getByLabel('Event title').fill('Future workshop');
+  await editor.getByRole('button', { name: 'Save event' }).click();
+  const future = page.getByRole('button', { name: 'Future workshop', exact: true });
+  await expect(future).toHaveCount(3);
+  await expect(workshop).toHaveCount(2);
+  await expect(exception).toHaveCount(1);
+
+  const remove = page.getByRole('dialog', { name: 'Delete recurring event?' });
+  await exception.click();
+  await page.getByRole('dialog', { name: 'Workshop exception' }).getByRole('button', { name: 'Delete event' }).click();
+  await expect(remove.getByRole('radio', { name: 'This occurrence', exact: true })).toBeChecked();
+  await remove.getByRole('button', { name: 'Delete event', exact: true }).click();
+  await expect(exception).toHaveCount(0);
+
+  await future.nth(1).click();
+  await page.getByRole('dialog', { name: 'Future workshop' }).getByRole('button', { name: 'Delete event' }).click();
+  await remove.getByRole('radio', { name: 'This and following occurrences' }).check();
+  await remove.getByRole('button', { name: 'Delete event', exact: true }).click();
+  await expect(future).toHaveCount(1);
+  await expect(workshop).toHaveCount(2);
 });

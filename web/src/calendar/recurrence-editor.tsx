@@ -24,9 +24,10 @@ function initialPreset(rule?: RecurrenceRule): Preset {
   return rule.frequency;
 }
 
-export function RecurrenceEditor({ original, advancedSummary, start, onChange }: {
+export function RecurrenceEditor({ original, advancedSummary, preserveLabel = 'Keep imported schedule', start, onChange }: {
   original?: RecurrenceRule;
   advancedSummary?: string;
+  preserveLabel?: string;
   start: string;
   onChange: (rule?: RecurrenceRule) => void;
 }) {
@@ -83,7 +84,7 @@ export function RecurrenceEditor({ original, advancedSummary, start, onChange }:
           if (endMode === 'date' && until === undefined) setUntil(lastDate);
           update({ preset: choice });
         }}>
-        {advancedSummary && <option value="preserve">Keep imported schedule</option>}
+        {advancedSummary && <option value="preserve">{preserveLabel}</option>}
         <option value="none">Does not repeat</option>
         <option value="daily">Daily</option>
         <option value="weekdays">Weekdays (Monday–Friday)</option>
