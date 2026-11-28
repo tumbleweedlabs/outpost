@@ -76,6 +76,18 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{"PATCH", contactGroupsPath + "/{id}"}:        {target: contactGroupIsolationTarget(true), allowed: 200},
 		{"DELETE", contactGroupsPath + "/{id}"}:       {target: contactGroupIsolationTarget(true), allowed: 204},
 
+		{"GET", addressBooksPath + "/{id}/export"}:  {target: contactIsolationTarget(false), allowed: 200},
+		{"GET", contactsPath + "/{id}/export"}:      {target: contactIsolationTarget(true), allowed: 200},
+		{"GET", contactGroupsPath + "/{id}/export"}: {target: contactGroupIsolationTarget(true), allowed: 200},
+
+		{"POST", contactsPath + "/import/preview"}: {target: contactImportIsolationTarget, allowed: 200},
+		{"POST", contactsPath + "/import"}:         {target: contactImportIsolationTarget, allowed: 202},
+		{"POST", contactsPath + "/export"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := contactIsolationTarget(true)(t, f)
+			target.payload = map[string][]string{"contact_ids": {target.id}}
+			return target
+		}, allowed: 200},
+
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
@@ -698,14 +710,10 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			if _, hasItemIDs := bodyProps["item_ids"]; hasItemIDs {
-				hasResourceID = true
-			}
-			if _, hasCalendarID := bodyProps["calendar_id"]; hasCalendarID {
-				hasResourceID = true
-			}
-			if _, hasItemID := bodyProps["item_id"]; hasItemID {
-				hasResourceID = true
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids"} {
+				if _, ok := bodyProps[key]; ok {
+					hasResourceID = true
+				}
 			}
 			for _, property := range bodyProps {
 				var nested struct {

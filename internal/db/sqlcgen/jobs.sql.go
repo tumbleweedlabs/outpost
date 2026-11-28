@@ -111,9 +111,42 @@ func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64
 	return result.RowsAffected()
 }
 
+const completeJobAndClearPayload = `-- name: CompleteJobAndClearPayload :execrows
+UPDATE jobs
+SET status = 'succeeded',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    last_error = NULL,
+    progress_json = ?,
+    payload_json = '{}',
+    updated_at = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ?
+`
+
+type CompleteJobAndClearPayloadParams struct {
+	ProgressJson sql.NullString `json:"progress_json"`
+	UpdatedAt    string         `json:"updated_at"`
+	ID           string         `json:"id"`
+	LeaseOwner   sql.NullString `json:"lease_owner"`
+}
+
+func (q *Queries) CompleteJobAndClearPayload(ctx context.Context, arg CompleteJobAndClearPayloadParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, completeJobAndClearPayload,
+		arg.ProgressJson,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.LeaseOwner,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const failExpiredLeasedJobsAtMaxAttempts = `-- name: FailExpiredLeasedJobsAtMaxAttempts :many
 UPDATE jobs
 SET status = 'failed',
+    payload_json = CASE WHEN kind = 'contacts.import' THEN '{}' ELSE payload_json END,
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = COALESCE(last_error, 'job lease expired after max attempts'),
@@ -177,6 +210,7 @@ func (q *Queries) FailExpiredLeasedJobsAtMaxAttempts(ctx context.Context, arg Fa
 const failJob = `-- name: FailJob :execrows
 UPDATE jobs
 SET status = 'failed',
+    payload_json = CASE WHEN kind = 'contacts.import' THEN '{}' ELSE payload_json END,
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = ?,
