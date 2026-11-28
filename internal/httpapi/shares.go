@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
@@ -52,6 +53,13 @@ type listShareLinksOutput struct {
 
 type shareLinkIDInput struct {
 	ID string `path:"id" doc:"Type-prefixed Share Link identifier (shr_...)."`
+}
+
+type revealSharePasswordOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Password string `json:"password"`
+	}
 }
 
 type updateShareLinkInput struct {
@@ -139,6 +147,22 @@ func registerShares(authedAPI huma.API, deps Dependencies) {
 		return &shareLinkOutput{CacheControl: "private, no-store", Body: link}, nil
 	})
 
+	revealOp := accountOperation("revealShareLinkPassword", http.MethodPost, sharesPath+"/{id}/password/reveal", "Reveal the saved Share Link password after owner Step-up Re-authentication", sharesTag)
+	revealOp.Errors = append(revealOp.Errors, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
+	huma.Register(authedAPI, revealOp, func(ctx context.Context, input *shareLinkIDInput) (*revealSharePasswordOutput, error) {
+		svc, principal, err := sharesRequest(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		password, err := svc.RevealPassword(ctx, principal, input.ID)
+		if err != nil {
+			return nil, mapSharesError(ctx, deps, err)
+		}
+		output := &revealSharePasswordOutput{CacheControl: "private, no-store"}
+		output.Body.Password = password
+		return output, nil
+	})
+
 	updateOp := accountOperation("updateShareLink", http.MethodPatch, sharesPath+"/{id}", "Update a Share Link in place without changing its URL", sharesTag)
 	updateOp.Description = "Only unexpired, unrevoked Share Links can be updated. Expired links return 409 share_expired. Create a new Share Link to share the item again."
 	updateOp.Errors = append(updateOp.Errors, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
@@ -218,7 +242,7 @@ func mapSharesError(ctx context.Context, deps Dependencies, err error) *Problem 
 
 	var p *Problem
 	switch {
-	case errors.Is(err, authctx.ErrUnauthenticated):
+	case errors.Is(err, authctx.ErrUnauthenticated), errors.Is(err, auth.ErrStepUpRequired):
 		return mapAuthError(ctx, deps.Logger, err)
 	case errors.Is(err, shares.ErrSharingPaused):
 		p = NewProblem(http.StatusForbidden, "sharing_paused", "Sharing is currently paused by an Instance Admin.")
@@ -228,6 +252,8 @@ func mapSharesError(ctx context.Context, deps Dependencies, err error) *Problem 
 		p = NewProblem(http.StatusUnauthorized, "share_locked", "Enter the correct password to unlock this Share Link")
 	case errors.Is(err, shares.ErrUnavailable):
 		p = NewProblem(http.StatusNotFound, "share_unavailable", "This link is no longer available")
+	case errors.Is(err, shares.ErrPasswordCopyUnavailable):
+		p = NewProblem(http.StatusConflict, "share_password_unavailable", "This Share Link has no saved password to reveal. Set a new password to enable reveal.")
 	case errors.Is(err, shares.ErrShareExpired):
 		p = NewProblem(http.StatusConflict, "share_expired", "Expired Share Links cannot be edited. Create a new Share Link to share this item again.")
 	case errors.Is(err, shares.ErrShareRevoked):
