@@ -30,7 +30,7 @@ func (q *Queries) GetActiveDAVAppPasswordAccess(ctx context.Context, arg GetActi
 }
 
 const getDAVCalendar = `-- name: GetDAVCalendar :one
-SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ? AND slug = ?
+SELECT id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE workspace_id = ? AND slug = ?
 `
 
 type GetDAVCalendarParams struct {
@@ -49,6 +49,10 @@ func (q *Queries) GetDAVCalendar(ctx context.Context, arg GetDAVCalendarParams) 
 		&i.Version,
 		&i.Color,
 		&i.Hidden,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }
@@ -149,6 +153,74 @@ func (q *Queries) HasDAVCalendarEventName(ctx context.Context, arg HasDAVCalenda
 	return name_exists, err
 }
 
+const listDAVCalendarChanges = `-- name: ListDAVCalendarChanges :many
+SELECT c.name, c.revision, c.event_id,
+    CAST(coalesce(e.version, 0) AS INTEGER) AS version,
+    CAST(coalesce(length(CAST(e.ical AS BLOB)), 0) AS INTEGER) AS byte_length,
+    CAST(CASE WHEN CAST(?1 AS BOOLEAN) THEN coalesce(e.ical, '') ELSE '' END AS TEXT) AS ical
+FROM calendar_dav_changes c
+JOIN calendars a ON a.id = c.calendar_id AND a.workspace_id = ?2
+LEFT JOIN calendar_events e ON e.id = c.event_id AND e.calendar_id = c.calendar_id
+WHERE c.calendar_id = ?3 AND c.revision > ?4
+  AND (NOT CAST(?5 AS BOOLEAN) OR c.event_id IS NOT NULL)
+ORDER BY c.revision LIMIT ?6
+`
+
+type ListDAVCalendarChangesParams struct {
+	IncludeData   bool   `json:"include_data"`
+	WorkspaceID   string `json:"workspace_id"`
+	CalendarID    string `json:"calendar_id"`
+	AfterRevision int64  `json:"after_revision"`
+	Initial       bool   `json:"initial"`
+	PageSize      int64  `json:"page_size"`
+}
+
+type ListDAVCalendarChangesRow struct {
+	Name       string         `json:"name"`
+	Revision   int64          `json:"revision"`
+	EventID    sql.NullString `json:"event_id"`
+	Version    int64          `json:"version"`
+	ByteLength int64          `json:"byte_length"`
+	Ical       string         `json:"ical"`
+}
+
+func (q *Queries) ListDAVCalendarChanges(ctx context.Context, arg ListDAVCalendarChangesParams) ([]ListDAVCalendarChangesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDAVCalendarChanges,
+		arg.IncludeData,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.AfterRevision,
+		arg.Initial,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDAVCalendarChangesRow{}
+	for rows.Next() {
+		var i ListDAVCalendarChangesRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Revision,
+			&i.EventID,
+			&i.Version,
+			&i.ByteLength,
+			&i.Ical,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDAVCalendarObjects = `-- name: ListDAVCalendarObjects :many
 SELECT id, dav_name, version, CAST(length(CAST(ical AS BLOB)) AS INTEGER) AS byte_length
 FROM calendar_events
@@ -195,8 +267,68 @@ func (q *Queries) ListDAVCalendarObjects(ctx context.Context, arg ListDAVCalenda
 	return items, nil
 }
 
+const listDAVCalendarQuerySources = `-- name: ListDAVCalendarQuerySources :many
+SELECT id, dav_name, version, CAST(length(CAST(ical AS BLOB)) AS INTEGER) AS byte_length,
+    CAST(CASE WHEN CAST(?1 AS BOOLEAN) THEN ical ELSE '' END AS TEXT) AS ical
+FROM calendar_events
+WHERE workspace_id = ?2 AND calendar_id = ?3
+  AND id > ?4
+ORDER BY id LIMIT ?5
+`
+
+type ListDAVCalendarQuerySourcesParams struct {
+	IncludeData bool   `json:"include_data"`
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+	AfterID     string `json:"after_id"`
+	PageSize    int64  `json:"page_size"`
+}
+
+type ListDAVCalendarQuerySourcesRow struct {
+	ID         string         `json:"id"`
+	DavName    sql.NullString `json:"dav_name"`
+	Version    int64          `json:"version"`
+	ByteLength int64          `json:"byte_length"`
+	Ical       string         `json:"ical"`
+}
+
+func (q *Queries) ListDAVCalendarQuerySources(ctx context.Context, arg ListDAVCalendarQuerySourcesParams) ([]ListDAVCalendarQuerySourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDAVCalendarQuerySources,
+		arg.IncludeData,
+		arg.WorkspaceID,
+		arg.CalendarID,
+		arg.AfterID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDAVCalendarQuerySourcesRow{}
+	for rows.Next() {
+		var i ListDAVCalendarQuerySourcesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DavName,
+			&i.Version,
+			&i.ByteLength,
+			&i.Ical,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDAVCalendars = `-- name: ListDAVCalendars :many
-SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ? ORDER BY slug
+SELECT id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE workspace_id = ? ORDER BY slug
 `
 
 func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]Calendar, error) {
@@ -216,6 +348,10 @@ func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]C
 			&i.Version,
 			&i.Color,
 			&i.Hidden,
+			&i.DavRevision,
+			&i.DavColorAlpha,
+			&i.DavSymbolicColor,
+			&i.DavOrder,
 		); err != nil {
 			return nil, err
 		}
@@ -228,4 +364,32 @@ func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]C
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateDAVCalendarProperties = `-- name: UpdateDAVCalendarProperties :exec
+UPDATE calendars SET name = ?, color = ?, dav_color_alpha = ?, dav_symbolic_color = ?, dav_order = ?, version = version + 1
+WHERE workspace_id = ? AND id = ?
+`
+
+type UpdateDAVCalendarPropertiesParams struct {
+	Name             string `json:"name"`
+	Color            string `json:"color"`
+	DavColorAlpha    string `json:"dav_color_alpha"`
+	DavSymbolicColor string `json:"dav_symbolic_color"`
+	DavOrder         int64  `json:"dav_order"`
+	WorkspaceID      string `json:"workspace_id"`
+	ID               string `json:"id"`
+}
+
+func (q *Queries) UpdateDAVCalendarProperties(ctx context.Context, arg UpdateDAVCalendarPropertiesParams) error {
+	_, err := q.db.ExecContext(ctx, updateDAVCalendarProperties,
+		arg.Name,
+		arg.Color,
+		arg.DavColorAlpha,
+		arg.DavSymbolicColor,
+		arg.DavOrder,
+		arg.WorkspaceID,
+		arg.ID,
+	)
+	return err
 }

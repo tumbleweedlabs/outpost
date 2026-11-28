@@ -12,7 +12,7 @@ import (
 
 const createCalendar = `-- name: CreateCalendar :one
 INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, ?, ?)
-ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, slug, name, version, color, hidden
+ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order
 `
 
 type CreateCalendarParams struct {
@@ -38,6 +38,10 @@ func (q *Queries) CreateCalendar(ctx context.Context, arg CreateCalendarParams) 
 		&i.Version,
 		&i.Color,
 		&i.Hidden,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }
@@ -167,7 +171,7 @@ func (q *Queries) EditCalendarEvent(ctx context.Context, arg EditCalendarEventPa
 }
 
 const getCalendar = `-- name: GetCalendar :one
-SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE workspace_id = ? AND id = ?
 `
 
 type GetCalendarParams struct {
@@ -186,6 +190,10 @@ func (q *Queries) GetCalendar(ctx context.Context, arg GetCalendarParams) (Calen
 		&i.Version,
 		&i.Color,
 		&i.Hidden,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }
@@ -353,7 +361,7 @@ func (q *Queries) ListCalendarOccurrenceSources(ctx context.Context, arg ListCal
 }
 
 const listCalendars = `-- name: ListCalendars :many
-SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE workspace_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ListCalendarsParams struct {
@@ -379,6 +387,10 @@ func (q *Queries) ListCalendars(ctx context.Context, arg ListCalendarsParams) ([
 			&i.Version,
 			&i.Color,
 			&i.Hidden,
+			&i.DavRevision,
+			&i.DavColorAlpha,
+			&i.DavSymbolicColor,
+			&i.DavOrder,
 		); err != nil {
 			return nil, err
 		}
@@ -394,8 +406,10 @@ func (q *Queries) ListCalendars(ctx context.Context, arg ListCalendarsParams) ([
 }
 
 const updateCalendar = `-- name: UpdateCalendar :one
-UPDATE calendars SET name = ?, color = ?, hidden = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, slug, name, version, color, hidden
+UPDATE calendars SET name = ?1, color = ?2, hidden = ?3, version = version + 1,
+    dav_color_alpha = CASE WHEN color != ?2 THEN 'FF' ELSE dav_color_alpha END,
+    dav_symbolic_color = CASE WHEN color != ?2 THEN '' ELSE dav_symbolic_color END
+WHERE workspace_id = ?4 AND id = ?5 RETURNING id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order
 `
 
 type UpdateCalendarParams struct {
@@ -423,6 +437,10 @@ func (q *Queries) UpdateCalendar(ctx context.Context, arg UpdateCalendarParams) 
 		&i.Version,
 		&i.Color,
 		&i.Hidden,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }

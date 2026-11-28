@@ -45,9 +45,26 @@ func ReadPropertyRequest(raw []byte) (PropertyRequest, error) {
 		return PropertyRequest{AllProp: &struct{}{}}, nil
 	}
 	var req PropertyRequest
-	d := xml.NewDecoder(bytes.NewReader(raw))
-	if err := d.Decode(&req); err != nil {
+	if err := readXML(raw, &req); err != nil {
 		return req, err
+	}
+	if req.AllProp != nil && req.PropName == nil && req.Prop == nil ||
+		req.AllProp == nil && req.Include == nil && (req.PropName != nil) != (req.Prop != nil) {
+		return req, nil
+	}
+	return req, fmt.Errorf("expected exactly one property selection")
+}
+
+func ReadElement(raw []byte) (Element, error) {
+	var element Element
+	err := readXML(raw, &element)
+	return element, err
+}
+
+func readXML(raw []byte, target any) error {
+	d := xml.NewDecoder(bytes.NewReader(raw))
+	if err := d.Decode(target); err != nil {
+		return err
 	}
 	for {
 		token, err := d.Token()
@@ -55,7 +72,7 @@ func ReadPropertyRequest(raw []byte) (PropertyRequest, error) {
 			break
 		}
 		if err != nil {
-			return req, err
+			return err
 		}
 		switch value := token.(type) {
 		case xml.CharData:
@@ -65,28 +82,92 @@ func ReadPropertyRequest(raw []byte) (PropertyRequest, error) {
 		case xml.Comment, xml.ProcInst:
 			continue
 		}
-		return req, fmt.Errorf("unexpected content after propfind")
+		return fmt.Errorf("unexpected content after DAV document")
 	}
-	if req.AllProp != nil && req.PropName == nil && req.Prop == nil ||
-		req.AllProp == nil && req.Include == nil && (req.PropName != nil) != (req.Prop != nil) {
-		return req, nil
-	}
-	return req, fmt.Errorf("expected exactly one property selection")
+	return nil
 }
 
 type MultiStatus struct {
 	XMLName   xml.Name   `xml:"DAV: multistatus"`
 	Responses []Response `xml:"response"`
+	SyncToken string     `xml:"sync-token,omitempty"`
 }
 
 type Response struct {
 	Href      string     `xml:"href"`
 	PropStats []propStat `xml:"propstat"`
+	Status    string     `xml:"status,omitempty"`
+	Error     *Element   `xml:"error,omitempty"`
 }
 
 type propStat struct {
 	Prop   propertySet `xml:"prop"`
 	Status string      `xml:"status"`
+	Error  *Element    `xml:"error,omitempty"`
+}
+
+func StatusResponse(href string, status int, conditions ...Element) Response {
+	response := Response{Href: href, Status: statusLine(status)}
+	if len(conditions) != 0 {
+		e := Property("error", conditions...)
+		response.Error = &e
+	}
+	return response
+}
+
+// SelectProperties decodes the selection shared by DAV REPORTs.
+func SelectProperties(element Element) (PropertyRequest, bool) {
+	if element.XMLName.Space != Namespace {
+		return PropertyRequest{}, false
+	}
+	switch element.XMLName.Local {
+	case "prop":
+		return PropertyRequest{Prop: &propertySet{Elements: element.Children}}, true
+	case "allprop":
+		return PropertyRequest{AllProp: &struct{}{}}, true
+	case "propname":
+		return PropertyRequest{PropName: &struct{}{}}, true
+	}
+	return PropertyRequest{}, false
+}
+
+func (req PropertyRequest) Requested(name xml.Name) (Element, bool) {
+	if req.Prop != nil {
+		for _, element := range req.Prop.Elements {
+			if element.XMLName == name {
+				return element, true
+			}
+		}
+	}
+	return Element{}, false
+}
+
+type PropertyResult struct {
+	Name      xml.Name
+	Status    int
+	Condition *Element
+}
+
+func PatchResponse(href string, results []PropertyResult) Response {
+	response := Response{Href: href}
+	for _, result := range results {
+		stat := propStat{Prop: propertySet{Elements: []Element{emptyProperty(result.Name)}}, Status: statusLine(result.Status)}
+		if result.Condition != nil {
+			e := Property("error", *result.Condition)
+			stat.Error = &e
+		}
+		response.PropStats = append(response.PropStats, stat)
+	}
+	return response
+}
+
+func emptyProperty(name xml.Name) Element {
+	empty := Element{XMLName: name}
+	if name.Space == "" {
+		// Reset the default DAV namespace inherited from multistatus.
+		empty.Attrs = []xml.Attr{{Name: xml.Name{Local: "xmlns"}, Value: ""}}
+	}
+	return empty
 }
 
 func (req PropertyRequest) Response(href string, supported []Element) Response {
@@ -113,12 +194,7 @@ func (req PropertyRequest) Response(href string, supported []Element) Response {
 					ok.Prop.Elements = append(ok.Prop.Elements, found)
 				}
 			} else {
-				empty := Element{XMLName: prop.XMLName}
-				if prop.XMLName.Space == "" {
-					// Reset the default DAV namespace inherited from multistatus.
-					empty.Attrs = []xml.Attr{{Name: xml.Name{Local: "xmlns"}, Value: ""}}
-				}
-				missing.Prop.Elements = append(missing.Prop.Elements, empty)
+				missing.Prop.Elements = append(missing.Prop.Elements, emptyProperty(prop.XMLName))
 			}
 		}
 	}
@@ -145,4 +221,23 @@ func WriteXML(w http.ResponseWriter, status int, body any) error {
 	w.WriteHeader(status)
 	_, _ = w.Write(append([]byte(xml.Header), data...))
 	return nil
+}
+
+func (req PropertyRequest) HasExplicitProperties() bool {
+	return req.Prop != nil
+}
+
+func (req PropertyRequest) AllProperties() bool {
+	return req.AllProp != nil
+}
+
+func (req PropertyRequest) Includes(name xml.Name) bool {
+	if req.Include != nil {
+		for _, prop := range req.Include.Elements {
+			if prop.XMLName == name {
+				return true
+			}
+		}
+	}
+	return false
 }

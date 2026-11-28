@@ -34,18 +34,26 @@ func davEventName(id string, name sql.NullString) string {
 }
 
 func (d calDAVRequest) readEvent(w http.ResponseWriter, r *http.Request) error {
-	q := d.store.Queries()
-	cal, err := d.calendar(r.Context(), q)
+	var event sqlcgen.CalendarEvent
+	var tag string
+	err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		cal, err := d.calendar(ctx, q)
+		if err != nil {
+			return err
+		}
+		event, err = d.event(ctx, q, cal.ID)
+		if err != nil {
+			return err
+		}
+		tag = calendarETag(event.ID, event.Version)
+		_, err = d.checkDAVIf(r, q, cal, tag)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	event, err := d.event(r.Context(), q, cal.ID)
-	if err != nil {
-		return err
-	}
-	tag := calendarETag(event.ID, event.Version)
 	w.Header().Set("ETag", tag)
-	status := davPreconditionStatus(r, tag, false)
+	status := davPreconditionStatus(r, tag, false, false)
 	if status == http.StatusNotModified {
 		w.WriteHeader(status)
 		return nil
@@ -90,7 +98,11 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 		if !created {
 			tag = calendarETag(current.ID, current.Version)
 		}
-		if status := davPreconditionStatus(r, tag, true); status != 0 {
+		ifMatch, err := d.checkDAVIf(r, q, cal, tag)
+		if err != nil {
+			return err
+		}
+		if status := davPreconditionStatus(r, tag, true, ifMatch); status != 0 {
 			return davFailure{status: status}
 		}
 		if r.Method == http.MethodDelete {
@@ -179,10 +191,7 @@ func readDAVEvent(w http.ResponseWriter, r *http.Request) (calendar.Payload, err
 
 // Evaluate standard HTTP entity-tag conditions against the current representation.
 // Call with the writer held for mutations so a concurrent writer cannot invalidate the result.
-func davPreconditionStatus(r *http.Request, current string, mutation bool) int {
-	if mutation && len(r.Header.Values("If")) != 0 {
-		return http.StatusBadRequest
-	}
+func davPreconditionStatus(r *http.Request, current string, requireValidator, davMatch bool) int {
 	matches := r.Header.Values("If-Match")
 	if len(matches) != 0 {
 		match, valid := matchDAVTags(strings.Join(matches, ","), current, false)
@@ -199,13 +208,13 @@ func davPreconditionStatus(r *http.Request, current string, mutation bool) int {
 			return http.StatusBadRequest
 		}
 		if match {
-			if mutation {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				return http.StatusPreconditionFailed
 			}
 			return http.StatusNotModified
 		}
 	}
-	if mutation && current != "" && len(matches) == 0 {
+	if requireValidator && current != "" && len(matches) == 0 && !davMatch {
 		return http.StatusPreconditionRequired
 	}
 	return 0

@@ -9,8 +9,10 @@ SELECT * FROM calendars WHERE workspace_id = ? AND id = ?;
 SELECT * FROM calendars WHERE workspace_id = sqlc.arg(workspace_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(page_size);
 
 -- name: UpdateCalendar :one
-UPDATE calendars SET name = ?, color = ?, hidden = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING *;
+UPDATE calendars SET name = sqlc.arg(name), color = sqlc.arg(color), hidden = sqlc.arg(hidden), version = version + 1,
+    dav_color_alpha = CASE WHEN color != sqlc.arg(color) THEN 'FF' ELSE dav_color_alpha END,
+    dav_symbolic_color = CASE WHEN color != sqlc.arg(color) THEN '' ELSE dav_symbolic_color END
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: CreateCalendarEvent :one
 INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, dav_name)

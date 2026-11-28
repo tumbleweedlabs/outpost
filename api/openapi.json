@@ -752,6 +752,11 @@
           "name": {
             "type": "string"
           },
+          "order": {
+            "description": "Display order shared with native Calendar clients. Lower values appear first.",
+            "format": "int64",
+            "type": "integer"
+          },
           "slug": {
             "type": "string"
           }
@@ -762,6 +767,7 @@
           "slug",
           "color",
           "hidden",
+          "order",
           "etag"
         ],
         "type": "object"

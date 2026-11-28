@@ -148,7 +148,7 @@ func calDAVMiddleware(deps Dependencies) func(http.Handler) http.Handler {
 				http.Redirect(w, r, davRoot, http.StatusTemporaryRedirect)
 			case r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, davRoot):
 				if r.Method == http.MethodOptions {
-					w.Header().Set("DAV", "1, calendar-access")
+					w.Header().Set("DAV", "1, calendar-access, sync-collection")
 				}
 				w.Header().Set("Cache-Control", "private, no-store")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -234,8 +234,14 @@ type calDAVRequest struct {
 
 func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 	allow := "OPTIONS, PROPFIND"
+	if d.target.kind == davCalendarResource {
+		allow += ", REPORT"
+		if d.caller.canWrite {
+			allow += ", PROPPATCH"
+		}
+	}
 	if d.target.kind == davEventResource {
-		allow = "OPTIONS, PROPFIND, GET, HEAD"
+		allow = "OPTIONS, PROPFIND, REPORT, GET, HEAD"
 		if d.caller.canWrite {
 			allow += ", PUT, DELETE"
 		}
@@ -252,6 +258,17 @@ func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	case "PROPFIND":
 		return d.propfind(w, r)
+	case "REPORT":
+		if d.target.kind >= davCalendarResource {
+			return d.report(w, r)
+		}
+	case "PROPPATCH":
+		if d.target.kind == davCalendarResource {
+			if !d.caller.canWrite {
+				return davFailure{status: http.StatusForbidden}
+			}
+			return d.proppatch(w, r)
+		}
 	case http.MethodGet, http.MethodHead:
 		if d.target.kind == davEventResource {
 			return d.readEvent(w, r)
