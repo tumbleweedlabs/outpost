@@ -260,6 +260,10 @@ func editAttendees(event ical.Event, addresses []string) (contentEdit, error) {
 // applyContentEdits splices only changed top-level VEVENT properties. All
 // other physical lines, including folds, parameters and nested alarms, survive.
 func applyContentEdits(event ical.Event, raw string, edits map[string]contentEdit) string {
+	return applyEventContentEdits(event, raw, edits, true)
+}
+
+func applyEventContentEdits(event ical.Event, raw string, edits map[string]contentEdit, masterOnly bool) string {
 	remaining := make(map[string][]string, len(edits))
 	names := make([]string, 0, len(edits))
 	for name, edit := range edits {
@@ -267,7 +271,7 @@ func applyContentEdits(event ical.Event, raw string, edits map[string]contentEdi
 		remaining[name] = edit.lines
 	}
 	slices.Sort(names)
-	return rewriteEventLines(raw, true, func(out *strings.Builder, line, name string, delimiter int) bool {
+	return rewriteEventLines(raw, masterOnly, func(out *strings.Builder, line, name string, delimiter int) bool {
 		if name == "BEGIN" || name == "END" {
 			// New properties must precede any nested components, such as VALARM.
 			for _, field := range names {

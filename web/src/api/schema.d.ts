@@ -597,11 +597,11 @@ export interface paths {
         get: operations["getCalendarEvent"];
         put?: never;
         post?: never;
-        /** Delete an event or explicitly delete a series */
+        /** Delete an event at the selected recurrence scope */
         delete: operations["deleteCalendarEvent"];
         options?: never;
         head?: never;
-        /** Edit an event or explicitly edit a series */
+        /** Edit an event at the selected recurrence scope */
         patch: operations["editCalendarEvent"];
         trace?: never;
     };
@@ -7185,8 +7185,10 @@ export interface operations {
     deleteCalendarEvent: {
         parameters: {
             query?: {
-                /** @description Required for mutating the entire recurring series. */
-                scope?: "series";
+                /** @description Required for changing a recurring event. */
+                scope?: "series" | "occurrence" | "following";
+                /** @description Original occurrence identity from the occurrence list. Required for occurrence and following scopes. */
+                recurrence_id?: string;
             };
             header?: {
                 "If-Match"?: string;
@@ -7309,8 +7311,10 @@ export interface operations {
     editCalendarEvent: {
         parameters: {
             query?: {
-                /** @description Required for mutating the entire recurring series. */
-                scope?: "series";
+                /** @description Required for changing a recurring event. */
+                scope?: "series" | "occurrence" | "following";
+                /** @description Original occurrence identity from the occurrence list. Required for occurrence and following scopes. */
+                recurrence_id?: string;
             };
             header?: {
                 "If-Match"?: string;

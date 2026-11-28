@@ -10530,15 +10530,28 @@
             }
           },
           {
-            "description": "Required for mutating the entire recurring series.",
+            "description": "Required for changing a recurring event.",
             "explode": false,
             "in": "query",
             "name": "scope",
             "schema": {
-              "description": "Required for mutating the entire recurring series.",
+              "description": "Required for changing a recurring event.",
               "enum": [
-                "series"
+                "series",
+                "occurrence",
+                "following"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Original occurrence identity from the occurrence list. Required for occurrence and following scopes.",
+            "explode": false,
+            "in": "query",
+            "name": "recurrence_id",
+            "schema": {
+              "description": "Original occurrence identity from the occurrence list. Required for occurrence and following scopes.",
+              "maxLength": 64,
               "type": "string"
             }
           }
@@ -10666,7 +10679,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Delete an event or explicitly delete a series",
+        "summary": "Delete an event at the selected recurrence scope",
         "tags": [
           "Calendar"
         ]
@@ -10849,15 +10862,28 @@
             }
           },
           {
-            "description": "Required for mutating the entire recurring series.",
+            "description": "Required for changing a recurring event.",
             "explode": false,
             "in": "query",
             "name": "scope",
             "schema": {
-              "description": "Required for mutating the entire recurring series.",
+              "description": "Required for changing a recurring event.",
               "enum": [
-                "series"
+                "series",
+                "occurrence",
+                "following"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Original occurrence identity from the occurrence list. Required for occurrence and following scopes.",
+            "explode": false,
+            "in": "query",
+            "name": "recurrence_id",
+            "schema": {
+              "description": "Original occurrence identity from the occurrence list. Required for occurrence and following scopes.",
+              "maxLength": 64,
               "type": "string"
             }
           }
@@ -11014,7 +11040,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Edit an event or explicitly edit a series",
+        "summary": "Edit an event at the selected recurrence scope",
         "tags": [
           "Calendar"
         ]

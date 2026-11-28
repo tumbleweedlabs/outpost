@@ -61,6 +61,7 @@ type occurrenceDate struct {
 	wall, at       time.Time
 	zone           string
 	date, absolute bool
+	valid          bool
 }
 
 func (d occurrenceDate) value() string {
@@ -92,7 +93,7 @@ type occurrenceClock struct {
 }
 
 func (c occurrenceClock) resolve(wall time.Time) occurrenceDate {
-	result := occurrenceDate{wall: wall, at: wall, zone: c.zone, date: c.date}
+	result := occurrenceDate{wall: wall, at: wall, zone: c.zone, date: c.date, valid: true}
 	switch {
 	case c.custom != nil:
 		result.at, _ = c.custom.resolve(wall)
@@ -111,7 +112,7 @@ func (c occurrenceClock) fromInstant(at time.Time) occurrenceDate {
 	} else if c.local != nil {
 		wall = wallClock(at.In(c.local))
 	}
-	return occurrenceDate{wall: wall, at: at, zone: c.zone, date: c.date, absolute: c.custom != nil || c.local != nil}
+	return occurrenceDate{wall: wall, at: at, zone: c.zone, date: c.date, valid: true, absolute: c.custom != nil || c.local != nil}
 }
 
 func wallClock(at time.Time) time.Time {
