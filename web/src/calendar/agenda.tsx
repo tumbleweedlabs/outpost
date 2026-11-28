@@ -13,8 +13,8 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
-  type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView,
+  addDays, birthdaysCalendar, calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
+  type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView,
 } from './dates';
 import { EventDialog } from './event-dialog';
 import { MiniMonth } from './mini-month';
@@ -121,6 +121,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       });
       return { items, incomplete };
     },
+  });
+  const showBirthdays = prefs?.calendar_birthdays_hidden === false;
+  const from = days[0]!;
+  const to = days.at(-1)!;
+  const birthdays = useQuery({
+    queryKey: ['calendar-birthdays', userID, from, to],
+    enabled: showBirthdays,
+    queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
+      requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   const [eventForm, setEventForm] = useState<Event | 'new'>();
@@ -240,6 +249,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }, 'calendar');
   }
 
+  function setBirthdaysVisibility(hidden: boolean) {
+    if (!prefs) return;
+    void save(async () => {
+      await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
+        body: { calendar_birthdays_hidden: hidden }, params: { header: { 'If-Match': prefs.etag } },
+      }), 'Preferences changed in another session. Try again.');
+    }, 'preferences');
+  }
+
   function submitPreferences(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!prefs) return;
@@ -261,8 +279,9 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     if (!days.includes(savedDay)) goToDate(savedDay);
   }
 
-  const scheduled = useMemo(() => scheduleEvents(events.data?.items ?? [], calendars.data ?? [], clock.project),
-    [events.data, calendars.data, clock]);
+  const scheduled = useMemo(() => scheduleEvents(
+    events.data?.items ?? [], calendars.data ?? [], clock.project, showBirthdays ? birthdays.data : undefined,
+  ), [events.data, calendars.data, clock, showBirthdays, birthdays.data]);
   const timeZones = useMemo(() => [...new Set([
     'UTC', browserZone, clock.zone, ...(prefs?.calendar_timezone ? [prefs.calendar_timezone] : []), ...Intl.supportedValuesOf('timeZone'),
   ])].sort(), [browserZone, clock.zone, prefs?.calendar_timezone]);
@@ -292,9 +311,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             </div>
           ))}
         </div>
+        <div className="calendar-collection-row">
+          <label>
+            <input type="checkbox" aria-label="Show Birthdays" aria-describedby="birthdays-access"
+              checked={showBirthdays} disabled={!prefs || pending}
+              onChange={(event) => setBirthdaysVisibility(!event.currentTarget.checked)} />
+            <span className="calendar-swatch" style={calendarColor(birthdaysCalendar.color)} aria-hidden="true" />
+            <span>{birthdaysCalendar.name}</span>
+          </label>
+          <span className="text-xs" id="birthdays-access">Read only</span>
+        </div>
+        {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
         <details className="calendar-preferences">
           <summary>Calendar preferences</summary>
-          {preferencesError && <p role="alert">Could not load Calendar preferences.</p>}
           {prefs && <form onSubmit={submitPreferences} key={prefs.etag}>
             <fieldset disabled={pending}>
               <label>Week starts on<select name="week-start" defaultValue={weekStart}>
@@ -344,6 +373,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
         {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
         {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
+        {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
+        {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
         {error && !eventForm && <p role="alert">{error}</p>}
         {calendarForm && (
           <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color])} onSubmit={submitCalendar}>
@@ -365,7 +396,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
           onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
         {calendars.isSuccess && events.isSuccess && (
-          view === 'agenda' ? <AgendaList {...schedule} />
+          view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />
             : <TimeGrid {...schedule} {...{ now, onDay }} />
         )}

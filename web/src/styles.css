@@ -772,7 +772,7 @@
     border-inline-start: 3px solid var(--calendar-color);
     color: var(--text-primary);
   }
-  button.calendar-event:hover { background: color-mix(in oklab, var(--calendar-color) 22%, var(--bg-canvas)); }
+  :is(button, a).calendar-event:hover { background: color-mix(in oklab, var(--calendar-color) 22%, var(--bg-canvas)); }
   .calendar-event > span { @apply max-w-full truncate; }
   .calendar-event .calendar-event-time { color: var(--text-secondary); font-weight: 400; }
   .calendar-time-column > .calendar-event { position: absolute; overflow: clip; line-height: 1; }

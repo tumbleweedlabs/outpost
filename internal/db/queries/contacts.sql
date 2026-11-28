@@ -15,10 +15,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 -- name: GetContact :one
 SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
 
--- List only the leading bytes containing the FN of locally written cards.
+-- List the leading bytes containing FN and the version of an embedded photo.
 -- name: ListContactsFirstName :many
 SELECT id, first_name, last_name, organization,
-CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
 WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
 AND (sqlc.arg(group_id) = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid
@@ -28,7 +31,10 @@ ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) C
 
 -- name: ListContactsLastName :many
 SELECT id, first_name, last_name, organization,
-CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header FROM contacts
+CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
+CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
+     WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
+FROM contacts
 WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
 AND (sqlc.arg(group_id) = '' OR EXISTS (
     SELECT 1 FROM contact_group_members m WHERE m.group_id = sqlc.arg(group_id) AND m.member_uid = contacts.uid

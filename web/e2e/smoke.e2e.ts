@@ -3237,6 +3237,108 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
 });
 
+test('crops, replaces, and removes a Contact photo', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/address-books', { name: 'Friends' });
+  await page.goto('/contacts');
+  const list = page.getByRole('region', { name: 'Contact list' });
+  const detail = page.getByRole('region', { name: 'Contact details' });
+  const crop = page.getByRole('dialog', { name: 'Crop photo' });
+  const portrait = detail.getByRole('img', { name: 'Contact photo' });
+
+  const imageFile = async (left: string, right: string, type = 'image/png') => {
+    const encoded = await page.evaluate(([first, second, mime]) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 240;
+      canvas.height = 120;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = first;
+      ctx.fillRect(0, 0, 120, 120);
+      ctx.fillStyle = second;
+      ctx.fillRect(120, 0, 120, 120);
+      return canvas.toDataURL(mime).split(',')[1]!;
+    }, [left, right, type] as const);
+    return { name: type === 'image/jpeg' ? 'portrait.jpg' : 'portrait.png', mimeType: type, buffer: Buffer.from(encoded, 'base64') };
+  };
+  const checkPixel = async (image: typeof portrait, rgb: number[]) => {
+    await expect(image).toBeVisible();
+    await expect.poll(async () => {
+      const pixel = await image.evaluate((node: HTMLImageElement) => {
+        if (!node.complete || !node.naturalWidth) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(node, node.naturalWidth / 4, node.naturalHeight / 2, 1, 1, 0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+      });
+      return pixel?.every((channel, index) => Math.abs(channel - rgb[index]!) <= 5);
+    }).toBe(true);
+  };
+
+  await page.getByRole('button', { name: 'New Contact' }).click();
+  await detail.getByLabel('First name').fill('Ada');
+  await detail.getByLabel('Last name').fill('Lovelace');
+  await detail.getByLabel('Upload photo').setInputFiles(await imageFile('#ff0000', '#0000ff'));
+  await expect(crop).toBeVisible();
+  await crop.getByLabel('Horizontal position').press('End');
+  await crop.getByLabel('Zoom').press('ArrowRight');
+  await crop.getByRole('button', { name: 'Use crop' }).click();
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(detail.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  const row = list.getByRole('button', { name: 'Ada Lovelace' });
+  await checkPixel(portrait, [0, 0, 255]);
+  await checkPixel(row.locator('img'), [0, 0, 255]);
+  const photoURL = await portrait.getAttribute('src');
+  if (!photoURL) throw new Error('Contact photo has no URL');
+  expect((await context.request.get(origin + photoURL)).headers()['content-type']).toBe('image/jpeg');
+
+  await page.reload();
+  await row.click();
+  await checkPixel(portrait, [0, 0, 255]);
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByLabel('Replace photo').setInputFiles({
+    name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('invalid image data'),
+  });
+  await expect(detail.getByRole('alert')).toContainText('Choose a valid JPEG or PNG');
+  await checkPixel(portrait, [0, 0, 255]);
+  const oversized = await imageFile('#ff0000', '#0000ff');
+  oversized.buffer.writeUInt32BE(10_000, 16);
+  oversized.buffer.writeUInt32BE(10_000, 20);
+  await detail.getByLabel('Replace photo').setInputFiles(oversized);
+  await expect(detail.getByRole('alert')).toContainText('40 megapixels');
+  await checkPixel(portrait, [0, 0, 255]);
+  await detail.getByLabel('Organization').fill('Analytical Engine');
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(detail.getByText('Analytical Engine')).toBeVisible();
+  await checkPixel(portrait, [0, 0, 255]);
+
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  const newPhoto = await imageFile('#00ff00', '#ffff00', 'image/jpeg');
+  await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
+  await expect(crop).toBeVisible();
+  await crop.getByLabel('Horizontal position').press('Home');
+  await page.keyboard.press('Escape');
+  await expect(crop).toBeHidden();
+  await checkPixel(portrait, [0, 0, 255]);
+
+  await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
+  await crop.getByLabel('Horizontal position').press('Home');
+  await crop.getByRole('button', { name: 'Use crop' }).click();
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await checkPixel(portrait, [0, 255, 0]);
+  await checkPixel(row.locator('img'), [0, 255, 0]);
+
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Remove photo' }).click();
+  await detail.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await checkPixel(portrait, [0, 255, 0]);
+  await detail.getByRole('button', { name: 'Edit Contact' }).click();
+  await detail.getByRole('button', { name: 'Remove photo' }).click();
+  await detail.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(portrait).toHaveCount(0);
+  await expect(row.locator('img')).toHaveCount(0);
+});
+
 test('reloads a stale Contact before saving or deleting it', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
@@ -3395,6 +3497,117 @@ test('manages Contact Groups from the sidebar and Contact card', async ({ page, 
   await expect(page.getByRole('button', { name: 'Ada', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Lin', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Grace', exact: true })).toBeVisible();
+});
+
+test('shows live read-only Birthdays and opens the source Contact', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/address-books', { name: 'Family' });
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
+  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
+    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+    data: { calendar_timezone: 'Pacific/Honolulu' },
+  })).toBeOK();
+  const calendarURL = '/calendar?view=agenda&date=2027-03-13';
+  const connected = page.waitForResponse((response) =>
+    response.url() === origin + '/api/v1/events' && response.ok());
+  await page.goto(calendarURL);
+  await connected;
+  const visibility = page.getByRole('checkbox', { name: 'Show Birthdays', exact: true });
+  await expect(visibility).toBeChecked();
+  await expect(page.getByText('Read only', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New event', exact: true })).toBeDisabled();
+  await expect(page.getByText('No events in this period.')).toBeVisible();
+
+  const contact = await post<{ id: string; details: components['schemas']['Detail'][] }>(context, origin,
+    '/address-books/' + book.id + '/contacts', {
+      first_name: 'Ada', last_name: 'Lovelace',
+      details: [{ kind: 'BDAY', line: -1, label: '', value: '--0314' }],
+    });
+  const entry = page.getByRole('link', { name: 'Ada Lovelace’s birthday', exact: true });
+  await expect(entry).toBeVisible();
+  await expect(page.getByText('All day · Birthdays', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sunday, March 14, 2027' })).toBeVisible();
+
+  await visibility.click();
+  await expect(visibility).not.toBeChecked();
+  await expect(entry).toHaveCount(0);
+  await page.reload();
+  await expect(visibility).not.toBeChecked();
+  await expect(entry).toHaveCount(0);
+  await visibility.click();
+  await expect(visibility).toBeChecked();
+  await expect(entry).toBeVisible();
+
+  await entry.click();
+  await expect(page).toHaveURL(new RegExp('/contacts\\?contact=' + contact.id + '$'));
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-current', 'true');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace', exact: true })).toBeVisible();
+  await page.goto(calendarURL.replace('2027', '2028'));
+  await expect(entry).toBeVisible();
+
+  const path = origin + '/api/v1/contacts/' + contact.id;
+  const current = await context.request.get(path);
+  const changed = await context.request.patch(path, {
+    headers: { Origin: origin, 'If-Match': current.headers().etag! },
+    data: { first_name: 'Augusta', details: [{ ...contact.details[0], value: '--0315' }] },
+  });
+  await expect(changed).toBeOK();
+  const updatedEntry = page.getByRole('link', { name: 'Augusta Lovelace’s birthday', exact: true });
+  await expect(updatedEntry).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Wednesday, March 15, 2028' })).toBeVisible();
+  await expect(await context.request.delete(path, {
+    headers: { Origin: origin, 'If-Match': changed.headers().etag! },
+  })).toBeOK();
+  await expect(updatedEntry).toHaveCount(0);
+});
+
+test('coalesces Contact changes and refreshes Birthdays during the initial read', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const connected = page.waitForResponse((response) =>
+    response.url() === origin + '/api/v1/events' && response.ok());
+  await page.goto('/contacts');
+  await connected;
+
+  let read: () => void = () => {};
+  const readSnapshot = new Promise<void>((resolve) => { read = resolve; });
+  let release: () => void = () => {};
+  const releaseSnapshot = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  await page.route('**/api/v1/calendar/birthdays?*', async (route) => {
+    reads++;
+    if (reads !== 1) {
+      await route.continue();
+      return;
+    }
+    const snapshot = await route.fetch();
+    read();
+    await releaseSnapshot;
+    // A fresh request can cancel this stale response.
+    await route.fulfill({ response: snapshot }).catch(() => {});
+  });
+
+  try {
+    await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+    await readSnapshot;
+    const today = await page.evaluate(() => {
+      const date = new Date();
+      return String(date.getMonth() + 1).padStart(2, '0') + String(date.getDate()).padStart(2, '0');
+    });
+    const names = ['Grace', 'Ada', 'Mary'];
+    await Promise.all(names.map((first_name) => post(context, origin, '/address-books/' + book.id + '/contacts', {
+      first_name,
+      details: [{ kind: 'BDAY', line: -1, label: '', value: '--' + today }],
+    })));
+    for (const name of names) await expect(page.getByRole('link', { name: name + '’s birthday' })).toBeVisible();
+    expect(reads).toBe(2);
+  } finally {
+    release();
+  }
 });
 
 test('authors and changes a recurring Calendar series from a later occurrence', async ({ page, context, origin }) => {

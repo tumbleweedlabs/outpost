@@ -5,6 +5,7 @@ export type CalendarView = typeof calendarViews[number];
 export type CalendarSearch = { date?: string; view?: CalendarView };
 export type CalendarResource = components['schemas']['CalendarResource'];
 export type CalendarEvent = components['schemas']['CalendarEventResource'];
+export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
 export type WeekStart = 'sunday' | 'monday';
 export type TimeFormat = '12h' | '24h';
 
@@ -125,9 +126,23 @@ export type ScheduledEvent = {
   allDay: boolean;
 };
 
-export function scheduleEvents(events: CalendarEvent[], calendars: CalendarResource[], project: (value: string) => string) {
+type ScheduledBirthday = Omit<ScheduledEvent, 'event' | 'calendar' | 'allDay'> & {
+  contactID: string;
+  event: Pick<CalendarEvent, 'id' | 'summary' | 'start' | 'start_zone' | 'end_zone'>;
+  calendar: Pick<CalendarResource, 'name' | 'color'>;
+  allDay: true;
+};
+
+export type ScheduleItem = ScheduledEvent | ScheduledBirthday;
+
+export const birthdaysCalendar = { name: 'Birthdays', color: '#a855f7' };
+
+export function scheduleEvents(
+  events: CalendarEvent[], calendars: CalendarResource[], project: (value: string) => string,
+  birthdays: BirthdayOccurrence[] = [],
+) {
   const visible = new Map(calendars.filter((calendar) => !calendar.hidden).map((calendar) => [calendar.id, calendar]));
-  return events.flatMap((event): ScheduledEvent[] => {
+  const scheduled = events.flatMap((event): ScheduleItem[] => {
     const calendar = visible.get(event.calendar_id);
     if (!calendar) return [];
     const start = project(event.start);
@@ -140,10 +155,17 @@ export function scheduleEvents(events: CalendarEvent[], calendars: CalendarResou
     const endsAtDayBoundary = allDay || end.slice(11) === '00:00:00';
     const lastDay = endDay > firstDay && endsAtDayBoundary ? addDays(endDay, -1) : endDay;
     return [{ event, calendar, start, end, firstDay, lastDay: lastDay < firstDay ? firstDay : lastDay, allDay }];
-  }).sort((a, b) => a.start.localeCompare(b.start) || a.event.start.localeCompare(b.event.start));
+  });
+  for (const { contact_id: contactID, summary, date: start } of birthdays) {
+    scheduled.push({
+      contactID, event: { id: contactID, summary, start }, calendar: birthdaysCalendar,
+      start, end: addDays(start, 1), firstDay: start, lastDay: start, allDay: true,
+    });
+  }
+  return scheduled.sort((a, b) => a.start.localeCompare(b.start) || a.event.start.localeCompare(b.event.start));
 }
 
-export function eventTimeLabel(item: ScheduledEvent, format: TimeFormat) {
+export function eventTimeLabel(item: ScheduleItem, format: TimeFormat) {
   if (item.allDay) return 'All day';
   const start = formatMinutes(wallMinutes(item.start), format);
   if (item.start === item.end) return start;
@@ -153,13 +175,13 @@ export function eventTimeLabel(item: ScheduledEvent, format: TimeFormat) {
   return `${formatDate(item.firstDay, options)}, ${start} – ${formatDate(item.end.slice(0, 10), options)}, ${end}`;
 }
 
-export function eventDayLabel(item: ScheduledEvent) {
+export function eventDayLabel(item: ScheduleItem) {
   const options = { month: 'short', day: 'numeric' } as const;
   const first = formatDate(item.firstDay, options);
   return item.firstDay === item.lastDay ? first : first + ' – ' + formatDate(item.lastDay, options);
 }
 
-export function layoutTimedEvents(events: ScheduledEvent[]) {
+export function layoutTimedEvents<T extends ScheduleItem>(events: T[]) {
   const blocks = events.map((item) => {
     const start = wallMinutes(item.start);
     const end = item.firstDay === item.end.slice(0, 10) ? wallMinutes(item.end) : minutesPerDay;
@@ -182,7 +204,7 @@ export function layoutTimedEvents(events: ScheduledEvent[]) {
   return blocks;
 }
 
-export function layoutDayStrips(events: ScheduledEvent[], days: string[]) {
+export function layoutDayStrips(events: ScheduleItem[], days: string[]) {
   const rowEnds: number[] = [];
   return events.filter((item) => item.allDay || item.firstDay !== item.lastDay).flatMap((item) => {
     const start = days.findIndex((day) => day >= item.firstDay);

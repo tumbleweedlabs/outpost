@@ -7,6 +7,7 @@ import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
+import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -63,11 +64,14 @@ function ContactEmail({ value }: { value: string }) {
   return <a className="contact-email" href={`mailto:${recipient}`}>{value}</a>;
 }
 
-export function ContactsPage({ userID }: { userID: string }) {
+export function ContactsPage({ userID, contactID, onSelectContact }: {
+  userID: string;
+  contactID: string;
+  onSelectContact: (id: string) => void;
+}) {
   const cache = useQueryClient();
   const root = ['contacts', userID];
   const [bookID, setBookID] = useState('');
-  const [contactID, setContactID] = useState('');
   const [groupID, setGroupID] = useState('');
   const [selection, setSelection] = useState<string[]>([]);
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
@@ -85,7 +89,17 @@ export function ContactsPage({ userID }: { userID: string }) {
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const addressBooks = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
-  const activeBook = bookID || addressBooks[0]?.id || '';
+  const detail = useQuery({
+    queryKey: [...root, 'card', contactID],
+    enabled: !!contactID,
+    queryFn: async ({ signal }) => {
+      const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
+      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
+    },
+  });
+  const card = detail.isSuccess ? detail.data.card : undefined;
+  const activeBook = card?.address_book_id || bookID ||
+    (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const list = useInfiniteQuery({
     queryKey: [...root, 'list', activeBook, sort, groupID],
@@ -96,26 +110,19 @@ export function ContactsPage({ userID }: { userID: string }) {
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
-  const detail = useQuery({
-    queryKey: [...root, 'card', contactID],
-    enabled: !!contactID,
-    queryFn: async ({ signal }) => {
-      const result = await apiClient.GET('/api/v1/contacts/{id}', { params: { path: { id: contactID } }, signal });
-      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
-    },
-  });
 
-  function select(id: string) {
+  function select(id: string, book = activeBook) {
     save.reset();
     remove.reset();
-    setContactID(id);
+    setBookID(book);
+    onSelectContact(id);
     setMode(undefined);
   }
-  function selectGroup(id: string) {
+  function selectGroup(id: string, book = activeBook) {
     setGroupID(id);
     setSelection([]);
     setAssignmentGroupID('');
-    select('');
+    select('', book);
   }
   async function refreshAfterConflict(error: Error) {
     if (isStale(error)) {
@@ -129,8 +136,7 @@ export function ContactsPage({ userID }: { userID: string }) {
     })),
     onSuccess: (book) => {
       bookKey.current = undefined;
-      setBookID(book.id);
-      selectGroup('');
+      selectGroup('', book.id);
       void cache.invalidateQueries({ queryKey: [...root, 'books'] });
     },
   });
@@ -168,7 +174,6 @@ export function ContactsPage({ userID }: { userID: string }) {
   const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const changed = isStale(save.error) || isStale(remove.error);
   const error = createBook.error || books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
-  const card = detail.data?.card;
 
   async function reloadContact() {
     const latest = detail.isSuccess ? detail : await detail.refetch();
@@ -188,7 +193,7 @@ export function ContactsPage({ userID }: { userID: string }) {
               <button type="button" className="section-link"
                 aria-current={book.id === activeBook ? 'true' : undefined}
                 aria-expanded={book.id === activeBook} disabled={busy}
-                onClick={() => { setBookID(book.id); selectGroup(''); }}>{book.name}</button>
+                onClick={() => selectGroup('', book.id)}>{book.name}</button>
               {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy}
                 select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>
@@ -241,7 +246,7 @@ export function ContactsPage({ userID }: { userID: string }) {
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
-            {books.isSuccess && !activeBook && <p>Create an Address Book to add Contacts.</p>}
+            {books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
           <section className="contacts-detail" aria-label="Contact details">
             {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}
@@ -259,7 +264,10 @@ export function ContactsPage({ userID }: { userID: string }) {
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
             ) : card && (
               <>
-                <h2>{displayName(card)}</h2>
+                <div className="contact-detail-heading">
+                  <ContactAvatar src={card.photo_url} size={72} label="Contact photo" />
+                  <h2>{displayName(card)}</h2>
+                </div>
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
                 {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} />}
@@ -358,7 +366,7 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
   if (rows[focused] && focused < start) visible.unshift({ row: rows[focused], index: focused });
   if (rows[focused] && focused >= end) visible.push({ row: rows[focused], index: focused });
   return (
-    <div className="contact-list-scroll" ref={viewport} onScroll={(e) => {
+    <div className="contacts-list-scroll" ref={viewport} onScroll={(e) => {
       setBounds({ offset: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight });
     }}>
       <ul style={{ height: rows.length * rowHeight }}>
@@ -387,7 +395,10 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
                 }
                 setBounds({ offset: node.scrollTop, height: node.clientHeight });
               }}
-              onClick={() => onSelect(row.id)}>{displayName(row)}</button>
+              onClick={() => onSelect(row.id)}>
+              <ContactAvatar src={row.photo_url} size={28} />
+              <span className="contact-list-name">{displayName(row)}</span>
+            </button>
           </li>
         ))}
       </ul>
@@ -404,12 +415,14 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
   const nextDetail = useRef(details.length);
   const lastAttempt = useRef<{ signature: string; key: string }>(undefined);
   const [kind, setKind] = useState<DetailChoice>('EMAIL');
+  const [photo, setPhoto] = useState<string>();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (changed) return;
     const form = new FormData(event.currentTarget);
     const original = originalCard?.details ?? [];
     const body: Edit = {};
+    if (photo !== undefined) body.photo = photo;
     for (const [field] of identityFields) {
       const value = String(form.get(field) ?? '').trim();
       if (originalCard ? value !== (originalCard[field] ?? '') : !!value) body[field] = value;
@@ -435,6 +448,8 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
     <form className="contact-edit" aria-labelledby="edit-contact-heading" onSubmit={submit}>
       <h2 id="edit-contact-heading">{card ? 'Edit Contact' : 'New Contact'}</h2>
       <fieldset disabled={pending}>
+        <ContactPhotoEditor src={photo ?? originalCard?.photo_url}
+          hasPhoto={photo === undefined ? !!originalCard?.has_photo : !!photo} onChange={setPhoto} />
         {identityFields.map(([field, label, autocomplete]) => (
           <div className="contact-identity-field" key={field}>
             <label htmlFor={'contact-' + field}>{label}</label>
