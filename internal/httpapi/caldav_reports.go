@@ -79,9 +79,9 @@ func readDAVDocument(w http.ResponseWriter, r *http.Request) (dav.Element, error
 	return doc, nil
 }
 
-// Report marshalling allows at most one property selection. The two CalDAV
-// reports default to allprop. Calendar data is delivered only by explicit request.
-func reportProperties(doc dav.Element) (req dav.PropertyRequest, children []dav.Element, err error) {
+// Report marshalling allows at most one property selection. The CalDAV and
+// CardDAV reports default to allprop.
+func reportSelection(doc dav.Element) (req dav.PropertyRequest, children []dav.Element, err error) {
 	seen := false
 	for _, child := range doc.Children {
 		selection, ok := dav.SelectProperties(child)
@@ -96,6 +96,15 @@ func reportProperties(doc dav.Element) (req dav.PropertyRequest, children []dav.
 	}
 	if !seen {
 		req, _ = dav.SelectProperties(dav.Property("allprop"))
+	}
+	return req, children, nil
+}
+
+// Calendar data is delivered only by explicit request.
+func reportProperties(doc dav.Element) (req dav.PropertyRequest, children []dav.Element, err error) {
+	req, children, err = reportSelection(doc)
+	if err != nil {
+		return req, nil, err
 	}
 	if data, ok := req.Requested(calendarDataName); ok {
 		if len(data.Children) != 0 || strings.TrimSpace(data.Text) != "" {
@@ -130,18 +139,11 @@ func (d calDAVRequest) multigetCalendar(ctx context.Context, q *sqlcgen.Queries,
 	_, withData := req.Requested(calendarDataName)
 	size := 0
 	for _, href := range hrefs {
-		if href.XMLName != dav.Property("href").XMLName || len(href.Children) != 0 {
-			return out, davFailure{status: http.StatusBadRequest}
+		path, target, err := d.reportHref(href, host)
+		if err != nil {
+			return out, err
 		}
-		u, err := url.Parse(strings.TrimSpace(href.Text))
-		if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-			!strings.HasPrefix(u.EscapedPath(), "/") || (u.IsAbs() && u.Scheme != "https" && u.Scheme != "http") {
-			return out, davFailure{status: http.StatusBadRequest}
-		}
-		path := u.EscapedPath()
-		target, err := parseDAVPath(path, d.handle)
-		if err != nil || target.kind != davEventResource || target.slug != cal.Slug ||
-			(u.Host != "" && !strings.EqualFold(u.Host, host)) {
+		if target.kind != davEventResource || target.slug != cal.Slug {
 			out.Responses = append(out.Responses, dav.StatusResponse(path, http.StatusNotFound))
 			continue
 		}
@@ -166,6 +168,25 @@ func (d calDAVRequest) multigetCalendar(ctx context.Context, q *sqlcgen.Queries,
 	return out, nil
 }
 
+// reportHref reads one multiget href. A foreign or unknown href returns the
+// zero resource so the caller reports it as missing.
+func (d calDAVRequest) reportHref(href dav.Element, host string) (string, davResource, error) {
+	if href.XMLName != dav.Property("href").XMLName || len(href.Children) != 0 {
+		return "", davResource{}, davFailure{status: http.StatusBadRequest}
+	}
+	u, err := url.Parse(strings.TrimSpace(href.Text))
+	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		!strings.HasPrefix(u.EscapedPath(), "/") || (u.IsAbs() && u.Scheme != "https" && u.Scheme != "http") {
+		return "", davResource{}, davFailure{status: http.StatusBadRequest}
+	}
+	path := u.EscapedPath()
+	target, err := parseDAVPath(path, d.handle)
+	if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, host)) {
+		return path, davResource{}, nil
+	}
+	return path, target, nil
+}
+
 func (d calDAVRequest) reportEvent(req dav.PropertyRequest, href, id string, version, size int64, raw string) dav.Response {
 	props := d.eventDAVProperties(id, version, size)
 	if _, ok := req.Requested(calendarDataName); ok {
@@ -176,16 +197,49 @@ func (d calDAVRequest) reportEvent(req dav.PropertyRequest, href, id string, ver
 	return req.Response(href, props)
 }
 
+const (
+	calDAVSyncScheme  = "urn:outpost:caldav:sync:"
+	cardDAVSyncScheme = "urn:outpost:carddav:sync:"
+)
+
 func davSyncToken(id string, revision int64) string {
-	return "urn:outpost:caldav:sync:" + id + ":" + strconv.FormatInt(revision, 10)
+	return calDAVSyncScheme + id + ":" + strconv.FormatInt(revision, 10)
 }
 
-func (d calDAVRequest) syncCalendar(ctx context.Context, q *sqlcgen.Queries, cal sqlcgen.Calendar, doc dav.Element, depth string) (dav.MultiStatus, error) {
-	var out dav.MultiStatus
+func cardDAVSyncToken(id string, revision int64) string {
+	return cardDAVSyncScheme + id + ":" + strconv.FormatInt(revision, 10)
+}
+
+// parseDAVSyncToken returns the revision after which to report changes. A
+// token from another scheme, collection or a future revision, including one
+// from a deleted and recreated collection, is invalid.
+func parseDAVSyncToken(value, scheme, collectionID string, current int64) (int64, error) {
+	if value == "" {
+		return 0, nil
+	}
+	prefix, rev, ok := strings.Cut(value, collectionID+":")
+	version, err := strconv.ParseInt(rev, 10, 64)
+	if !ok || prefix != scheme || err != nil || version < 0 || version > current ||
+		value != scheme+collectionID+":"+strconv.FormatInt(version, 10) {
+		return 0, davFailure{status: http.StatusForbidden, condition: dav.Property("valid-sync-token")}
+	}
+	return version, nil
+}
+
+type syncCollectionRequest struct {
+	props dav.PropertyRequest
+	token string
+	limit int64
+}
+
+// readSyncCollection validates an RFC 6578 report body. selection reads the
+// property selection, including any protocol-specific data property.
+func readSyncCollection(doc dav.Element, depth string, selection func(dav.Element) (dav.PropertyRequest, []dav.Element, error)) (syncCollectionRequest, error) {
+	var out syncCollectionRequest
 	if depth != "" && depth != "0" {
 		return out, davFailure{status: http.StatusBadRequest}
 	}
-	req, children, err := reportProperties(doc)
+	req, children, err := selection(doc)
 	if err != nil {
 		return out, err
 	}
@@ -224,16 +278,19 @@ func (d calDAVRequest) syncCalendar(ctx context.Context, q *sqlcgen.Queries, cal
 	if v := strings.TrimSpace(level.Text); v != "1" && v != "infinite" {
 		return out, davFailure{status: http.StatusForbidden, condition: dav.Property("sync-traversal-supported")}
 	}
-	value := strings.TrimSpace(token.Text)
-	var after int64
-	if value != "" {
-		prefix, rev, ok := strings.Cut(value, cal.ID+":")
-		version, err := strconv.ParseInt(rev, 10, 64)
-		if !ok || prefix != "urn:outpost:caldav:sync:" || err != nil || version < 0 ||
-			version > cal.DavRevision || value != davSyncToken(cal.ID, version) {
-			return out, davFailure{status: http.StatusForbidden, condition: dav.Property("valid-sync-token")}
-		}
-		after = version
+	return syncCollectionRequest{props: req, token: strings.TrimSpace(token.Text), limit: limit}, nil
+}
+
+func (d calDAVRequest) syncCalendar(ctx context.Context, q *sqlcgen.Queries, cal sqlcgen.Calendar, doc dav.Element, depth string) (dav.MultiStatus, error) {
+	var out dav.MultiStatus
+	sync, err := readSyncCollection(doc, depth, reportProperties)
+	if err != nil {
+		return out, err
+	}
+	req, limit, value := sync.props, sync.limit, sync.token
+	after, err := parseDAVSyncToken(value, calDAVSyncScheme, cal.ID, cal.DavRevision)
+	if err != nil {
+		return out, err
 	}
 	_, withData := req.Requested(calendarDataName)
 	pageSize := limit + 1

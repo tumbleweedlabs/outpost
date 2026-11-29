@@ -9,8 +9,8 @@ SELECT * FROM address_books WHERE workspace_id = ? AND id = ?;
 SELECT * FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?;
 
 -- name: CreateContact :one
-INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid, dav_name)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: GetContact :one
 SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;

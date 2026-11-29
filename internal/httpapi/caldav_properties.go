@@ -11,25 +11,34 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
-func (d calDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
+// readPropfind reads a PROPFIND body and reports whether Depth includes children.
+func readPropfind(w http.ResponseWriter, r *http.Request) (dav.PropertyRequest, bool, error) {
 	depth := r.Header.Get("Depth")
 	switch depth {
 	case "0", "1":
 	case "", "infinity":
-		return davFailure{status: http.StatusForbidden, condition: dav.Property("propfind-finite-depth")}
+		return dav.PropertyRequest{}, false, davFailure{status: http.StatusForbidden, condition: dav.Property("propfind-finite-depth")}
 	default:
-		return davFailure{status: http.StatusBadRequest}
+		return dav.PropertyRequest{}, false, davFailure{status: http.StatusBadRequest}
 	}
 	raw, err := readDAVBody(w, r, maxDAVPropertyBytes)
 	if err != nil {
-		return err
+		return dav.PropertyRequest{}, false, err
 	}
 	if len(raw) > 0 && r.Header.Get("Content-Type") != "" && !hasDAVMediaType(r, "application/xml", "text/xml") {
-		return davFailure{status: http.StatusUnsupportedMediaType}
+		return dav.PropertyRequest{}, false, davFailure{status: http.StatusUnsupportedMediaType}
 	}
 	req, err := dav.ReadPropertyRequest(raw)
 	if err != nil {
-		return davFailure{status: http.StatusBadRequest}
+		return req, false, davFailure{status: http.StatusBadRequest}
+	}
+	return req, depth == "1", nil
+}
+
+func (d calDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
+	req, children, err := readPropfind(w, r)
+	if err != nil {
+		return err
 	}
 	var responses []dav.Response
 	if err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -45,7 +54,7 @@ func (d calDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		var err error
-		responses, err = d.davProperties(ctx, q, req, depth == "1")
+		responses, err = d.davProperties(ctx, q, req, children)
 		return err
 	}); err != nil {
 		return err
@@ -69,7 +78,8 @@ func (d calDAVRequest) davProperties(ctx context.Context, q *sqlcgen.Queries, re
 	case davPrincipalResource:
 		responses = append(responses, d.principalProperties(req))
 		if children {
-			responses = append(responses, req.Response(davHomePath(d.handle), rootProps))
+			responses = append(responses, req.Response(davHomePath(d.handle), rootProps),
+				req.Response(davAddressBookHomePath(d.handle), rootProps))
 		}
 	case davHomeResource:
 		responses = append(responses, req.Response(d.target.href, rootProps))
@@ -122,6 +132,7 @@ func (d calDAVRequest) principalProperties(req dav.PropertyRequest) dav.Response
 		dav.Property("principal-URL", dav.TextProperty("href", href)),
 		dav.Property("current-user-principal", dav.TextProperty("href", href)),
 		calDAVProperty("calendar-home-set", dav.TextProperty("href", davHomePath(d.handle))),
+		cardDAVProperty("addressbook-home-set", dav.TextProperty("href", davAddressBookHomePath(d.handle))),
 	})
 }
 

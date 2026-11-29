@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
+import { CopyValue } from '../account/secret';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
@@ -103,10 +104,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
     <section className="settings-group" aria-labelledby="dav-setup-title">
       <h3 id="dav-setup-title">DAV client setup</h3>
       {dav.isError && <p role="alert">Could not load DAV setup details.</p>}
-      {dav.data && <dl className="profile-details">
-        <div><dt>Server URL</dt><dd><code>{dav.data.server_url}</code></dd></div>
-        <div><dt>Username</dt><dd><code>{dav.data.username}</code></dd></div>
-      </dl>}
+      {dav.data && <DAVSetupDetails userID={userID} setup={dav.data} />}
       <Link to="/settings/security">Manage App Passwords in Security</Link>
     </section>
     {admin && <SyncProviderDefaults userID={userID} />}
@@ -117,6 +115,42 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
         setNotice(message);
         listHeading.current?.focus();
       }} />}
+  </>;
+}
+
+type DAVSetup = components['schemas']['DavSetupOutputBody'];
+
+function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup }) {
+  const books = useQuery({
+    queryKey: ['dav-setup', userID, 'address-books'],
+    queryFn: async ({ signal }) => {
+      let cursor: string | undefined;
+      const items: components['schemas']['AddressBook'][] = [];
+      do {
+        const page = requireData(await apiClient.GET('/api/v1/address-books', { signal, params: { query: { cursor } } }));
+        items.push(...(page.items ?? []));
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      return items;
+    },
+  });
+  return <>
+    <p>Add a CalDAV account for Calendars and a CardDAV account for Contacts. Both use the same server URL and username.
+      Use an App Password as the password. Apple Calendar, Apple Contacts, DAVx⁵ and Thunderbird find your Calendars and
+      Address Books from the server URL.</p>
+    <CopyValue label="Server URL" value={setup.server_url} />
+    <CopyValue label="Username" value={setup.username} />
+    <details>
+      <summary>Collection URLs for clients that ask for one</summary>
+      <p>These URLs stay the same when you rename a collection or change your profile.</p>
+      <CopyValue label="Calendars URL" value={setup.calendar_home_url} />
+      <CopyValue label="Address Books URL" value={setup.contacts_home_url} />
+      {books.isError && <p role="alert">Could not load Address Books.</p>}
+      {books.data?.map((book) => (
+        <CopyValue key={book.id} label={'Address Book URL for ' + book.name}
+          value={setup.contacts_home_url + encodeURIComponent(book.slug) + '/'} />
+      ))}
+    </details>
   </>;
 }
 
