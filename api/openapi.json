@@ -885,6 +885,10 @@
           "name": {
             "type": "string"
           },
+          "read_only": {
+            "description": "Whether this Calendar rejects local event mutations.",
+            "type": "boolean"
+          },
           "slug": {
             "type": "string"
           }
@@ -895,6 +899,7 @@
           "slug",
           "color",
           "hidden",
+          "read_only",
           "etag"
         ],
         "type": "object"
