@@ -4,17 +4,13 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/db"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -343,50 +339,22 @@ func TestContactImportDiscardsSourceAfterPermanentFailure(t *testing.T) {
 }
 
 func TestContactImportUpgradePreservesGroups(t *testing.T) {
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00031_" {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
-	}
+	migrations := testutil.MigrationsBefore(t, "preserve_imported_group_names")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "import-upgrade@example.test", "import-upgrade", isolationPassword)
-	book := groupBook(t, isolationFixture{ti: older, aliceCookie: cookie}, "Existing")
-	bookID := strings.TrimPrefix(book, addressBooksPath+"/")
-	q := older.DB.WriteQueries()
+	bookID := seedLegacyAddressBook(t, older, user.WorkspaceID, "existing", "Existing")
+	book := addressBooksPath + "/" + bookID
 	// Seed the old schema without invoking the current search-index writers.
-	person, err := q.CreateContact(t.Context(), sqlcgen.CreateContactParams{
-		ID: id.MustNew(id.PrefixContact), WorkspaceID: user.WorkspaceID, AddressBookID: bookID,
-		FirstName: "Pat", Uid: "legacy-import-person",
-		Card: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-import-person\r\nFN:Pat\r\nN:;Pat;;;\r\nEND:VCARD\r\n",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	person := struct{ ID, Uid string }{id.MustNew(id.PrefixContact), "legacy-import-person"}
+	seedLegacyContact(t, older, user.WorkspaceID, bookID, person.ID, person.Uid, "Pat",
+		"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-import-person\r\nFN:Pat\r\nN:;Pat;;;\r\nEND:VCARD\r\n")
 	groupID := id.MustNew(id.PrefixContactGroup)
-	group, err := q.CreateContactGroup(t.Context(), sqlcgen.CreateContactGroupParams{
-		ID: groupID, WorkspaceID: user.WorkspaceID, AddressBookID: bookID,
-		Uid: groupID, Name: "Existing Group",
-		Card: contacts.EditGroupCard(contacts.NewGroupCard(groupID, "Existing Group"), nil, []string{person.Uid}, nil),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := q.InsertContactGroupMember(t.Context(), sqlcgen.InsertContactGroupMemberParams{
-		GroupID: group.ID, MemberUid: person.Uid,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	groupCard := contacts.EditGroupCard(contacts.NewGroupCard(groupID, "Existing Group"), nil, []string{person.Uid}, nil)
+	seedLegacyContactGroup(t, older, user.WorkspaceID, bookID, groupID, groupID, "Existing Group", groupCard, person.Uid)
+	group := struct{ ID string }{groupID}
 	path := contactGroupsPath + "/" + group.ID
-	resp, body := doJSONReq(t, older, "GET", path, nil, cookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	before := decodeIsolation[groupDocument](t, body)
+	before := groupDocument{ID: groupID, Name: "Existing Group", VCard: groupCard, ETag: `"` + groupID + `-1"`}
 	var priorVersion int
 	if err := older.DB.Reader().QueryRowContext(t.Context(), "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied").Scan(&priorVersion); err != nil {
 		t.Fatal(err)
@@ -400,7 +368,7 @@ func TestContactImportUpgradePreservesGroups(t *testing.T) {
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected one pre-migration backup, got %v (%v)", backups, err)
 	}
-	resp, body = doJSONReq(t, upgraded, "GET", path, nil, cookie, nil)
+	resp, body := doJSONReq(t, upgraded, "GET", path, nil, cookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	after := decodeIsolation[groupDocument](t, body)
 	if before != after {

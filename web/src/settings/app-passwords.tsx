@@ -28,11 +28,11 @@ export function AppPasswords({ userID }: { userID: string }) {
   return (
     <section className="settings-group" aria-labelledby="app-passwords-title" data-testid="app-password-settings">
       <h2 id="app-passwords-title">App Passwords</h2>
-      <p>Use an App Password as the password in your CalDAV client.</p>
-      {setup.isPending && <p role="status">Loading CalDAV setup…</p>}
+      <p>Use an App Password as the password in your CalDAV or CardDAV client.</p>
+      {setup.isPending && <p role="status">Loading DAV setup…</p>}
       {setup.data && <>
-        <CopyValue label="CalDAV server URL" value={setup.data.server_url} />
-        <CopyValue label="CalDAV username" value={setup.data.username} />
+        <CopyValue label="DAV server URL" value={setup.data.server_url} />
+        <CopyValue label="DAV username" value={setup.data.username} />
       </>}
       <ActionError error={setup.error} />
       <form method="post" action="/api/v1/me/app-passwords" className="account-form" aria-label="Create App Password"

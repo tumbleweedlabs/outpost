@@ -47,7 +47,7 @@ func (q *Queries) AddressObjectKindByUID(ctx context.Context, arg AddressObjectK
 }
 
 const contactByBookUID = `-- name: ContactByBookUID :one
-SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid FROM contacts WHERE workspace_id = ? AND address_book_id = ? AND uid = ?
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name FROM contacts WHERE workspace_id = ? AND address_book_id = ? AND uid = ?
 `
 
 type ContactByBookUIDParams struct {
@@ -69,12 +69,13 @@ func (q *Queries) ContactByBookUID(ctx context.Context, arg ContactByBookUIDPara
 		&i.Card,
 		&i.Version,
 		&i.Uid,
+		&i.DavName,
 	)
 	return i, err
 }
 
 const contactGroupByBookUID = `-- name: ContactGroupByBookUID :one
-SELECT id, workspace_id, address_book_id, uid, name, card, version FROM contact_groups WHERE workspace_id = ? AND address_book_id = ? AND uid = ?
+SELECT id, workspace_id, address_book_id, uid, name, card, version, dav_name FROM contact_groups WHERE workspace_id = ? AND address_book_id = ? AND uid = ?
 `
 
 type ContactGroupByBookUIDParams struct {
@@ -94,6 +95,7 @@ func (q *Queries) ContactGroupByBookUID(ctx context.Context, arg ContactGroupByB
 		&i.Name,
 		&i.Card,
 		&i.Version,
+		&i.DavName,
 	)
 	return i, err
 }

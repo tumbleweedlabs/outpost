@@ -1833,19 +1833,31 @@
       "DavSetupOutputBody": {
         "additionalProperties": false,
         "properties": {
+          "calendar_home_url": {
+            "description": "Stable URL of the CalDAV collection that holds every Calendar exposed over DAV.",
+            "format": "uri",
+            "type": "string"
+          },
+          "contacts_home_url": {
+            "description": "Stable URL of the CardDAV collection that holds every Address Book.",
+            "format": "uri",
+            "type": "string"
+          },
           "server_url": {
-            "description": "Stable CalDAV principal URL on the configured public origin.",
+            "description": "Stable DAV principal URL on the configured public origin. CalDAV and CardDAV clients discover Calendars and Address Books from it.",
             "format": "uri",
             "type": "string"
           },
           "username": {
-            "description": "Stable username for CalDAV Basic authentication with an App Password.",
+            "description": "Stable username for CalDAV and CardDAV Basic authentication with an App Password.",
             "type": "string"
           }
         },
         "required": [
           "server_url",
-          "username"
+          "username",
+          "calendar_home_url",
+          "contacts_home_url"
         ],
         "type": "object"
       },
@@ -22437,7 +22449,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Get CalDAV setup details",
+        "summary": "Get CalDAV and CardDAV setup details",
         "tags": [
           "Account"
         ]

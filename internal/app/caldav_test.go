@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -13,11 +12,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -142,13 +139,13 @@ func TestCalDAVDiscoveryHTTP(t *testing.T) {
 	collection := home + cal.Slug + "/"
 	resp, body = davRequest(t, f.ti, http.MethodOptions, "/dav/", "", "", "", nil)
 	assertDAVStatus(t, resp, body, 401)
-	if resp.Header.Get("DAV") != "1, calendar-access, sync-collection" || resp.Header.Get("WWW-Authenticate") == "" {
+	if resp.Header.Get("DAV") != "1, calendar-access, addressbook, sync-collection" || resp.Header.Get("WWW-Authenticate") == "" {
 		t.Fatalf("unauthenticated OPTIONS missed DAV or auth discovery: %v", resp.Header)
 	}
 	for _, path := range []string{"/dav/", principal.Path, home, collection} {
 		resp, body := davRequest(t, f.ti, http.MethodOptions, path, "", setup.Username, password.Password, nil)
 		assertDAVStatus(t, resp, body, 204)
-		if got := resp.Header.Get("DAV"); got != "1, calendar-access, sync-collection" {
+		if got := resp.Header.Get("DAV"); got != "1, calendar-access, addressbook, sync-collection" {
 			t.Fatalf("OPTIONS %s DAV = %q, want WebDAV and Calendar discovery", path, got)
 		}
 	}
@@ -613,33 +610,8 @@ func TestCalDAVEventValidationHTTP(t *testing.T) {
 
 func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	oldVersion := ""
-	migrations, err := fs.ReadDir(db.MigrationsFS(), ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundCalDAV := false
-	for _, entry := range migrations {
-		name := entry.Name()
-		if strings.HasSuffix(name, "_local_caldav.sql") {
-			foundCalDAV = true
-			break
-		}
-		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[name] = &fstest.MapFile{Data: data}
-		version, _, _ := strings.Cut(name, "_")
-		oldVersion = strings.TrimLeft(version, "0")
-	}
-	if !foundCalDAV || oldVersion == "" {
-		t.Fatal("could not identify the schema before local CalDAV")
-	}
+	previous := testutil.MigrationsBefore(t, "local_caldav")
+	oldVersion := strconv.FormatInt(testutil.MigrationVersionBefore(t, "local_caldav"), 10)
 
 	dir := t.TempDir()
 	old := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))

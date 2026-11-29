@@ -2,17 +2,14 @@ package app_test
 
 import (
 	"encoding/xml"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -556,21 +553,8 @@ func TestCalDAVCollectionPropertiesHTTP(t *testing.T) {
 
 func TestCalDAVSyncForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	version := ""
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		name := entry.Name()
-		if entry.IsDir() || name >= "00034_" {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[name] = &fstest.MapFile{Data: raw}
-		number, _, _ := strings.Cut(name, "_")
-		version = strings.TrimLeft(number, "0")
-	}
+	previous := testutil.MigrationsBefore(t, "caldav_sync")
+	version := strconv.FormatInt(testutil.MigrationVersionBefore(t, "caldav_sync"), 10)
 	dir := t.TempDir()
 	fixture := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	client := newDAVFixtureClient(t, fixture, "")

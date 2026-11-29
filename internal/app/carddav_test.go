@@ -1,0 +1,825 @@
+package app_test
+
+import (
+	"encoding/xml"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+)
+
+const cardFixtureNS = ` xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav" xmlns:CS="http://calendarserver.org/ns/"`
+const cardSyncProps = `<D:prop><D:getetag/><D:getcontenttype/></D:prop>`
+const cardDataProps = `<D:prop><D:getetag/><C:address-data/></D:prop>`
+
+// Apple Contacts writes vCard 3.0 with uppercase UUIDs, item-grouped custom
+// labels and extensions it alone understands.
+const appleAda = "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//iOS 18.1//EN\r\nN:Lovelace;Ada;;;\r\nFN:Ada Lovelace\r\n" +
+	"ORG:Analytical Engines;\r\nitem1.EMAIL;type=INTERNET;type=pref:ada@example.test\r\nitem1.X-ABLABEL:_$!<Other>!$_\r\n" +
+	"item2.TEL;type=pref:+1 555 0100\r\nitem2.X-ABLABEL:Lab line\r\nX-ABShowAs:PERSON\r\n" +
+	"X-APPLE-UNKNOWN;X-ARG=\"a:b\":kept as\r\n  written\r\nUID:6F1A0B2C-3D4E-4F50-8A6B-7C8D9E0F1A2B\r\nREV:2027-01-01T00:00:00Z\r\nEND:VCARD\r\n"
+
+const appleAdaUID = "6f1a0b2c-3d4e-4f50-8a6b-7c8d9e0f1a2b"
+
+const appleEngineers = "BEGIN:VCARD\r\nVERSION:3.0\r\nPRODID:-//Apple Inc.//iOS 18.1//EN\r\nN:Engineers\r\nFN:Engineers\r\n" +
+	"X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:6F1A0B2C-3D4E-4F50-8A6B-7C8D9E0F1A2B\r\n" +
+	"UID:0B9C8D7E-6F5A-4B3C-9D2E-1F0A9B8C7D6E\r\nREV:2027-01-01T00:00:00Z\r\nEND:VCARD\r\n"
+
+// DAVx⁵ writes vCard 4.0 through ez-vcard, with KIND:group cards.
+const davx5Grace = "BEGIN:VCARD\nVERSION:4.0\nPRODID:+//IDN bitfire.at//DAVx5/4.4.3-ose ez-vcard/0.12.1\nUID:urn:uuid:2d1f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b\n" +
+	"FN:Grace Hopper\nN:Hopper;Grace;;Rear Admiral;\nEMAIL;TYPE=work:grace@navy.test\nTEL;TYPE=cell;VALUE=uri:tel:+1-555-0199\n" +
+	"X-PHONETIC-LAST-NAME:HOP-er\nNOTE:Compilers\\, mostly\nEND:VCARD\n"
+
+const davx5Navy = "BEGIN:VCARD\nVERSION:4.0\nPRODID:+//IDN bitfire.at//DAVx5/4.4.3-ose ez-vcard/0.12.1\nUID:urn:uuid:9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b\n" +
+	"KIND:group\nFN:Navy\nMEMBER:urn:uuid:2d1f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b\nEND:VCARD\n"
+
+type cardDAVClient struct {
+	davFixtureClient
+	contacts string
+}
+
+func newCardDAVClient(t *testing.T, f isolationFixture, cookie *http.Cookie, access string) cardDAVClient {
+	t.Helper()
+	c := newDAVFixtureClientFor(t, f, cookie, access)
+	return cardDAVClient{c, strings.TrimSuffix(c.home, "calendars/") + "contacts/"}
+}
+
+func (c cardDAVClient) put(t *testing.T, path, card string, headers map[string]string, want int) *http.Response {
+	t.Helper()
+	all := map[string]string{"Content-Type": "text/vcard; charset=utf-8"}
+	for name, value := range headers {
+		all[name] = value
+	}
+	resp, _ := c.call(t, http.MethodPut, path, card, all, want)
+	return resp
+}
+
+type cardFixtureProperties struct {
+	ETag      string `xml:"DAV: getetag"`
+	Content   string `xml:"DAV: getcontenttype"`
+	Card      string `xml:"urn:ietf:params:xml:ns:carddav address-data"`
+	SyncToken string `xml:"DAV: sync-token"`
+	CTag      string `xml:"http://calendarserver.org/ns/ getctag"`
+	Name      string `xml:"DAV: displayname"`
+}
+
+type cardFixtureResponse struct {
+	Href      string `xml:"DAV: href"`
+	Status    string `xml:"DAV: status"`
+	PropStats []struct {
+		Status string                `xml:"DAV: status"`
+		Prop   cardFixtureProperties `xml:"DAV: prop"`
+	} `xml:"DAV: propstat"`
+}
+
+func (r cardFixtureResponse) props(t *testing.T) cardFixtureProperties {
+	t.Helper()
+	for _, stat := range r.PropStats {
+		if stat.Status == "HTTP/1.1 200 OK" {
+			return stat.Prop
+		}
+	}
+	t.Fatalf("no successful props on %+v", r)
+	return cardFixtureProperties{}
+}
+
+type cardFixtureMultistatus struct {
+	XMLName   xml.Name              `xml:"DAV: multistatus"`
+	Responses []cardFixtureResponse `xml:"DAV: response"`
+	Token     string                `xml:"DAV: sync-token"`
+}
+
+func readCardMultistatus(t *testing.T, body string) cardFixtureMultistatus {
+	t.Helper()
+	var result cardFixtureMultistatus
+	if err := xml.Unmarshal([]byte(body), &result); err != nil {
+		t.Fatalf("invalid multistatus: %v\n%s", err, body)
+	}
+	return result
+}
+
+func cardSyncReport(token, props, more string) string {
+	return `<D:sync-collection` + cardFixtureNS + `><D:sync-token>` + token + `</D:sync-token><D:sync-level>1</D:sync-level>` + props + more + `</D:sync-collection>`
+}
+
+func (c cardDAVClient) sync(t *testing.T, book, token, more string) cardFixtureMultistatus {
+	t.Helper()
+	_, raw := c.call(t, "REPORT", book, cardSyncReport(token, cardSyncProps, more), nil, 207)
+	result := readCardMultistatus(t, raw)
+	if result.Token == "" {
+		t.Fatalf("missing sync token: %s", raw)
+	}
+	return result
+}
+
+// Thunderbird reads collection validators with a Depth 0 PROPFIND.
+func (c cardDAVClient) collection(t *testing.T, href string) cardFixtureProperties {
+	t.Helper()
+	_, raw := c.call(t, "PROPFIND", href, `<D:propfind`+cardFixtureNS+`><D:prop><D:resourcetype/><D:getetag/><CS:getctag/><D:sync-token/><D:displayname/></D:prop></D:propfind>`,
+		map[string]string{"Depth": "0"}, 207)
+	out := readCardMultistatus(t, raw)
+	if len(out.Responses) != 1 || out.Responses[0].Href != href {
+		t.Fatalf("expected properties for %s: %s", href, raw)
+	}
+	return out.Responses[0].props(t)
+}
+
+func (c cardDAVClient) query(t *testing.T, path, filter, more string, want int) (cardFixtureMultistatus, string) {
+	t.Helper()
+	_, raw := c.call(t, "REPORT", path, `<C:addressbook-query`+cardFixtureNS+`>`+cardDataProps+filter+more+`</C:addressbook-query>`,
+		map[string]string{"Depth": "1"}, want)
+	if want != 207 {
+		return cardFixtureMultistatus{}, raw
+	}
+	return readCardMultistatus(t, raw), raw
+}
+
+func assertCardChange(t *testing.T, got cardFixtureMultistatus, href, status, etag string) {
+	t.Helper()
+	if len(got.Responses) != 1 || got.Responses[0].Href != href || got.Responses[0].Status != status {
+		t.Fatalf("expected only %q %s: %+v", status, href, got)
+	}
+	if status == "" {
+		if props := got.Responses[0].props(t); props.ETag != etag || props.Content != "text/vcard; charset=utf-8" {
+			t.Fatalf("unexpected card properties: %+v", props)
+		}
+	} else if len(got.Responses[0].PropStats) != 0 {
+		t.Fatalf("removed card carried property statuses: %+v", got)
+	}
+}
+
+func responseHrefs(got cardFixtureMultistatus) []string {
+	var hrefs []string
+	for _, response := range got.Responses {
+		hrefs = append(hrefs, response.Href)
+	}
+	return hrefs
+}
+
+type addressBookFixture struct {
+	ID, Slug string
+}
+
+func createAddressBookFor(t *testing.T, f isolationFixture, cookie *http.Cookie, name string) addressBookFixture {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, addressBooksPath, map[string]string{"name": name}, cookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 201, "")
+	return decodeIsolation[addressBookFixture](t, body)
+}
+
+type bookContact struct {
+	ID          string `json:"id"`
+	ETag        string `json:"etag"`
+	DisplayName string `json:"display_name"`
+}
+
+func bookContacts(t *testing.T, f isolationFixture, bookID, query string) []bookContact {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, addressBooksPath+"/"+bookID+"/contacts"+query, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	return decodeIsolation[struct{ Items []bookContact }](t, body).Items
+}
+
+func onlyContact(t *testing.T, f isolationFixture, bookID, query, name string) bookContact {
+	t.Helper()
+	items := bookContacts(t, f, bookID, query)
+	if len(items) != 1 || items[0].DisplayName != name {
+		t.Fatalf("expected only %s: %+v", name, items)
+	}
+	return items[0]
+}
+
+func bookGroups(t *testing.T, f isolationFixture, bookID string) []groupDocument {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, addressBooksPath+"/"+bookID+"/groups", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	return decodeIsolation[struct{ Items []groupDocument }](t, body).Items
+}
+
+func rawContactVCard(t *testing.T, f isolationFixture, contactID string) (string, string) {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+contactID+"/vcard", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	return decodeIsolation[struct{ VCard string }](t, body).VCard, resp.Header.Get("ETag")
+}
+
+func TestCardDAVDiscoveryHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	book := createAddressBookFor(t, f, f.aliceCookie, "Friends & Family")
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, davSetupPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	setup := decodeIsolation[struct {
+		ServerURL       string `json:"server_url"`
+		CalendarHomeURL string `json:"calendar_home_url"`
+		ContactsHomeURL string `json:"contacts_home_url"`
+	}](t, body)
+	if setup.CalendarHomeURL != setup.ServerURL+"calendars/" || setup.ContactsHomeURL != setup.ServerURL+"contacts/" {
+		t.Fatalf("setup URLs disagree with the principal: %+v", setup)
+	}
+	dav := newCardDAVClient(t, f, f.aliceCookie, "")
+	principal := strings.TrimSuffix(dav.contacts, "contacts/")
+	if home, _ := url.Parse(setup.ContactsHomeURL); home.Path != dav.contacts {
+		t.Fatalf("contacts home = %q, want %q", home.Path, dav.contacts)
+	}
+
+	resp, raw := davRequest(t, f.ti, "PROPFIND", "/.well-known/carddav", "", "", "", nil)
+	assertDAVStatus(t, resp, raw, 307)
+	if resp.Header.Get("Location") != "/dav/" {
+		t.Fatalf("well-known Location = %q", resp.Header.Get("Location"))
+	}
+	resp, raw = davRequest(t, f.ti, http.MethodOptions, "/dav/", "", "", "", nil)
+	assertDAVStatus(t, resp, raw, 401)
+	if !strings.Contains(resp.Header.Get("DAV"), "addressbook") {
+		t.Fatalf("unauthenticated OPTIONS did not advertise CardDAV: %v", resp.Header)
+	}
+
+	// Apple Contacts asks the principal for its Address Book home.
+	_, raw = dav.call(t, "PROPFIND", principal, `<D:propfind`+cardFixtureNS+`><D:prop><C:addressbook-home-set/><D:current-user-principal/></D:prop></D:propfind>`,
+		map[string]string{"Depth": "0"}, 207)
+	if !strings.Contains(raw, `">`+dav.contacts+"</href></addressbook-home-set>") || strings.Contains(raw, "404 Not Found") {
+		t.Fatalf("principal did not name the Address Book home: %s", raw)
+	}
+	if _, raw = dav.call(t, "PROPFIND", principal, "", map[string]string{"Depth": "1"}, 207); !strings.Contains(raw, dav.contacts) {
+		t.Fatalf("principal children omit the Address Book home: %s", raw)
+	}
+
+	collection := dav.contacts + book.Slug + "/"
+	if book.Slug != "friends-family" {
+		t.Fatalf("unexpected slug %q", book.Slug)
+	}
+	_, raw = dav.call(t, "PROPFIND", dav.contacts, `<D:propfind`+cardFixtureNS+`><D:prop><D:resourcetype/><D:displayname/><CS:getctag/>`+
+		`<D:sync-token/><D:supported-report-set/><D:current-user-privilege-set/><C:supported-address-data/><C:max-resource-size/></D:prop></D:propfind>`,
+		map[string]string{"Depth": "1"}, 207)
+	listing := readCardMultistatus(t, raw)
+	if len(listing.Responses) != 2 || listing.Responses[1].Href != collection {
+		t.Fatalf("home listing: %s", raw)
+	}
+	for _, want := range []string{`<addressbook xmlns="urn:ietf:params:xml:ns:carddav">`, "Friends &amp; Family", "addressbook-multiget",
+		"addressbook-query", "sync-collection", `version="3.0"`, `version="4.0"`, "write-content", "5242880"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("collection properties lack %q: %s", want, raw)
+		}
+	}
+	props := listing.Responses[1].props(t)
+	if props.CTag == "" || props.CTag != props.SyncToken || !strings.HasPrefix(props.SyncToken, "urn:outpost:carddav:sync:"+book.ID+":") {
+		t.Fatalf("invalid collection validators: %+v", props)
+	}
+
+	resp, _ = dav.call(t, http.MethodOptions, collection, "", nil, 204)
+	if resp.Header.Get("DAV") != "1, calendar-access, addressbook, sync-collection" || !strings.Contains(resp.Header.Get("Allow"), "REPORT") {
+		t.Fatalf("collection OPTIONS: %v", resp.Header)
+	}
+	if resp, _ = dav.call(t, http.MethodOptions, collection+"new.vcf", "", nil, 204); !strings.Contains(resp.Header.Get("Allow"), "PUT, DELETE") {
+		t.Fatalf("writable card OPTIONS: %v", resp.Header)
+	}
+	dav.call(t, "PROPFIND", collection, "", map[string]string{"Depth": "infinity"}, 403)
+	dav.call(t, "PROPFIND", dav.contacts+"missing/", "", map[string]string{"Depth": "0"}, 404)
+	dav.call(t, "PROPFIND", collection+"encoded%2Fsegment", "", map[string]string{"Depth": "0"}, 404)
+	dav.call(t, "MKCOL", dav.contacts+"another/", "", nil, 405)
+	dav.call(t, "PROPPATCH", collection, `<D:propertyupdate xmlns:D="DAV:"><D:set><D:prop><D:displayname>X</D:displayname></D:prop></D:set></D:propertyupdate>`, nil, 405)
+	dav.call(t, "REPORT", collection, `<D:expand-property xmlns:D="DAV:"/>`, nil, 403)
+}
+
+func TestCardDAVNativeRoundTripHTTP(t *testing.T) {
+	var js []byte
+	t.Parallel()
+	f := newIsolationFixture(t)
+	book := createAddressBookFor(t, f, f.aliceCookie, "Personal")
+	dav := newCardDAVClient(t, f, f.aliceCookie, "")
+	collection := dav.contacts + book.Slug + "/"
+	since := contactDelta(t, f, 0).LatestSeq
+
+	// Apple Contacts creates a person card under its own member name.
+	adaPath := collection + "6F1A0B2C-3D4E-4F50-8A6B-7C8D9E0F1A2B.vcf"
+	created := dav.put(t, adaPath, appleAda, map[string]string{"If-None-Match": "*"}, 201)
+	if created.Header.Get("Location") != adaPath {
+		t.Fatalf("Location = %q", created.Header.Get("Location"))
+	}
+	resp, body := dav.call(t, http.MethodGet, adaPath, "", nil, 200)
+	if body != appleAda || resp.Header.Get("Content-Type") != "text/vcard; charset=utf-8" || resp.Header.Get("ETag") != created.Header.Get("ETag") {
+		t.Fatalf("GET changed the native card: %v\n%q", resp.Header, body)
+	}
+	ada := onlyContact(t, f, book.ID, "", "Ada Lovelace")
+	if ada.ETag != created.Header.Get("ETag") {
+		t.Fatalf("browser ETag %s != DAV ETag %s", ada.ETag, created.Header.Get("ETag"))
+	}
+	if raw, _ := rawContactVCard(t, f, ada.ID); raw != appleAda {
+		t.Fatalf("browser raw vCard differs from DAV bytes: %q", raw)
+	}
+	resp, js = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+ada.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, js, 200, "")
+	if !strings.Contains(string(js), `"label":"Lab line"`) || !strings.Contains(string(js), "ada@example.test") {
+		t.Fatalf("browser projection lost native details: %s", js)
+	}
+	found := false
+	for _, change := range contactDelta(t, f, since).Items {
+		found = found || (change.ResourceType == "contact" && change.ResourceID == ada.ID && change.Op == "upsert" && *change.ETag == ada.ETag)
+	}
+	if !found {
+		t.Fatal("DAV create did not reach the Workspace change feed")
+	}
+
+	// A browser edit keeps everything it does not edit, including Apple labels.
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = ada.ETag
+	resp, js = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"organization": "Difference Engines"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, js, 200, "")
+	edited := resp.Header.Get("ETag")
+	resp, body = dav.call(t, http.MethodGet, adaPath, "", nil, 200)
+	for _, kept := range []string{"PRODID:-//Apple Inc.//iOS 18.1//EN", "item2.X-ABLABEL:Lab line", "item1.X-ABLABEL:_$!<Other>!$_",
+		"X-APPLE-UNKNOWN;X-ARG=\"a:b\":kept as\r\n  written\r\n", "X-ABShowAs:PERSON", "Difference Engines"} {
+		if !strings.Contains(body, kept) {
+			t.Fatalf("browser edit lost %q:\n%s", kept, body)
+		}
+	}
+	if resp.Header.Get("ETag") != edited {
+		t.Fatalf("DAV ETag %s != browser ETag %s", resp.Header.Get("ETag"), edited)
+	}
+	dav.put(t, adaPath, appleAda, map[string]string{"If-Match": created.Header.Get("ETag")}, 412)
+	replaced := dav.put(t, adaPath, appleAda, map[string]string{"If-Match": edited}, 204)
+	if raw, etag := rawContactVCard(t, f, ada.ID); raw != appleAda || etag != replaced.Header.Get("ETag") {
+		t.Fatalf("DAV replacement not visible in the browser: %s %q", etag, raw)
+	}
+
+	// An Apple group card keeps its representation and drives browser membership.
+	groupPath := collection + "0B9C8D7E-6F5A-4B3C-9D2E-1F0A9B8C7D6E.vcf"
+	dav.put(t, groupPath, appleEngineers, map[string]string{"If-None-Match": "*"}, 201)
+	groups := bookGroups(t, f, book.ID)
+	if len(groups) != 1 || groups[0].Name != "Engineers" {
+		t.Fatalf("DAV group missing in the browser: %+v", groups)
+	}
+	onlyContact(t, f, book.ID, "?group_id="+groups[0].ID, "Ada Lovelace")
+	lin, _ := groupContact(t, f, addressBooksPath+"/"+book.ID, "Lin")
+	headers["If-Match"] = groups[0].ETag
+	resp, js = doJSONReq(t, f.ti, http.MethodPatch, contactGroupsPath+"/"+groups[0].ID,
+		map[string]any{"name": "Engine Room", "add_contact_ids": []string{lin}}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, js, 200, "")
+	group := decodeIsolation[groupDocument](t, js)
+	resp, body = dav.call(t, http.MethodGet, groupPath, "", nil, 200)
+	linUID := strings.ToLower(strings.TrimPrefix(lin, "cnt_"))
+	for _, want := range []string{"FN:Engine Room\r\n", "X-ADDRESSBOOKSERVER-KIND:group\r\n", "PRODID:-//Apple Inc.//iOS 18.1//EN\r\n",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:6F1A0B2C-3D4E-4F50-8A6B-7C8D9E0F1A2B\r\n", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:" + linUID + "\r\n"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("browser group edit lost %q:\n%s", want, body)
+		}
+	}
+	if body != group.VCard || resp.Header.Get("ETag") != group.ETag {
+		t.Fatal("DAV and browser disagree on the group card")
+	}
+
+	// A browser-created Contact is a DAV member named by its ID.
+	browserRaw, browserTag := rawContactVCard(t, f, lin)
+	if resp, body = dav.call(t, http.MethodGet, collection+lin+".vcf", "", nil, 200); body != browserRaw || resp.Header.Get("ETag") != browserTag {
+		t.Fatalf("browser Contact not served over DAV: %q", body)
+	}
+
+	// Deleting a Contact through DAV also removes it from its groups.
+	dav.call(t, http.MethodDelete, adaPath, "", map[string]string{"If-Match": replaced.Header.Get("ETag")}, 204)
+	resp, js = doJSONReq(t, f.ti, http.MethodGet, contactsPath+"/"+ada.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, js, 404, "")
+	resp, body = dav.call(t, http.MethodGet, groupPath, "", nil, 200)
+	if strings.Contains(body, "6F1A0B2C") || resp.Header.Get("ETag") == group.ETag || !strings.Contains(body, linUID) {
+		t.Fatalf("deleted member still listed in its group: %s", body)
+	}
+	// Deleting a group keeps its member Contacts.
+	dav.call(t, http.MethodDelete, groupPath, "", map[string]string{"If-Match": resp.Header.Get("ETag")}, 204)
+	if groups := bookGroups(t, f, book.ID); len(groups) != 0 {
+		t.Fatalf("DAV-deleted group remains: %+v", groups)
+	}
+	onlyContact(t, f, book.ID, "", "Lin")
+
+	// DAVx⁵ vCard 4.0 cards and KIND:group membership.
+	other := createAddressBookFor(t, f, f.aliceCookie, "Android")
+	android := dav.contacts + other.Slug + "/"
+	dav.put(t, android+"2d1f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b.vcf", davx5Grace, map[string]string{"If-None-Match": "*"}, 201)
+	dav.put(t, android+"9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b.vcf", davx5Navy, map[string]string{"If-None-Match": "*"}, 201)
+	for path, want := range map[string]string{"2d1f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b.vcf": davx5Grace, "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b.vcf": davx5Navy} {
+		if _, body := dav.call(t, http.MethodGet, android+path, "", nil, 200); body != want {
+			t.Fatalf("vCard 4.0 round trip changed %s: %q", path, body)
+		}
+	}
+	navy := bookGroups(t, f, other.ID)
+	if len(navy) != 1 || navy[0].Name != "Navy" {
+		t.Fatalf("vCard 4.0 group missing: %+v", navy)
+	}
+	onlyContact(t, f, other.ID, "?group_id="+navy[0].ID, "Grace Hopper")
+}
+
+func TestCardDAVIncrementalSyncHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	source, destination := createAddressBookFor(t, f, f.aliceCookie, "Source"), createAddressBookFor(t, f, f.aliceCookie, "Destination")
+	dav := newCardDAVClient(t, f, f.aliceCookie, "")
+	a, b := dav.contacts+source.Slug+"/", dav.contacts+destination.Slug+"/"
+	oldA, oldB := dav.sync(t, a, "", "").Token, dav.sync(t, b, "", "").Token
+	initial := dav.collection(t, a)
+	if initial.SyncToken != oldA || initial.CTag == "" || oldA == oldB {
+		t.Fatalf("invalid initial sync state: %+v", initial)
+	}
+
+	const member = "native%20card.vcf"
+	created := dav.put(t, a+member, appleAda, map[string]string{"If": "<" + a + "> (<" + oldA + ">)", "If-None-Match": "*"}, 201)
+	dav.put(t, a+"other.vcf", davx5Grace, map[string]string{"If": "<" + a + "> (<" + oldA + ">)", "If-None-Match": "*"}, 412)
+	view := dav.collection(t, a)
+	if view.CTag == initial.CTag || view.SyncToken == oldA {
+		t.Fatal("creating a card did not advance both collection validators")
+	}
+	first := dav.sync(t, a, oldA, "")
+	assertCardChange(t, first, a+member, "", created.Header.Get("ETag"))
+	if first.Token != view.SyncToken {
+		t.Fatal("sync report disagreed with the collection's token")
+	}
+	// A failed conditional write leaves the collection state intact.
+	dav.put(t, a+member, appleAda, map[string]string{"If-Match": `"stale"`}, 412)
+	if got := dav.sync(t, a, first.Token, ""); len(got.Responses) != 0 || got.Token != first.Token {
+		t.Fatalf("failed write or repeated sync changed revision: %+v", got)
+	}
+
+	// Browser edits and group creation appear as incremental changes.
+	ada := onlyContact(t, f, source.ID, "", "Ada Lovelace")
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = ada.ETag
+	resp, body := doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Augusta"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	edited := dav.sync(t, a, first.Token, "")
+	assertCardChange(t, edited, a+member, "", resp.Header.Get("ETag"))
+	delete(headers, "If-Match")
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+source.ID+"/groups", map[string]string{"name": "Family"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	family := decodeIsolation[groupDocument](t, body)
+	grouped := dav.sync(t, a, edited.Token, "")
+	assertCardChange(t, grouped, a+family.ID+".vcf", "", family.ETag)
+	if _, raw := dav.call(t, "REPORT", a, cardSyncReport(edited.Token, cardDataProps, ""), nil, 207); !strings.Contains(raw, "X-ADDRESSBOOKSERVER-KIND:group") {
+		t.Fatalf("sync with address data omitted the card: %s", raw)
+	}
+
+	// A browser move removes the card at the source and adds it at the destination.
+	moved := onlyContact(t, f, source.ID, "", "Augusta Lovelace")
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+source.ID+"/contacts/bulk", map[string]any{
+		"action": "move", "destination_book_id": destination.ID, "contacts": []map[string]string{{"id": moved.ID, "if_match": moved.ETag}},
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	from, to := dav.sync(t, a, grouped.Token, ""), dav.sync(t, b, oldB, "")
+	assertCardChange(t, from, a+member, "HTTP/1.1 404 Not Found", "")
+	assertCardChange(t, to, b+member, "", onlyContact(t, f, destination.ID, "", "Augusta Lovelace").ETag)
+	if fresh := dav.sync(t, a, "", ""); len(fresh.Responses) != 1 || fresh.Responses[0].Href != a+family.ID+".vcf" {
+		t.Fatalf("initial sync included a tombstone: %+v", fresh)
+	}
+
+	// A DAV delete, then a recreation at the same URL.
+	resp, _ = dav.call(t, http.MethodHead, b+member, "", nil, 200)
+	dav.call(t, http.MethodDelete, b+member, "", map[string]string{"If-Match": resp.Header.Get("ETag")}, 204)
+	removed := dav.sync(t, b, to.Token, "")
+	assertCardChange(t, removed, b+member, "HTTP/1.1 404 Not Found", "")
+	recreated := dav.put(t, b+member, appleAda, map[string]string{"If-None-Match": "*"}, 201)
+	assertCardChange(t, dav.sync(t, b, to.Token, ""), b+member, "", recreated.Header.Get("ETag"))
+
+	// One result per page includes RFC 6578's collection-level 507 and a
+	// token which resumes after the exact last returned revision.
+	lin, linETag := groupContact(t, f, addressBooksPath+"/"+destination.ID, "Lin")
+	const limit = `<D:limit><D:nresults>1</D:nresults></D:limit>`
+	page := dav.sync(t, b, "", limit)
+	if len(page.Responses) != 2 || page.Responses[0].Href != b+member || page.Responses[1].Href != b ||
+		page.Responses[1].Status != "HTTP/1.1 507 Insufficient Storage" {
+		t.Fatalf("invalid truncated response: %+v", page)
+	}
+	continued := dav.sync(t, b, page.Token, limit)
+	assertCardChange(t, continued, b+lin+".vcf", "", linETag)
+	if done := dav.sync(t, b, continued.Token, ""); len(done.Responses) != 0 || done.Token != continued.Token {
+		t.Fatalf("final token did not exhaust changes: %+v", done)
+	}
+
+	calendarToken := strings.Replace(continued.Token, "carddav", "caldav", 1)
+	for _, bad := range []string{from.Token, "not-a-token", continued.Token + "9", calendarToken} {
+		_, raw := dav.call(t, "REPORT", b, cardSyncReport(bad, cardSyncProps, ""), nil, 403)
+		if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
+			t.Fatalf("invalid cursor omitted DAV precondition: %s", raw)
+		}
+	}
+
+	oldCTag := dav.collection(t, b).CTag
+	// Seed a collection removal directly in SQLite. Exercise recovery through
+	// HTTP when the browser creates a new Address Book at the same URL.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), "DELETE FROM address_books WHERE id = ?", destination.ID); err != nil {
+		t.Fatal(err)
+	}
+	dav.call(t, "REPORT", b, cardSyncReport(continued.Token, cardSyncProps, ""), nil, 404)
+	again := createAddressBookFor(t, f, f.aliceCookie, "Destination")
+	if again.Slug != destination.Slug || again.ID == destination.ID {
+		t.Fatalf("expected new collection at original URL: %+v", again)
+	}
+	_, invalid := dav.call(t, "REPORT", b, cardSyncReport(continued.Token, cardSyncProps, ""), nil, 403)
+	if !strings.Contains(invalid, "valid-sync-token") || dav.collection(t, b).CTag == oldCTag {
+		t.Fatalf("recreated collection did not have separate state: %s", invalid)
+	}
+	if got := dav.sync(t, b, "", ""); len(got.Responses) != 0 || got.Token == continued.Token {
+		t.Fatalf("recreated collection inherited previous changes: %+v", got)
+	}
+}
+
+func TestCardDAVReportsHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	book := createAddressBookFor(t, f, f.aliceCookie, "Reports")
+	cal := createCalendarHTTP(t, f)
+	dav := newCardDAVClient(t, f, f.aliceCookie, "")
+	collection := dav.contacts + book.Slug + "/"
+	adaPath, gracePath, groupPath := collection+"ada.vcf", collection+"grace.vcf", collection+"engineers.vcf"
+	dav.put(t, adaPath, appleAda, map[string]string{"If-None-Match": "*"}, 201)
+	dav.put(t, gracePath, davx5Grace, map[string]string{"If-None-Match": "*"}, 201)
+	dav.put(t, groupPath, appleEngineers, map[string]string{"If-None-Match": "*"}, 201)
+
+	// Thunderbird and DAVx⁵ fetch changed cards with a multiget.
+	_, raw := dav.call(t, "REPORT", collection, `<C:addressbook-multiget`+cardFixtureNS+`>`+cardDataProps+
+		`<D:href>`+adaPath+`</D:href><D:href>`+f.ti.URL+gracePath+`</D:href><D:href>`+collection+`missing.vcf</D:href>`+
+		`<D:href>`+dav.home+cal.Slug+`/event.ics</D:href></C:addressbook-multiget>`, map[string]string{"Depth": "1"}, 207)
+	got := readCardMultistatus(t, raw)
+	if len(got.Responses) != 4 || got.Responses[0].props(t).Card != appleAda || got.Responses[1].props(t).Card != davx5Grace ||
+		got.Responses[2].Status != "HTTP/1.1 404 Not Found" || got.Responses[3].Status != "HTTP/1.1 404 Not Found" {
+		t.Fatalf("unexpected multiget: %s", raw)
+	}
+	_, raw = dav.call(t, "REPORT", collection, `<C:addressbook-multiget`+cardFixtureNS+`><D:prop><C:address-data content-type="text/vcard" version="3.0"><C:prop name="FN"/></C:address-data></D:prop>`+
+		`<D:href>`+adaPath+`</D:href></C:addressbook-multiget>`, nil, 207)
+	if readCardMultistatus(t, raw).Responses[0].props(t).Card != appleAda {
+		t.Fatalf("a property subset should return the stored card: %s", raw)
+	}
+	_, raw = dav.call(t, "REPORT", collection, `<C:addressbook-multiget`+cardFixtureNS+`><D:prop><C:address-data content-type="application/vcard+json"/></D:prop>`+
+		`<D:href>`+adaPath+`</D:href></C:addressbook-multiget>`, nil, 403)
+	if !strings.Contains(raw, "supported-address-data") {
+		t.Fatalf("unsupported address data type: %s", raw)
+	}
+
+	prop := func(name, inner string) string {
+		return `<C:prop-filter name="` + name + `">` + inner + `</C:prop-filter>`
+	}
+	filter := func(test string, props ...string) string {
+		return `<C:filter test="` + test + `">` + strings.Join(props, "") + `</C:filter>`
+	}
+	for _, tc := range []struct {
+		name, filter string
+		want         []string
+	}{
+		{"name contains", filter("anyof", prop("FN", `<C:text-match collation="i;unicode-casemap" match-type="contains">LOVELACE</C:text-match>`)), []string{adaPath}},
+		{"email ends with", filter("anyof", prop("EMAIL", `<C:text-match match-type="ends-with">navy.test</C:text-match>`)), []string{gracePath}},
+		{"either name", filter("anyof", prop("FN", `<C:text-match match-type="starts-with">ada</C:text-match>`), prop("FN", `<C:text-match>grace</C:text-match>`)), []string{adaPath, gracePath}},
+		{"both names", filter("allof", prop("FN", `<C:text-match>ada</C:text-match>`), prop("FN", `<C:text-match>grace</C:text-match>`)), nil},
+		{"uid equals", filter("anyof", prop("UID", `<C:text-match collation="i;octet" match-type="equals">urn:uuid:2d1f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b</C:text-match>`)), []string{gracePath}},
+		{"no phone", filter("anyof", prop("TEL", `<C:is-not-defined/>`)), []string{groupPath}},
+		{"email type", filter("anyof", prop("EMAIL", `<C:param-filter name="TYPE"><C:text-match match-type="equals">internet</C:text-match></C:param-filter>`)), []string{adaPath}},
+		{"negated", filter("anyof", prop("FN", `<C:text-match negate-condition="yes">a</C:text-match>`)), []string{groupPath}},
+		{"everything", `<C:filter/>`, []string{adaPath, groupPath, gracePath}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, raw := dav.query(t, collection, tc.filter, "", 207)
+			hrefs := responseHrefs(got)
+			if len(hrefs) != len(tc.want) {
+				t.Fatalf("query matched %v, want %v: %s", hrefs, tc.want, raw)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(strings.Join(hrefs, " "), want) {
+					t.Fatalf("query matched %v, want %v", hrefs, tc.want)
+				}
+			}
+		})
+	}
+	limited, raw := dav.query(t, collection, `<C:filter/>`, `<C:limit><C:nresults>1</C:nresults></C:limit>`, 207)
+	if len(limited.Responses) != 2 || limited.Responses[1].Href != collection || limited.Responses[1].Status != "HTTP/1.1 507 Insufficient Storage" {
+		t.Fatalf("client limit not reported: %s", raw)
+	}
+	if _, raw = dav.query(t, collection, filter("anyof", prop("FN", `<C:text-match collation="i;klingon">a</C:text-match>`)), "", 403); !strings.Contains(raw, "supported-collation") {
+		t.Fatalf("unsupported collation: %s", raw)
+	}
+	dav.query(t, collection, "", "", 400)
+	// A query on one card evaluates only that card.
+	_, raw = dav.call(t, "REPORT", gracePath, `<C:addressbook-query`+cardFixtureNS+`>`+cardDataProps+filter("anyof", prop("FN", `<C:text-match>hopper</C:text-match>`))+`</C:addressbook-query>`,
+		map[string]string{"Depth": "0"}, 207)
+	if one := readCardMultistatus(t, raw); len(one.Responses) != 1 || one.Responses[0].Href != gracePath {
+		t.Fatalf("card query: %s", raw)
+	}
+	dav.call(t, "REPORT", gracePath, `<C:addressbook-multiget`+cardFixtureNS+`>`+cardDataProps+`<D:href>`+gracePath+`</D:href></C:addressbook-multiget>`, nil, 403)
+}
+
+func TestCardDAVWriteValidationHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	book := createAddressBookFor(t, f, f.aliceCookie, "Personal")
+	other := createAddressBookFor(t, f, f.aliceCookie, "Other")
+	dav := newCardDAVClient(t, f, f.aliceCookie, "")
+	reader := newCardDAVClient(t, f, f.aliceCookie, "read_only")
+	collection := dav.contacts + book.Slug + "/"
+	adaPath := collection + "ada.vcf"
+	created := dav.put(t, adaPath, appleAda, map[string]string{"If-None-Match": "*"}, 201)
+	etag := created.Header.Get("ETag")
+
+	// A read-only App Password can read but never write.
+	_, raw := reader.call(t, "PROPFIND", collection, "", map[string]string{"Depth": "0"}, 207)
+	if strings.Contains(raw, "write-content") || !strings.Contains(raw, "<read") {
+		t.Fatalf("read-only privileges: %s", raw)
+	}
+	if resp, _ := reader.call(t, http.MethodOptions, adaPath, "", nil, 204); strings.Contains(resp.Header.Get("Allow"), "PUT") {
+		t.Fatalf("read-only Allow: %v", resp.Header)
+	}
+	reader.call(t, http.MethodGet, adaPath, "", nil, 200)
+	reader.put(t, collection+"new.vcf", davx5Grace, map[string]string{"If-None-Match": "*"}, 403)
+	reader.put(t, adaPath, appleAda, map[string]string{"If-Match": etag}, 403)
+	reader.call(t, http.MethodDelete, adaPath, "", map[string]string{"If-Match": etag}, 403)
+
+	conditions := func(raw, want string) {
+		t.Helper()
+		if !strings.Contains(raw, want) {
+			t.Fatalf("missing %s condition: %s", want, raw)
+		}
+	}
+	_, raw = dav.call(t, http.MethodPut, collection+"plain.vcf", appleAda, map[string]string{"Content-Type": "text/plain"}, 403)
+	conditions(raw, `<supported-address-data xmlns="urn:ietf:params:xml:ns:carddav">`)
+	for name, card := range map[string]string{
+		"no UID":       strings.Replace(davx5Grace, "UID:urn:uuid:2d1f3a4b-5c6d-4e7f-8a9b-0c1d2e3f4a5b\n", "", 1),
+		"two cards":    davx5Grace + davx5Navy,
+		"no FN":        strings.Replace(davx5Grace, "FN:Grace Hopper\n", "", 1),
+		"vCard 2.1":    strings.Replace(davx5Grace, "VERSION:4.0", "VERSION:2.1", 1),
+		"text outside": "hello\n" + davx5Grace,
+		"group name":   strings.Replace(davx5Navy, "FN:Navy", "FN:"+strings.Repeat("n", 129), 1),
+	} {
+		_, raw := dav.call(t, http.MethodPut, collection+"invalid.vcf", card, map[string]string{"Content-Type": "text/vcard", "If-None-Match": "*"}, 403)
+		if !strings.Contains(raw, "valid-address-data") {
+			t.Fatalf("%s: %s", name, raw)
+		}
+	}
+	// Group cards share the browser's 1 MiB group cap (enforced by the shared
+	// vCard parser) and trimmed names.
+	bigNavy := strings.Replace(davx5Navy, "FN:Navy\n", "FN:Navy\nNOTE:"+strings.Repeat(strings.Repeat("n", 72)+"\n ", 15000)+"\n", 1)
+	_, raw = dav.call(t, http.MethodPut, collection+"big.vcf", bigNavy, map[string]string{"Content-Type": "text/vcard", "If-None-Match": "*"}, 403)
+	conditions(raw, "valid-address-data")
+	navyPath := collection + "navy.vcf"
+	dav.put(t, navyPath, strings.Replace(davx5Navy, "FN:Navy", "FN:  Navy  ", 1), map[string]string{"If-None-Match": "*"}, 201)
+	if groups := bookGroups(t, f, book.ID); len(groups) != 1 || groups[0].Name != "Navy" {
+		t.Fatalf("DAV group name was not trimmed: %+v", groups)
+	}
+	navyGet, _ := dav.call(t, http.MethodGet, navyPath, "", nil, 200)
+	if _, raw := dav.call(t, "PROPFIND", collection, "", map[string]string{"Depth": "1"}, 207); !strings.Contains(raw, strings.ReplaceAll(navyGet.Header.Get("ETag"), `"`, "&#34;")) {
+		t.Fatalf("group listing ETag differs from GET %s: %s", navyGet.Header.Get("ETag"), raw)
+	}
+	dav.call(t, http.MethodDelete, navyPath, "", map[string]string{"If-Match": navyGet.Header.Get("ETag")}, 204)
+	// One UID per Address Book, kept across replacements.
+	_, raw = dav.call(t, http.MethodPut, collection+"copy.vcf", appleAda, map[string]string{"Content-Type": "text/vcard", "If-None-Match": "*"}, 403)
+	conditions(raw, `">`+adaPath+"</href></no-uid-conflict>")
+	conditions(raw, "no-uid-conflict")
+	_, raw = dav.call(t, http.MethodPut, adaPath, davx5Grace, map[string]string{"Content-Type": "text/vcard", "If-Match": etag}, 403)
+	conditions(raw, "no-uid-conflict")
+	navyAsAda := strings.Replace(davx5Navy, "UID:urn:uuid:9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b", "UID:"+appleAdaUID, 1)
+	_, raw = dav.call(t, http.MethodPut, adaPath, navyAsAda, map[string]string{"Content-Type": "text/vcard", "If-Match": etag}, 403)
+	conditions(raw, "valid-address-data")
+	// Conditional writes and reads.
+	dav.put(t, adaPath, appleAda, nil, 428)
+	dav.put(t, adaPath, appleAda, map[string]string{"If-None-Match": "*"}, 412)
+	dav.call(t, http.MethodDelete, collection+"missing.vcf", "", map[string]string{"If-Match": etag}, 404)
+	dav.call(t, http.MethodGet, adaPath, "", map[string]string{"If-None-Match": etag}, 304)
+	dav.put(t, adaPath, appleAda, map[string]string{"If": "([" + etag + "])"}, 204)
+	if resp, raw := dav.call(t, http.MethodGet, adaPath, "", nil, 200); raw != appleAda || resp.Header.Get("ETag") != etag {
+		t.Fatal("an unchanged replacement changed the card version")
+	}
+
+	// A moved Contact keeps its DAV member name, so the name must be free.
+	dav.put(t, dav.contacts+other.Slug+"/ada.vcf", strings.Replace(appleAda, "6F1A0B2C", "7F1A0B2C", 1), map[string]string{"If-None-Match": "*"}, 201)
+	ada := onlyContact(t, f, book.ID, "", "Ada Lovelace")
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+book.ID+"/contacts/bulk", map[string]any{
+		"action": "move", "destination_book_id": other.ID, "contacts": []map[string]string{{"id": ada.ID, "if_match": ada.ETag}},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 409, "duplicate_contact_name")
+
+	// A revoked App Password stops working immediately.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, appPasswordPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	for _, password := range decodeIsolation[struct{ Items []struct{ ID string } }](t, body).Items {
+		resp, body := doJSONReq(t, f.ti, http.MethodDelete, appPasswordPath+"/"+password.ID, nil, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, 204, "")
+	}
+	dav.call(t, http.MethodGet, adaPath, "", nil, 401)
+	dav.call(t, http.MethodDelete, adaPath, "", map[string]string{"If-Match": etag}, 401)
+}
+
+func TestCardDAVIsolationHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	alice := newCardDAVClient(t, f, f.aliceCookie, "")
+	bob := newCardDAVClient(t, f, f.bobCookie, "")
+	aliceBook := createAddressBookFor(t, f, f.aliceCookie, "Personal")
+	bobBook := createAddressBookFor(t, f, f.bobCookie, "Personal")
+	if aliceBook.Slug != bobBook.Slug {
+		t.Fatalf("expected matching slugs, got %q and %q", aliceBook.Slug, bobBook.Slug)
+	}
+	alicePath, bobPath := alice.contacts+aliceBook.Slug+"/", bob.contacts+bobBook.Slug+"/"
+	member := alicePath + "private.vcf"
+	alice.put(t, member, appleAda, map[string]string{"If-None-Match": "*"}, 201)
+	// Bob's collection reaches the same revision, so only the collection
+	// identity in the token can tell the two apart.
+	bob.put(t, bobPath+"own.vcf", davx5Grace, map[string]string{"If-None-Match": "*"}, 201)
+	aliceToken, bobToken := alice.sync(t, alicePath, "", "").Token, bob.sync(t, bobPath, "", "").Token
+	if aliceToken == bobToken {
+		t.Fatalf("two Workspaces share a sync token: %s", aliceToken)
+	}
+
+	// Another user's principal, home, collection and cards are invisible.
+	for _, path := range []string{strings.TrimSuffix(alice.contacts, "contacts/"), alice.contacts, alicePath, member} {
+		bob.call(t, "PROPFIND", path, "", map[string]string{"Depth": "0"}, 404)
+	}
+	bob.call(t, http.MethodGet, member, "", nil, 404)
+	bob.put(t, member, davx5Grace, map[string]string{"If-Match": "*"}, 404)
+	bob.call(t, http.MethodDelete, member, "", map[string]string{"If-Match": "*"}, 404)
+	bob.call(t, "REPORT", alicePath, cardSyncReport("", cardSyncProps, ""), nil, 404)
+	bob.call(t, "REPORT", alicePath, cardSyncReport(aliceToken, cardSyncProps, ""), nil, 404)
+	bob.query(t, alicePath, `<C:filter/>`, "", 404)
+	if _, raw := bob.call(t, "PROPFIND", bob.contacts, "", map[string]string{"Depth": "1"}, 207); strings.Contains(raw, aliceBook.ID) ||
+		len(readCardMultistatus(t, raw).Responses) != 2 {
+		t.Fatalf("Bob's home listed another Workspace's Address Book: %s", raw)
+	}
+
+	// A multiget in Bob's collection naming Alice's card reveals nothing.
+	_, raw := bob.call(t, "REPORT", bobPath, `<C:addressbook-multiget`+cardFixtureNS+`>`+cardDataProps+
+		`<D:href>`+member+`</D:href></C:addressbook-multiget>`, map[string]string{"Depth": "1"}, 207)
+	got := readCardMultistatus(t, raw)
+	if len(got.Responses) != 1 || got.Responses[0].Status != "HTTP/1.1 404 Not Found" || strings.Contains(raw, "BEGIN:VCARD") {
+		t.Fatalf("multiget leaked another Workspace's card: %s", raw)
+	}
+	if found, raw := bob.query(t, bobPath, `<C:filter/>`, "", 207); len(found.Responses) != 1 || strings.Contains(raw, "Lovelace") {
+		t.Fatalf("query leaked another Workspace's card: %s", raw)
+	}
+	// Alice's token never continues a sync of Bob's same-slug collection.
+	_, raw = bob.call(t, "REPORT", bobPath, cardSyncReport(aliceToken, cardSyncProps, ""), nil, 403)
+	if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
+		t.Fatalf("foreign sync token was not rejected as invalid: %s", raw)
+	}
+	// A conditional write in Bob's book cannot test Alice's state.
+	bob.put(t, bobPath+"probe.vcf", davx5Navy, map[string]string{"If": "<" + member + "> ([\"x\"])"}, 412)
+	if changes := bob.sync(t, bobPath, bobToken, ""); len(changes.Responses) != 0 {
+		t.Fatalf("Alice's write appeared in Bob's changes: %+v", changes)
+	}
+
+	// A DAV Bearer token is scoped to its own Workspace too.
+	status, token := oauthPost(t, f.ti, "token", oauthCode(t, f.ti, f.bobCookie, "dav"))
+	if status != 200 || token.Access == "" {
+		t.Fatalf("could not issue a DAV token: %d", status)
+	}
+	resp, body := davRequest(t, f.ti, http.MethodGet, member, "", "", "", bearer(token.Access))
+	assertDAVStatus(t, resp, body, 404)
+	resp, body = davRequest(t, f.ti, "PROPFIND", bobPath, "", "", "", map[string]string{"Authorization": "Bearer " + token.Access, "Depth": "0"})
+	assertDAVStatus(t, resp, body, 207)
+	resp, body = davRequest(t, f.ti, http.MethodPut, bobPath+"bearer.vcf", davx5Navy, "", "", map[string]string{
+		"Authorization": "Bearer " + token.Access, "Content-Type": "text/vcard", "If-None-Match": "*",
+	})
+	assertDAVStatus(t, resp, body, 201)
+}
+
+// TestCardDAVSyncForwardUpgradeHTTP starts from the schema before CardDAV sync
+// and checks that existing cards keep their bytes, ETags and stable names.
+func TestCardDAVSyncForwardUpgradeHTTP(t *testing.T) {
+	t.Parallel()
+	previous := testutil.MigrationsBefore(t, "carddav_sync")
+	version := strconv.FormatInt(testutil.MigrationVersionBefore(t, "carddav_sync"), 10)
+	dir := t.TempDir()
+	fixture := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	client := newCardDAVClient(t, fixture, fixture.aliceCookie, "")
+	bookID := seedLegacyAddressBook(t, fixture.ti, fixture.alice.WorkspaceID, "existing", "Existing")
+	contactID, groupID := id.MustNew(id.PrefixContact), id.MustNew(id.PrefixContactGroup)
+	seedLegacyContact(t, fixture.ti, fixture.alice.WorkspaceID, bookID, contactID, appleAdaUID, "Ada", appleAda)
+	if _, err := fixture.ti.DB.Writer().ExecContext(t.Context(), "UPDATE contacts SET version = 3 WHERE id = ?", contactID); err != nil {
+		t.Fatal(err)
+	}
+	seedLegacyContactGroup(t, fixture.ti, fixture.alice.WorkspaceID, bookID, groupID,
+		"0b9c8d7e-6f5a-4b3c-9d2e-1f0a9b8c7d6e", "Engineers", appleEngineers, appleAdaUID)
+	if err := fixture.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	client.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	path := client.contacts + "existing/"
+	got := client.sync(t, path, "", "")
+	want := map[string]string{path + contactID + ".vcf": `"` + contactID + `-3"`, path + groupID + ".vcf": `"` + groupID + `-1"`}
+	if len(got.Responses) != 2 {
+		t.Fatalf("populated sync backfill: %+v", got)
+	}
+	for _, response := range got.Responses {
+		if want[response.Href] != response.props(t).ETag {
+			t.Fatalf("backfill lost a member name or ETag: %+v", got)
+		}
+	}
+	for href, card := range map[string]string{path + contactID + ".vcf": appleAda, path + groupID + ".vcf": appleEngineers} {
+		if _, raw := client.call(t, http.MethodGet, href, "", nil, 200); raw != card {
+			t.Fatalf("migration changed canonical card data at %s", href)
+		}
+	}
+	if token := got.Token; !strings.HasSuffix(token, ":2") {
+		t.Fatalf("backfill revision = %s, want 2", token)
+	}
+	grace := client.put(t, path+"grace.vcf", davx5Grace, map[string]string{"If-None-Match": "*"}, 201)
+	assertCardChange(t, client.sync(t, path, got.Token, ""), path+"grace.vcf", "", grace.Header.Get("ETag"))
+	backups, err := filepath.Glob(filepath.Join(client.ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+version+"-*.db"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected one version %s migration backup, got %v (%v)", version, backups, err)
+	}
+}

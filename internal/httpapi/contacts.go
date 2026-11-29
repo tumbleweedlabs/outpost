@@ -169,7 +169,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		row, err := insertContactCard(ctx, deps, q, p.WorkspaceID, in.ID, contactID, uid, card)
+		row, err := insertContactCard(ctx, deps, q, p.WorkspaceID, in.ID, contactID, uid, "", card)
 		if err != nil {
 			return nil, err
 		}
@@ -377,10 +377,12 @@ func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 }
 
 // Both authored edits and portable-data ingestion go through these writers.
-func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, card string) (sqlcgen.Contact, error) {
+// An empty davName gives the card its default DAV member name, <id>.vcf.
+func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, davName, card string) (sqlcgen.Contact, error) {
 	fields, _ := contacts.Project(card)
 	row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
 		ID: contactID, WorkspaceID: workspace, AddressBookID: bookID, Uid: uid,
+		DavName:   sql.NullString{String: davName, Valid: davName != ""},
 		FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
 	})
 	if err != nil {
