@@ -6,8 +6,9 @@ INSERT INTO dav_connections (connection_id, provider, account_label, server_url,
     oauth_application_id, credential_cipher, calendar_home_url)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Google Calendar accounts share the provider account tables with CalDAV.
 -- name: GetDAVConnection :one
-SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
+SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
     d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, sc.conflict_policy,
     u.id AS user_id, u.status AS user_status
@@ -15,7 +16,7 @@ FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
-WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav';
+WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind IN ('caldav', 'google');
 
 -- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
@@ -35,6 +36,9 @@ UPDATE dav_connections SET credential_cipher = sqlc.arg(credential_cipher),
     oauth_application_id = sqlc.arg(oauth_application_id), account_label = sqlc.arg(account_label)
 WHERE connection_id = sqlc.arg(connection_id)
   AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = sqlc.arg(workspace_id));
+
+-- name: SetDAVAccountLabel :exec
+UPDATE dav_connections SET account_label = ? WHERE connection_id = ?;
 
 -- name: SetDAVCalendarHome :exec
 UPDATE dav_connections SET calendar_home_url = ? WHERE connection_id = ?;
@@ -56,7 +60,7 @@ JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
-WHERE sc.kind = 'caldav' AND u.status = 'active' AND d.credential_cipher <> ''
+WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
     AND (sc.last_attempt_at <= sqlc.arg(due_before)
         OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now)))
@@ -77,8 +81,12 @@ SELECT * FROM dav_collections WHERE workspace_id = ? AND connection_id = ? ORDER
 -- name: GetDAVCollection :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND id = ?;
 
+-- The followed collection a local change to a Calendar is sent to. Google
+-- accounts are read-only, so their Calendars never have one.
 -- name: GetDAVCollectionForCalendar :one
-SELECT * FROM dav_collections WHERE workspace_id = ? AND calendar_id = ?;
+SELECT * FROM dav_collections
+WHERE dav_collections.workspace_id = ? AND dav_collections.calendar_id = ?
+    AND NOT EXISTS (SELECT 1 FROM sync_connections sc WHERE sc.id = dav_collections.connection_id AND sc.kind = 'google');
 
 -- name: GetDAVCollectionForAddressBook :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND address_book_id = ?;
@@ -194,8 +202,12 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 UPDATE calendars SET read_only = sqlc.arg(read_only), version = version + 1
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
 
+-- A Google account is always read-only: Outpost holds only Google's
+-- read-only Calendar scope.
 -- name: GetDAVConnectionReadOnly :one
-SELECT read_only FROM dav_connections WHERE connection_id = ?;
+SELECT CAST(d.read_only OR sc.kind = 'google' AS BOOLEAN) AS read_only
+FROM dav_connections d JOIN sync_connections sc ON sc.id = d.connection_id
+WHERE d.connection_id = ?;
 
 -- name: GetDAVPush :one
 SELECT * FROM dav_pushes WHERE collection_id = ? AND href = ?;
@@ -325,7 +337,7 @@ WHERE connection_id IN (
 -- name: MarkDAVConnectionsForRecovery :exec
 UPDATE sync_connections SET state = 'reauthorization_required',
     detail = 'The saved credentials could not be recovered. Reauthorize the connection to resume sync.'
-WHERE kind = 'caldav' AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
+WHERE kind IN ('caldav', 'google') AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
 
 -- name: DeleteUserSyncOAuthGrants :exec
 DELETE FROM sync_oauth_grants WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));

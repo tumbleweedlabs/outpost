@@ -697,7 +697,9 @@ func (q *Queries) GetDAVCollectionForAddressBook(ctx context.Context, arg GetDAV
 }
 
 const getDAVCollectionForCalendar = `-- name: GetDAVCollectionForCalendar :one
-SELECT id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, calendar_id, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference, address_book_id, read_only FROM dav_collections WHERE workspace_id = ? AND calendar_id = ?
+SELECT id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, calendar_id, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference, address_book_id, read_only FROM dav_collections
+WHERE dav_collections.workspace_id = ? AND dav_collections.calendar_id = ?
+    AND NOT EXISTS (SELECT 1 FROM sync_connections sc WHERE sc.id = dav_collections.connection_id AND sc.kind = 'google')
 `
 
 type GetDAVCollectionForCalendarParams struct {
@@ -705,6 +707,8 @@ type GetDAVCollectionForCalendarParams struct {
 	CalendarID  sql.NullString `json:"calendar_id"`
 }
 
+// The followed collection a local change to a Calendar is sent to. Google
+// accounts are read-only, so their Calendars never have one.
 func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCollectionForCalendarParams) (DavCollection, error) {
 	row := q.db.QueryRowContext(ctx, getDAVCollectionForCalendar, arg.WorkspaceID, arg.CalendarID)
 	var i DavCollection
@@ -733,7 +737,7 @@ func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCol
 }
 
 const getDAVConnection = `-- name: GetDAVConnection :one
-SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
+SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
     d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, sc.conflict_policy,
     u.id AS user_id, u.status AS user_status
@@ -741,7 +745,7 @@ FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
-WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav'
+WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind IN ('caldav', 'google')
 `
 
 type GetDAVConnectionParams struct {
@@ -752,6 +756,7 @@ type GetDAVConnectionParams struct {
 type GetDAVConnectionRow struct {
 	ID                 string         `json:"id"`
 	WorkspaceID        string         `json:"workspace_id"`
+	Kind               string         `json:"kind"`
 	State              string         `json:"state"`
 	Detail             string         `json:"detail"`
 	JobID              sql.NullString `json:"job_id"`
@@ -772,12 +777,14 @@ type GetDAVConnectionRow struct {
 	UserStatus         string         `json:"user_status"`
 }
 
+// Google Calendar accounts share the provider account tables with CalDAV.
 func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionParams) (GetDAVConnectionRow, error) {
 	row := q.db.QueryRowContext(ctx, getDAVConnection, arg.WorkspaceID, arg.ID)
 	var i GetDAVConnectionRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
+		&i.Kind,
 		&i.State,
 		&i.Detail,
 		&i.JobID,
@@ -801,9 +808,13 @@ func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionPara
 }
 
 const getDAVConnectionReadOnly = `-- name: GetDAVConnectionReadOnly :one
-SELECT read_only FROM dav_connections WHERE connection_id = ?
+SELECT CAST(d.read_only OR sc.kind = 'google' AS BOOLEAN) AS read_only
+FROM dav_connections d JOIN sync_connections sc ON sc.id = d.connection_id
+WHERE d.connection_id = ?
 `
 
+// A Google account is always read-only: Outpost holds only Google's
+// read-only Calendar scope.
 func (q *Queries) GetDAVConnectionReadOnly(ctx context.Context, connectionID string) (bool, error) {
 	row := q.db.QueryRowContext(ctx, getDAVConnectionReadOnly, connectionID)
 	var read_only bool
@@ -1429,7 +1440,7 @@ JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
-WHERE sc.kind = 'caldav' AND u.status = 'active' AND d.credential_cipher <> ''
+WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
     AND (sc.last_attempt_at <= ?2
         OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= ?1))
@@ -1726,7 +1737,7 @@ func (q *Queries) MarkDAVCollectionUnavailable(ctx context.Context, arg MarkDAVC
 const markDAVConnectionsForRecovery = `-- name: MarkDAVConnectionsForRecovery :exec
 UPDATE sync_connections SET state = 'reauthorization_required',
     detail = 'The saved credentials could not be recovered. Reauthorize the connection to resume sync.'
-WHERE kind = 'caldav' AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?1)
+WHERE kind IN ('caldav', 'google') AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?1)
 `
 
 func (q *Queries) MarkDAVConnectionsForRecovery(ctx context.Context, userID string) error {
@@ -1913,6 +1924,20 @@ func (q *Queries) SetCalendarReadOnly(ctx context.Context, arg SetCalendarReadOn
 		&i.DavOrder,
 	)
 	return i, err
+}
+
+const setDAVAccountLabel = `-- name: SetDAVAccountLabel :exec
+UPDATE dav_connections SET account_label = ? WHERE connection_id = ?
+`
+
+type SetDAVAccountLabelParams struct {
+	AccountLabel string `json:"account_label"`
+	ConnectionID string `json:"connection_id"`
+}
+
+func (q *Queries) SetDAVAccountLabel(ctx context.Context, arg SetDAVAccountLabelParams) error {
+	_, err := q.db.ExecContext(ctx, setDAVAccountLabel, arg.AccountLabel, arg.ConnectionID)
+	return err
 }
 
 const setDAVAddressBookHome = `-- name: SetDAVAddressBookHome :exec
