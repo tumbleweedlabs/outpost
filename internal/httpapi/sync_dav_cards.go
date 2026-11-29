@@ -35,7 +35,16 @@ func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID strin
 	if errors.Is(err, sql.ErrNoRows) {
 		return collection, false, nil
 	}
-	return collection, err == nil, err
+	if err != nil {
+		return collection, false, err
+	}
+	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: collection.ConnectionID})
+	if err != nil {
+		return collection, false, err
+	}
+	// Google Contacts is a read-only mirror: even though Google Calendars
+	// take edits, no card change is ever sent to Google.
+	return collection, kind != googleKind, nil
 }
 
 // davCard is one Contact or Contact Group as the queue sees it.

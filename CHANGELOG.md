@@ -130,6 +130,17 @@
   `google_webhook_url`. Google Sync Connections add `webhooks` (`off`,
   `pending`, `active`, or `failed`) and `webhooks_detail`. Google posts to
   `POST /api/v1/sync/google/notifications`.
+- Google accounts can also follow their contacts as a read-only "Google
+  Contacts" Address Book. Outpost reads them through the People API, keeps
+  names, emails, phones, addresses, organizations, birthdays, notes and
+  Google group membership, and turns Google's own groups into Contact Groups.
+  Google Contacts stays read only even though Google Calendars accept edits;
+  copy a contact into one of your Address Books to edit it. The Google
+  sign-in option now asks for `contacts.readonly` by default, alongside full
+  Calendar access. Admins add it to an existing Google OAuth application,
+  then Users who connected before choose **Reauthorize** on the account. Sync
+  Connection resources and Google discovery add `contacts_access`, and
+  `POST /api/v1/sync/connections/google` accepts `address_books`.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

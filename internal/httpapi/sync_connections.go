@@ -24,28 +24,30 @@ import (
 const syncConnectionsPath = "/api/v1/sync/connections"
 
 type SyncConnectionResource struct {
-	ID             string                   `json:"id"`
-	Kind           string                   `json:"kind" enum:"ical_feed,caldav,google"`
-	CalendarID     string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
-	Name           string                   `json:"name"`
-	Origin         string                   `json:"origin"`
-	Provider       string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic,google"`
-	AuthKind       string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
-	AccountLabel   string                   `json:"account_label,omitempty"`
-	State          string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
-	Detail         string                   `json:"detail,omitempty"`
-	LastSuccessAt  string                   `json:"last_success_at,omitempty"`
-	JobID          string                   `json:"job_id,omitempty"`
-	JobStatus      string                   `json:"job_status,omitempty"`
-	Refreshable    bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
-	Collections    []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
-	ReadOnly       bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, and always for Google accounts, which are read-only."`
-	PendingChanges int64                    `json:"pending_changes,omitempty" doc:"Local changes saved but not yet accepted by the provider."`
-	FailedChanges  int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`
-	Conflicts      int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
-	Webhooks       string                   `json:"webhooks,omitempty" enum:"off,pending,active,failed" doc:"Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues)."`
-	WebhooksDetail string                   `json:"webhooks_detail,omitempty" doc:"Why Google refused to notify Outpost, when webhooks failed."`
-	ConflictPolicy string                   `json:"conflict_policy,omitempty" enum:"review,remote_wins,local_wins" doc:"Provider accounts only. How a version collision is settled: review keeps the provider copy and saves the local edit as a Sync Conflict, remote_wins keeps the provider copy without saving the edit, and local_wins sends the edit again against the provider's new version. A change the provider refuses is always kept for review."`
+	ID               string                   `json:"id"`
+	Kind             string                   `json:"kind" enum:"ical_feed,caldav,google"`
+	CalendarID       string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
+	Name             string                   `json:"name"`
+	Origin           string                   `json:"origin"`
+	Provider         string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic,google"`
+	AuthKind         string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
+	AccountLabel     string                   `json:"account_label,omitempty"`
+	State            string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
+	Detail           string                   `json:"detail,omitempty"`
+	LastSuccessAt    string                   `json:"last_success_at,omitempty"`
+	JobID            string                   `json:"job_id,omitempty"`
+	JobStatus        string                   `json:"job_status,omitempty"`
+	Refreshable      bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
+	Collections      []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
+	ReadOnly         bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, or when the account only granted reading."`
+	NeedsWriteAccess bool                     `json:"needs_write_access,omitempty" doc:"Google accounts only. True when the account was signed in with read-only access. Reauthorize it to edit its events."`
+	PendingChanges   int64                    `json:"pending_changes,omitempty" doc:"Local changes saved but not yet accepted by the provider."`
+	FailedChanges    int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`
+	Conflicts        int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
+	Webhooks         string                   `json:"webhooks,omitempty" enum:"off,pending,active,failed" doc:"Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues)."`
+	WebhooksDetail   string                   `json:"webhooks_detail,omitempty" doc:"Why Google refused to notify Outpost, when webhooks failed."`
+	ContactsAccess   string                   `json:"contacts_access,omitempty" enum:"available,sign_in_again,admin_required" doc:"Google accounts only. available: Outpost can read the account's contacts. sign_in_again: the account did not allow Outpost to see its contacts; sign in again with startSyncOAuth and connection_id to add them. admin_required: the Google sign-in option does not ask for contacts; an Admin must add the Contacts scope to it first."`
+	ConflictPolicy   string                   `json:"conflict_policy,omitempty" enum:"review,remote_wins,local_wins" doc:"Provider accounts only. How a version collision is settled: review keeps the provider copy and saves the local edit as a Sync Conflict, remote_wins keeps the provider copy without saving the edit, and local_wins sends the edit again against the provider's new version. A change the provider refuses is always kept for review."`
 }
 
 type syncFeedURL struct {
@@ -129,6 +131,7 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 	registerCalendarSubscriptionSetup(api, deps)
 	registerDAVConnections(api, deps)
 	registerGoogleConnections(api, deps)
+	registerGoogleCalendarCreation(api, deps)
 	registerSyncConnectionActions(api, deps)
 }
 

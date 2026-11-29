@@ -23,7 +23,7 @@ func TestCredentialFromTokenTimesExpiryOnClock(t *testing.T) {
 		"negative":       {&oauth2.Token{AccessToken: "a", Expiry: wall, ExpiresIn: -5}, wall},
 		"unparsed extra": {(&oauth2.Token{AccessToken: "a", Expiry: wall}).WithExtra(url.Values{"expires_in": {"soon"}}), wall},
 	} {
-		if got := credentialFromToken(tc.token, now).Expiry; !got.Equal(tc.want) {
+		if got := credentialFromToken(tc.token, nil, now).Expiry; !got.Equal(tc.want) {
 			t.Errorf("%s: expiry %v, want %v", name, got, tc.want)
 		}
 	}

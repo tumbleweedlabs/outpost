@@ -1,0 +1,19 @@
+{
+  "connections": [
+    {
+      "resourceName": "people/c1002",
+      "etag": "%EgUBAi43PRoEAQIFByIMWFhRY3FtR0VWOUU9",
+      "metadata": {"sources": [{"type": "CONTACT", "id": "3ea", "etag": "#9lo8kVkP8Ws=", "updateTime": "2027-02-02T09:00:00Z"}], "objectType": "PERSON"},
+      "phoneNumbers": [{"metadata": {"primary": true}, "value": "555 010 0100", "type": "home", "formattedType": "Home"}],
+      "organizations": [{"metadata": {"primary": true}, "name": "Corner Bakery"}],
+      "birthdays": [{"metadata": {"primary": true}, "date": {"month": 2, "day": 29}}],
+      "memberships": [
+        {"contactGroupMembership": {"contactGroupId": "myContacts", "contactGroupResourceName": "contactGroups/myContacts"}},
+        {"contactGroupMembership": {"contactGroupId": "5a1b", "contactGroupResourceName": "contactGroups/5a1b"}}
+      ]
+    }
+  ],
+  "nextSyncToken": "EMeT5o6sMxoECAEQAg",
+  "totalPeople": 2,
+  "totalItems": 2
+}

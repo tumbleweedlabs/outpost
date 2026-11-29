@@ -11,6 +11,14 @@ DELETE FROM google_calendar_items WHERE collection_id = ? AND google_id = ?;
 -- name: DeleteGoogleItems :exec
 DELETE FROM google_calendar_items WHERE collection_id = ?;
 
+-- The stored pieces of one iCalendar object: a series master with its
+-- instances, which share the master's iCalUID.
+-- name: ListGoogleItemsForUID :many
+SELECT * FROM google_calendar_items WHERE collection_id = ? AND ical_uid = ? ORDER BY google_id;
+
+-- name: GetGoogleItem :one
+SELECT * FROM google_calendar_items WHERE collection_id = ? AND google_id = ?;
+
 -- name: GetGoogleChannel :one
 SELECT * FROM google_calendar_channels WHERE id = ?;
 
@@ -53,3 +61,19 @@ JOIN users u ON u.id = w.user_id
 WHERE sc.kind = 'google' AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
 ORDER BY sc.id;
+
+-- name: ListGoogleContacts :many
+SELECT * FROM google_contacts WHERE collection_id = ? ORDER BY resource_name;
+
+-- name: UpsertGoogleContact :exec
+INSERT INTO google_contacts (collection_id, resource_name, data) VALUES (?, ?, ?)
+ON CONFLICT (collection_id, resource_name) DO UPDATE SET data = excluded.data;
+
+-- name: DeleteGoogleContact :exec
+DELETE FROM google_contacts WHERE collection_id = ? AND resource_name = ?;
+
+-- name: DeleteGoogleContacts :exec
+DELETE FROM google_contacts WHERE collection_id = ?;
+
+-- name: SetDAVContactsScopeMissing :exec
+UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?;
