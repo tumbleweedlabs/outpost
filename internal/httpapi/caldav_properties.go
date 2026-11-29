@@ -122,7 +122,7 @@ func (d calDAVRequest) calendarProperties(req dav.PropertyRequest, cal sqlcgen.C
 		{Name: xml.Name{Local: "version"}, Value: "2.0"},
 	}
 	privileges := dav.Property("current-user-privilege-set", dav.Property("privilege", dav.Property("read")))
-	if d.caller.canWrite {
+	if d.caller.canWrite && !cal.ReadOnly {
 		for _, name := range []string{"bind", "unbind", "write-content"} {
 			privileges.Children = append(privileges.Children, dav.Property("privilege", dav.Property(name)))
 		}

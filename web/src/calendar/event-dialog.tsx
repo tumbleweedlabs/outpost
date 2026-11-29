@@ -177,9 +177,10 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   const title = mode === 'details'
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
-      : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series'
-        : mode === 'delete' && scoped ? 'Delete recurring event?'
-          : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
+      : mode === 'duplicate' && readOnly ? (snapshot?.recurring ? 'Copy series to Calendar' : 'Copy to Calendar')
+        : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series'
+          : mode === 'delete' && scoped ? 'Delete recurring event?'
+            : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -241,7 +242,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   }
 
   function openAction(next: 'edit' | 'duplicate' | 'delete') {
-    if (!event || readOnly) return;
+    if (!event || (readOnly && next !== 'duplicate')) return;
     setSnapshot(event);
     setScope(recurrenceID ? 'occurrence' : 'series');
     if (next === 'edit') {
@@ -249,7 +250,10 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
       else prepareEdit(event);
       return;
     }
-    setDraft(initialDraft(date, event.calendar_id, timezone, event));
+    const draft = initialDraft(date, event.calendar_id, timezone, event);
+    // A read-only source can only be copied, so start in a writable Calendar.
+    if (readOnly) draft.calendar_id = defaultCalendar;
+    setDraft(draft);
     setMode(next);
   }
 
@@ -263,7 +267,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
 
   function submit(formEvent: FormEvent<HTMLFormElement>) {
     formEvent.preventDefault();
-    if (readOnly) return;
+    if (readOnly && mode !== 'duplicate') return;
     if (mode === 'editScope') {
       if (timeChange) {
         if (selection !== 'new' && event && !staleSelection && (!seriesLocked || scope !== 'series')) {
@@ -329,7 +333,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
           {staleSelection && <p role="status">This series changed. Close these details and select the occurrence again.</p>}
           {shown && (
             <dl className="calendar-event-details">
-              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === shown.calendar_id)?.name}</dd>
+              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === shown.calendar_id)?.name}{readOnly && ' · Read only'}</dd>
               <dt>Start</dt><dd><time dateTime={shown.start}>{detailTime(shown.wall_start, format, shown.timezone)}</time></dd>
               {shown.start.length === 10 ? shown.end > addDays(shown.start, 1) && <>
                 <dt>Last day</dt><dd>{detailTime(addDays(shown.end, -1), format)}</dd>
@@ -350,8 +354,8 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
             {event && !readOnly && <button className="secondary-button" type="button" ref={editButton} disabled={staleSelection} onClick={() => openAction('edit')}>
               Edit event
             </button>}
-            {event && !readOnly && !!writable.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
-              {recurring ? 'Duplicate series' : 'Duplicate event'}
+            {event && !!writable.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
+              {readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event')}
             </button>}
             {event && <a className="secondary-button" href={`/api/v1/calendar/events/${event.id}/export`} download>
               {recurring ? 'Export series' : 'Export event'}
@@ -422,7 +426,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
               {mode === 'quick' && <button className="secondary-button" type="button" onClick={() => setMode('create')}>More options</button>}
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>
               <button className="primary-button" type="submit"
-                disabled={readOnly || (!!timeChange && (!event || staleSelection || (seriesLocked && scope === 'series')))}>
+                disabled={(readOnly && mode !== 'duplicate') || (!!timeChange && (!event || staleSelection || (seriesLocked && scope === 'series')))}>
                 {timeChange ? 'Save changes' : mode === 'editScope' ? 'Continue' : mode === 'delete' ? wholeSeries ? 'Delete series' : 'Delete event'
                 : mode === 'duplicate' ? title : wholeSeries ? 'Save series' : 'Save event'}</button>
             </div>
