@@ -23,6 +23,8 @@ type RecoveryResult struct {
 	AppPasswords     int64 `json:"app_passwords"`
 	ShareLinkCopies  int64 `json:"share_link_copies_cleared,omitempty"`
 	OIDCClientSecret bool  `json:"oidc_client_secret_removed"`
+	// SyncOAuthClientSecrets counts provider OAuth application secrets removed.
+	SyncOAuthClientSecrets int64 `json:"sync_oauth_client_secrets_removed,omitempty"`
 }
 
 // ResetUnreadableOffline removes unreadable wrapped DEKs and their dependent
@@ -51,6 +53,11 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 					return err
 				}
 				result.OIDCClientSecret = removed > 0
+				// An Admin enters provider OAuth client secrets again.
+				result.SyncOAuthClientSecrets, err = q.ClearSyncOAuthClientSecrets(ctx)
+				if err != nil {
+					return err
+				}
 				if err := q.DeleteOIDCLogoutHints(ctx); err != nil {
 					return err
 				}
@@ -129,6 +136,17 @@ func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now st
 		return 0, 0, err
 	}
 	if err := q.MarkSubscriptionsForRecovery(ctx, userID); err != nil {
+		return 0, 0, err
+	}
+	// Provider accounts keep their mirrored Calendars and wait for the User
+	// to reauthorize them.
+	if err := q.ClearUnreadableDAVCredentials(ctx, userID); err != nil {
+		return 0, 0, err
+	}
+	if err := q.MarkDAVConnectionsForRecovery(ctx, userID); err != nil {
+		return 0, 0, err
+	}
+	if err := q.DeleteUserSyncOAuthGrants(ctx, userID); err != nil {
 		return 0, 0, err
 	}
 	clearedShares, err := q.ClearUserShareLinkTokenCiphertext(ctx, userID)

@@ -8,6 +8,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
+import { AccountDetails, ConnectCalendarAccount, OAuthApplications } from './sync-accounts';
 
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
@@ -44,6 +45,7 @@ function isSyncing(connection: Connection) {
 export function syncConnectionStatus(connection: Connection) {
   if (connection.job_status === 'queued') return 'Queued';
   if (connection.job_status === 'running') return 'Syncing…';
+  if (connection.state === 'reauthorization_required') return 'Reauthorize to resume sync';
   if (connection.state === 'empty_guard') return 'Empty feed · events kept';
   if (connection.state === 'error' || connection.job_status === 'failed') return 'Sync failed';
   if (connection.state === 'ready') return 'Up to date';
@@ -53,8 +55,9 @@ export function syncConnectionStatus(connection: Connection) {
 export function SyncNowButton({ connection, userID }: { connection: Connection; userID: string }) {
   const client = useQueryClient();
   const action = useAction();
-  // After Master Key recovery the feed URL is gone; the status explains what to do.
-  if (!connection.refreshable) return null;
+  // After Master Key recovery the feed URL or credentials are gone; the
+  // status explains what to do.
+  if (!connection.refreshable || connection.state === 'reauthorization_required') return null;
   return <>
     <button type="button" className="secondary-button" disabled={action.pending || isSyncing(connection)}
       aria-label={'Sync now for ' + connection.name} onClick={() => void action.run(async () => {
@@ -71,35 +74,45 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
   const connections = useSyncConnections(userID);
   const [disconnect, setDisconnect] = useState<Connection>();
   const [notice, setNotice] = useState('');
-  const listHeading = useRef<HTMLHeadingElement>(null);
+  const accountsHeading = useRef<HTMLHeadingElement>(null);
+  const feedsHeading = useRef<HTMLHeadingElement>(null);
   const dav = useQuery({
     queryKey: ['dav-setup', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/dav', { signal })),
   });
+  const card = (connection: Connection) => (
+    <article className="settings-group" key={connection.id} aria-label={connection.name}>
+      <h4>{connection.name}</h4>
+      <p>{connection.origin} · Read only</p>
+      <p role="status">{syncConnectionStatus(connection)}
+        {!isSyncing(connection) && connection.detail && <>. {connection.detail}</>}
+      </p>
+      {connection.last_success_at && <p>Last successful sync <time dateTime={connection.last_success_at}>
+        {new Date(connection.last_success_at).toLocaleString()}
+      </time></p>}
+      {connection.kind === 'caldav' && <AccountDetails {...{ connection, userID }} />}
+      <div className="calendar-event-actions">
+        <SyncNowButton {...{ connection, userID }} />
+        <button type="button" className="secondary-button" onClick={() => setDisconnect(connection)}>Disconnect</button>
+      </div>
+    </article>
+  );
+  const status = <>
+    {connections.isPending && <p role="status">Loading connections…</p>}
+    {connections.isError && <p role="alert">Could not load Sync Connections.</p>}
+  </>;
   return <>
     <section className="settings-group" aria-labelledby="sync-title">
       <h2 id="sync-title">Sync &amp; DAV</h2>
-      <h3 id="subscriptions-title" ref={listHeading} tabIndex={-1}>Calendar subscriptions</h3>
       <p role="status">{notice}</p>
+      <h3 id="accounts-title" ref={accountsHeading} tabIndex={-1}>Calendar accounts</h3>
+      <ConnectCalendarAccount userID={userID} />
+      {status}
+      {connections.data?.filter(({ kind }) => kind === 'caldav').map(card)}
+      <h3 id="subscriptions-title" ref={feedsHeading} tabIndex={-1}>Calendar subscriptions</h3>
       <SubscribeForm userID={userID} />
-      {connections.isPending && <p role="status">Loading connections…</p>}
-      {connections.isError && <p role="alert">Could not load Sync Connections.</p>}
-      {connections.data?.map((connection) => (
-        <article className="settings-group" key={connection.id} aria-label={connection.name}>
-          <h4>{connection.name}</h4>
-          <p>{connection.origin} · Read only</p>
-          <p role="status">{syncConnectionStatus(connection)}
-            {!isSyncing(connection) && connection.detail && <>. {connection.detail}</>}
-          </p>
-          {connection.last_success_at && <p>Last successful sync <time dateTime={connection.last_success_at}>
-            {new Date(connection.last_success_at).toLocaleString()}
-          </time></p>}
-          <div className="calendar-event-actions">
-            <SyncNowButton {...{ connection, userID }} />
-            <button type="button" className="secondary-button" onClick={() => setDisconnect(connection)}>Disconnect</button>
-          </div>
-        </article>
-      ))}
+      {status}
+      {connections.data?.filter(({ kind }) => kind !== 'caldav').map(card)}
     </section>
     <section className="settings-group" aria-labelledby="dav-setup-title">
       <h3 id="dav-setup-title">DAV client setup</h3>
@@ -108,12 +121,13 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       <Link to="/settings/security">Manage App Passwords in Security</Link>
     </section>
     {admin && <SyncProviderDefaults userID={userID} />}
+    {admin && <OAuthApplications userID={userID} />}
     {disconnect && <DisconnectDialog userID={userID} connection={disconnect} close={() => setDisconnect(undefined)}
       disconnected={(message) => {
         // The Disconnect button that opened the dialog no longer exists, so
         // the browser cannot return focus to it.
         setNotice(message);
-        listHeading.current?.focus();
+        (disconnect.kind === 'caldav' ? accountsHeading : feedsHeading).current?.focus();
       }} />}
   </>;
 }
@@ -259,14 +273,16 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
         await client.invalidateQueries({ queryKey: ['calendar', userID] });
         dialog.current?.close();
         const noun = events === 1 ? 'event' : 'events';
+        const local = connection.kind === 'caldav' ? 'local Calendars' : 'a local Calendar';
         disconnected(`Disconnected ${connection.name}. ` +
-          (keep ? `Kept ${events} ${noun} as a local Calendar.` : `Removed ${events} synced ${noun}.`));
+          (keep ? `Kept ${events} ${noun} as ${local}.` : `Removed ${events} synced ${noun}.`));
       }))}>
       {count.data && <fieldset disabled={action.pending || count.isFetching}>
         <legend>{count.data.events} {count.data.events === 1 ? 'event' : 'events'} affected</legend>
         <label><input type="radio" name="copies" value="remove" defaultChecked /> Remove synced copies from Outpost</label>
-        <label><input type="radio" name="copies" value="keep" /> Keep as a local Calendar</label>
+        <label><input type="radio" name="copies" value="keep" /> Keep as {connection.kind === 'caldav' ? 'local Calendars' : 'a local Calendar'}</label>
       </fieldset>}
+      <p>The provider keeps its data either way.</p>
       <ActionError error={action.error} />
       {action.pending && <p role="status">Disconnecting…</p>}
       <div className="calendar-event-actions">
@@ -302,6 +318,8 @@ function SyncProviderDefaults({ userID }: { userID: string }) {
               params: { header: { 'If-Match': current.etag } },
               body: {
                 feed_poll_minutes: Number(value(form, 'feed_poll_minutes')),
+                active_poll_minutes: Number(value(form, 'active_poll_minutes')),
+                idle_poll_minutes: Number(value(form, 'idle_poll_minutes')),
                 private_origins: value(form, 'private_origins').split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
               },
             }));
@@ -317,6 +335,10 @@ function SyncProviderDefaults({ userID }: { userID: string }) {
         <legend className="sr-only">Provider defaults</legend>
         <Field label="Feed polling interval (minutes)" name="feed_poll_minutes" type="number" min={5} max={1440}
           required defaultValue={current.feed_poll_minutes} />
+        <Field label="Account polling while a User has Outpost open (minutes)" name="active_poll_minutes" type="number"
+          min={1} max={60} required defaultValue={current.active_poll_minutes} />
+        <Field label="Account polling while a User is away (minutes)" name="idle_poll_minutes" type="number"
+          min={5} max={240} required defaultValue={current.idle_poll_minutes} />
         <label className="account-field">Approved private origins
           <small>One named HTTP(S) origin per line, including its port if needed.</small>
           <textarea name="private_origins" rows={4} defaultValue={(current.private_origins ?? []).join('\n')}
