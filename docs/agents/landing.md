@@ -5,8 +5,7 @@ A spec is built on a spec branch and lands on `master` as one PR
 Pushing to a spec branch runs no CI. Opening a PR to `master` starts the two
 required checks, `go` and `contract`, on GitHub-hosted runners, and every push
 to the PR runs them again. The `Protect master` ruleset requires a PR with
-those two checks on a branch that is up to date with `master`, forbids
-force-pushes and deletion, and lets the repository admin role bypass it for
+those two checks, forbids force-pushes and deletion, and lets the repository admin role bypass it for
 [docs pushed straight to `master`](#straight-to-master).
 
 In the commands below, `<spec branch>` is the name on the spec issue's
@@ -25,8 +24,8 @@ gh pr list -R tumbleweedlabs/outpost --base master \
 
 A draft, or a PR whose checks are still running, belongs to the session that
 opened it: leave it alone. A PR is stuck when a check failed
-([Failed checks](#failed-checks)) or it is `BEHIND` or `DIRTY`
-([When `master` moves under an open PR](#when-master-moves-under-an-open-pr)).
+([Failed checks](#failed-checks)) or it is `DIRTY`, which means it conflicts
+with `master` ([Resolve a conflict](#resolve-a-conflict)).
 Two sessions pushing to one PR restart each other's CI, so when you can't
 tell whether a session is still working on a stuck PR, ask the user before
 you push to it.
@@ -159,17 +158,19 @@ asks to land what is there.
    `make check-new-tests BASE=origin/master`. A failure found here costs
    nothing; one found in CI costs a 20-minute pass on metered runners. And
    remember CI builds only what you commit and push.
-3. Check `master` once more. The ruleset merges only a PR whose branch
-   contains the newest `master`, and the preflight takes long enough for
-   `master` to move:
+3. Check `master` once more. The preflight takes long enough for `master`
+   to move, and CI will test your branch merged with whatever `master` is
+   when the PR opens:
 
    ```sh
    git fetch origin
-   git rev-list --count HEAD..origin/master   # must print 0
+   git diff --stat HEAD...origin/master   # what master gained since your merge
    ```
 
-   If it prints anything else, merge `master` in again as in step 1 and rerun
-   the checks that merge affects (none when it brought only docs).
+   Nothing, or only docs, needs nothing. If `master` gained code, merge it in
+   again as in step 1 and rerun the checks that merge affects. If another
+   code PR to `master` is open, let it merge first when you can, then do the
+   same: see [When two code PRs overlap](#when-two-code-prs-overlap).
 4. Push the spec branch and open the PR against `master`. Its body has one
    `Closes #<ticket>` line for each ticket on the branch (the open sub-issues
    labeled `on-spec-branch`), and `Closes #<spec>` when every ticket of the
@@ -182,8 +183,8 @@ asks to land what is there.
 6. Watch the PR until it merges (in T3 Code, `watch_pull_request`). The
    checks take about 20 minutes. Act when:
    - a check fails → see [Failed checks](#failed-checks);
-   - the checks are green and the PR still hasn't merged → see
-     [When `master` moves under an open PR](#when-master-moves-under-an-open-pr).
+   - GitHub reports a conflict with `master` → see
+     [Resolve a conflict](#resolve-a-conflict).
 7. Confirm the merge and that every issue the PR said it closes is closed,
    write the completion report, then remove the spec worktree.
 
@@ -212,11 +213,6 @@ critic review. Commit it on a branch cut from `origin/master` and push with
 `git push origin HEAD:master`. If the push is rejected because `master` moved,
 fetch, merge `origin/master` and push again.
 
-A push to `master` puts every open PR behind and costs each one another CI
-pass. When a PR is waiting on its checks
-(`gh pr list -R tumbleweedlabs/outpost --base master`) and your docs change
-can wait, push it after that PR merges.
-
 The push gets past the ruleset because the repository admin role may bypass
 it, and agents push as the user; GitHub prints "Bypassed rule violations" and
 accepts it. If GitHub rejects the push with "Repository rule violations",
@@ -224,37 +220,36 @@ that bypass is missing.
 Stop and tell the user, who owns the repository settings. Leave the ruleset
 alone and open no PR unless they ask for one.
 
-## When `master` moves under an open PR
+## When two code PRs overlap
 
-The ruleset merges a PR only when its branch contains the newest `master`.
-When `master` moves first, auto-merge waits without saying why. Ask GitHub:
+A PR merges on its last green run, even if `master` has moved since. The
+ruleset does not ask for the branch to contain the newest `master`, and a
+docs push to `master` never matters to an open PR.
+
+The one case to watch is two code PRs open at once. Each is tested against a
+`master` without the other, so both can pass and still break `master`
+together. Two migrations that took the same number is the usual way. Nothing
+tests `master` after a merge; that risk is accepted.
+
+- **Yours is still open when the other merges**: merge `master` in, in the
+  PR's worktree, with `git fetch origin` and
+  `git -c rerere.enabled=false merge origin/master`.
+  [Renumber a migration](#renumber-a-migration) if both added one, regenerate
+  contracts if the merge touched them, recheck what the merge affects, and
+  push. The push starts `go` and `contract` again and auto-merge stays armed.
+  The update earns no new critic review.
+- **Both have already merged**: run the checks on `master` once with
+  `gh workflow run ci.yml -R tumbleweedlabs/outpost --ref master`, and fix a
+  failure as a one-off ticket.
+
+## Resolve a conflict
+
+GitHub will not merge a PR that conflicts with `master`, and starts no CI run
+on it until the conflict is gone. It reports the conflict as `DIRTY`:
 
 ```sh
 gh pr view <n> -R tumbleweedlabs/outpost --json mergeStateStatus --jq .mergeStateStatus
 ```
-
-`BEHIND` means `master` moved and the branch merges cleanly; `DIRTY` means it
-conflicts. Look at what `master` gained:
-
-```sh
-git fetch origin
-git diff --stat HEAD...origin/master
-```
-
-- **Only docs** (`BEHIND`): let GitHub do the merge with
-  `gh pr update-branch <n> -R tumbleweedlabs/outpost`, then bring that merge
-  into your worktree with `git fetch origin` and
-  `git merge --ff-only origin/<PR branch>`. A bare `git pull` follows the
-  branch your worktree was cut from, which is not the PR branch.
-- **Code, or a conflict**: merge in the PR's worktree with
-  `git -c rerere.enabled=false merge origin/master`, settle it as in
-  [Resolve a conflict](#resolve-a-conflict), recheck what the merge affects,
-  and push.
-
-Either way the push starts `go` and `contract` again, and auto-merge stays
-armed. The update earns no new critic review.
-
-## Resolve a conflict
 
 Merge by hand with `git -c rerere.enabled=false merge <branch>`: this host
 enables rerere globally, and a stale recorded resolution can silently drop
@@ -269,8 +264,7 @@ or a PR branch.
 - **Other conflicts**: resolve them so both sides keep their behavior.
 
 Recheck the affected behavior and push. An integration fix earns no new critic
-review. GitHub starts no CI run on a PR while it conflicts with `master`; the
-checks start once the conflict is pushed away.
+review.
 
 ## Renumber a migration
 
