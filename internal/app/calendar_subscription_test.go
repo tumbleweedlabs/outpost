@@ -3,19 +3,27 @@ package app_test
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tumbleweedlabs/outpost/internal/crypto"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -488,4 +496,230 @@ func TestCalendarSubscriptionOutboundPolicyHTTP(t *testing.T) {
 	testURL(feedAddress(server, "loop.example.test")+"/feed", 422)
 	testURL("http://lan.example.test:81/feed", 422)
 	testURL(host+"/redirect?port="+port, 422)
+}
+
+// TestCalendarSubscriptionUpgradeHTTP upgrades a populated database from the
+// schema before subscriptions and checks that existing Calendars stay local,
+// writable and visible to DAV clients.
+func TestCalendarSubscriptionUpgradeHTTP(t *testing.T) {
+	t.Parallel()
+	previous := fstest.MapFS{}
+	oldVersion := ""
+	found := false
+	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
+		name := entry.Name()
+		if strings.HasSuffix(name, "_calendar_subscriptions.sql") {
+			found = true
+			break
+		}
+		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
+			continue
+		}
+		data, err := fs.ReadFile(db.MigrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous[name] = &fstest.MapFile{Data: data}
+		version, _, _ := strings.Cut(name, "_")
+		oldVersion = strings.TrimLeft(version, "0")
+	}
+	if !found || oldVersion == "" {
+		t.Fatal("could not identify the schema before Calendar subscriptions")
+	}
+
+	dir := t.TempDir()
+	old := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
+	credential, _ := old.createAppPassword(t, old.aliceCookie, "Existing app password", "")
+	dbPath := old.ti.DB.DBPath()
+	if err := old.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// This binary's queries already name the new columns, so seed the old
+	// schema directly and read the migrated rows only through HTTP.
+	const calendarID = "cal_01ab7736-a7a2-7000-8000-000000000012"
+	const eventID = "evt_01ab7736-a7a2-7000-8000-000000000011"
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacyDB.ExecContext(t.Context(), `
+		INSERT INTO calendars (id, workspace_id, slug, name) VALUES (?, ?, 'personal', 'Personal')`,
+		calendarID, old.alice.WorkspaceID)
+	if err == nil {
+		_, err = legacyDB.ExecContext(t.Context(), `
+			INSERT INTO calendar_events
+			  (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
+			VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 1, 0)`,
+			eventID, old.alice.WorkspaceID, calendarID, gardenEvent)
+	}
+	closeErr := legacyDB.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("could not seed the legacy Calendar: %v (%v)", err, closeErr)
+	}
+
+	f := old
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dir))
+	backups, err := filepath.Glob(filepath.Join(f.ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+oldVersion+"-*.db"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected a version %s backup, got %v (%v)", oldVersion, backups, err)
+	}
+	resp, raw := doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+calendarID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, 200, "")
+	if cal := decodeIsolation[httpapi.CalendarResource](t, raw); cal.ReadOnly || !cal.DAVExposed || cal.SyncConnectionID != "" {
+		t.Fatalf("upgrade changed an existing local Calendar: %+v", cal)
+	}
+	if connections := listConnections(t, f, f.aliceCookie); len(connections) != 0 {
+		t.Fatalf("upgrade invented Sync Connections: %+v", connections)
+	}
+
+	dav := readDAVSetup(t, f.ti, f.aliceCookie)
+	href := "/dav/" + dav.Username + "/calendars/personal/" + eventID + ".ics"
+	davResp, davRaw := davRequest(t, f.ti, http.MethodGet, href, "", dav.Username, credential.Password, nil)
+	assertDAVStatus(t, davResp, davRaw, 200)
+	if davRaw != gardenEvent {
+		t.Fatal("migration changed an existing iCalendar payload")
+	}
+	event := subscriptionEvents(t, f)["Garden day"]
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = event.ETag
+	resp, raw = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+eventID,
+		map[string]string{"summary": "Garden day moved"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, 200, "")
+
+	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/admin/settings/sync", nil, f.adminCookie, nil)
+	assertAccountStatus(t, resp, raw, 200, "")
+	settings := decodeIsolation[httpapi.SyncProviderSettings](t, raw)
+	if settings.FeedPollMinutes != 60 || len(settings.PrivateOrigins) != 0 {
+		t.Fatalf("unexpected default sync settings: %+v", settings)
+	}
+}
+
+// TestCalendarSubscriptionMasterKeyRecoveryHTTP checks that losing the Master
+// Key keeps synced events, stops polling the unreadable URL, and tells the
+// User to add the subscription again.
+func TestCalendarSubscriptionMasterKeyRecoveryHTTP(t *testing.T) {
+	t.Parallel()
+	keys := make([]string, 2)
+	for i := range keys {
+		raw := make([]byte, 32)
+		_, _ = rand.Read(raw)
+		keys[i] = fmt.Sprintf("k%d:%s", i+1, base64.StdEncoding.EncodeToString(raw))
+	}
+	var oldCalls, freshCalls atomic.Int32
+	server, _, network := testFeed(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/fresh" {
+			freshCalls.Add(1)
+			_, _ = fmt.Fprint(w, strings.ReplaceAll(gardenEvent, "fixture@example.test", "fresh@example.test"))
+			return
+		}
+		oldCalls.Add(1)
+		_, _ = fmt.Fprint(w, gardenEvent)
+	})
+	f := newIsolationFixture(t, network, testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[0]}))
+	doneFeedJob(t, f, submitSubscription(t, f, feedAddress(server, "published.example.test")+"/feed?token=secret", ""), "succeeded")
+	connection := listConnections(t, f, f.aliceCookie)[0]
+
+	dataDir := f.ti.DataDir
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(t.Context(), db.OpenOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := crypto.ParseKeyRing(keys[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = crypto.ResetUnreadableOffline(t.Context(), store, ring)
+	ring.Zeroize()
+	_ = store.Close()
+	if err != nil {
+		t.Fatalf("ResetUnreadableOffline: %v", err)
+	}
+
+	f.ti = testutil.NewTestInstance(t, network, testutil.WithDataDir(dataDir),
+		testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[1]}))
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	recovered := listConnections(t, f, f.aliceCookie)
+	if len(recovered) != 1 || recovered[0].State != "error" || !strings.Contains(recovered[0].Detail, "add the subscription again") {
+		t.Fatalf("recovery did not flag the subscription: %+v", recovered)
+	}
+	if _, found := subscriptionEvents(t, f)["Garden day"]; !found {
+		t.Fatal("recovery removed synced events")
+	}
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/"+connection.ID+"/refresh", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, 409, "feed_url_unavailable")
+	// A subscription added after recovery uses the new key and keeps polling;
+	// the unreadable one is skipped.
+	before := oldCalls.Load()
+	doneFeedJob(t, f, submitSubscription(t, f, feedAddress(server, "published.example.test")+"/fresh", ""), "succeeded")
+	f.ti.Clock.Advance(2 * time.Hour)
+	waitUntilApp(t, func() bool { return freshCalls.Load() >= 2 }, "poll of the fresh subscription")
+	if oldCalls.Load() != before {
+		t.Fatal("polling fetched a subscription whose URL is unreadable")
+	}
+	feedDisconnect(t, f, connection.ID, 1, false, 204)
+	if remaining := listConnections(t, f, f.aliceCookie); len(remaining) != 1 || remaining[0].ID == connection.ID {
+		t.Fatalf("disconnect after recovery removed the wrong connection: %+v", remaining)
+	}
+	if _, found := subscriptionEvents(t, f)["Garden day"]; !found || len(subscriptionEvents(t, f)) != 1 {
+		t.Fatal("disconnect after recovery did not remove exactly the old synced copy")
+	}
+}
+
+// TestCalendarSubscriptionFeedValidationHTTP tests feeds that are well-formed
+// HTTP but not acceptable iCalendar, plus timezone sharing and limits.
+func TestCalendarSubscriptionFeedValidationHTTP(t *testing.T) {
+	t.Parallel()
+	const head = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n"
+	const tail = "END:VCALENDAR\r\n"
+	event := func(uid, extra string) string {
+		return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTAMP:20260101T000000Z\r\n" +
+			"DTSTART;TZID=Europe/Berlin:20270314T090000\r\nSUMMARY:" + uid + "\r\n" + extra + "END:VEVENT\r\n"
+	}
+	const zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n" +
+		"TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+	var many strings.Builder
+	for i := range 5001 {
+		many.WriteString(event(fmt.Sprintf("bulk-%d", i), ""))
+	}
+	feeds := map[string]string{
+		"/zones":    head + zone + event("first", "") + event("second", "") + tail,
+		"/trailing": head + event("first", "") + tail + "BEGIN:VCALENDAR\r\n",
+		"/version":  "BEGIN:VCALENDAR\r\nPRODID:-//Test//EN\r\n" + event("first", "") + tail,
+		"/no-uid":   head + "BEGIN:VEVENT\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20270314\r\nEND:VEVENT\r\n" + tail,
+		"/nested":   head + "BEGIN:VEVENT\r\nUID:deep\r\nBEGIN:VALARM\r\nBEGIN:X-A\r\nBEGIN:X-B\r\nEND:X-B\r\nEND:X-A\r\nEND:VALARM\r\nEND:VEVENT\r\n" + tail,
+		"/binary":   head + event("first", "DESCRIPTION:\xff\r\n") + tail,
+		"/many":     head + many.String() + tail,
+	}
+	server, _, opt := testFeed(t, func(w http.ResponseWriter, req *http.Request) {
+		_, _ = fmt.Fprint(w, feeds[req.URL.Path])
+	})
+	f := newIsolationFixture(t, opt)
+	base := feedAddress(server, "published.example.test")
+	check := func(path string, status int, want string) {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/calendar-feed/test",
+			map[string]string{"url": base + path}, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, body, status, "")
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("%s: response %s does not mention %q", path, body, want)
+		}
+	}
+	check("/zones", 200, `"events":2`)
+	for _, path := range []string{"/trailing", "/version", "/no-uid", "/nested", "/binary"} {
+		check(path, 422, "valid iCalendar feed")
+	}
+	check("/many", 422, "limit of 5000 event components")
+
+	doneFeedJob(t, f, submitSubscription(t, f, base+"/zones", ""), "succeeded")
+	stored := subscriptionEvents(t, f)["second"]
+	resp, raw := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+stored.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, 200, "")
+	document := decodeIsolation[httpapi.CalendarEventDocument](t, raw)
+	if !strings.Contains(document.ICalendar, "TZID:Europe/Berlin") || strings.Contains(document.ICalendar, "UID:first") {
+		t.Fatalf("split event did not keep exactly its own components and the shared timezone: %q", document.ICalendar)
+	}
 }
