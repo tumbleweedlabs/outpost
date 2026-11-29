@@ -6,44 +6,65 @@ Issues and specs are tracked in GitHub Issues (`tumbleweedlabs/outpost`) via the
 
 ### Triage labels
 
-Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), plus the workflow labels `on-spec-branch`, `parked` and `needs-integration`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
 Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
 
-### Branch, worktree & PR workflow
+An ADR states the decision as it stands today. When a decision changes, rewrite its ADR in place, keep a short "Tried and dropped" section for the lessons that still matter, and delete an ADR that no longer applies, fixing every link to it. Git history keeps the old text.
 
-- **Repair before you build.** Before starting a new ticket, look for open PRs labeled `parked` or `needs-integration` and finish those first — they are closer to done than anything you would start.
-- **Start only unblocked tickets.** A ticket is ready when every ticket it depends on is merged into `master`. Work on any number of unblocked tickets in parallel, each on its own fresh branch.
-- **One ticket per isolated worktree & PR**: Implement each ticket in its own isolated git worktree on a dedicated branch (`feat/<issue>-<slug>`) branched from `origin/master`. Do not stack multiple tickets onto a shared long-lived branch in the main checkout.
-- **Ship your own ticket end to end.** After local verification and the one review, push the branch and open a single-ticket PR referencing only `Closes #<issue>` (plus `Part of #<parent>` when applicable—never `Closes` on umbrella specs or unfinished sibling tickets). Arm auto-merge and kick the landing queue; it updates the branch from `master`, runs the one `go` + `contract` pass, and merges with a merge commit. Act again only on a `parked` or `needs-integration` label. Follow [the landing procedure](docs/agents/landing.md).
-- **Migrations**: a new migration takes the next number on your base, and its number may change before it lands ([ADR-0025](docs/adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)). Tests refer to migrations by name (`testutil.MigrationsBefore`), never by number or filename prefix. When `master` takes your number first, run `scripts/renumber-migrations origin/master` as [the landing procedure](docs/agents/landing.md#renumber-a-migration) describes.
-- **Umbrella specs**: Once a spec issue is decomposed into leaf tickets, remove `ready-for-agent` from the parent spec so only actionable leaf tickets carry it.
+### Spec branches, worktrees & PRs
+
+A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/0024-specs-land-as-one-pr-through-the-landing-queue.md)). [The landing procedure](docs/agents/landing.md) has the commands for every step below.
+
+- **Repair before you build.** Before starting new work, look for open PRs labeled `parked` or `needs-integration` and finish those first — they are closer to done than anything you would start.
+- **Each spec has a spec branch.** `spec/<issue>-<slug>` is cut from `origin/master` and pushed when the spec is split into tickets. The spec issue names it on a `Branch:` line at the top of its body, and a ticket finds its branch through its parent spec. The copy on GitHub is the one that counts, because new worktrees start from it.
+- **Start only unblocked tickets.** A ticket is ready when every ticket it depends on is closed, or is open with the `on-spec-branch` label on the same spec branch. Work on any number of unblocked tickets in parallel.
+- **One ticket per worktree and branch.** Build each ticket in its own git worktree on `feat/<ticket>-<slug>`, cut from `origin/<spec branch>`.
+- **A finished ticket goes onto the spec branch.** After local verification and the one critic review:
+  - *Working alone (`/implement`):* fetch, merge `origin/<spec branch>` into your ticket branch, re-run the checks the merge affects, and push with `git push origin HEAD:<spec branch>`. If the push is rejected, another ticket got there first: fetch, merge and push again. The spec branch only ever moves forward, so a force-push is never the fix.
+  - *Under an orchestrator (`/implement-spec`):* commit on your ticket branch and report back. The orchestrator merges it into the spec branch, pushes, and confirms its copy matches GitHub's before starting more workers.
+
+  Then label the ticket `on-spec-branch`. It stays open until the spec PR merges.
+- **Keep the spec branch close to `master`.** Merge `origin/master` into the spec branch before each wave of tickets and before opening the spec PR.
+- **Land the spec as one PR.** When the spec's tickets are on the branch, or the user asks for what is there, run the full local preflight and open one PR from the spec branch to `master`. It says `Closes #<ticket>` for every ticket on the branch, and `Closes #<spec>` when that is all of them (`Part of #<spec>` otherwise). Arm auto-merge and kick the landing queue; it updates the branch from `master`, runs the one `go` + `contract` pass, and merges with a merge commit. Act again only on a `parked` or `needs-integration` label. This PR is the first time CI sees the work, and it opens ready for review, with no draft PR along the way.
+- **One-off tickets land alone.** A ticket with no parent spec (a bug, a flaky test) is built on `feat/<issue>-<slug>` cut from `origin/master` and lands as its own PR with `Closes #<issue>`, through the same critic review and queue.
+- **Docs and agent rules may go straight to `master`.** A change that touches no code, tests, workflows or build files (`AGENTS.md`, `docs/`, `GLOSSARY.md`, `CHANGELOG.md`, `README.md`) may be committed and pushed to `master` with no PR, CI run or critic review. When GitHub rejects that push, land it as a PR through the queue, still with no critic review. Everything else lands through a PR.
+- **Migrations**: a new migration takes the next number on your base, and its number may change before it lands ([ADR-0025](docs/adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)). Tests refer to migrations by name (`testutil.MigrationsBefore`), never by number or filename prefix. When the branch you merged in already has your number, run `scripts/renumber-migrations <that branch>` as [the landing procedure](docs/agents/landing.md#renumber-a-migration) describes.
+- **Specs carry no `ready-for-agent` label.** Once a spec issue is split into tickets, remove `ready-for-agent` from the spec so only actionable tickets carry it.
 
 ### Testing
 
 - **Tests wait on what they check.** A test waits on an observable event, row, response or SSE message, never on `time.Sleep` or a fixed wall-clock deadline. CI runs on a loaded development machine, where a sleep that is long enough locally is too short.
-- **Stress new tests before handoff.** After local verification and before the ticket review, run `make check-new-tests BASE=origin/master`. It reruns each top-level Go test you added or changed with `go test -race -count=5 -shuffle=on`, and each changed `web/e2e/*.e2e.ts` file with `--repeat-each=3`. Fix any failure, then paste its summary into the review request and the completion report. It finishes at once when no test changed.
+- **Stress new tests before handoff.** After local verification and before the critic review, run `make check-new-tests BASE=origin/<spec branch>` (`BASE=origin/master` for a one-off ticket, and for the whole spec before its PR opens). It reruns each top-level Go test you added or changed with `go test -race -count=5 -shuffle=on`, and each changed `web/e2e/*.e2e.ts` file with `--repeat-each=3`. Fix any failure, then paste its summary into the review request and the completion report. It finishes at once when no test changed.
 - **Flaky tests on `master` become issues.** `.github/workflows/stress.yml` runs the Go suite three times in shuffled order every night on the self-hosted runners and opens or updates one `Flaky test: <package>.<Test>` issue per failing test. Treat those issues like any other `needs-triage` bug.
 
-### Ticket review (one Opus 5.5 pass)
+### Critic review (once per ticket)
 
-Each ticket gets exactly **one** review, by Claude Opus 5.5 (`claude-opus-5-5`). It happens after the work passes local verification and before you commit the final state, push, or open the PR.
+Each ticket gets exactly **one** review, by a critic: a capable model from a different provider than the one that wrote the code. It happens after the work passes local verification and before the ticket goes onto the spec branch (or, for a one-off ticket, before its PR opens).
 
-1. **Request it once.** Start one fresh review delegate on Opus 5.5. In T3 Code that means `delegate_task` with the provider and model set explicitly, and you start a fresh delegate even if you are Opus 5.5 yourself. Give it the issue and its acceptance criteria, the base ref (`origin/master`), the worktree path, and what you verified, including the `make check-new-tests` summary. Ask for correctness bugs, gaps against the acceptance criteria, and breaches of this file's rules, each with a severity and a `file:line`. Name the testing rule below: ask it to flag any test that waits on `time.Sleep` or a fixed wall-clock deadline. The reviewer reads and reports only.
-2. **Settle the findings.** Fix each finding you agree with. For each one you decline, write a one-line reason. Re-run the checks the fixes affect. Settling is your call alone: the reviewer's report is final input, so fixes and rebuttals stay with you, not sent back to the reviewer.
-3. **Commit and finish.** Commit, push, open the PR, and merge as described above. Then report under "Task completion".
+| Model that wrote the ticket's code | Critic                                      |
+| ---------------------------------- | ------------------------------------------- |
+| Anthropic (Claude)                 | Latest GPT Sol, reasoning effort `high`     |
+| OpenAI (GPT)                       | Latest Claude Opus, reasoning effort `high` |
+| Google (Gemini, Antigravity)       | Latest Claude Opus, reasoning effort `high` |
 
-The one review is final for the ticket. Updating the branch from `master`, fixes from step 2, or integration-only changes such as regenerated contracts or renumbered migrations do not earn another review. If Opus 5.5 is unavailable, carry on and say so in the completion report. Do not swap in another model.
+As of 2026-11-29 those are `gpt-6.2-sol` and `claude-opus-5-5`. Check what is newest with `orchestrator_capabilities` instead of trusting this line.
 
-**If you are the reviewer**, report your findings and stop. Fixing, re-reviewing, and starting other agents belong to the implementer.
+1. **Request it once.** A solo worker requests its own critic. Under an orchestrator, the orchestrator requests it when the worker reports back and hands the findings to that worker. In T3 Code, start one fresh delegate with `delegate_task`, with the provider, model and reasoning effort set explicitly. Give it the ticket and its acceptance criteria, the base ref (`origin/<spec branch>`, or `origin/master` for a one-off ticket), the worktree path, and what you verified, including the `make check-new-tests` summary. Ask for correctness bugs, gaps against the acceptance criteria, and breaches of this file's rules, each with a severity and a `file:line`. Name the testing rule above: ask it to flag any test that waits on `time.Sleep` or a fixed wall-clock deadline. The critic reads and reports only.
+2. **Settle the findings.** Fix each finding you agree with. For each one you decline, write a one-line reason. Re-run the checks the fixes affect. Settling is the implementer's call alone: the critic's report is final input, so fixes and rebuttals stay with you, not sent back to the critic.
+3. **Commit and finish.** Commit, put the ticket onto the spec branch as described above (or open the PR, for a one-off ticket), and report under "Task completion".
+
+The one review is final for the ticket, and it is the only review: it replaces the end-of-run `/code-review` step in `/implement-spec`, and the spec PR gets none of its own. Merging the spec branch or `master` in, fixes from step 2, and integration-only changes such as regenerated contracts or renumbered migrations do not earn another review. If the critic's model is unavailable, carry on and say so in the completion report, without swapping in another model.
+
+**If you are the critic**, report your findings and stop. Fixing, re-reviewing, and starting other agents belong to the implementer.
 
 ### Task completion
 
-This is your one final report to the user. For ticket work, write it after the ticket review is settled and the PR is merged.
+This is your one final report to the user. For a ticket on a spec, write it once the critic review is settled and the ticket is on the spec branch. For a spec PR or a one-off ticket, write it once the PR is merged.
 
-Summarize what shipped, what you verified (including the `make check-new-tests` summary), and any remaining blockers. For tracked work, link the PR and issue and report their verified merge and closure status. Report the review outcome: how many findings there were, which you fixed, and which you declined, each with its one-line reason, so the user makes the final call on declined findings. End with the next actionable step or phase, its issue link when available, and whether it is ready to start.
+Summarize what shipped, what you verified (including the `make check-new-tests` summary), and any remaining blockers. For a ticket on a spec, link the issue and name the spec branch and the commit that put the work there. For a PR, link it and the issues it closes and report their verified merge and closure status. Report the review outcome: which model was the critic, how many findings there were, which you fixed, and which you declined, each with its one-line reason, so the user makes the final call on declined findings. End with the next actionable step or phase, its issue link when available, and whether it is ready to start.
 
 ### Frontend standards (`modern-web-guidance`)
 
