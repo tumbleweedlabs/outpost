@@ -24,9 +24,10 @@ const booksPath = "/api/v1/address-books"
 const cardsPath = "/api/v1/contacts/{id}"
 
 type addressBook struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Slug string `json:"slug"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Writable bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
 }
 type bookOutput struct{ Body addressBook }
 type bookInput struct {
@@ -51,6 +52,7 @@ type listContactsInput struct {
 type bookPageOutput struct{ Body pagination.Page[addressBook] }
 type ContactSummary struct {
 	ID       string `json:"id"`
+	ETag     string `json:"etag"`
 	PhotoURL string `json:"photo_url,omitempty" doc:"Same-origin URL for a supported embedded Contact photo."`
 	contacts.Fields
 }
@@ -94,6 +96,7 @@ func contactsOperation(operation, method, path, summary string) huma.Operation {
 }
 
 func registerContacts(api huma.API, deps Dependencies) {
+	registerBulkContacts(api, deps)
 	book := contactsOperation("createAddressBook", "POST", booksPath, "Create an Address Book")
 	book.DefaultStatus = 201
 	book.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
@@ -115,7 +118,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 		err = appendContactChange(ctx, deps, q, wsync.AppendInput{
 			WorkspaceID: p.WorkspaceID, ResourceType: "address_book", ResourceID: bookID, Op: wsync.OpUpsert,
 		})
-		return &bookOutput{Body: addressBook{row.ID, row.Name, row.Slug}}, err
+		return &bookOutput{Body: localAddressBook(row)}, err
 	})
 	huma.Register(api, contactsOperation("listAddressBooks", "GET", booksPath, "List Address Books"), func(ctx context.Context, in *ContactPageInput) (*bookPageOutput, error) {
 		p, store, err := contactsStore(ctx, deps)
@@ -132,7 +135,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 		}
 		items := make([]addressBook, 0, len(rows))
 		for _, r := range rows {
-			items = append(items, addressBook{r.ID, r.Name, r.Slug})
+			items = append(items, localAddressBook(r))
 		}
 		page, err := contactPage(items, in.Limit, func(r addressBook) (pagination.Cursor, error) {
 			return pagination.Cursor{Timestamp: "books", ID: r.ID}, nil
@@ -222,6 +225,11 @@ func registerContacts(api huma.API, deps Dependencies) {
 	})
 }
 
+// Local Address Books are writable for their Workspace's authorized writers.
+func localAddressBook(row sqlcgen.AddressBook) addressBook {
+	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: true}
+}
+
 func createAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, name string) (sqlcgen.AddressBook, error) {
 	base := strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
 		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
@@ -279,6 +287,7 @@ func getContact(ctx context.Context, q *sqlcgen.Queries, workspace, contactID st
 func contactResponse(row sqlcgen.Contact) *contactOutput {
 	out := &contactOutput{ETag: contactETag(row)}
 	out.Body.ID = row.ID
+	out.Body.ETag = out.ETag
 	out.Body.AddressBookID = row.AddressBookID
 	out.Body.Fields, out.Body.Details = contacts.Project(row.Card)
 	out.Body.HasPhoto = contacts.HasPhoto(row.Card)
@@ -289,7 +298,11 @@ func contactResponse(row sqlcgen.Contact) *contactOutput {
 }
 
 func contactETag(row sqlcgen.Contact) string {
-	return fmt.Sprintf(`"%s-%d"`, row.ID, row.Version)
+	return contactVersionETag(row.ID, row.Version)
+}
+
+func contactVersionETag(contactID string, version int64) string {
+	return fmt.Sprintf(`"%s-%d"`, contactID, version)
 }
 
 func editCard(card string, edit contacts.Edit) (string, error) {
@@ -327,20 +340,11 @@ func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput
 		if err != nil {
 			return err
 		}
-		switch {
-		case in.Match == "":
-			return NewProblem(428, "precondition_required", "Supply the Contact ETag in If-Match")
-		case in.Match != contactETag(current):
-			return NewProblem(412, "precondition_failed", "The Contact has changed").WithExtension("current_etag", contactETag(current))
+		if err := requireContactMatch(current, in.Match); err != nil {
+			return err
 		}
 		if edit == nil {
-			if err := removeContactFromGroups(ctx, deps, q, current); err != nil {
-				return err
-			}
-			if err := q.DeleteContact(ctx, sqlcgen.DeleteContactParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
-				return err
-			}
-			return recordContact(ctx, deps, q, current, wsync.OpDelete)
+			return deleteContact(ctx, deps, q, current)
 		}
 		card, err := editCard(current.Card, *edit)
 		if err != nil {
@@ -360,6 +364,30 @@ func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput
 		return recordContact(ctx, deps, q, row, wsync.OpUpsert)
 	})
 	return row, err
+}
+
+func requireContactMatch(row sqlcgen.Contact, match string) error {
+	if match == "" {
+		return NewProblem(428, "precondition_required", "Supply the Contact ETag")
+	}
+	if etag := contactETag(row); match != etag {
+		return NewProblem(412, "precondition_failed", "The Contact has changed").WithExtension("current_etag", etag)
+	}
+	return nil
+}
+
+func deleteContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact) error {
+	if err := removeContactsFromGroups(ctx, deps, q, row.WorkspaceID, row.AddressBookID, []string{row.Uid}); err != nil {
+		return err
+	}
+	return deleteContactRow(ctx, deps, q, row)
+}
+
+func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact) error {
+	if err := q.DeleteContact(ctx, sqlcgen.DeleteContactParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
+		return err
+	}
+	return recordContact(ctx, deps, q, row, wsync.OpDelete)
 }
 
 func recordContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact, op wsync.Op) error {
@@ -452,7 +480,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
+				items = append(items, contactListSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
 			}
 		} else {
 			rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
@@ -462,7 +490,7 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				items = append(items, contactListSummary(r.ID, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
+				items = append(items, contactListSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
 			}
 		}
 		return nil
@@ -487,8 +515,8 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 	return &contactPageOutput{Body: page}, err
 }
 
-func contactListSummary(id, firstName, lastName, organization, cardHeader string, photoVersion int64) ContactSummary {
-	return ContactSummary{ID: id, PhotoURL: contactPhotoURL(id, photoVersion), Fields: contacts.Fields{
+func contactListSummary(id string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64) ContactSummary {
+	return ContactSummary{ID: id, ETag: contactVersionETag(id, version), PhotoURL: contactPhotoURL(id, photoVersion), Fields: contacts.Fields{
 		FirstName: firstName, LastName: lastName, Organization: organization,
 		DisplayName: contacts.FormattedName(cardHeader),
 	}}

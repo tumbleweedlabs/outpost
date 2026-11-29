@@ -63,7 +63,7 @@
   color: var(--accent-text);
   text-decoration: underline;
 }
-.contact-vcard-dialog:modal {
+.contact-vcard-dialog:modal, .contact-bulk-dialog:modal {
   margin: auto;
   inline-size: min(44rem, calc(100% - 2rem));
   padding: 1rem;
@@ -74,7 +74,7 @@
   box-shadow: var(--shadow-overlay);
   overscroll-behavior: contain;
 }
-.contact-vcard-dialog::backdrop {
+.contact-vcard-dialog::backdrop, .contact-bulk-dialog::backdrop {
   background: var(--overlay-scrim);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -201,4 +201,25 @@
 .contact-photo-crop-actions button:last-child {
   color: var(--accent-text);
   background: var(--selection-bg);
+}
+
+.contact-bulk-dialog:modal {
+  inline-size: min(28rem, calc(100% - 2rem));
+}
+.contact-bulk-dialog form {
+  display: grid;
+  gap: .5rem;
+  margin-block-start: .75rem;
+}
+.contact-bulk-actions, .contact-bulk-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.contact-bulk-dialog-actions {
+  justify-content: end;
+  margin-block-start: .5rem;
+}
+.contact-bulk-feedback:not(:empty) {
+  padding: .5rem 1rem;
 }

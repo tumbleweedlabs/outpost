@@ -70,6 +70,15 @@
   `/api/v1/address-books/{id}/groups` and `/api/v1/contact-groups/{id}`.
   Use `group_id` to filter an Address Book’s Contacts.
 
+- Move selected Contacts to another writable Address Book or delete them after
+  confirmation. The bulk endpoint at
+  `POST /api/v1/address-books/{id}/contacts/bulk` takes each Contact's
+  listed ETag as `if_match` and applies the batch atomically. Moves keep
+  Contact IDs and canonical vCards, remove source Group memberships, and
+  report the destination as the new parent in the Workspace change log. A
+  destination Group that already references a moved Contact's UID gains that
+  Contact as a member. A rejection for an individual Contact includes its ID.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance
