@@ -110,7 +110,9 @@ test('asks read-only Google accounts to reauthorize and creates Calendars on wri
   const card = page.getByRole('article', { name: 'Google' });
   await expect(card.getByRole('list', { name: 'Calendars in Google' })).toContainText('Jane · Following · Read only until you reauthorize');
   await expect(card.getByRole('button', { name: 'Reauthorize' })).toHaveAccessibleDescription(/reauthorize and allow Outpost to see, edit/);
-  await expect(card.getByRole('switch')).toHaveCount(0);
+  await expect(card.getByRole('switch', { name: /^Read only/ })).toHaveCount(0);
+  // A read-only Calendar can still be shown to DAV clients, read only there too.
+  await expect(card.getByRole('switch', { name: 'Show Jane to DAV clients' })).not.toBeChecked();
   await expect(card.getByRole('form', { name: 'New Calendar in Google' })).toHaveCount(0);
 
   needsWriteAccess = false;
