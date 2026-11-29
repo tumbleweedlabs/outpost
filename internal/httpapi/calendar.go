@@ -98,7 +98,8 @@ type calendarPage[T any] struct {
 
 type CalendarEventConditional struct {
 	CalendarConditional
-	Scope string `query:"scope" enum:"series" doc:"Required for mutating the entire recurring series."`
+	Scope        string `query:"scope" enum:"series,occurrence,following" doc:"Required for changing a recurring event."`
+	RecurrenceID string `query:"recurrence_id" maxLength:"64" doc:"Original occurrence identity from the occurrence list. Required for occurrence and following scopes."`
 }
 
 func readCalendarCursor(after string, prefix id.Prefix) (pagination.Cursor, error) {
@@ -453,7 +454,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		}
 		return eventJSON(row), nil
 	})
-	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event or explicitly edit a series"), func(ctx context.Context, in *struct {
+	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event at the selected recurrence scope"), func(ctx context.Context, in *struct {
 		CalendarEventConditional
 		Body struct {
 			agenda.Fields
@@ -468,22 +469,14 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
-			payload, err := agenda.Patch(row.Ical, in.Body.Fields, in.Scope == "series")
-			if err != nil {
-				return nil, calendarFieldsError(err)
-			}
-			calendarID := row.CalendarID
-			if in.Body.CalendarID != nil {
-				calendarID = *in.Body.CalendarID
-			}
-			row, err = replaceCalendarEventTx(ctx, deps, q, row, calendarID, payload)
+			result, err := changeCalendarEventTx(ctx, deps, q, row, in.CalendarEventConditional, &in.Body.Fields, in.Body.CalendarID)
 			if err != nil {
 				return nil, err
 			}
-			return eventJSON(row), nil
+			return eventJSON(result), nil
 		})
 	})
-	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event or explicitly delete a series")
+	remove := calendarOperation("deleteCalendarEvent", http.MethodDelete, eventsPath+"/{id}", "Delete an event at the selected recurrence scope")
 	remove.DefaultStatus = http.StatusNoContent
 	huma.Register(api, remove, func(ctx context.Context, in *CalendarEventConditional) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -494,10 +487,8 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
-			if row.Recurring && in.Scope != "series" {
-				return nil, calendarFieldsError(agenda.ErrRecurring)
-			}
-			return nil, deleteCalendarEventTx(ctx, deps, q, row)
+			_, err = changeCalendarEventTx(ctx, deps, q, row, *in, nil, nil)
+			return nil, err
 		})
 	})
 }
