@@ -505,7 +505,7 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
 
 	// Wait for the automatic background rebuild job triggered by schema_version = 0 to finish.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(driveWaitLimit)
 	for {
 		var schemaVersion int64
 		err := f.ti.DB.Reader().QueryRowContext(t.Context(),
@@ -538,7 +538,7 @@ func TestDriveSearchInteractiveExternalBatchMoveDeleteAndRebuild(t *testing.T) {
 	if err := f.ti.Jobs.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	deadline = time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(driveWaitLimit)
 	for {
 		j, err := f.ti.Jobs.GetJobForWorkspace(t.Context(), job1.ID, f.alice.WorkspaceID)
 		if err != nil {

@@ -139,13 +139,13 @@ func TestCalDAVDiscoveryHTTP(t *testing.T) {
 	collection := home + cal.Slug + "/"
 	resp, body = davRequest(t, f.ti, http.MethodOptions, "/dav/", "", "", "", nil)
 	assertDAVStatus(t, resp, body, 401)
-	if resp.Header.Get("DAV") != "1, calendar-access, sync-collection" || resp.Header.Get("WWW-Authenticate") == "" {
+	if resp.Header.Get("DAV") != "1, calendar-access, addressbook, sync-collection" || resp.Header.Get("WWW-Authenticate") == "" {
 		t.Fatalf("unauthenticated OPTIONS missed DAV or auth discovery: %v", resp.Header)
 	}
 	for _, path := range []string{"/dav/", principal.Path, home, collection} {
 		resp, body := davRequest(t, f.ti, http.MethodOptions, path, "", setup.Username, password.Password, nil)
 		assertDAVStatus(t, resp, body, 204)
-		if got := resp.Header.Get("DAV"); got != "1, calendar-access, sync-collection" {
+		if got := resp.Header.Get("DAV"); got != "1, calendar-access, addressbook, sync-collection" {
 			t.Fatalf("OPTIONS %s DAV = %q, want WebDAV and Calendar discovery", path, got)
 		}
 	}

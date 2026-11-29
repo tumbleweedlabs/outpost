@@ -129,13 +129,15 @@ func registerAppPasswords(authedAPI huma.API, deps Dependencies) {
 type davSetupOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         struct {
-		ServerURL string `json:"server_url" format:"uri" doc:"Stable CalDAV principal URL on the configured public origin."`
-		Username  string `json:"username" doc:"Stable username for CalDAV Basic authentication with an App Password."`
+		ServerURL       string `json:"server_url" format:"uri" doc:"Stable DAV principal URL on the configured public origin. CalDAV and CardDAV clients discover Calendars and Address Books from it."`
+		Username        string `json:"username" doc:"Stable username for CalDAV and CardDAV Basic authentication with an App Password."`
+		CalendarHomeURL string `json:"calendar_home_url" format:"uri" doc:"Stable URL of the CalDAV collection that holds every Calendar exposed over DAV."`
+		ContactsHomeURL string `json:"contacts_home_url" format:"uri" doc:"Stable URL of the CardDAV collection that holds every Address Book."`
 	}
 }
 
 func registerDAVSetup(api huma.API, deps Dependencies) {
-	op := accountOperation("getMyDAVSetup", http.MethodGet, "/api/v1/me/dav", "Get CalDAV setup details", "Account")
+	op := accountOperation("getMyDAVSetup", http.MethodGet, "/api/v1/me/dav", "Get CalDAV and CardDAV setup details", "Account")
 	op.Errors = []int{401, 403, 500, 503}
 	huma.Register(api, op, func(ctx context.Context, _ *struct{}) (*davSetupOutput, error) {
 		accounts, principal, err := accountService(ctx, deps)
@@ -149,6 +151,8 @@ func registerDAVSetup(api huma.API, deps Dependencies) {
 		out := &davSetupOutput{CacheControl: "private, no-store"}
 		out.Body.ServerURL = deps.Config().PublicURL + davPrincipalPath(handle)
 		out.Body.Username = handle
+		out.Body.CalendarHomeURL = deps.Config().PublicURL + davHomePath(handle)
+		out.Body.ContactsHomeURL = deps.Config().PublicURL + davAddressBookHomePath(handle)
 		return out, nil
 	})
 }

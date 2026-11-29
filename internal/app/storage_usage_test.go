@@ -48,7 +48,7 @@ func TestIndexedStorageUsageRespectsWorkspacePrivacy(t *testing.T) {
 	driveFixtureFile(t, filepath.Join(root, "private-root.txt"), []byte("ccc"))
 	driveFixtureFile(t, filepath.Join(f.ti.WorkspaceStoragePath(t, f.bob.WorkspaceID), "Music", "song.txt"), []byte("dd"))
 
-	eventuallyDrive(t, 8*time.Second, "usage from external writes", func() bool {
+	eventuallyDrive(t, "usage from external writes", func() bool {
 		return getStorageUsage(t, f, myUsagePath, f.aliceCookie).TotalBytes == 12 &&
 			getStorageUsage(t, f, myUsagePath, f.bobCookie).TotalBytes == 2
 	})
@@ -124,12 +124,12 @@ func TestStorageThresholdsWarnWithoutBlockingUploads(t *testing.T) {
 	files := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
 	path := filepath.Join(f.ti.WorkspaceStoragePath(t, f.alice.WorkspaceID), "Files", "external.txt")
 	driveFixtureFile(t, path, []byte("0123456789abcdef")) // 80%
-	eventuallyDrive(t, 8*time.Second, "below threshold after an external write", func() bool {
+	eventuallyDrive(t, "below threshold after an external write", func() bool {
 		u := getStorageUsage(t, f, myUsagePath, f.aliceCookie)
 		return u.TotalBytes == 16 && u.Status == "normal"
 	})
 	driveFixtureFile(t, path, []byte("0123456789abcdefg")) // 85% warning
-	eventuallyDrive(t, 8*time.Second, "warning after an external edit", func() bool {
+	eventuallyDrive(t, "warning after an external edit", func() bool {
 		u := getStorageUsage(t, f, myUsagePath, f.aliceCookie)
 		return u.TotalBytes == 17 && u.Status == "warning"
 	})
@@ -186,7 +186,7 @@ func TestStorageThresholdsWarnWithoutBlockingUploads(t *testing.T) {
 	if err := os.Remove(filepath.Join(filepath.Dir(path), "abc.txt")); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyDrive(t, 8*time.Second, "missing indexed files no longer count during reconciliation grace", func() bool {
+	eventuallyDrive(t, "missing indexed files no longer count during reconciliation grace", func() bool {
 		return getStorageUsage(t, f, myUsagePath, f.aliceCookie).TotalBytes == 1
 	})
 }
@@ -271,14 +271,14 @@ func TestStorageUsageTracksS3Reconciliation(t *testing.T) {
 	const key = "alice/Notes/indexed.md"
 	s3.Put(bucket, key, []byte("12345678"), f.ti.Clock.Now())
 	attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "alice")
-	eventuallyDrive(t, 8*time.Second, "indexed S3 object usage", func() bool {
+	eventuallyDrive(t, "indexed S3 object usage", func() bool {
 		u := getStorageUsage(t, f, myUsagePath, f.aliceCookie)
 		return u.TotalBytes == 8 && u.Status == "normal"
 	})
 	s3.Put(bucket, key, []byte("1234567890"), f.ti.Clock.Now())
 	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveRescanPath, nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
-	eventuallyDrive(t, 8*time.Second, "reconciled S3 object usage", func() bool {
+	eventuallyDrive(t, "reconciled S3 object usage", func() bool {
 		u := getStorageUsage(t, f, myUsagePath, f.aliceCookie)
 		return u.TotalBytes == 10 && u.Status == "exceeded"
 	})
