@@ -149,6 +149,9 @@ func (s *seriesSelection) buildFuture(ctx context.Context, part seriesHalf, fiel
 		return &edited, nil
 	}
 
+	// The offsets in a following edit refer to the new master. Detached
+	// occurrences keep the alarms explicitly authored for them.
+	fields.AlarmOffsets = nil
 	shift, err := s.shiftFuture(edited.Raw, part)
 	if err != nil {
 		return nil, err

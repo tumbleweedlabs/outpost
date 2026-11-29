@@ -38,6 +38,13 @@
   `GET /api/v1/calendar/occurrences`. A split PATCH returns the updated future
   series, with a new ID when a separate past series remains.
 
+- Add Calendar reminders in the full event editor. Imported alarm content
+  survives unrelated edits and keeps working with native clients. Outpost
+  shows due relative display alarms up to 30 days from an event’s start or end
+  while a tab is open. Desktop delivery is off by default and can be enabled
+  in Settings → Notifications. The REST API exposes
+  editable `alarm_offsets` and `GET /api/v1/calendar/reminders`.
+
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe
   creation and conditional edits and deletion.

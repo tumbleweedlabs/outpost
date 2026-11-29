@@ -216,6 +216,27 @@
         ],
         "type": "object"
       },
+      "AlarmOffset": {
+        "additionalProperties": false,
+        "properties": {
+          "minutes_before": {
+            "format": "int64",
+            "maximum": 43200,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "position": {
+            "description": "Position in the current event document. Omit when adding an alarm.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "minutes_before"
+        ],
+        "type": "object"
+      },
       "AppPasswordRepresentation": {
         "additionalProperties": false,
         "properties": {
@@ -429,6 +450,15 @@
       "CalendarEventDocument": {
         "additionalProperties": false,
         "properties": {
+          "alarm_offsets": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmOffset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "attendees": {
             "items": {
               "type": "string"
@@ -480,6 +510,11 @@
           "occurrence_details": {
             "$ref": "#/components/schemas/Details"
           },
+          "other_alarms": {
+            "description": "Number of native alarms whose offsets the editor does not change.",
+            "format": "int64",
+            "type": "integer"
+          },
           "recurrence": {
             "$ref": "#/components/schemas/RecurrenceRule"
           },
@@ -530,7 +565,9 @@
           "etag",
           "wall_start",
           "availability",
-          "attendees"
+          "attendees",
+          "alarm_offsets",
+          "other_alarms"
         ],
         "type": "object"
       },
@@ -658,6 +695,41 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "CalendarReminderResource": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "description": "Occurrence start date in the requested Calendar time zone.",
+            "type": "string"
+          },
+          "due_at": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "recurrence_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "summary",
+          "date",
+          "due_at"
+        ],
         "type": "object"
       },
       "CalendarResource": {
@@ -1201,6 +1273,16 @@
       "CreateCalendarEventInputBody": {
         "additionalProperties": false,
         "properties": {
+          "alarm_offsets": {
+            "description": "Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences.",
+            "items": {
+              "$ref": "#/components/schemas/AlarmOffset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "attendees": {
             "description": "Attendee email addresses. An empty list removes email attendees.",
             "items": {
@@ -1504,6 +1586,15 @@
       "Details": {
         "additionalProperties": false,
         "properties": {
+          "alarm_offsets": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmOffset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "attendees": {
             "items": {
               "type": "string"
@@ -1529,6 +1620,11 @@
           "location": {
             "type": "string"
           },
+          "other_alarms": {
+            "description": "Number of native alarms whose offsets the editor does not change.",
+            "format": "int64",
+            "type": "integer"
+          },
           "timezone": {
             "type": "string"
           },
@@ -1546,7 +1642,9 @@
         "required": [
           "wall_start",
           "availability",
-          "attendees"
+          "attendees",
+          "alarm_offsets",
+          "other_alarms"
         ],
         "type": "object"
       },
@@ -1807,6 +1905,16 @@
       "EditCalendarEventRequest": {
         "additionalProperties": false,
         "properties": {
+          "alarm_offsets": {
+            "description": "Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences.",
+            "items": {
+              "$ref": "#/components/schemas/AlarmOffset"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "attendees": {
             "description": "Attendee email addresses. An empty list removes email attendees.",
             "items": {
@@ -3803,6 +3911,38 @@
         ],
         "type": "object"
       },
+      "PageCalendarReminderResource": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/CalendarReminderResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "PageCalendarResource": {
         "additionalProperties": false,
         "properties": {
@@ -4065,6 +4205,9 @@
           "calendar_birthdays_hidden": {
             "type": "boolean"
           },
+          "calendar_desktop_notifications": {
+            "type": "boolean"
+          },
           "calendar_time_format": {
             "enum": [
               "12h",
@@ -4184,6 +4327,10 @@
             "description": "Hide the local read-only Birthdays Calendar.",
             "type": "boolean"
           },
+          "calendar_desktop_notifications": {
+            "description": "Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted.",
+            "type": "boolean"
+          },
           "calendar_time_format": {
             "enum": [
               "12h",
@@ -4301,6 +4448,7 @@
           "calendar_time_format",
           "calendar_timezone",
           "calendar_birthdays_hidden",
+          "calendar_desktop_notifications",
           "show_hidden_files",
           "shortcuts",
           "etag"
@@ -12012,6 +12160,211 @@
           }
         ],
         "summary": "List Calendar occurrences in a date range",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/reminders": {
+      "get": {
+        "operationId": "listCalendarReminders",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "after",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Exclusive beginning of the reminder window.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "description": "Exclusive beginning of the reminder window.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive end, up to one hour after from.",
+            "explode": false,
+            "in": "query",
+            "name": "through",
+            "required": true,
+            "schema": {
+              "description": "Inclusive end, up to one hour after from.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone used for all-day and floating Calendar events.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone used for all-day and floating Calendar events.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageCalendarReminderResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List due Calendar reminders",
         "tags": [
           "Calendar"
         ]
