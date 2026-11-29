@@ -27,14 +27,15 @@ const calendarsPath = "/api/v1/calendars"
 const eventsPath = "/api/v1/calendar/events"
 
 type CalendarResource struct {
-	ReadOnly         bool   `json:"read_only" doc:"Whether this Calendar rejects local event mutations."`
-	DAVExposed       bool   `json:"dav_exposed" doc:"Whether this Calendar is available to DAV clients."`
-	SyncConnectionID string `json:"sync_connection_id,omitempty"`
 	ID               string `json:"id"`
 	Name             string `json:"name"`
 	Slug             string `json:"slug"`
 	Color            string `json:"color" doc:"Local display color as #RRGGBB."`
 	Hidden           bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
+	ReadOnly         bool   `json:"read_only" doc:"Whether this Calendar rejects local event mutations."`
+	DAVExposed       bool   `json:"dav_exposed" doc:"Whether this Calendar is available to DAV clients."`
+	SyncConnectionID string `json:"sync_connection_id,omitempty"`
+	Order            int64  `json:"order" doc:"Display order shared with native Calendar clients. Lower values appear first."`
 	ETag             string `json:"etag"`
 }
 
@@ -127,7 +128,7 @@ var calendarSlugSeparator = regexp.MustCompile("[^a-z0-9]+")
 func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 	tag := calendarETag(row.ID, row.Version)
 	return &calendarOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarResource{
-		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, ETag: tag,
+		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, Order: row.DavOrder, ETag: tag,
 		ReadOnly: row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String, DAVExposed: row.DavExposed,
 	}}
 }

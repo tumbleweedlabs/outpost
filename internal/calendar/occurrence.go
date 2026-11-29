@@ -25,6 +25,9 @@ const icalDateTime = "20060102T150405"
 type OccurrenceWindow struct {
 	Start, End             time.Time
 	fromInstant, toInstant time.Time
+	floatingZone           *observanceZone
+	clockThrough           time.Time
+	matchOnly              bool
 }
 
 func NewOccurrenceWindow(start, end, timezone string) (OccurrenceWindow, error) {
@@ -40,7 +43,7 @@ func NewOccurrenceWindow(start, end, timezone string) (OccurrenceWindow, error) 
 	if err != nil || timezone == "Local" {
 		return OccurrenceWindow{}, errors.New("supply an IANA Calendar time zone")
 	}
-	return OccurrenceWindow{from, to, zonedStart(from, zone), zonedStart(to, zone)}, nil
+	return OccurrenceWindow{Start: from, End: to, fromInstant: zonedStart(from, zone), toInstant: zonedStart(to, zone)}, nil
 }
 
 type Occurrence struct {
@@ -124,6 +127,7 @@ func wallClock(at time.Time) time.Time {
 }
 
 type occurrenceClocks struct {
+	ctx        context.Context
 	cal        *ical.Calendar
 	cache      map[string]occurrenceClock
 	through    time.Time
@@ -131,7 +135,7 @@ type occurrenceClocks struct {
 }
 
 func newOccurrenceClocks(cal *ical.Calendar, through time.Time) occurrenceClocks {
-	return occurrenceClocks{cal: cal, cache: make(map[string]occurrenceClock), through: through}
+	return occurrenceClocks{ctx: context.Background(), cal: cal, cache: make(map[string]occurrenceClock), through: through}
 }
 
 func (c *occurrenceClocks) forProperty(prop *ical.Prop) occurrenceClock {
@@ -155,7 +159,7 @@ func (c *occurrenceClocks) forProperty(prop *ical.Prop) occurrenceClock {
 			// Generated components mirror local tzdata. Imported definitions can
 			// intentionally differ even when they use a familiar IANA name.
 			if marker := child.Props.Get(generatedTimezone); marker == nil || marker.Value != "TRUE" {
-				clock.custom = readObservanceZone(child, c.through)
+				clock.custom = readObservanceZone(c.ctx, child, c.through)
 				c.incomplete = c.incomplete || clock.custom == nil
 			}
 			break
@@ -240,10 +244,14 @@ func durationParts(duration *ical.Prop) (days int, exact time.Duration, ok bool)
 
 func overlaps(start, end occurrenceDate, window OccurrenceWindow) bool {
 	from, to := window.Start, window.End
+	startAt, endAt := start.at, end.at
 	if start.absolute {
 		from, to = window.fromInstant, window.toInstant
+	} else if window.floatingZone != nil {
+		startAt, _ = window.floatingZone.resolve(start.wall)
+		endAt, _ = window.floatingZone.resolve(end.wall)
 	}
-	return start.at.Before(to) && (end.at.After(from) || !start.at.Before(from))
+	return startAt.Before(to) && (endAt.After(from) || !startAt.Before(from))
 }
 
 func projectOccurrence(event ical.Event, start, end occurrenceDate, key string) Occurrence {
@@ -271,7 +279,7 @@ func ExpandOccurrences(ctx context.Context, raw string, window OccurrenceWindow)
 	if err != nil {
 		return Expansion{}, err
 	}
-	clocks := clocksForExpansion(cal, window.End)
+	clocks := clocksForExpansion(ctx, cal, window)
 	return expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window, nil)
 }
 
@@ -302,7 +310,7 @@ func FindOccurrence(ctx context.Context, raw string, date time.Time, recurrenceI
 	}
 	from, to := date.AddDate(0, 0, -1), date.AddDate(0, 0, 2)
 	window := OccurrenceWindow{Start: from, End: to, fromInstant: from, toInstant: to}
-	clocks := clocksForExpansion(cal, window.End)
+	clocks := clocksForExpansion(ctx, cal, window)
 	expansion, err := expandCalendar(ctx, cal, master, true, &clocks, window,
 		func(_ ical.Event, _, _ occurrenceDate, key string) bool { return key == recurrenceID })
 	if len(expansion.Occurrences) == 0 {
@@ -311,14 +319,31 @@ func FindOccurrence(ctx context.Context, raw string, date time.Time, recurrenceI
 	return expansion.Occurrences[0], true, err
 }
 
-func clocksForExpansion(cal *ical.Calendar, through time.Time) occurrenceClocks {
+func clocksForExpansion(ctx context.Context, cal *ical.Calendar, window OccurrenceWindow) occurrenceClocks {
+	through := window.End
+	if !window.clockThrough.IsZero() {
+		through = window.clockThrough
+	}
 	clocks := newOccurrenceClocks(cal, through)
+	clocks.ctx = ctx
 	// Durations and moved exceptions can refer to dates outside the view.
 	for _, event := range cal.Events() {
 		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropRecurrenceID} {
 			if prop := event.Props.Get(name); prop != nil {
 				if wall, err := recurrenceWall(prop); err == nil {
 					clocks.through = maxTime(clocks.through, wall)
+				}
+			}
+		}
+		if !window.clockThrough.IsZero() {
+			for _, name := range []string{ical.PropRecurrenceDates, ical.PropExceptionDates} {
+				for _, prop := range event.Props.Values(name) {
+					for _, value := range strings.FieldsFunc(prop.Value, func(r rune) bool { return r == ',' || r == '/' }) {
+						prop.Value = value
+						if wall, err := recurrenceWall(&prop); err == nil {
+							clocks.through = maxTime(clocks.through, wall)
+						}
+					}
 				}
 			}
 		}
@@ -392,7 +417,11 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 	}
 
 	sources := searchSources(master, overrides)
+	exclusionsComplete := complete
 	found := make(map[string]Occurrence)
+	matchResult := func() (Expansion, error) {
+		return Expansion{Occurrences: slices.Collect(maps.Values(found)), Incomplete: !exclusionsComplete || clocks.incomplete}, ctx.Err()
+	}
 	add := func(at occurrenceDate, end occurrenceDate) bool {
 		key := at.key()
 		if excluded[key] || (len(excludedDays) > 0 && excludedDays[at.wall.Format(time.DateOnly)]) ||
@@ -420,7 +449,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 		item := projectOccurrence(event, at, end, key)
 		item.SearchSource = source
 		found[key] = item
-		return true
+		return !window.matchOnly
 	}
 	for _, key := range slices.Sorted(maps.Keys(overrides)) {
 		override := overrides[key]
@@ -434,15 +463,26 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 				item := projectOccurrence(override.event, override.start, end, key)
 				item.SearchSource = sources[key]
 				found[key] = item
+				if window.matchOnly {
+					return matchResult()
+				}
 			}
 		}
+	}
+	if window.matchOnly && !add(start, duration.apply(start, clock)) {
+		return matchResult()
 	}
 	for _, prop := range master.Props.Values(ical.PropRecurrenceRule) {
 		complete = walkRule(ctx, prop.Value, start, clock, through, &budget, func(at occurrenceDate) bool {
 			return add(at, duration.apply(at, clock))
 		}) && complete
+		if window.matchOnly && len(found) != 0 {
+			return matchResult()
+		}
 	}
-	complete = add(start, duration.apply(start, clock)) && complete
+	if !window.matchOnly {
+		complete = add(start, duration.apply(start, clock)) && complete
+	}
 	clocks.eachDate(master, ical.PropRecurrenceDates, func(at occurrenceDate, period string, prop *ical.Prop) {
 		dateClock := clocks.forProperty(prop)
 		end := duration.apply(at, dateClock)
@@ -451,7 +491,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 		}
 		complete = add(at, end) && complete
 	})
-	result := Expansion{Occurrences: make([]Occurrence, 0, len(found)), Incomplete: !complete || clocks.incomplete}
+	result := Expansion{Occurrences: make([]Occurrence, 0, len(found)), Incomplete: (!complete && (!window.matchOnly || len(found) == 0)) || !exclusionsComplete || clocks.incomplete}
 	for _, occurrence := range found {
 		result.Occurrences = append(result.Occurrences, occurrence)
 	}
