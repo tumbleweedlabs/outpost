@@ -8,7 +8,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
-import { AccountDetails, ConnectCalendarAccount, OAuthApplications, refreshSynced } from './sync-accounts';
+import { AccountDetails, accountKinds, ConnectCalendarAccount, OAuthApplications, refreshSynced } from './sync-accounts';
 
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
@@ -90,7 +90,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       {connection.last_success_at && <p>Last successful sync <time dateTime={connection.last_success_at}>
         {new Date(connection.last_success_at).toLocaleString()}
       </time></p>}
-      {connection.kind === 'caldav' && <AccountDetails {...{ connection, userID }} />}
+      {accountKinds.includes(connection.kind) && <AccountDetails {...{ connection, userID }} />}
       <div className="calendar-event-actions">
         <SyncNowButton {...{ connection, userID }} />
         <button type="button" className="secondary-button" onClick={() => setDisconnect(connection)}>Disconnect</button>
@@ -108,11 +108,11 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       <h3 id="accounts-title" ref={accountsHeading} tabIndex={-1}>Calendar and contacts accounts</h3>
       <ConnectCalendarAccount userID={userID} />
       {status}
-      {connections.data?.filter(({ kind }) => kind === 'caldav').map(card)}
+      {connections.data?.filter(({ kind }) => accountKinds.includes(kind)).map(card)}
       <h3 id="subscriptions-title" ref={feedsHeading} tabIndex={-1}>Calendar subscriptions</h3>
       <SubscribeForm userID={userID} />
       {status}
-      {connections.data?.filter(({ kind }) => kind !== 'caldav').map(card)}
+      {connections.data?.filter(({ kind }) => !accountKinds.includes(kind)).map(card)}
     </section>
     <section className="settings-group" aria-labelledby="dav-setup-title">
       <h3 id="dav-setup-title">DAV client setup</h3>
@@ -127,7 +127,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
         // The Disconnect button that opened the dialog no longer exists, so
         // the browser cannot return focus to it.
         setNotice(message);
-        (disconnect.kind === 'caldav' ? accountsHeading : feedsHeading).current?.focus();
+        (accountKinds.includes(disconnect.kind) ? accountsHeading : feedsHeading).current?.focus();
       }} />}
   </>;
 }
@@ -252,10 +252,10 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
   const params = { path: { id: connection.id } };
   const follows = {
     books: !!connection.collections?.some(({ pillar, followed }) => pillar === 'contacts' && followed),
-    calendars: connection.kind !== 'caldav' ||
+    calendars: !accountKinds.includes(connection.kind) ||
       !!connection.collections?.some(({ pillar, followed }) => pillar !== 'contacts' && followed),
   };
-  const local = connection.kind !== 'caldav' ? 'a local Calendar' : follows.books && follows.calendars
+  const local = !accountKinds.includes(connection.kind) ? 'a local Calendar' : follows.books && follows.calendars
     ? 'local Calendars and Address Books' : follows.books ? 'local Address Books' : 'local Calendars';
   const count = useQuery({
     queryKey: ['sync-disconnect', userID, connection.id],

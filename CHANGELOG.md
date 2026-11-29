@@ -102,6 +102,19 @@
   Admin `/api/v1/admin/sync/oauth-applications`. Sync Connection resources
   add `provider`, `auth_kind`, `account_label`, and `collections`. Instance
   sync settings add optional `active_poll_minutes` and `idle_poll_minutes`.
+- Connect a Google account in **Settings → Sync & DAV** once an Admin has
+  added a Google OAuth application (the form fills in Google's sign-in
+  addresses and the read-only Calendar scope). Sign in with Google, pick the
+  calendars to follow, and they arrive with their Google names and colors as
+  read-only mirrors. Outpost reads them through the Google Calendar API and
+  never writes to Google. Recurring events keep their series rules, moved and
+  cancelled occurrences, reminders, organizer, guests and their replies, and
+  the Meet link. Google accounts share CalDAV's polling, Sync now, empty
+  calendar guard, follow and unfollow, reauthorization, and Safe Disconnect.
+  When Google expires its sync token, Outpost lists the calendar again and
+  keeps event IDs. New endpoints: `POST /api/v1/sync/connections/google/discover`
+  and `/google`. OAuth applications accept `provider: google`, where
+  `server_url` optionally replaces the Calendar API address.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

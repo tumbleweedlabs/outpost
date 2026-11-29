@@ -17,6 +17,7 @@ import (
 
 const (
 	davKind                   = "caldav"
+	googleKind                = "google"
 	davCredentialPurpose      = "dav_connection_credentials"
 	oauthGrantTokenPurpose    = "sync_oauth_grant_token"
 	oauthGrantVerifierPurpose = "sync_oauth_grant_verifier"
@@ -77,6 +78,34 @@ func davServer(provider, raw string) (*url.URL, error) {
 	server, err := outbound.URL(strings.TrimSpace(raw))
 	if err != nil {
 		return nil, NewProblem(422, "invalid_server_url", err.Error())
+	}
+	return server, nil
+}
+
+// oauthServer is where tokens from an OAuth application may be used: the
+// provider's CalDAV server, or the Google Calendar API.
+func oauthServer(app sqlcgen.SyncOauthApplication) (*url.URL, error) {
+	if app.Provider == providersync.ProviderGoogle {
+		return googleAPIBase(app.ServerUrl)
+	}
+	return davServer(app.Provider, app.ServerUrl)
+}
+
+// googleAPIBase resolves the Calendar API address, which defaults to Google's.
+func googleAPIBase(raw string) (*url.URL, error) {
+	if strings.TrimSpace(raw) == "" {
+		raw = providersync.GoogleAPI
+	}
+	server, err := outbound.URL(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, NewProblem(422, "invalid_server_url", err.Error())
+	}
+	if server.RawQuery != "" || server.Fragment != "" {
+		return nil, NewProblem(422, "invalid_server_url", "Enter the API address without a query.")
+	}
+	if !strings.HasSuffix(server.Path, "/") {
+		server.Path += "/"
+		server.RawPath = ""
 	}
 	return server, nil
 }

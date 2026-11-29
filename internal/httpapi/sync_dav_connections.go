@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/authctx"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -86,6 +87,9 @@ func (a davAccount) scope() providersync.Scope { return providersync.ScopeFor(a.
 // database state; OAuth accounts read their completed grant.
 func readDAVAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, userID string, in davAccountInput) (davAccount, error) {
 	account := davAccount{provider: in.Provider, authKind: authBasic}
+	if in.OAuthGrantID == "" && in.Provider == providersync.ProviderGoogle {
+		return account, NewProblem(422, "invalid_oauth_grant", "Sign in with Google to connect a Google account.")
+	}
 	if in.OAuthGrantID == "" {
 		server, err := davServer(in.Provider, in.ServerURL)
 		if err != nil {
@@ -114,7 +118,7 @@ func readDAVAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	if app.Provider != in.Provider {
 		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in belongs to another provider.")
 	}
-	server, err := davServer(app.Provider, app.ServerUrl)
+	server, err := oauthServer(app)
 	if err != nil {
 		return account, err
 	}
@@ -210,82 +214,7 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		scope := account.scope()
-		for _, selected := range in.Body.Calendars {
-			href, err := url.Parse(selected.Href)
-			if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
-				return nil, NewProblem(422, "invalid_calendar_selection", "Choose Calendars from the connection test.")
-			}
-		}
-		for _, selected := range in.Body.AddressBooks {
-			href, err := url.Parse(selected.Href)
-			if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
-				return nil, NewProblem(422, "invalid_address_book_selection", "Choose Address Books from the connection test.")
-			}
-		}
-		connectionID, err := id.New(id.PrefixSyncConnection)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		cipher, err := sealDAVCredential(ctx, deps, p.UserID, connectionID, davCredentialPurpose, account.credential)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		if err := q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{ID: connectionID, WorkspaceID: p.WorkspaceID, Kind: davKind}); err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		var appID sql.NullString
-		if account.app != nil {
-			appID = sql.NullString{String: account.app.ID, Valid: true}
-		}
-		err = q.CreateDAVConnection(ctx, sqlcgen.CreateDAVConnectionParams{
-			ConnectionID: connectionID, Provider: account.provider, AccountLabel: account.label,
-			ServerUrl: account.server.String(), Origin: outbound.Origin(account.server), AuthKind: account.authKind,
-			OauthApplicationID: appID, CredentialCipher: cipher,
-		})
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		if account.grantID != "" {
-			if err := q.DeleteSyncOAuthGrant(ctx, sqlcgen.DeleteSyncOAuthGrantParams{WorkspaceID: p.WorkspaceID, ID: account.grantID}); err != nil {
-				return nil, calendarError(ctx, deps, err)
-			}
-		}
-		for _, selected := range in.Body.Calendars {
-			collection, err := upsertDAVCollection(ctx, q, p.WorkspaceID, connectionID, providersync.Collection{
-				// Writability waits for the first server-side discovery.
-				Href: selected.Href, Name: strings.TrimSpace(selected.Name), Color: providersync.NormalizeColor(selected.Color),
-			})
-			if err != nil {
-				return nil, calendarError(ctx, deps, err)
-			}
-			if davFollowed(collection) {
-				continue // Listed twice.
-			}
-			if err := followDAVCollection(ctx, deps, q, collection); err != nil {
-				return nil, calendarError(ctx, deps, err)
-			}
-		}
-		for _, selected := range in.Body.AddressBooks {
-			collection, err := upsertDAVCollection(ctx, q, p.WorkspaceID, connectionID, providersync.Collection{
-				Pillar: providersync.PillarContacts, Href: selected.Href, Name: strings.TrimSpace(selected.Name),
-			})
-			if err != nil {
-				return nil, calendarError(ctx, deps, err)
-			}
-			if davFollowed(collection) || !davContacts(collection) {
-				continue // Listed twice.
-			}
-			if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
-				return nil, calendarError(ctx, deps, err)
-			}
-		}
-		job, err := enqueueDAV(ctx, q, deps.Jobs(), p.WorkspaceID, connectionID)
-		if err != nil {
-			return nil, calendarError(ctx, deps, err)
-		}
-		err = recordCalendarChange(ctx, deps, q, p.WorkspaceID, "sync_connection", connectionID, "", "", wsync.OpUpsert)
-		return acceptedSyncJob(job.ID), calendarError(ctx, deps, err)
+		return connectProviderAccount(ctx, deps, q, p, davKind, account, in.Body.Calendars, in.Body.AddressBooks)
 	})
 
 	reauthorize := syncOperation("reauthorizeSyncConnection", http.MethodPost, syncConnectionsPath+"/{id}/reauthorize", "Replace the saved app password and resume sync")
@@ -319,6 +248,88 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 
 	registerDAVCollections(api, deps)
 	registerDAVConflicts(api, deps)
+}
+
+// connectProviderAccount stores a new provider account, follows the chosen
+// Calendars and Address Books and queues the first sync.
+func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, p *authctx.Principal, kind string,
+	account davAccount, calendars []DiscoveredCalendar, addressBooks []DiscoveredAddressBook) (*syncJobOutput, error) {
+	scope := account.scope()
+	for _, selected := range calendars {
+		href, err := url.Parse(selected.Href)
+		if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
+			return nil, NewProblem(422, "invalid_calendar_selection", "Choose Calendars from the connection test.")
+		}
+	}
+	for _, selected := range addressBooks {
+		href, err := url.Parse(selected.Href)
+		if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
+			return nil, NewProblem(422, "invalid_address_book_selection", "Choose Address Books from the connection test.")
+		}
+	}
+	connectionID, err := id.New(id.PrefixSyncConnection)
+	if err != nil {
+		return nil, calendarError(ctx, deps, err)
+	}
+	cipher, err := sealDAVCredential(ctx, deps, p.UserID, connectionID, davCredentialPurpose, account.credential)
+	if err != nil {
+		return nil, calendarError(ctx, deps, err)
+	}
+	if err := q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{ID: connectionID, WorkspaceID: p.WorkspaceID, Kind: kind}); err != nil {
+		return nil, calendarError(ctx, deps, err)
+	}
+	var appID sql.NullString
+	if account.app != nil {
+		appID = sql.NullString{String: account.app.ID, Valid: true}
+	}
+	err = q.CreateDAVConnection(ctx, sqlcgen.CreateDAVConnectionParams{
+		ConnectionID: connectionID, Provider: account.provider, AccountLabel: account.label,
+		ServerUrl: account.server.String(), Origin: outbound.Origin(account.server), AuthKind: account.authKind,
+		OauthApplicationID: appID, CredentialCipher: cipher,
+	})
+	if err != nil {
+		return nil, calendarError(ctx, deps, err)
+	}
+	if account.grantID != "" {
+		if err := q.DeleteSyncOAuthGrant(ctx, sqlcgen.DeleteSyncOAuthGrantParams{WorkspaceID: p.WorkspaceID, ID: account.grantID}); err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+	}
+	for _, selected := range calendars {
+		collection, err := upsertDAVCollection(ctx, q, p.WorkspaceID, connectionID, providersync.Collection{
+			// Writability waits for the first server-side discovery.
+			Href: selected.Href, Name: strings.TrimSpace(selected.Name), Color: providersync.NormalizeColor(selected.Color),
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		if davFollowed(collection) {
+			continue // Listed twice.
+		}
+		if err := followDAVCollection(ctx, deps, q, collection); err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+	}
+	for _, selected := range addressBooks {
+		collection, err := upsertDAVCollection(ctx, q, p.WorkspaceID, connectionID, providersync.Collection{
+			Pillar: providersync.PillarContacts, Href: selected.Href, Name: strings.TrimSpace(selected.Name),
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		if davFollowed(collection) || !davContacts(collection) {
+			continue // Listed twice.
+		}
+		if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+	}
+	job, err := enqueueDAV(ctx, q, deps.Jobs(), p.WorkspaceID, connectionID)
+	if err != nil {
+		return nil, calendarError(ctx, deps, err)
+	}
+	err = recordCalendarChange(ctx, deps, q, p.WorkspaceID, "sync_connection", connectionID, "", "", wsync.OpUpsert)
+	return acceptedSyncJob(job.ID), calendarError(ctx, deps, err)
 }
 
 // reauthorizedDAV stores new credentials and starts a sync with them.
@@ -498,6 +509,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				if err := q.DeleteDAVObjects(ctx, collection.ID); err != nil {
 					return nil, err
 				}
+				if err := q.DeleteGoogleItems(ctx, collection.ID); err != nil {
+					return nil, err
+				}
 				if err := disconnectSubscriptionCalendar(ctx, deps, q, workspace, collection.CalendarID.String, in.Body.KeepCopies); err != nil {
 					return nil, err
 				}
@@ -576,10 +590,10 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
 			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
-			ReadOnly:    row.ReadOnly, PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
+			ReadOnly:    davAccountReadOnly(row.Kind, row.ReadOnly), PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
 		}
 		for _, collection := range collections {
-			resource.Collections = append(resource.Collections, collectionJSON(collection, row.ReadOnly))
+			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))
 		}
 		items = append(items, resource)
 	}
@@ -590,6 +604,9 @@ func davConnectionName(provider, origin, label string) string {
 	name := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
 	if preset, ok := providersync.Presets[provider]; ok {
 		name = preset.Name
+	}
+	if provider == providersync.ProviderGoogle {
+		name = "Google"
 	}
 	return name + " · " + label
 }
