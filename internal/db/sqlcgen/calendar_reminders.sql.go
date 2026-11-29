@@ -11,14 +11,19 @@ import (
 
 const listCalendarReminderSources = `-- name: ListCalendarReminderSources :many
 SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events
-WHERE workspace_id = ?1
-    AND (id > ?2 OR (id = ?2 AND ?3))
-    AND (recurring = 1 OR (starts_at < ?4 AND (ends_at >= ?5 OR ends_at = '')))
-    AND (ical LIKE '%BEGIN:VALARM%'
-        OR ((instr(ical, char(10, 32)) > 0 OR instr(ical, char(10, 9)) > 0)
-            AND instr(upper(replace(replace(replace(replace(ical, char(13, 10, 32), ''), char(13, 10, 9), ''),
+WHERE calendar_events.workspace_id = ?1
+    AND (calendar_events.id > ?2 OR (calendar_events.id = ?2 AND ?3))
+    AND NOT EXISTS (
+        SELECT 1 FROM calendars c
+        WHERE c.id = calendar_events.calendar_id AND c.sync_connection_id IS NOT NULL
+    )
+    AND (calendar_events.recurring = 1 OR (calendar_events.starts_at < ?4
+        AND (calendar_events.ends_at >= ?5 OR calendar_events.ends_at = '')))
+    AND (calendar_events.ical LIKE '%BEGIN:VALARM%'
+        OR ((instr(calendar_events.ical, char(10, 32)) > 0 OR instr(calendar_events.ical, char(10, 9)) > 0)
+            AND instr(upper(replace(replace(replace(replace(calendar_events.ical, char(13, 10, 32), ''), char(13, 10, 9), ''),
                 char(10, 32), ''), char(10, 9), '')), 'BEGIN:VALARM') > 0))
-ORDER BY id LIMIT ?6
+ORDER BY calendar_events.id LIMIT ?6
 `
 
 type ListCalendarReminderSourcesParams struct {
@@ -31,6 +36,8 @@ type ListCalendarReminderSourcesParams struct {
 }
 
 // Unfold the marker for imported content before rejecting a candidate.
+// Alarms in a subscribed feed belong to the feed's author. They stay in the
+// payload but do not notify the User until the Calendar is detached.
 func (q *Queries) ListCalendarReminderSources(ctx context.Context, arg ListCalendarReminderSourcesParams) ([]CalendarEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listCalendarReminderSources,
 		arg.WorkspaceID,

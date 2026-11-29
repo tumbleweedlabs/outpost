@@ -78,6 +78,9 @@ export function useWorkspaceEvents(userID: string) {
           } catch {
             return;
           }
+          if (job?.kind === 'sync.calendar_feed') {
+            void queryClient.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] });
+          }
           if (job?.status === 'succeeded' && (job.kind === 'drive.search.extract' || job.kind === 'drive.search.rebuild')) {
             clearTimeout(searchRefresh);
             searchRefresh = setTimeout(() => {
