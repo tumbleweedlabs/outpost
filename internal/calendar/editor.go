@@ -362,13 +362,17 @@ func walkCalendarLines(raw string, visit func(line string, start, end int)) {
 	for i := 0; i < len(lines); {
 		j := i + 1
 		line := strings.TrimRight(lines[i], "\r\n")
-		for j < len(lines) && (strings.HasPrefix(lines[j], " ") || strings.HasPrefix(lines[j], "\t")) {
-			line += strings.TrimRight(lines[j][1:], "\r\n")
-			j++
-		}
 		start := offset
-		for _, physical := range lines[i:j] {
-			offset += len(physical)
+		offset += len(lines[i])
+		if j < len(lines) && (strings.HasPrefix(lines[j], " ") || strings.HasPrefix(lines[j], "\t")) {
+			var unfolded strings.Builder
+			unfolded.WriteString(line)
+			for j < len(lines) && (strings.HasPrefix(lines[j], " ") || strings.HasPrefix(lines[j], "\t")) {
+				unfolded.WriteString(strings.TrimRight(lines[j][1:], "\r\n"))
+				offset += len(lines[j])
+				j++
+			}
+			line = unfolded.String()
 		}
 		visit(line, start, offset)
 		i = j
