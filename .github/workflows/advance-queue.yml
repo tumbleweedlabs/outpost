@@ -1,0 +1,277 @@
+name: Advance queue
+
+# Advances the landing queue (ADR-0024). The queue is not stored anywhere: it
+# is the live set of open, non-draft, same-repo PRs based on master with
+# auto-merge armed, oldest first. Each run acts in two phases: first it scans
+# the whole queue and exits if any armed PR is mid-flight (CI running, or
+# green and about to be landed by auto-merge); then it takes the oldest
+# actionable PR, updates it from master if it is behind, and dispatches the
+# one required CI pass. Auto-merge lands the PR when that pass is green, the
+# merge pushes master, and the push triggers the next advance.
+#
+# This workflow always runs hosted, on purpose (the exception to ADR-0023):
+# it is seconds of API calls, and it must stay alive when the development
+# machine is asleep. The hourly schedule is recovery only; normal flow is
+# push-driven.
+
+on:
+  push:
+    branches: [master]
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+# Serialize advances. A run that queues behind another re-reads live state
+# when it starts, so a duplicate exits quickly. Never cancel a running
+# advance: it may be mid-update.
+concurrency:
+  group: advance-queue
+  cancel-in-progress: false
+
+# Every API call uses QUEUE_TOKEN (Pull requests: write, Actions: write,
+# Contents: write, Administration: read). Events created with the workflow's
+# own GITHUB_TOKEN cannot start other workflows, which would leave the
+# dispatched CI waiting forever.
+permissions: {}
+
+jobs:
+  advance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+      REPO: ${{ github.repository }}
+      CI_RUNS_ON: ${{ vars.CI_RUNS_ON }}
+    steps:
+      - name: Advance one PR
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::QUEUE_TOKEN secret is missing. See docs/agents/landing.md (The queue's token)."
+            exit 1
+          fi
+
+          # Completed ci.yml runs for one head, newest first.
+          runs_for() {
+            gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=$1&per_page=10" \
+              --jq "[.workflow_runs[] | select(.head_sha == \"$2\")
+                     | {id: .id, status: .status, conclusion: .conclusion,
+                        attempt: .run_attempt, url: .html_url, finished: .updated_at}]"
+          }
+
+          # Dispatch CI on a branch and wait until the run is visible, so an
+          # advance queued behind this one cannot dispatch a duplicate.
+          dispatch_ci() {
+            gh workflow run ci.yml -R "$REPO" --ref "$1"
+            for _ in $(seq 1 12); do
+              sleep 5
+              [ "$(runs_for "$1" "$2" | jq length)" -gt 0 ] && return 0
+            done
+            echo "Dispatched CI on $1 but no run is visible yet; the next advance will reconcile."
+          }
+
+          mark_conflict() {
+            local n="$1" labeled="$2"
+            if [ "$labeled" != "true" ]; then
+              gh pr edit "$n" -R "$REPO" --add-label needs-integration
+              gh pr comment "$n" -R "$REPO" --body "This PR conflicts with \`master\`. Resolve it per docs/agents/landing.md (migrations: renumber to the next free number; generated contracts: regenerate) and push. The label clears on its own once the conflict is gone."
+              echo "PR #$n conflicts; labeled needs-integration."
+            else
+              echo "PR #$n conflicts; already labeled."
+            fi
+          }
+
+          park() {
+            local n="$1" reason="$2"
+            gh pr edit "$n" -R "$REPO" --add-label parked
+            gh pr comment "$n" -R "$REPO" --body "Parked by the landing queue: $reason Fix on the branch, push or rerun, and remove the \`parked\` label once it is green to rejoin the queue (docs/agents/landing.md, Failed checks)."
+            echo "PR #$n parked: $reason"
+          }
+
+          # When required CI is routed to the self-hosted runners and none is
+          # online, a dispatched run could never start. Do nothing rather than
+          # update branches or park healthy PRs because the machine is asleep.
+          if [ -n "${CI_RUNS_ON}" ]; then
+            # Reading runners needs Administration: read on QUEUE_TOKEN. This
+            # counts every online runner, busy or not, regardless of labels;
+            # exact for today's two identical runners — revisit if runners
+            # with other labels appear.
+            if ! online=$(gh api "repos/$REPO/actions/runners" \
+                 --jq '[.runners[] | select(.status=="online")] | length' 2>&1); then
+              echo "::error::Cannot read runner status (QUEUE_TOKEN may lack Administration: read): $online"
+              exit 1
+            fi
+            if [ "$online" -eq 0 ]; then
+              echo "CI_RUNS_ON is set and no self-hosted runner is online; not advancing."
+              exit 0
+            fi
+          fi
+
+          prs=$(gh pr list -R "$REPO" --state open --limit 100 \
+            --json number,isDraft,baseRefName,autoMergeRequest,mergeStateStatus,headRefOid,headRefName,labels,isCrossRepository)
+
+          # needs-integration marks a confirmed conflict with master. Clear it
+          # wherever the conflict is gone (the owner pushed, or master moved).
+          while read -r n; do
+            [ -z "$n" ] && continue
+            gh pr edit "$n" -R "$REPO" --remove-label needs-integration
+            echo "PR #$n no longer conflicts; cleared needs-integration."
+          done < <(echo "$prs" | jq -r '.[]
+            | select(.labels | map(.name) | index("needs-integration"))
+            | select(.mergeStateStatus != "DIRTY" and .mergeStateStatus != "UNKNOWN")
+            | .number')
+
+          # The queue: armed, non-draft, same-repo, based on master, not
+          # parked. A parked PR rejoins when its owner removes the label.
+          candidates=$(echo "$prs" | jq '[.[]
+            | select(.isDraft | not)
+            | select(.isCrossRepository | not)
+            | select(.baseRefName == "master")
+            | select(.autoMergeRequest != null)
+            | select(.labels | map(.name) | index("parked") | not)
+          ] | sort_by(.number)')
+
+          count=$(echo "$candidates" | jq length)
+          if [ "$count" -eq 0 ]; then
+            echo "No armed PRs; nothing to advance."
+            exit 0
+          fi
+
+          # Phase 1: if ANY armed PR is mid-flight, this is not the moment to
+          # touch anything — regardless of arming order or a fresh unparking.
+          i=0
+          while [ "$i" -lt "$count" ]; do
+            pr=$(echo "$candidates" | jq ".[$i]"); i=$((i + 1))
+            n=$(echo "$pr" | jq -r .number)
+            sha=$(echo "$pr" | jq -r .headRefOid)
+            branch=$(echo "$pr" | jq -r .headRefName)
+            state=$(echo "$pr" | jq -r .mergeStateStatus)
+            runs=$(runs_for "$branch" "$sha")
+            if [ "$(echo "$runs" | jq '[.[] | select(.status != "completed")] | length')" -gt 0 ]; then
+              echo "PR #$n has CI in flight; waiting."
+              exit 0
+            fi
+            if [ "$(echo "$runs" | jq -r '.[0].conclusion // empty')" = "success" ] \
+               && [ "$state" != "BEHIND" ] && [ "$state" != "DIRTY" ] && [ "$state" != "UNKNOWN" ]; then
+              case "$state" in
+                CLEAN|UNSTABLE|HAS_HOOKS)
+                  echo "PR #$n is green; auto-merge is landing it."
+                  exit 0 ;;
+                *)
+                  finished=$(echo "$runs" | jq -r '.[0].finished')
+                  age=$(( $(date +%s) - $(date -d "$finished" +%s) ))
+                  if [ "$age" -lt 600 ]; then
+                    echo "PR #$n went green ${age}s ago; giving auto-merge time to land it."
+                    exit 0
+                  fi ;;
+                  # Green, blocked and stale: phase 2 parks it when it is the
+                  # front, so a stuck PR cannot hold the queue forever.
+              esac
+            fi
+          done
+
+          # Phase 2: act on the oldest actionable PR.
+          i=0
+          while [ "$i" -lt "$count" ]; do
+            pr=$(echo "$candidates" | jq ".[$i]"); i=$((i + 1))
+            n=$(echo "$pr" | jq -r .number)
+            sha=$(echo "$pr" | jq -r .headRefOid)
+            branch=$(echo "$pr" | jq -r .headRefName)
+            state=$(echo "$pr" | jq -r .mergeStateStatus)
+            has_conflict_label=$(echo "$pr" | jq '.labels | map(.name) | index("needs-integration") != null')
+
+            # GitHub computes merge state lazily, and a push to master resets
+            # it for every open PR — the push-triggered advance often arrives
+            # first. Poll briefly instead of stalling until the next schedule.
+            tries=0
+            while [ "$state" = "UNKNOWN" ] && [ "$tries" -lt 6 ]; do
+              sleep 5; tries=$((tries + 1))
+              state=$(gh pr view "$n" -R "$REPO" --json mergeStateStatus -q .mergeStateStatus)
+            done
+            if [ "$state" = "UNKNOWN" ]; then
+              echo "PR #$n merge state still computing; retrying next run."
+              exit 0
+            fi
+
+            if [ "$state" = "DIRTY" ]; then
+              mark_conflict "$n" "$has_conflict_label"
+              continue
+            fi
+
+            # This PR is the front of the queue. Measure staleness directly:
+            # with required checks still "Expected", GitHub can report BLOCKED
+            # for a branch that is also behind, and a dispatch on a stale head
+            # would waste the one pass.
+            behind=$(gh api "repos/$REPO/compare/master...$sha" --jq .behind_by)
+
+            if [ "$behind" -gt 0 ]; then
+              # expected_head_sha makes the update fail instead of racing a
+              # push that lands during this run.
+              if ! out=$(gh api -X PUT "repos/$REPO/pulls/$n/update-branch" \
+                     -f expected_head_sha="$sha" 2>&1); then
+                if echo "$out" | grep -q "HTTP 422"; then
+                  # Head moved, throttling, or a conflict GitHub only reports
+                  # here. Re-read before deciding.
+                  state2=$(gh pr view "$n" -R "$REPO" --json mergeStateStatus -q .mergeStateStatus)
+                  if [ "$state2" = "DIRTY" ]; then
+                    mark_conflict "$n" "$has_conflict_label"
+                    continue
+                  fi
+                  echo "update-branch for #$n refused (state now $state2); retrying next run."
+                  exit 0
+                fi
+                # Anything else (auth, permissions) must fail loudly, not
+                # look like a harmless retry forever.
+                echo "::error::update-branch for #$n failed: $out"
+                exit 1
+              fi
+              # The update is asynchronous (202). Wait for the new head so
+              # the dispatched run builds it, not the stale one.
+              new="$sha"
+              for _ in $(seq 1 24); do
+                sleep 5
+                new=$(gh pr view "$n" -R "$REPO" --json headRefOid -q .headRefOid)
+                [ "$new" != "$sha" ] && break
+              done
+              if [ "$new" = "$sha" ]; then
+                echo "PR #$n updated but the new head is not visible yet; the schedule will dispatch."
+                exit 0
+              fi
+              dispatch_ci "$branch" "$new"
+              echo "PR #$n updated from master and CI dispatched."
+              exit 0
+            fi
+
+            # Up to date. Dispatch, hand over to auto-merge, retry, or park.
+            runs=$(runs_for "$branch" "$sha")
+            if [ "$(echo "$runs" | jq length)" -eq 0 ]; then
+              dispatch_ci "$branch" "$sha"
+              echo "PR #$n is current with no CI on its head; dispatched."
+              exit 0
+            fi
+
+            conclusion=$(echo "$runs" | jq -r '.[0].conclusion')
+            run_id=$(echo "$runs" | jq -r '.[0].id')
+            run_url=$(echo "$runs" | jq -r '.[0].url')
+            if [ "$conclusion" = "success" ]; then
+              # Phase 1 exits while a green PR is fresh or mergeable, so a
+              # green front PR here has been unmergeable for a while.
+              park "$n" "the run is green ($run_url) but GitHub has not merged it for over 10 minutes — check the PR's merge requirements and auto-merge state."
+              continue
+            fi
+
+            attempt=$(echo "$runs" | jq -r '.[0].attempt')
+            if [ "$attempt" -lt 2 ]; then
+              if gh run rerun "$run_id" -R "$REPO" --failed; then
+                echo "PR #$n failed CI; retried the failed jobs once ($run_url)."
+                exit 0
+              fi
+              park "$n" "CI failed ($run_url) and the automatic retry could not be started."
+              continue
+            fi
+
+            park "$n" "CI failed twice on the current head ($run_url)."
+          done
+
+          echo "Every armed PR is conflicted or parked; nothing to advance."

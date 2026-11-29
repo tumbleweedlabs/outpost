@@ -1,11 +1,16 @@
 name: CI
 
+# One CI pass per ticket (ADR-0024): opening a PR runs nothing, and the
+# required go and contract checks sit as "Expected", which blocks the merge.
+# advance-queue.yml dispatches this workflow on a PR branch when the PR
+# reaches the front of the landing queue, freshly updated from master, so the
+# single pass always tests the tree that is about to land.
 on:
-  pull_request:
+  workflow_dispatch:
 
-# A newer candidate supersedes only this PR’s previous run.
+# A newer dispatch on the same branch supersedes the previous run.
 concurrency:
-  group: ci-pull_request-${{ github.event.pull_request.number }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -61,6 +66,6 @@ jobs:
       - name: Report OpenAPI breaking changes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: make oasdiff
+        # Dispatched runs have no pull_request payload, so compare against the
+        # branch's merge base with master (fetch-depth is 0 above).
+        run: BASE="$(git merge-base HEAD origin/master)" make oasdiff
