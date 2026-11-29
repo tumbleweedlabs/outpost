@@ -1,9 +1,11 @@
 import { Link } from '@tanstack/react-router';
-import { useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { useLayoutEffect, useRef, type CSSProperties, type PointerEvent } from 'react';
 import {
   eventDayLabel, eventTimeLabel, formatDate, formatMinutes, layoutDayStrips, layoutTimedEvents, wallMinutes,
-  type CalendarEvent, type ScheduleItem, type TimeFormat,
+  type CalendarEvent, type ScheduledEvent, type ScheduleItem, type TimeFormat,
 } from './dates';
+import type { GridCreateTime, GridTimeChange } from './event-timing';
+import { useTimeGridDrag } from './time-grid-drag';
 
 type ScheduleProps = {
   days: string[];
@@ -24,19 +26,21 @@ export function calendarColor(value: string): CSSProperties {
   return { '--calendar-color': value } as CSSProperties;
 }
 
-function EventButton({ item, format, busy, onEvent, style, showTime = false }: {
+function EventButton({ item, format, busy, onEvent, style, showTime = false, onDrag }: {
   item: ScheduleItem;
   format: TimeFormat;
   busy: boolean;
   onEvent: ScheduleProps['onEvent'];
   style?: CSSProperties;
   showTime?: boolean;
+  onDrag?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
   const name = item.event.summary || 'Untitled event';
   const time = eventTimeLabel(item, format);
   const sourceZone = item.event.start_zone || item.event.end_zone;
   const recurring = !('contactID' in item) && item.event.recurring;
-  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone, recurring && 'Repeats'].filter(Boolean).join(', ');
+  const readOnly = 'contactID' in item || item.calendar.read_only;
+  const description = [item.calendar.name, eventDayLabel(item), time, sourceZone, recurring && 'Repeats', readOnly && 'Read only'].filter(Boolean).join(', ');
   const content = <><span>{name}</span>{showTime && <span className="calendar-event-time">{time}</span>}
     {recurring && <span className="calendar-event-time">Repeats</span>}</>;
   const props = {
@@ -49,12 +53,18 @@ function EventButton({ item, format, busy, onEvent, style, showTime = false }: {
       aria-label={name} aria-description={description}>{content}</Link>
   );
   return <button {...props} type="button" disabled={busy} aria-label={name} aria-description={description}
-    onClick={() => onEvent(item.event)}>{content}</button>;
+    data-draggable={!!onDrag || undefined} onPointerDown={onDrag}
+    onClick={() => onEvent(item.event)}>{content}
+    {onDrag && <span className="calendar-resize-handle" aria-hidden="true" />}
+  </button>;
 }
 
-export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDay }: ScheduleProps & {
+export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDay, canCreate, onCreate, onChange }: ScheduleProps & {
   now: string;
   onDay: (date: string) => void;
+  canCreate: boolean;
+  onCreate: (timing: GridCreateTime) => void;
+  onChange: (item: ScheduledEvent, change: GridTimeChange) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
@@ -65,6 +75,15 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDa
 
   const strips = layoutDayStrips(events, days);
   const options = { weekday: 'short', day: 'numeric' } as const;
+  const { handlers, start: startDrag, preview, clickSlot } = useTimeGridDrag({ enabled: !busy, canCreate, onCreate, onChange });
+  function handleFor(item: ScheduleItem) {
+    if ('contactID' in item || item.calendar.read_only || item.event.start_zone || item.event.end_zone ||
+      (item.event.recurring && !item.event.recurrence_id)) return;
+    return (event: PointerEvent<HTMLButtonElement>) => {
+      const resize = event.target instanceof Element && event.target.closest('.calendar-resize-handle');
+      startDrag(event, { kind: resize ? 'resize' : 'move', item });
+    };
+  }
   return (
     <div className="calendar-time-scroll" ref={scroller} style={{ '--day-count': dayCount } as CSSProperties}>
       <div className="calendar-time-header">
@@ -79,21 +98,31 @@ export function TimeGrid({ days, events, today, format, busy, onEvent, now, onDa
             style={{ gridColumn: `${start + 2} / ${end + 3}`, gridRow: row + 1 }} />)}
         </section>
       </div>
-      <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid}>
+      <section className="calendar-grid-tracks calendar-timed" aria-label="Timed events" ref={grid} {...handlers}>
         <div aria-hidden="true" className="calendar-hours">
           {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="calendar-hour-label">{formatMinutes(hour * 60, format)}</div>)}
         </div>
         {days.map((day) => {
           const blocks = layoutTimedEvents(events.filter((item) => item.firstDay === day && item.lastDay === day && !item.allDay));
           return (
-            <div key={day} className="calendar-time-column" role="group" aria-label={formatDate(day, { dateStyle: 'full' })}>
+            <div key={day} className="calendar-time-column" role="group" aria-label={formatDate(day, { dateStyle: 'full' })}
+              data-calendar-day={day} data-can-create={canCreate && !busy || undefined}
+              onPointerDown={(event) => {
+                if (canCreate && event.target === event.currentTarget) startDrag(event, { kind: 'create' });
+              }}
+              onClick={clickSlot}>
               {blocks.map(({ item, start, end, column, columns }) => <EventButton key={occurrenceKey(item)}
-                {...{ item, format, busy, onEvent }} showTime={end - start >= 45} style={{
+                {...{ item, format, busy, onEvent }} onDrag={handleFor(item)} showTime={end - start >= 45} style={{
                   insetBlockStart: `${start / 14.4}%`,
                   blockSize: `${(end - start) / 14.4}%`,
                   insetInlineStart: `calc(${column / columns * 100}% + 2px)`,
                   inlineSize: `calc(${100 / columns}% - 4px)`,
                 }} />)}
+              {preview?.day === day && <div className="calendar-drag-preview" aria-hidden="true" style={{
+                ...(preview.color ? calendarColor(preview.color) : {}),
+                insetBlockStart: `${preview.start / 14.4}%`,
+                blockSize: `${Math.max(15, preview.end - preview.start) / 14.4}%`,
+              }}>{formatMinutes(preview.start, format)} – {formatMinutes(preview.end, format)}</div>}
               {day === today && <time className="calendar-now" dateTime={now}
                 style={{ insetBlockStart: `${wallMinutes(now) / 14.4}%` }} title={formatMinutes(wallMinutes(now), format)}>
                 <span className="sr-only">Current time</span>

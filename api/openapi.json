@@ -611,6 +611,10 @@
           "name": {
             "type": "string"
           },
+          "read_only": {
+            "description": "Whether events in this Calendar are read-only. Omitted for writable Calendars.",
+            "type": "boolean"
+          },
           "slug": {
             "type": "string"
           }
