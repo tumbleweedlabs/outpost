@@ -6,7 +6,9 @@ the landing queue
 Pushing to a spec branch runs no CI, and neither does opening a PR: the queue
 dispatches the one required `go` + `contract` pass when the PR reaches the
 front, freshly updated from `master`. The `Protect master` ruleset requires
-those two checks on a branch that is up to date with `master`. GitHub's native
+those two checks on a branch that is up to date with `master`, forbids
+force-pushes and deletion, and lets the repository admin role bypass it for
+[docs pushed straight to `master`](#straight-to-master). GitHub's native
 merge queue is unavailable for this private repository; `advance-queue.yml`
 fills that role.
 
@@ -190,11 +192,11 @@ critic review. Commit it on a branch cut from `origin/master` and push with
 `git push origin HEAD:master`. If the push is rejected because `master` moved,
 fetch, merge `origin/master` and push again.
 
-If GitHub rejects the push with "required status checks are expected", the
-ruleset is not letting direct pushes through. Leave the ruleset alone: push
-the branch, open a PR, and land it through the queue like a one-off ticket
-(steps 4–7 of [Open the spec PR](#open-the-spec-pr)), with no critic review.
-Tell the user, since they own the repository settings.
+The push skips the required checks because the ruleset lets the repository
+admin role bypass them, and agents push as the user. If GitHub rejects the
+push with "required status checks are expected", that bypass is missing.
+Stop and tell the user, who owns the repository settings. Leave the ruleset
+alone and open no PR unless they ask for one.
 
 ## Resolve a conflict (`needs-integration`)
 
