@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,10 +47,15 @@ func (c davCredential) token() *oauth2.Token {
 // credentialFromToken keeps a token, timing its expiry on now. The oauth2
 // package times it on the wall clock, while renewal compares it with
 // Dependencies.Clock; mixing the two renews a fresh token as already expired.
+// A token without a lifetime keeps the package's expiry.
 func credentialFromToken(token *oauth2.Token, now time.Time) davCredential {
-	expiry := token.Expiry
-	if token.ExpiresIn > 0 {
-		expiry = now.Add(time.Duration(token.ExpiresIn) * time.Second)
+	expiry, seconds := token.Expiry, token.ExpiresIn
+	if seconds == 0 {
+		// A form-encoded response leaves ExpiresIn unset.
+		seconds, _ = strconv.ParseInt(fmt.Sprint(token.Extra("expires_in")), 10, 64)
+	}
+	if seconds > 0 {
+		expiry = now.Add(time.Duration(seconds) * time.Second)
 	}
 	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: expiry}
 }
