@@ -48,7 +48,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   await expect(accounts.getByRole('radio', { name: 'Sign in with Google' })).toBeChecked();
   await accounts.getByRole('button', { name: 'Continue to sign-in' }).click();
   await expect(page.getByText('The provider sign-in was cancelled.')).toBeVisible();
-  const asked = authorizations[0];
+  const asked = authorizations[0]!;
   expect(asked.origin + asked.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
   expect(Object.fromEntries(asked.searchParams)).toMatchObject({
     client_id: 'outpost-google.apps.googleusercontent.com', scope: 'https://www.googleapis.com/auth/calendar.readonly',
