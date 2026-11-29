@@ -591,6 +591,7 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
 			ReadOnly:    davAccountReadOnly(row.Kind, row.ReadOnly), PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
+			ConflictPolicy: row.ConflictPolicy,
 		}
 		for _, collection := range collections {
 			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))

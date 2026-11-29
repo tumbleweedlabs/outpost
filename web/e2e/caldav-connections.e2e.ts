@@ -81,7 +81,7 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(calendarsList).toContainText('Home · Following · Read only');
   await homeSwitch.uncheck();
   await expect(calendarsList).toContainText('Home · Following · Two-way sync');
-  const accountSwitch = card.getByRole('switch', { name: /Make every Calendar in .* read only/ });
+  const accountSwitch = card.getByRole('switch', { name: /Make every Calendar and Address Book in .* read only/ });
   await accountSwitch.check();
   await expect(card).toContainText('caldav.example.invalid · Read only');
   await expect(calendarsList).toContainText('Home · Following · Read only for this account');
@@ -90,35 +90,165 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(calendarsList).toContainText('Home · Following · Two-way sync');
   await expect(homeSwitch).toBeEnabled();
 
-  // The change counts and a conflict also come from routes. The backend's
-  // versions are covered by TestCalDAVTwoWayConflictsHTTP.
+  // The conflict policy is stored by the real backend.
+  const policy = card.getByRole('group', { name: /When your edit and a provider change collide/ });
+  await expect(policy.getByRole('radio', { name: 'Ask me to review it' })).toBeChecked();
+  await policy.getByRole('radio', { name: 'Send my edit again' }).check();
+  await page.reload();
+  await expect(policy.getByRole('radio', { name: 'Send my edit again' })).toBeChecked();
+  await policy.getByRole('radio', { name: 'Ask me to review it' }).check();
+  await page.reload();
+  await expect(policy.getByRole('radio', { name: 'Ask me to review it' })).toBeChecked();
+
+  // The change counts and the conflicts come from routes. The backend's side
+  // is covered by TestSyncConflictOverwriteHTTP and its siblings.
+  const personal = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
   const remote = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (provider)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
-  const local = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (mine)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
-  const conflict = {
-    id: 'sco_conflict', connection_id: 'syc_x', collection_id: 'syl_x', event_id: 'evt_x', summary: 'Garden club',
-    reason: 'changed_remotely', local_op: 'put', created_at: '2027-03-01T10:00:00Z',
+  const local = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (mine)\r\nLOCATION:Allotment\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const conflictFixture = (id: string, summary: string, reason = 'changed_remotely') => ({
+    id, connection_id: 'syc_x', collection_id: 'syl_x', kind: 'event', item_id: 'evt_' + id, event_id: 'evt_' + id, summary, reason,
+    local_op: 'put', created_at: '2027-03-01T10:00:00Z', etag: `"${id}-1"`,
+  });
+  // A Contact and a Contact Group conflict from a provider Address Book.
+  const friends = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const cards = {
+    sco_ada: {
+      id: 'sco_ada', connection_id: 'syc_x', collection_id: 'syl_book', kind: 'contact', item_id: 'cnt_ada', event_id: '', summary: 'Ada by phone',
+      reason: 'changed_remotely', local_op: 'put', created_at: '2027-03-01T10:00:00Z', etag: '"sco_ada-1"',
+      calendar_id: '', address_book_id: friends.id, writable: true,
+      remote_icalendar: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada by phone\r\nEND:VCARD\r\n',
+      local_icalendar: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada Local\r\nEND:VCARD\r\n',
+      changes: [{ field: 'name', label: 'Name', remote: 'Ada by phone', local: 'Ada Local' }],
+    },
+    sco_pals: {
+      id: 'sco_pals', connection_id: 'syc_x', collection_id: 'syl_book', kind: 'group', item_id: '', event_id: '', summary: 'Pals',
+      reason: 'deleted_remotely', local_op: 'put', created_at: '2027-03-01T10:00:00Z', etag: '"sco_pals-1"',
+      calendar_id: '', address_book_id: friends.id, writable: false, remote_icalendar: '',
+      local_icalendar: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pals\r\nFN:Pals\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n',
+      changes: [{ field: 'name', label: 'Name', remote: '', local: 'Pals' }],
+    },
   };
-  Object.assign(listed, { pending_changes: 2, failed_changes: 1, conflicts: 1 });
-  await page.route('**/api/v1/sync/connections/*/conflicts*', (route) => route.fulfill({ json: { items: [conflict] } }));
-  await page.route('**/api/v1/sync/conflicts/sco_conflict', (route) =>
-    route.fulfill({ json: { ...conflict, local_icalendar: local, remote_icalendar: remote } }));
-  let keptRemote = false;
-  await page.route('**/api/v1/sync/conflicts/sco_conflict/keep-remote', async (route) => {
-    expect(route.request().method()).toBe('POST');
-    keptRemote = true;
-    await route.fulfill({ status: 204 });
+  const all = [
+    conflictFixture('sco_garden', 'Garden club'), conflictFixture('sco_book', 'Book club', 'rejected'),
+    conflictFixture('sco_lunch', 'Team lunch'), conflictFixture('sco_choir', 'Choir'), conflictFixture('sco_picnic', 'Picnic'),
+  ];
+  let remaining = [...all];
+  const resolutions: { action: string; id: string; headers: Record<string, string>; body: unknown }[] = [];
+  Object.assign(listed, { pending_changes: 2, failed_changes: 1, conflicts: remaining.length });
+  await page.route('**/api/v1/sync/connections/*/conflicts*', (route) => route.fulfill({ json: { items: remaining } }));
+  await page.route('**/api/v1/sync/connections/*/conflicts/keep-remote', async (route) => {
+    resolutions.push({ action: 'keep-remote-all', id: '', headers: route.request().headers(), body: route.request().postDataJSON() });
+    const resolved = remaining.length;
+    remaining = [];
+    listed.conflicts = 0;
+    await route.fulfill({ json: { resolved } });
+  });
+  await page.route('**/api/v1/sync/conflicts/*', (route) => {
+    const card = Object.values(cards).find(({ id }) => route.request().url().endsWith('/' + id));
+    if (card) return route.fulfill({ json: card });
+    const conflict = all.find(({ id }) => route.request().url().endsWith('/' + id))!;
+    return route.fulfill({ json: {
+      ...conflict, calendar_id: 'cal_home', writable: conflict.reason !== 'rejected', local_icalendar: local, remote_icalendar: remote,
+      changes: [
+        { field: 'summary', label: 'Title', remote: 'Garden club (provider)', local: 'Garden club (mine)' },
+        { field: 'location', label: 'Location', remote: '', local: 'Allotment' },
+      ],
+    } });
+  });
+  await page.route('**/api/v1/sync/conflicts/*/*', async (route) => {
+    const request = route.request();
+    const [, id, action] = new URL(request.url()).pathname.match(/conflicts\/([^/]+)\/([^/]+)$/)!;
+    resolutions.push({ action: action!, id: id!, headers: request.headers(), body: request.postDataJSON() });
+    remaining = remaining.filter((conflict) => conflict.id !== id);
+    listed.conflicts = remaining.length;
+    await route.fulfill(action?.startsWith('duplicate') ? { status: 201, json: { id: 'copy' } } : { status: 204 });
   });
   await page.reload();
-  await expect(card).toContainText('2 changes waiting to send (1 retrying) · 1 conflict to review');
-  const conflicts = card.getByRole('list', { name: /Conflicts in/ });
-  await expect(conflicts).toContainText('Garden club · Changed on the provider first');
-  await conflicts.getByRole('button', { name: 'Compare versions of Garden club' }).click();
-  const compare = page.getByRole('dialog', { name: 'Garden club' });
-  await expect(compare.getByLabel('Provider version')).toContainText('Garden club (provider)');
-  await expect(compare.getByLabel('Your version')).toContainText('Garden club (mine)');
-  await compare.getByRole('button', { name: 'Keep remote' }).click();
-  await expect(compare).toHaveCount(0);
-  expect(keptRemote).toBe(true);
+  await expect(card).toContainText('2 changes waiting to send (1 retrying) · 5 conflicts to review');
+
+  // The live count opens the drawer.
+  await card.getByRole('button', { name: '5 conflicts to review' }).click();
+  const drawer = page.getByRole('dialog', { name: /^Conflicts in / });
+  await expect(drawer.getByRole('button', { name: 'Close' })).toBeFocused();
+  const item = (summary: string) => drawer.locator('details.sync-conflict').filter({ hasText: summary });
+  await expect(item('Garden club')).toContainText('Garden club · Changed on the provider first');
+  await expect(item('Book club')).toContainText('Book club · The provider refused the change');
+
+  // Changed fields, then the raw comparison, then overwrite with If-Match.
+  const garden = item('Garden club');
+  await garden.locator('summary').first().click();
+  const fields = garden.getByRole('table', { name: 'What changed' });
+  await expect(fields.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Title' }) }))
+    .toContainText('Garden club (provider)Garden club (mine)');
+  await expect(fields.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Location' }) }))
+    .toContainText('Not setAllotment');
+  await garden.getByText('Raw iCalendar').click();
+  await expect(garden.getByLabel('Provider version')).toContainText('Garden club (provider)');
+  await expect(garden.getByLabel('Your version')).toContainText('Garden club (mine)');
+  await garden.getByRole('button', { name: 'Overwrite remote with my edit' }).click();
+  await expect(drawer.getByText('Sending your edit of Garden club to the provider.')).toBeVisible();
+  await expect(item('Garden club')).toHaveCount(0);
+  expect(resolutions.at(-1)).toMatchObject({ action: 'overwrite', id: 'sco_garden', headers: { 'if-match': '"sco_garden-1"' } });
+
+  // A refused edit cannot overwrite, but it can be kept as a separate event.
+  const book = item('Book club');
+  await book.locator('summary').first().click();
+  await expect(book.getByRole('button', { name: 'Overwrite remote with my edit' })).toBeDisabled();
+  await expect(book.getByRole('combobox', { name: 'Calendar for the copy' })).toHaveValue(personal.id);
+  await book.getByRole('button', { name: 'Duplicate as a separate item' }).click();
+  await expect(drawer.getByText('Saved your edit of Book club as a separate event.')).toBeVisible();
+  const copied = resolutions.at(-1)!;
+  expect(copied).toMatchObject({ action: 'duplicate', id: 'sco_book', body: { target_id: personal.id } });
+  expect(copied.headers['idempotency-key']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+  // One Keep remote, then Keep remote for the rest up to the last one listed.
+  const lunch = item('Team lunch');
+  await lunch.locator('summary').first().click();
+  await lunch.getByRole('button', { name: 'Keep remote' }).click();
+  await expect(item('Team lunch')).toHaveCount(0);
+  expect(resolutions.at(-1)).toMatchObject({ action: 'keep-remote', id: 'sco_lunch' });
+  await drawer.getByRole('button', { name: 'Keep remote for all' }).click();
+  await drawer.getByRole('button', { name: 'Keep remote for all 2' }).click();
+  await expect(drawer.getByText('Kept the provider\'s version of 2 events.')).toBeVisible();
+  await expect(drawer.getByText('Nothing left to review.')).toBeVisible();
+  expect(resolutions.at(-1)).toMatchObject({ action: 'keep-remote-all', body: { through_id: 'sco_picnic' } });
+  await drawer.getByRole('button', { name: 'Close' }).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(card).toContainText('2 changes waiting to send (1 retrying)');
+  await expect(card.getByRole('button', { name: /conflicts? to review/ })).toHaveCount(0);
+
+  // The calendar sidebar's count opens the same drawer.
+  // Contact conflicts compare vCards, copy into a writable Address Book, and
+  // a Contact Group cannot be copied.
+  remaining = [cards.sco_ada, cards.sco_pals] as unknown as typeof remaining;
+  listed.conflicts = 2;
+  await page.reload();
+  await card.getByRole('button', { name: '2 conflicts to review' }).click();
+  const ada = item('Ada by phone');
+  await ada.locator('summary').first().click();
+  await expect(ada.getByRole('table', { name: 'What changed' })).toContainText('Ada by phoneAda Local');
+  await ada.getByText('Raw vCard').click();
+  await expect(ada.getByLabel('Your version')).toContainText('FN:Ada Local');
+  await expect(ada.getByRole('combobox', { name: 'Address Book for the copy' })).toHaveValue(friends.id);
+  await ada.getByRole('button', { name: 'Duplicate as a separate item' }).click();
+  await expect(drawer.getByText('Saved your edit of Ada by phone as a separate Contact.')).toBeVisible();
+  expect(resolutions.at(-1)).toMatchObject({ action: 'duplicate-contact', id: 'sco_ada', body: { target_id: friends.id } });
+  const pals = item('Pals');
+  await pals.locator('summary').first().click();
+  await pals.getByText('Raw vCard').click();
+  await expect(pals.getByText('The provider deleted this Contact Group.')).toBeVisible();
+  await expect(pals.getByText(/may not change this provider Address Book/)).toBeVisible();
+  await expect(pals.getByRole('button', { name: 'Duplicate as a separate item' })).toHaveCount(0);
+  await expect(pals.getByRole('button', { name: 'Overwrite remote with my edit' })).toBeDisabled();
+  await drawer.getByRole('button', { name: 'Close' }).click();
+
+  remaining = [all[0]!];
+  listed.conflicts = 1;
+  await page.goto('/calendar');
+  await page.getByRole('button', { name: '1 conflict to review' }).click();
+  await expect(page.getByRole('dialog', { name: /^Conflicts in / }).locator('details.sync-conflict')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.unrouteAll({ behavior: 'wait' });
 
   await page.goto('/calendar');

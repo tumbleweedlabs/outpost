@@ -242,27 +242,31 @@ func itemNoun(kind string) string {
 }
 
 // recordCardUploaded stores the provider version of an uploaded card. It
-// reports whether the card still lives in the Address Book.
-func recordCardUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (bool, error) {
+// returns the card when it still lives in the Address Book.
+func recordCardUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (string, error) {
 	if sent.Op == pushDelete {
-		return false, q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: collection.ID, Href: sent.Href})
+		return "", q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: collection.ID, Href: sent.Href})
 	}
-	bookID, live := collection.AddressBookID.String, false
+	bookID, live := collection.AddressBookID.String, ""
 	record := sqlcgen.UpsertDAVCardParams{CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: sent.ItemKind}
 	if sent.ItemKind == itemGroup {
 		row, err := q.GetContactGroup(ctx, sqlcgen.GetContactGroupParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
+			return "", err
 		}
-		live = err == nil && row.AddressBookID == bookID
-		record.GroupID = sql.NullString{String: row.ID, Valid: live}
+		if err == nil && row.AddressBookID == bookID {
+			live = row.ID
+		}
+		record.GroupID = sql.NullString{String: live, Valid: live != ""}
 	} else {
 		row, err := q.GetContact(ctx, sqlcgen.GetContactParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return false, err
+			return "", err
 		}
-		live = err == nil && row.AddressBookID == bookID
-		record.ContactID = sql.NullString{String: row.ID, Valid: live}
+		if err == nil && row.AddressBookID == bookID {
+			live = row.ID
+		}
+		record.ContactID = sql.NullString{String: live, Valid: live != ""}
 	}
 	return live, q.UpsertDAVCard(ctx, record)
 }
@@ -281,12 +285,11 @@ func newSyncedCardID(ctx context.Context, kind string, prefix id.Prefix) (string
 }
 
 // keepRemoteCard settles a card change the provider did not take: the
-// provider copy becomes the live local card and the local edit is saved as a
-// Sync Conflict. A Contact that was deleted or moved away comes back in the
-// synced Address Book.
+// provider copy becomes the live local card and, when review is set, the local
+// edit is saved as a Sync Conflict. A Contact that was deleted or moved away
+// comes back in the synced Address Book.
 func keepRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
-	remote *providersync.Object, reason, detail string) error {
-	ctx = withoutDAVPush(ctx)
+	remote *providersync.Object, reason, detail string, review bool) error {
 	workspace, bookID := collection.WorkspaceID, collection.AddressBookID.String
 	item := davCard{kind: sent.ItemKind, id: sent.EventID, workspace: workspace}
 	local, inBook := sent.Ical, false
@@ -341,14 +344,17 @@ func keepRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 			return err
 		}
 	}
-	if sent.Op == pushDelete && remote == nil {
-		return nil // Both sides agree the card is gone.
-	}
 	itemID := ""
 	if card, err := q.GetDAVCard(ctx, sqlcgen.GetDAVCardParams{CollectionID: collection.ID, Href: sent.Href}); err == nil {
 		itemID = davCardLocalID(card)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if err := refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, itemID); err != nil {
+		return err
+	}
+	if !review || (sent.Op == pushDelete && remote == nil) {
+		return nil // Remote wins silently, or both sides agree the card is gone.
 	}
 	conflictID, err := id.New(id.PrefixSyncConflict)
 	if err != nil {

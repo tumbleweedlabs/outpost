@@ -2548,6 +2548,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/conflicts/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep the local edit as a separate event
+         * @description Creates a new event with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. For a Contact conflict, use duplicateContactSyncConflict. The new event goes to the conflict's own Calendar unless target_id names another writable Calendar; on a provider Calendar it is uploaded like any new event.
+         */
+        post: operations["duplicateSyncConflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/conflicts/{id}/duplicate-contact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep the local edit of a Contact as a separate Contact
+         * @description Creates a new Contact with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. The new Contact goes to the conflict's own Address Book unless target_id names another writable Address Book; on a provider Address Book it is uploaded like any new Contact. Contact Group conflicts cannot be duplicated, since a second group with the same name would collide; keep the provider copy or overwrite it instead.
+         */
+        post: operations["duplicateContactSyncConflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/conflicts/{id}/keep-remote": {
         parameters: {
             query?: never;
@@ -2559,6 +2599,26 @@ export interface paths {
         put?: never;
         /** Keep the provider's copy and discard the local edit */
         post: operations["keepRemoteSyncConflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/conflicts/{id}/overwrite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the local edit to the provider in place of its copy
+         * @description Makes the local edit live again and sends it to the provider against the provider copy the conflict shows. If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar or Address Book, when a later sync brought a newer provider copy, or when another change to the item is still waiting to be sent. If the provider changes the item again before the upload lands, a new Sync Conflict keeps the edit.
+         */
+        post: operations["overwriteRemoteSyncConflict"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2684,6 +2744,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/connections/{id}/conflict-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Choose how a provider account settles version collisions
+         * @description Applies to collisions found from now on. Existing Sync Conflicts stay until the User resolves them.
+         */
+        post: operations["setSyncConflictPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/connections/{id}/conflicts": {
         parameters: {
             query?: never;
@@ -2695,6 +2775,26 @@ export interface paths {
         get: operations["listSyncConflicts"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/connections/{id}/conflicts/keep-remote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep the provider's copy for every conflict the User saw
+         * @description Discards the saved local edit of every conflict of the account up to and including through_id. Conflicts recorded after it, which the User has not seen yet, stay.
+         */
+        post: operations["keepRemoteSyncConflicts"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3575,6 +3675,14 @@ export interface components {
         DuplicateCalendarEventRequest: {
             calendar_id: string;
         };
+        DuplicateContactSyncConflictRequest: {
+            /** @description The writable Address Book to hold the copy. Defaults to the conflict's own Address Book. */
+            target_id?: string;
+        };
+        DuplicateSyncConflictRequest: {
+            /** @description The writable Calendar to hold the copy. Defaults to the conflict's own Calendar. */
+            target_id?: string;
+        };
         Edit: {
             department?: string;
             details?: components["schemas"]["Detail"][] | null;
@@ -3836,6 +3944,10 @@ export interface components {
              * @description Last update timestamp (UTC RFC 3339).
              */
             updated_at: string;
+        };
+        KeepRemoteSyncConflictsRequest: {
+            /** @description The newest conflict the User saw, usually the last one listed. */
+            through_id: string;
         };
         LimitsStruct: {
             /** Format: int64 */
@@ -4965,6 +5077,10 @@ export interface components {
         SetNotePinnedInputBody: {
             pinned: boolean;
         };
+        SetSyncConflictPolicyRequest: {
+            /** @enum {string} */
+            conflict_policy: "review" | "remote_wins" | "local_wins";
+        };
         SetupRequestBody: {
             /** @description Optional display name. */
             display_name?: string;
@@ -5221,11 +5337,28 @@ export interface components {
             /** @description Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only. */
             writable: boolean;
         };
+        SyncConflictChange: {
+            /** @enum {string} */
+            field: "summary" | "start" | "end" | "timezone" | "location" | "url" | "description" | "availability" | "recurrence" | "attendees" | "alarms" | "name" | "members" | "organization" | "emails" | "phones" | "addresses" | "urls" | "dates" | "title" | "nickname" | "note" | "other";
+            label: string;
+            /** @description The local value. Empty when the local edit does not have it. */
+            local: string;
+            /** @description The provider's value. Empty when the provider copy does not have it or was deleted. */
+            remote: string;
+        };
         SyncConflictDocument: {
+            /** @description The local Address Book that mirrors the provider Address Book. Empty for events. */
+            address_book_id: string;
+            /** @description The local Calendar that mirrors the provider Calendar. Empty for Contacts and Contact Groups. */
+            calendar_id: string;
+            /** @description Only the fields that differ between the provider copy and the local edit: event fields for an event, Contact or Contact Group fields for a card. */
+            changes: components["schemas"]["SyncConflictChange"][] | null;
             collection_id: string;
             connection_id: string;
             created_at: string;
             detail?: string;
+            /** @description Changes when a later sync brings a newer provider copy. Send it as If-Match to overwriteRemoteSyncConflict. */
+            etag: string;
             /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id. */
             event_id: string;
             id: string;
@@ -5248,12 +5381,16 @@ export interface components {
             /** @description The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it. */
             remote_icalendar: string;
             summary: string;
+            /** @description Whether Outpost may change the provider Calendar or Address Book now. Overwriting the provider copy needs it. */
+            writable: boolean;
         };
         SyncConflictResource: {
             collection_id: string;
             connection_id: string;
             created_at: string;
             detail?: string;
+            /** @description Changes when a later sync brings a newer provider copy. Send it as If-Match to overwriteRemoteSyncConflict. */
+            etag: string;
             /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id. */
             event_id: string;
             id: string;
@@ -5273,6 +5410,13 @@ export interface components {
             reason: "changed_remotely" | "deleted_remotely" | "rejected";
             summary: string;
         };
+        SyncConflictsResolvedBody: {
+            /**
+             * Format: int64
+             * @description How many conflicts were resolved.
+             */
+            resolved: number;
+        };
         SyncConnectionResource: {
             account_label?: string;
             /** @enum {string} */
@@ -5281,6 +5425,11 @@ export interface components {
             calendar_id: string;
             /** @description Remote Calendars of a provider account. */
             collections?: components["schemas"]["SyncCollectionResource"][] | null;
+            /**
+             * @description Provider accounts only. How a version collision is settled: review keeps the provider copy and saves the local edit as a Sync Conflict, remote_wins keeps the provider copy without saving the edit, and local_wins sends the edit again against the provider's new version. A change the provider refuses is always kept for review.
+             * @enum {string}
+             */
+            conflict_policy?: "review" | "remote_wins" | "local_wins";
             /**
              * Format: int64
              * @description Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts.
@@ -19932,6 +20081,7 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -20039,10 +20189,390 @@ export interface operations {
             };
         };
     };
+    duplicateSyncConflict: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DuplicateSyncConflictRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventDocument"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    duplicateContactSyncConflict: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DuplicateContactSyncConflictRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     keepRemoteSyncConflict: {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    overwriteRemoteSyncConflict: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+            };
             path: {
                 id: string;
             };
@@ -21061,6 +21591,129 @@ export interface operations {
             };
         };
     };
+    setSyncConflictPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetSyncConflictPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listSyncConflicts: {
         parameters: {
             query?: {
@@ -21083,6 +21736,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageSyncConflictResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    keepRemoteSyncConflicts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeepRemoteSyncConflictsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncConflictsResolvedBody"];
                 };
             };
             /** @description Bad Request */

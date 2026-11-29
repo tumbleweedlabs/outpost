@@ -426,6 +426,25 @@ func (q *Queries) DeleteSyncConflict(ctx context.Context, arg DeleteSyncConflict
 	return err
 }
 
+const deleteSyncConflictsThrough = `-- name: DeleteSyncConflictsThrough :execrows
+DELETE FROM sync_conflicts WHERE workspace_id = ?1 AND connection_id = ?2
+    AND id <= ?3
+`
+
+type DeleteSyncConflictsThroughParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	ConnectionID string `json:"connection_id"`
+	ThroughID    string `json:"through_id"`
+}
+
+func (q *Queries) DeleteSyncConflictsThrough(ctx context.Context, arg DeleteSyncConflictsThroughParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSyncConflictsThrough, arg.WorkspaceID, arg.ConnectionID, arg.ThroughID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteSyncOAuthApplication = `-- name: DeleteSyncOAuthApplication :exec
 DELETE FROM sync_oauth_applications WHERE id = ?
 `
@@ -576,7 +595,7 @@ func (q *Queries) FollowDAVCollection(ctx context.Context, arg FollowDAVCollecti
 }
 
 const getCollectionPushForEvent = `-- name: GetCollectionPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
 `
 
 type GetCollectionPushForEventParams struct {
@@ -602,13 +621,14 @@ func (q *Queries) GetCollectionPushForEvent(ctx context.Context, arg GetCollecti
 		&i.NextAttemptAt,
 		&i.Error,
 		&i.UpdatedAt,
+		&i.Overrides,
 		&i.ItemKind,
 	)
 	return i, err
 }
 
 const getCollectionPushForItem = `-- name: GetCollectionPushForItem :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE collection_id = ?1 AND item_kind = ?2
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ?1 AND item_kind = ?2
     AND event_id = ?3 LIMIT 1
 `
 
@@ -636,9 +656,27 @@ func (q *Queries) GetCollectionPushForItem(ctx context.Context, arg GetCollectio
 		&i.NextAttemptAt,
 		&i.Error,
 		&i.UpdatedAt,
+		&i.Overrides,
 		&i.ItemKind,
 	)
 	return i, err
+}
+
+const getContactCardByUID = `-- name: GetContactCardByUID :one
+SELECT card FROM contacts WHERE workspace_id = ? AND address_book_id = ? AND uid = ? LIMIT 1
+`
+
+type GetContactCardByUIDParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	AddressBookID string `json:"address_book_id"`
+	Uid           string `json:"uid"`
+}
+
+func (q *Queries) GetContactCardByUID(ctx context.Context, arg GetContactCardByUIDParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getContactCardByUID, arg.WorkspaceID, arg.AddressBookID, arg.Uid)
+	var card string
+	err := row.Scan(&card)
+	return card, err
 }
 
 const getDAVCard = `-- name: GetDAVCard :one
@@ -805,7 +843,8 @@ func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCol
 const getDAVConnection = `-- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, u.id AS user_id, u.status AS user_status
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, sc.conflict_policy,
+    u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -837,6 +876,7 @@ type GetDAVConnectionRow struct {
 	CalendarHomeUrl    string         `json:"calendar_home_url"`
 	AddressbookHomeUrl string         `json:"addressbook_home_url"`
 	ReadOnly           bool           `json:"read_only"`
+	ConflictPolicy     string         `json:"conflict_policy"`
 	UserID             string         `json:"user_id"`
 	UserStatus         string         `json:"user_status"`
 }
@@ -864,6 +904,7 @@ func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionPara
 		&i.CalendarHomeUrl,
 		&i.AddressbookHomeUrl,
 		&i.ReadOnly,
+		&i.ConflictPolicy,
 		&i.UserID,
 		&i.UserStatus,
 	)
@@ -930,7 +971,7 @@ func (q *Queries) GetDAVObjectForEvent(ctx context.Context, arg GetDAVObjectForE
 }
 
 const getDAVPush = `-- name: GetDAVPush :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE collection_id = ? AND href = ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ? AND href = ?
 `
 
 type GetDAVPushParams struct {
@@ -956,13 +997,14 @@ func (q *Queries) GetDAVPush(ctx context.Context, arg GetDAVPushParams) (DavPush
 		&i.NextAttemptAt,
 		&i.Error,
 		&i.UpdatedAt,
+		&i.Overrides,
 		&i.ItemKind,
 	)
 	return i, err
 }
 
 const getDAVPushForEvent = `-- name: GetDAVPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
 `
 
 type GetDAVPushForEventParams struct {
@@ -988,13 +1030,14 @@ func (q *Queries) GetDAVPushForEvent(ctx context.Context, arg GetDAVPushForEvent
 		&i.NextAttemptAt,
 		&i.Error,
 		&i.UpdatedAt,
+		&i.Overrides,
 		&i.ItemKind,
 	)
 	return i, err
 }
 
 const getSyncConflict = `-- name: GetSyncConflict :one
-SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, item_kind FROM sync_conflicts WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, version, item_kind FROM sync_conflicts WHERE workspace_id = ? AND id = ?
 `
 
 type GetSyncConflictParams struct {
@@ -1020,9 +1063,21 @@ func (q *Queries) GetSyncConflict(ctx context.Context, arg GetSyncConflictParams
 		&i.RemoteIcal,
 		&i.RemoteEtag,
 		&i.CreatedAt,
+		&i.Version,
 		&i.ItemKind,
 	)
 	return i, err
+}
+
+const getSyncConflictPolicy = `-- name: GetSyncConflictPolicy :one
+SELECT conflict_policy FROM sync_connections WHERE id = ?
+`
+
+func (q *Queries) GetSyncConflictPolicy(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getSyncConflictPolicy, id)
+	var conflict_policy string
+	err := row.Scan(&conflict_policy)
+	return conflict_policy, err
 }
 
 const getSyncConnectionKind = `-- name: GetSyncConnectionKind :one
@@ -1247,7 +1302,7 @@ func (q *Queries) ListAddressBookGroupIDs(ctx context.Context, arg ListAddressBo
 }
 
 const listCollectionPushes = `-- name: ListCollectionPushes :many
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE collection_id = ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ?
 `
 
 func (q *Queries) ListCollectionPushes(ctx context.Context, collectionID string) ([]DavPush, error) {
@@ -1274,6 +1329,7 @@ func (q *Queries) ListCollectionPushes(ctx context.Context, collectionID string)
 			&i.NextAttemptAt,
 			&i.Error,
 			&i.UpdatedAt,
+			&i.Overrides,
 			&i.ItemKind,
 		); err != nil {
 			return nil, err
@@ -1378,7 +1434,7 @@ func (q *Queries) ListDAVCollections(ctx context.Context, arg ListDAVCollections
 const listDAVConnections = `-- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
     d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
-    d.read_only,
+    d.read_only, sc.conflict_policy,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
     (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
@@ -1409,6 +1465,7 @@ type ListDAVConnectionsRow struct {
 	AuthKind       string         `json:"auth_kind"`
 	Refreshable    bool           `json:"refreshable"`
 	ReadOnly       bool           `json:"read_only"`
+	ConflictPolicy string         `json:"conflict_policy"`
 	PendingChanges int64          `json:"pending_changes"`
 	FailedChanges  int64          `json:"failed_changes"`
 	Conflicts      int64          `json:"conflicts"`
@@ -1437,6 +1494,7 @@ func (q *Queries) ListDAVConnections(ctx context.Context, arg ListDAVConnections
 			&i.AuthKind,
 			&i.Refreshable,
 			&i.ReadOnly,
+			&i.ConflictPolicy,
 			&i.PendingChanges,
 			&i.FailedChanges,
 			&i.Conflicts,
@@ -1547,7 +1605,7 @@ func (q *Queries) ListDueDAVConnections(ctx context.Context, arg ListDueDAVConne
 }
 
 const listDueDAVPushes = `-- name: ListDueDAVPushes :many
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
 `
 
 type ListDueDAVPushesParams struct {
@@ -1579,6 +1637,7 @@ func (q *Queries) ListDueDAVPushes(ctx context.Context, arg ListDueDAVPushesPara
 			&i.NextAttemptAt,
 			&i.Error,
 			&i.UpdatedAt,
+			&i.Overrides,
 			&i.ItemKind,
 		); err != nil {
 			return nil, err
@@ -1595,7 +1654,7 @@ func (q *Queries) ListDueDAVPushes(ctx context.Context, arg ListDueDAVPushesPara
 }
 
 const listSyncConflicts = `-- name: ListSyncConflicts :many
-SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, item_kind FROM sync_conflicts WHERE workspace_id = ?1 AND connection_id = ?2
+SELECT id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail, local_op, local_ical, remote_ical, remote_etag, created_at, version, item_kind FROM sync_conflicts WHERE workspace_id = ?1 AND connection_id = ?2
     AND id > ?3
 ORDER BY id LIMIT ?4
 `
@@ -1636,6 +1695,7 @@ func (q *Queries) ListSyncConflicts(ctx context.Context, arg ListSyncConflictsPa
 			&i.RemoteIcal,
 			&i.RemoteEtag,
 			&i.CreatedAt,
+			&i.Version,
 			&i.ItemKind,
 		); err != nil {
 			return nil, err
@@ -1802,7 +1862,7 @@ func (q *Queries) MarkDAVConnectionsForRecovery(ctx context.Context, userID stri
 }
 
 const nextDuePush = `-- name: NextDuePush :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, item_kind FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
 ORDER BY updated_at, collection_id, href LIMIT 1
 `
 
@@ -1829,9 +1889,37 @@ func (q *Queries) NextDuePush(ctx context.Context, arg NextDuePushParams) (DavPu
 		&i.NextAttemptAt,
 		&i.Error,
 		&i.UpdatedAt,
+		&i.Overrides,
 		&i.ItemKind,
 	)
 	return i, err
+}
+
+const overrideDAVPush = `-- name: OverrideDAVPush :one
+UPDATE dav_pushes SET base_etag = ?1, overrides = overrides + 1, attempts = 0, error = '',
+    next_attempt_at = ?2
+WHERE collection_id = ?3 AND href = ?4 RETURNING overrides
+`
+
+type OverrideDAVPushParams struct {
+	BaseEtag     string `json:"base_etag"`
+	Now          string `json:"now"`
+	CollectionID string `json:"collection_id"`
+	Href         string `json:"href"`
+}
+
+// local_wins sends the unsent change again against the provider's new
+// version, at once.
+func (q *Queries) OverrideDAVPush(ctx context.Context, arg OverrideDAVPushParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, overrideDAVPush,
+		arg.BaseEtag,
+		arg.Now,
+		arg.CollectionID,
+		arg.Href,
+	)
+	var overrides int64
+	err := row.Scan(&overrides)
+	return overrides, err
 }
 
 const rebaseDAVPush = `-- name: RebaseDAVPush :exec
@@ -1846,6 +1934,39 @@ type RebaseDAVPushParams struct {
 
 func (q *Queries) RebaseDAVPush(ctx context.Context, arg RebaseDAVPushParams) error {
 	_, err := q.db.ExecContext(ctx, rebaseDAVPush, arg.BaseEtag, arg.CollectionID, arg.Href)
+	return err
+}
+
+const refreshSyncConflicts = `-- name: RefreshSyncConflicts :exec
+UPDATE sync_conflicts SET remote_ical = ?1, remote_etag = ?2,
+    event_id = ?3, version = version + 1,
+    reason = CASE
+        WHEN reason = 'changed_remotely' AND ?2 = '' THEN 'deleted_remotely'
+        WHEN reason = 'deleted_remotely' AND ?2 <> '' THEN 'changed_remotely'
+        ELSE reason END
+WHERE collection_id = ?4 AND href = ?5
+    AND (remote_etag <> ?2 OR remote_ical <> ?1 OR event_id <> ?3)
+`
+
+type RefreshSyncConflictsParams struct {
+	RemoteIcal   string `json:"remote_ical"`
+	RemoteEtag   string `json:"remote_etag"`
+	EventID      string `json:"event_id"`
+	CollectionID string `json:"collection_id"`
+	Href         string `json:"href"`
+}
+
+// A later sync changed the provider copy behind open conflicts. Their
+// comparison shows the provider's current copy, and their version grows so a
+// resolution made against the older copy is refused.
+func (q *Queries) RefreshSyncConflicts(ctx context.Context, arg RefreshSyncConflictsParams) error {
+	_, err := q.db.ExecContext(ctx, refreshSyncConflicts,
+		arg.RemoteIcal,
+		arg.RemoteEtag,
+		arg.EventID,
+		arg.CollectionID,
+		arg.Href,
+	)
 	return err
 }
 
@@ -2126,6 +2247,25 @@ func (q *Queries) SetDAVConnectionReadOnly(ctx context.Context, arg SetDAVConnec
 	return err
 }
 
+const setSyncConflictPolicy = `-- name: SetSyncConflictPolicy :execrows
+UPDATE sync_connections SET conflict_policy = ?1
+WHERE workspace_id = ?2 AND id = ?3
+`
+
+type SetSyncConflictPolicyParams struct {
+	ConflictPolicy string `json:"conflict_policy"`
+	WorkspaceID    string `json:"workspace_id"`
+	ID             string `json:"id"`
+}
+
+func (q *Queries) SetSyncConflictPolicy(ctx context.Context, arg SetSyncConflictPolicyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setSyncConflictPolicy, arg.ConflictPolicy, arg.WorkspaceID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setSyncConnectionState = `-- name: SetSyncConnectionState :exec
 UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?
 `
@@ -2399,7 +2539,7 @@ INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_k
 VALUES (?1, ?2, ?3, ?4, ?5, ?6,
     ?7, ?8, ?9, ?10, ?11, ?11)
 ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
-    summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, error = '',
+    summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at
 `
 

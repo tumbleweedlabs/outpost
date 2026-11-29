@@ -30,15 +30,21 @@ type SyncConflictResource struct {
 	Detail       string `json:"detail,omitempty"`
 	LocalOp      string `json:"local_op" enum:"put,delete" doc:"Whether the unsent local change saved or deleted the item."`
 	CreatedAt    string `json:"created_at"`
+	ETag         string `json:"etag" doc:"Changes when a later sync brings a newer provider copy. Send it as If-Match to overwriteRemoteSyncConflict."`
 }
 
 type SyncConflictDocument struct {
 	SyncConflictResource
-	LocalICalendar  string `json:"local_icalendar" doc:"The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy."`
-	RemoteICalendar string `json:"remote_icalendar" doc:"The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it."`
+	CalendarID      string               `json:"calendar_id" doc:"The local Calendar that mirrors the provider Calendar. Empty for Contacts and Contact Groups."`
+	AddressBookID   string               `json:"address_book_id" doc:"The local Address Book that mirrors the provider Address Book. Empty for events."`
+	Writable        bool                 `json:"writable" doc:"Whether Outpost may change the provider Calendar or Address Book now. Overwriting the provider copy needs it."`
+	LocalICalendar  string               `json:"local_icalendar" doc:"The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy."`
+	RemoteICalendar string               `json:"remote_icalendar" doc:"The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it."`
+	Changes         []SyncConflictChange `json:"changes" doc:"Only the fields that differ between the provider copy and the local edit: event fields for an event, Contact or Contact Group fields for a card."`
 }
 
 type syncConflictOutput struct {
+	ETag         string `header:"ETag"`
 	CacheControl string `header:"Cache-Control"`
 	Body         SyncConflictDocument
 }
@@ -54,6 +60,7 @@ func conflictJSON(row sqlcgen.SyncConflict) SyncConflictResource {
 	out := SyncConflictResource{
 		ID: row.ID, ConnectionID: row.ConnectionID, CollectionID: row.CollectionID, Kind: row.ItemKind, ItemID: row.EventID,
 		Summary: row.Summary, Reason: row.Reason, Detail: row.Detail, LocalOp: row.LocalOp, CreatedAt: row.CreatedAt,
+		ETag: calendarETag(row.ID, row.Version),
 	}
 	if row.ItemKind == itemEvent {
 		out.EventID = row.EventID
@@ -152,17 +159,33 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		var row sqlcgen.SyncConflict
+		var out syncConflictOutput
 		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			row, err = q.GetSyncConflict(ctx, sqlcgen.GetSyncConflictParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
-			return err
+			row, err := q.GetSyncConflict(ctx, sqlcgen.GetSyncConflictParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+			if err != nil {
+				return err
+			}
+			collection, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: p.WorkspaceID, ID: row.CollectionID})
+			if err != nil {
+				return err
+			}
+			connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
+			if err != nil {
+				return err
+			}
+			resource := conflictJSON(row)
+			out = syncConflictOutput{ETag: resource.ETag, CacheControl: privateCalendar, Body: SyncConflictDocument{
+				SyncConflictResource: resource, CalendarID: collection.CalendarID.String, AddressBookID: collection.AddressBookID.String,
+				Writable:       (collection.CalendarID.Valid || collection.AddressBookID.Valid) && !davReadOnly(collection, connectionReadOnly),
+				LocalICalendar: row.LocalIcal, RemoteICalendar: row.RemoteIcal,
+				Changes: conflictChanges(ctx, q, row, collection),
+			}}
+			return nil
 		})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return &syncConflictOutput{CacheControl: privateCalendar, Body: SyncConflictDocument{
-			SyncConflictResource: conflictJSON(row), LocalICalendar: row.LocalIcal, RemoteICalendar: row.RemoteIcal,
-		}}, nil
+		return &out, nil
 	})
 
 	keep := syncOperation("keepRemoteSyncConflict", http.MethodPost, syncConflictsPath+"/{id}/keep-remote", "Keep the provider's copy and discard the local edit")
@@ -181,6 +204,17 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 			return nil, recordCalendarChange(ctx, deps, q, workspace, "sync_connection", row.ConnectionID, "", "", wsync.OpUpsert)
 		})
 	})
+
+	registerConflictResolutions(api, deps)
+}
+
+// conflictLocalCopy is what the local side of a conflict would make the
+// item: nothing, for a local delete.
+func conflictLocalCopy(row sqlcgen.SyncConflict) string {
+	if row.LocalOp == pushDelete {
+		return ""
+	}
+	return row.LocalIcal
 }
 
 // eventSyncState reports an unsent or failing upload of the event.
