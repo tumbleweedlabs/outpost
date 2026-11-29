@@ -127,13 +127,27 @@ func editorTimezone(payload Payload, zone string, loc *time.Location) string {
 	if !found {
 		return ""
 	}
+	return timezoneDefinition(zone, loc, first, last, payload.Recurring)
+}
 
+// TimezoneDefinition returns a VTIMEZONE for an IANA zone with the offsets
+// active from first to last, or every later transition for a recurring
+// event. It is empty for a zone this runtime does not know.
+func TimezoneDefinition(zone string, first, last time.Time, recurring bool) string {
+	loc, err := time.LoadLocation(zone)
+	if err != nil || zone == "" || zone == "UTC" || zone == "Local" {
+		return ""
+	}
+	return timezoneDefinition(zone, loc, first, last, recurring)
+}
+
+func timezoneDefinition(zone string, loc *time.Location, first, last time.Time, recurring bool) string {
 	var out strings.Builder
 	out.WriteString("BEGIN:VTIMEZONE\r\n")
 	writeContentLine(&out, "TZID:"+zone)
 	writeContentLine(&out, generatedTimezone+":TRUE")
 	first = first.Add(-48 * time.Hour)
-	if payload.Recurring {
+	if recurring {
 		writeSeriesObservances(&out, loc, first)
 	} else {
 		for _, transition := range editorObservances(loc, first, last) {

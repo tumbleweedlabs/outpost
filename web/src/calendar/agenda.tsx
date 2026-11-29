@@ -6,7 +6,7 @@ import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { changeSummary, collectionStatus } from '../settings/sync-accounts';
+import { accountKinds, changeSummary, collectionStatus } from '../settings/sync-accounts';
 import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
 import { PillarLayout } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
@@ -431,7 +431,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
           {calendars.data?.filter((calendar) => !calendar.sync_connection_id).map(calendarRow)}
           <button type="button" className="secondary-button" disabled={pending} onClick={() => setImportOpen(true)}>Import events</button>
         </div>
-        {subscriptions.data?.filter(({ kind }) => kind === 'caldav').map((account) => {
+        {subscriptions.data?.filter(({ kind }) => accountKinds.includes(kind)).map((account) => {
           const synced = calendars.data?.filter((calendar) => calendar.sync_connection_id === account.id) ?? [];
           if (synced.length === 0) return null;
           return <div className="calendar-collection" key={account.id}>
@@ -450,7 +450,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         <div className="calendar-collection">
           <div className="calendar-sidebar-heading"><h2>Subscriptions</h2></div>
           {calendars.data?.filter((calendar) => !!calendar.sync_connection_id &&
-            !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && kind === 'caldav')).map((calendar) => {
+            !subscriptions.data?.some(({ id, kind }) => id === calendar.sync_connection_id && accountKinds.includes(kind))).map((calendar) => {
             const subscription = subscriptions.data?.find(({ id }) => id === calendar.sync_connection_id);
             return <div key={calendar.id}>
               {calendarRow(calendar)}
