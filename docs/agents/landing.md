@@ -1,24 +1,34 @@
 # Landing work
 
-A spec is built on a spec branch and lands on `master` as one PR, advanced by
-the landing queue
-([ADR-0024](../adr/0024-specs-land-as-one-pr-through-the-landing-queue.md)).
-Pushing to a spec branch runs no CI, and neither does opening a PR: the queue
-dispatches the one required `go` + `contract` pass when the PR reaches the
-front, freshly updated from `master`. The `Protect master` ruleset requires a PR
-with those two checks on a branch that is up to date with `master`, forbids
-force-pushes and deletion, and lets the repository admin role bypass it for
-[docs pushed straight to `master`](#straight-to-master). GitHub's native
-merge queue is unavailable for this private repository; `advance-queue.yml`
-fills that role.
+A spec is built on a spec branch and lands on `master` as one PR
+([ADR-0024](../adr/0024-specs-build-on-a-spec-branch-and-land-as-one-pr.md)).
+Pushing to a spec branch runs no CI. Opening a PR to `master` starts the two
+required checks, `go` and `contract`, on GitHub-hosted runners, and every push
+to the PR runs them again. The `Protect master` ruleset requires a PR with
+those two checks, forbids force-pushes and deletion, and lets the repository admin role bypass it for
+[docs pushed straight to `master`](#straight-to-master).
 
 In the commands below, `<spec branch>` is the name on the spec issue's
 `Branch:` line, such as `spec/168-v0.2.0-alpha`.
 
 ## Start
 
-First look for open PRs labeled `parked` or `needs-integration` and repair
-those — they are closer to done than anything you would start.
+First look for stuck PRs to `master` and land those — they are closer to done
+than anything you would start:
+
+```sh
+gh pr list -R tumbleweedlabs/outpost --base master \
+  --json number,title,isDraft,mergeStateStatus,statusCheckRollup \
+  --jq '.[] | "#\(.number) \(.title): draft=\(.isDraft) \(.mergeStateStatus) checks=\([.statusCheckRollup[] | .conclusion // .status] | unique | join(","))"'
+```
+
+A draft, or a PR whose checks are still running, belongs to the session that
+opened it: leave it alone. A PR is stuck when a check failed
+([Failed checks](#failed-checks)) or it is `DIRTY`, which means it conflicts
+with `master` ([Resolve a conflict](#resolve-a-conflict)).
+Two sessions pushing to one PR restart each other's CI, so when you can't
+tell whether a session is still working on a stuck PR, ask the user before
+you push to it.
 
 **Find the spec branch.** A ticket's spec is its parent issue:
 
@@ -70,7 +80,7 @@ Chromium scenario while iterating. Before review, verify each layer the ticket
 touches. Then run `make check-new-tests BASE=origin/<spec branch>`, which
 reruns the tests you added or changed until a flaky one shows itself. Nothing
 runs in CI until the spec PR, so a flake caught here costs minutes and one
-caught there parks the whole spec.
+caught there costs the whole spec another 20-minute pass.
 
 Settle the one critic review (`AGENTS.md`), recheck the affected behavior and
 commit.
@@ -121,18 +131,17 @@ then remove the ticket worktree and delete the ticket branch.
 
 ## Merge `master` into the spec branch
 
-Do this before each wave of tickets and before opening the spec PR, in a
-worktree that has the spec branch checked out and matches `origin`:
+Do this before each wave of tickets and right before opening the spec PR, in
+a worktree that has the spec branch checked out and matches `origin`:
 
 ```sh
 git fetch origin
-git rev-list --count origin/<spec branch>..origin/master   # 0 means nothing to do
+git rev-list --count HEAD..origin/master   # 0 means nothing to do
 git -c rerere.enabled=false merge origin/master
 scripts/renumber-migrations origin/master
 ```
 
-Resolve conflicts as in
-[Resolve a conflict](#resolve-a-conflict-needs-integration), regenerate
+Resolve conflicts as in [Resolve a conflict](#resolve-a-conflict), regenerate
 contracts if the merge touched them, run the checks for what the merge
 changed, and push. Tickets already in flight pick the merge up when they merge
 the spec branch in before pushing.
@@ -146,32 +155,38 @@ asks to land what is there.
    Under `/implement-spec`, its `/code-review` of the whole spec branch runs
    now, and its findings are fixed before the next step.
 2. Run the full [local preflight](../../README.md#local-verification) and
-   `make check-new-tests BASE=origin/master`. The preflight is the only
-   verification of the whole spec before the queue's single CI pass, so don't
-   skimp on it — and remember CI builds only what you commit and push.
-3. Push the spec branch and open the PR against `master`. Its body has one
+   `make check-new-tests BASE=origin/master`. A failure found here costs
+   nothing; one found in CI costs a 20-minute pass on metered runners. And
+   remember CI builds only what you commit and push.
+3. Check `master` once more. The preflight takes long enough for `master`
+   to move, and CI will test your branch merged with whatever `master` is
+   when the PR opens:
+
+   ```sh
+   git fetch origin
+   git diff --stat HEAD...origin/master   # what master gained since your merge
+   ```
+
+   Nothing, or only docs, needs nothing. If `master` gained code, merge it in
+   again as in step 1 and rerun the checks that merge affects. If another
+   code PR to `master` is open, let it merge first when you can, then do the
+   same: see [When two code PRs overlap](#when-two-code-prs-overlap).
+4. Push the spec branch and open the PR against `master`. Its body has one
    `Closes #<ticket>` line for each ticket on the branch (the open sub-issues
    labeled `on-spec-branch`), and `Closes #<spec>` when every ticket of the
    spec is on it. If the spec has tickets still to build, write
-   `Part of #<spec>` instead.
-4. Arm auto-merge: `gh pr merge <n> -R tumbleweedlabs/outpost --auto --merge
-   --delete-branch`. Arming enrolls the PR in the landing queue. Passing `-R`
-   keeps `gh` from switching the worktree to `master`, which is checked out
-   elsewhere. A merge commit keeps the reviewed commits reachable from
-   `master`; leave squash and rebase unused.
-5. Kick the queue once:
-   `gh workflow run advance-queue.yml -R tumbleweedlabs/outpost`.
-6. Stop changing the branch — the queue drives from here. It updates the
-   branch when the PR reaches the front, dispatches the `go` + `contract` run,
-   auto-merge lands it on green, and the merge advances the next PR. Keep
-   watching the PR until it merges (in T3 Code, `watch_pull_request`); touch
-   it again only when:
-   - the run fails even after the queue's one automatic retry → see
-     [Failed checks](#failed-checks);
-   - the PR is labeled `needs-integration` → see
-     [Resolve a conflict](#resolve-a-conflict-needs-integration).
-7. Confirm the merge and that the spec and every ticket closed, write the
-   completion report, then remove the spec worktree.
+   `Part of #<spec>` instead. Opening the PR starts `go` and `contract`.
+5. Arm auto-merge: `gh pr merge <n> -R tumbleweedlabs/outpost --auto --merge
+   --delete-branch`. Passing `-R` keeps `gh` from switching the worktree to
+   `master`, which is checked out elsewhere. A merge commit keeps the reviewed
+   commits reachable from `master`; leave squash and rebase unused.
+6. Watch the PR until it merges (in T3 Code, `watch_pull_request`). The
+   checks take about 20 minutes. Act when:
+   - a check fails → see [Failed checks](#failed-checks);
+   - GitHub reports a conflict with `master` → see
+     [Resolve a conflict](#resolve-a-conflict).
+7. Confirm the merge and that every issue the PR said it closes is closed,
+   write the completion report, then remove the spec worktree.
 
 A spec whose PR merged with tickets still to build gets its branch back the
 same way it started: cut `spec/<issue>-<slug>` from `origin/master` again
@@ -184,9 +199,10 @@ code) skips the spec branch. Build it in its own worktree on
 `feat/<issue>-<slug>` cut from `origin/master`, verify it, run
 `make check-new-tests BASE=origin/master`, and settle the one critic review.
 For changes spanning layers, builds, CI or uncertain scope, run the full local
-preflight. If it adds a migration, run `git fetch origin` and
-`scripts/renumber-migrations origin/master` first. Then push the branch, open
-a PR with `Closes #<issue>`, and follow steps 4–7 of
+preflight. Right before opening the PR, run `git fetch origin`, merge
+`origin/master` if it moved, and run `scripts/renumber-migrations
+origin/master` if the ticket adds a migration. Then push the branch, open a PR
+with `Closes #<issue>`, and follow steps 5–7 of
 [Open the spec PR](#open-the-spec-pr).
 
 ## Straight to `master`
@@ -204,13 +220,41 @@ that bypass is missing.
 Stop and tell the user, who owns the repository settings. Leave the ruleset
 alone and open no PR unless they ask for one.
 
-## Resolve a conflict (`needs-integration`)
+## When two code PRs overlap
 
-The queue merges `master` into PR branches server-side, so on a PR you merge
-by hand only when GitHub reports a conflict. Use
-`git -c rerere.enabled=false merge origin/master`: this host enables rerere
-globally, and a stale recorded resolution can silently drop work from either
-side. The same goes for every merge into or out of a spec branch.
+A PR merges on its last green run, even if `master` has moved since. The
+ruleset does not ask for the branch to contain the newest `master`, and a
+docs push to `master` never matters to an open PR.
+
+The one case to watch is two code PRs open at once. Each is tested against a
+`master` without the other, so both can pass and still break `master`
+together. Two migrations that took the same number is the usual way. Nothing
+tests `master` after a merge; that risk is accepted.
+
+- **Yours is still open when the other merges**: merge `master` in, in the
+  PR's worktree, with `git fetch origin` and
+  `git -c rerere.enabled=false merge origin/master`.
+  [Renumber a migration](#renumber-a-migration) if both added one, regenerate
+  contracts if the merge touched them, recheck what the merge affects, and
+  push. The push starts `go` and `contract` again and auto-merge stays armed.
+  The update earns no new critic review.
+- **Both have already merged**: run the checks on `master` once with
+  `gh workflow run ci.yml -R tumbleweedlabs/outpost --ref master`, and fix a
+  failure as a one-off ticket.
+
+## Resolve a conflict
+
+GitHub will not merge a PR that conflicts with `master`, and starts no CI run
+on it until the conflict is gone. It reports the conflict as `DIRTY`:
+
+```sh
+gh pr view <n> -R tumbleweedlabs/outpost --json mergeStateStatus --jq .mergeStateStatus
+```
+
+Merge by hand with `git -c rerere.enabled=false merge <branch>`: this host
+enables rerere globally, and a stale recorded resolution can silently drop
+work from either side. That goes for every merge into or out of a spec branch
+or a PR branch.
 
 - **Generated contracts** (`api/openapi.json`, `web/src/api/schema.d.ts`,
   `internal/db/sqlcgen/**`): take either side, then regenerate with
@@ -219,8 +263,8 @@ side. The same goes for every merge into or out of a spec branch.
 - **Migrations**: see [Renumber a migration](#renumber-a-migration).
 - **Other conflicts**: resolve them so both sides keep their behavior.
 
-Recheck the affected behavior and push. The queue clears the label and
-re-queues the PR on its own. An integration fix earns no new critic review.
+Recheck the affected behavior and push. An integration fix earns no new critic
+review.
 
 ## Renumber a migration
 
@@ -244,56 +288,22 @@ worktree, `origin/master` on a spec branch or a one-off ticket.
 
 ## Failed checks
 
-The queue reruns a failed pass once by itself. A second failure parks the PR
-(`parked` label, one comment naming the run) and the queue advances past it,
-so a red PR never blocks the line.
+A red check blocks the merge and auto-merge stays armed, so the PR lands by
+itself once the checks are green.
 
 - **`TestMigrationNumbersUniqueAndContiguous` failed**: `master` took one of
   your migration numbers first → [Renumber a migration](#renumber-a-migration).
 - **A test failed**: reproduce it locally with the focused test. If it fails,
-  fix it on the PR branch and push. If it passes locally, it failed twice up
-  there, so don't shrug it off as flaky: look for an open
-  `Flaky test: <package>.<Test>` issue from the nightly stress run (comment on
-  it, or file the test fix as its own ticket if there is none), then rerun
-  with `gh run rerun <run-id> --failed`.
-- **No test failed** (a lost runner, a failed setup step): check the runners
-  (below), then rerun the failed job. If GitHub reports an outage or billing
-  block, stop publishing and tell the user. Leave the PR open.
-
-Remove the `parked` label only after you have pushed new commits or the rerun
-is green — unparking over the same failed run just parks the PR again. The PR
-then rejoins the queue at its place.
-
-## Checks that never start
-
-Required CI runs on self-hosted runners on the development machine while the
-`CI_RUNS_ON` repository variable is set
-([ADR-0023](../adr/0023-required-ci-runs-on-a-self-hosted-runner.md)). The
-queue does not dispatch while that variable is set and no runner is online —
-an asleep machine pauses the queue rather than parking healthy PRs. If a
-dispatched `go` or `contract` stays queued, check the runners with
-`gh api repos/tumbleweedlabs/outpost/actions/runners --jq '.runners[] | "\(.name) \(.status)"'`.
-When they are offline, either ask the user to bring them back with
-`sudo systemctl start outpost-ci-runner@{1,2}` (it needs their sudo password),
-or move CI to hosted runners with
-`gh variable delete CI_RUNS_ON -R tumbleweedlabs/outpost`. A queued job keeps
-the runner it was queued for, so after deleting the variable cancel the run
-(`gh run cancel <run-id>`) and rerun it (`gh run rerun <run-id>`). Tell the
-user the variable is deleted so they can restore it when the runners are back.
-Don't wait on jobs that can't start.
-
-## The queue's token
-
-`advance-queue.yml` authenticates with the `QUEUE_TOKEN` repository secret: a
-fine-grained PAT owned by the user with **Pull requests: write**, **Actions:
-write**, **Contents: write** (branch updates push a merge commit) and
-**Administration: read** (runner status) on this repository. It exists because events
-created with a workflow's own `GITHUB_TOKEN` cannot start other workflows —
-without it, dispatched CI would never run. Fine-grained PATs expire within a
-year. When the queue fails with an auth error, ask the user to mint a
-replacement (github.com → Settings → Developer settings → Fine-grained
-tokens) and store it with
-`gh secret set QUEUE_TOKEN -R tumbleweedlabs/outpost`.
+  fix it on the PR branch and push. If it passes locally, rerun the failed job
+  once with `gh run rerun <run-id> --failed -R tumbleweedlabs/outpost`. A test
+  that passes on the rerun is flaky: open a `Flaky test: <package>.<Test>`
+  issue labeled `bug` and `needs-triage` with the failing output and the run
+  link, or comment on the one that exists. If it fails again, treat it as a
+  real failure that your machine doesn't show.
+- **No test failed** (a lost runner, a failed setup step): rerun the failed
+  job. If GitHub reports an outage, or that the account is out of Actions
+  minutes (hosted runners are metered for this private repository), stop and
+  tell the user. Leave the PR open.
 
 ## Recovering a backlog
 
