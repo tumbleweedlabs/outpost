@@ -40,7 +40,7 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
-.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-ci-runner check-new-tests test-check-new-tests preflight
+.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -89,11 +89,10 @@ check-new-tests:
 test-check-new-tests:
 	scripts/check-new-tests.test.sh
 
-# Lints the self-hosted runner installer and the interop scripts. CI requires
-# shellcheck.
-check-ci-runner:
+# Lints the interop scripts. CI requires shellcheck.
+check-interop-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck -x scripts/ci-runner/*.sh scripts/interop/setup scripts/interop/lock; \
+		shellcheck -x scripts/interop/setup scripts/interop/lock; \
 	elif [ -n "$$CI" ]; then \
 		echo "shellcheck is required in CI" >&2; exit 1; \
 	else \
@@ -103,7 +102,7 @@ check-ci-runner:
 ci-contract:
 	$(MAKE) check-land-group
 	$(MAKE) check-renumber-migrations
-	$(MAKE) check-ci-runner
+	$(MAKE) check-interop-scripts
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary
