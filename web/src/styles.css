@@ -688,6 +688,19 @@
   .calendar-workspace { @apply min-w-0 space-y-4 p-4; }
   .calendar-toolbar, .calendar-range, .calendar-period, .calendar-views { @apply flex flex-wrap items-center gap-2; }
   .calendar-toolbar { @apply justify-between; }
+  .calendar-search { @apply min-w-0 space-y-3; }
+  .calendar-search header { @apply flex flex-wrap items-center justify-between gap-2; }
+  .calendar-search form { @apply flex flex-wrap items-end gap-3; }
+  .calendar-search form > div { @apply grid min-w-0 gap-1 text-sm; }
+  .calendar-search-query { @apply w-full; }
+  .calendar-search ul { @apply space-y-2; }
+  .calendar-search li a {
+    @apply grid gap-1 rounded-md p-3;
+    background: var(--bg-subtle);
+    overflow-wrap: anywhere;
+  }
+  .calendar-search li a:hover { background: var(--selection-bg); }
+  .calendar-search li small { color: var(--text-secondary); }
   .calendar-range h2 { @apply text-sm font-semibold; }
   .calendar-range p { @apply font-semibold; }
   .calendar-range span { @apply text-xs; color: var(--text-secondary); }
@@ -718,6 +731,7 @@
   .calendar-preferences summary { @apply cursor-pointer; }
   .calendar-preferences fieldset { @apply mt-2 grid gap-2; }
   .calendar-preferences label { @apply grid gap-0.5; }
+  .calendar-search input, .calendar-search select,
   .calendar-preferences select, .calendar-editor input:not([type="checkbox"]), .calendar-editor select {
     @apply min-w-0 max-w-full rounded px-2 py-1;
     border: 1px solid var(--border-hairline);
