@@ -3583,6 +3583,7 @@ export interface components {
              * @description Distinct Notes with this tag or one of its descendants.
              */
             count: number;
+            /** @description Normalized tag path without a leading hash. */
             path: string;
         };
         NoteTagList: {
