@@ -676,6 +676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/reminders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List due Calendar reminders */
+        get: operations["listCalendarReminders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendars": {
         parameters: {
             query?: never;
@@ -2382,6 +2399,15 @@ export interface components {
             username: string;
             workspace_id: string;
         };
+        AlarmOffset: {
+            /** Format: int64 */
+            minutes_before: number;
+            /**
+             * Format: int64
+             * @description Position in the current event document. Omit when adding an alarm.
+             */
+            position?: number;
+        };
         AppPasswordRepresentation: {
             /** @enum {string} */
             access: "read_only" | "read_write";
@@ -2445,6 +2471,7 @@ export interface components {
             count: number;
         };
         CalendarEventDocument: {
+            alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
@@ -2461,6 +2488,11 @@ export interface components {
             id: string;
             location?: string;
             occurrence_details?: components["schemas"]["Details"];
+            /**
+             * Format: int64
+             * @description Number of native alarms whose offsets the editor does not change.
+             */
+            other_alarms: number;
             recurrence?: components["schemas"]["RecurrenceRule"];
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;
@@ -2513,6 +2545,14 @@ export interface components {
             color?: string;
             hidden?: boolean;
             name?: string;
+        };
+        CalendarReminderResource: {
+            /** @description Occurrence start date in the requested Calendar time zone. */
+            date: string;
+            due_at: string[] | null;
+            event_id: string;
+            recurrence_id?: string;
+            summary: string;
         };
         CalendarResource: {
             /** @description Local display color as #RRGGBB. */
@@ -2666,6 +2706,8 @@ export interface components {
             scope: "dav";
         };
         CreateCalendarEventInputBody: {
+            /** @description Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences. */
+            alarm_offsets?: components["schemas"]["AlarmOffset"][] | null;
             /** @description Attendee email addresses. An empty list removes email attendees. */
             attendees?: string[] | null;
             /** @enum {string} */
@@ -2768,12 +2810,18 @@ export interface components {
             value: string;
         };
         Details: {
+            alarm_offsets: components["schemas"]["AlarmOffset"][] | null;
             attendees: string[] | null;
             /** @enum {string} */
             availability: "busy" | "free";
             description?: string;
             end_timezone?: string;
             location?: string;
+            /**
+             * Format: int64
+             * @description Number of native alarms whose offsets the editor does not change.
+             */
+            other_alarms: number;
             timezone?: string;
             url?: string;
             /** @description Exclusive source wall time, empty when no timed end is projected. */
@@ -2857,6 +2905,8 @@ export interface components {
             photo?: string;
         };
         EditCalendarEventRequest: {
+            /** @description Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences. */
+            alarm_offsets?: components["schemas"]["AlarmOffset"][] | null;
             /** @description Attendee email addresses. An empty list removes email attendees. */
             attendees?: string[] | null;
             /** @enum {string} */
@@ -3499,6 +3549,14 @@ export interface components {
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
+        PageCalendarReminderResource: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["CalendarReminderResource"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
         PageCalendarResource: {
             /** @description True when additional items exist beyond this page. */
             has_more: boolean;
@@ -3565,6 +3623,7 @@ export interface components {
         };
         PreferencePatch: {
             calendar_birthdays_hidden?: boolean;
+            calendar_desktop_notifications?: boolean;
             /** @enum {string} */
             calendar_time_format?: "12h" | "24h";
             /** @description IANA time zone name. An empty string restores the browser time zone. */
@@ -3600,6 +3659,8 @@ export interface components {
         Preferences: {
             /** @description Hide the local read-only Birthdays Calendar. */
             calendar_birthdays_hidden: boolean;
+            /** @description Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted. */
+            calendar_desktop_notifications: boolean;
             /** @enum {string} */
             calendar_time_format: "12h" | "24h";
             /** @description IANA time zone name. An empty string uses the browser time zone. */
@@ -8029,6 +8090,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarOccurrencePage"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listCalendarReminders: {
+        parameters: {
+            query: {
+                after?: string;
+                limit?: number;
+                /** @description Exclusive beginning of the reminder window. */
+                from: string;
+                /** @description Inclusive end, up to one hour after from. */
+                through: string;
+                /** @description IANA time zone used for all-day and floating Calendar events. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageCalendarReminderResource"];
                 };
             };
             /** @description Bad Request */

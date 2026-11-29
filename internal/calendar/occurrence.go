@@ -267,7 +267,12 @@ func ExpandOccurrences(ctx context.Context, raw string, window OccurrenceWindow)
 	if err != nil {
 		return Expansion{}, err
 	}
-	clocks := newOccurrenceClocks(cal, window.End)
+	clocks := clocksForExpansion(cal, window.End)
+	return expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window, nil)
+}
+
+func clocksForExpansion(cal *ical.Calendar, through time.Time) occurrenceClocks {
+	clocks := newOccurrenceClocks(cal, through)
 	// Durations and moved exceptions can refer to dates outside the view.
 	for _, event := range cal.Events() {
 		for _, name := range []string{ical.PropDateTimeStart, ical.PropDateTimeEnd, ical.PropRecurrenceID} {
@@ -278,7 +283,7 @@ func ExpandOccurrences(ctx context.Context, raw string, window OccurrenceWindow)
 			}
 		}
 	}
-	return expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window)
+	return clocks
 }
 
 func maxTime(a, b time.Time) time.Time {
@@ -293,7 +298,12 @@ func cancelled(event ical.Event) bool {
 	return prop != nil && strings.EqualFold(prop.Value, string(ical.EventCancelled))
 }
 
-func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, recurring bool, clocks *occurrenceClocks, window OccurrenceWindow) (Expansion, error) {
+func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, recurring bool, clocks *occurrenceClocks, window OccurrenceWindow,
+	match func(ical.Event, occurrenceDate, occurrenceDate, string) bool,
+) (Expansion, error) {
+	includes := func(event ical.Event, start, end occurrenceDate, key string) bool {
+		return overlaps(start, end, window) && (match == nil || match(event, start, end, key))
+	}
 	if cancelled(master) {
 		return Expansion{}, nil
 	}
@@ -306,7 +316,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 	duration := clocks.duration(master, start, clock)
 	if !recurring {
 		end := duration.apply(start, clock)
-		if overlaps(start, end, window) {
+		if includes(master, start, end, "") {
 			return Expansion{Occurrences: []Occurrence{projectOccurrence(master, start, end, "")}, Incomplete: clocks.incomplete}, nil
 		}
 		return Expansion{Incomplete: clocks.incomplete}, nil
@@ -358,7 +368,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 			at = rule.clock.resolve(at.wall.Add(rule.shift))
 			end = rule.duration.apply(at, rule.clock)
 		}
-		if !overlaps(at, end, window) {
+		if !includes(event, at, end, key) {
 			return true
 		}
 		if _, seen := found[key]; !seen && len(found) >= maxOccurrences {
@@ -371,7 +381,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 		override := overrides[key]
 		if !cancelled(override.event) && override.valid {
 			end := override.duration.apply(override.start, override.clock)
-			if overlaps(override.start, end, window) {
+			if includes(override.event, override.start, end, key) {
 				if len(found) >= maxOccurrences {
 					complete = false
 					break
