@@ -218,7 +218,7 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 	if err := os.Rename(oldPath, filepath.Join(filepath.Dir(oldPath), "Moved.md")); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyDrive(t, 10*time.Second, "external rename changes link resolution", func() bool {
+	eventuallyDrive(t, "external rename changes link resolution", func() bool {
 		out := read(source.ID).Outgoing
 		return len(out) == 2 && out[0].Target == nil && out[1].Target == nil
 	})

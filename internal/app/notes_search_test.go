@@ -338,7 +338,7 @@ func testNotesSearchUpgrade(t *testing.T, cutoff string) {
 		t.Fatal(err)
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	eventuallyDrive(t, 10*time.Second, "existing Note search backfill", func() bool {
+	eventuallyDrive(t, "existing Note search backfill", func() bool {
 		resp, raw := doJSONReq(t, upgraded, http.MethodGet, notesSearchPath+"?q=heliotropeseed+quartz&tag=migration", nil, cookie, nil)
 		if resp.StatusCode == http.StatusServiceUnavailable {
 			return false

@@ -48,7 +48,7 @@ func TestDriveReconcilesLocalIncarnations(t *testing.T) {
 			if !tc.samePath || tc.alreadyMissing {
 				missing[row.RelPath] = row
 			}
-			matches := matchDriveItems([]foundItem{found}, prior, missing, now, missingGrace)
+			matches := matchDriveItems([]foundItem{found}, prior, missing, now, LocalMissingGrace)
 			if got := matches[found.relPath].ID; (got == row.ID) != tc.keepsID {
 				t.Fatalf("matched ID = %q, want prior ID retained = %t", got, tc.keepsID)
 			}
@@ -73,7 +73,7 @@ func TestDriveReconcilesFolderFromMatchedChildUnlessInodeWasReused(t *testing.T)
 				{relPath: "moved", isDir: true, localID: tc.folderIdentity},
 				{relPath: "moved/report.txt", localID: "2:19@50:1"},
 			}
-			matches := matchDriveItems(seen, prior, prior, now, missingGrace)
+			matches := matchDriveItems(seen, prior, prior, now, LocalMissingGrace)
 			if got := matches["moved/report.txt"].ID; got != "old-report" {
 				t.Fatalf("recognized child matched ID %q, want old-report", got)
 			}
