@@ -1,0 +1,9 @@
+# Top-level slice for Outpost's self-hosted CI runners. It sits beside
+# user.slice, so its CPU weight gives CI jobs priority over agent work in user
+# sessions when the machine is busy. Installed by scripts/ci-runner/install.sh.
+[Unit]
+Description=Outpost self-hosted CI runners
+
+[Slice]
+CPUWeight=200
+IOWeight=200
