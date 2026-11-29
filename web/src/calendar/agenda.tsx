@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Pencil, Plus, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Pencil, Plus, Search } from 'lucide-react';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -17,6 +17,7 @@ import {
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView,
 } from './dates';
 import { EventDialog } from './event-dialog';
+import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 import { CalendarSearchPanel } from './search';
@@ -149,6 +150,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const linkedEvent = listedEvent ?? (search.event ? fetchedEvent.data : undefined);
   const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
   const eventForm = search.event ? linkedEvent || undefined : localEvent;
+  const [importOpen, setImportOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -219,7 +221,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // Escape closes an unavailable link first, then the search, restoring the
   // period that was showing before the search opened.
   useEffect(() => {
-    if (overlay || eventForm || calendarForm || (!searching && !search.event)) return;
+    if (overlay || eventForm || calendarForm || importOpen || (!searching && !search.event)) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -228,7 +230,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     };
     window.addEventListener('keydown', onEscape);
     return () => window.removeEventListener('keydown', onEscape);
-  }, [overlay, eventForm, calendarForm, searching, search.event, closeLinkedEvent, closeSearch]);
+  }, [overlay, eventForm, calendarForm, importOpen, searching, search.event, closeLinkedEvent, closeSearch]);
 
   function closeForms() {
     setCalendarForm(undefined);
@@ -247,6 +249,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const onShortcut = useCallback((action: ShortcutActionId) => {
+    if (importOpen) return;
     if (action === 'shell.focusFilter') {
       if (eventForm || calendarForm) return;
       if (searching) document.getElementById('pillar-filter')?.focus();
@@ -268,7 +271,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.month': if (!narrow) goToView('month'); break;
       case 'calendar.agenda': goToView('agenda'); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, searching, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, importOpen, searching, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, overlay !== null, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' = 'editor') {
@@ -387,10 +390,15 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                 <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
                 <span>{calendar.name}</span>
               </label>
-              <button type="button" className="icon-button" disabled={pending} onClick={() => openCalendar(calendar)}
-                aria-label={'Edit ' + calendar.name} title={'Edit ' + calendar.name}><Pencil size={14} aria-hidden="true" /></button>
+              <div className="flex items-center">
+                <a className="icon-button" href={`/api/v1/calendars/${calendar.id}/export`} download
+                  aria-label={'Export ' + calendar.name} title={'Export ' + calendar.name}><Download size={14} aria-hidden="true" /></a>
+                <button type="button" className="icon-button" disabled={pending} onClick={() => openCalendar(calendar)}
+                  aria-label={'Edit ' + calendar.name} title={'Edit ' + calendar.name}><Pencil size={14} aria-hidden="true" /></button>
+              </div>
             </div>
           ))}
+          <button type="button" className="secondary-button" disabled={pending} onClick={() => setImportOpen(true)}>Import events</button>
         </div>
         <div className="calendar-collection-row">
           <label>
@@ -491,6 +499,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             </fieldset>
           </form>
         )}
+        <CalendarImportDialog open={importOpen} userID={userID} calendars={calendars.data ?? []}
+          onClose={() => setImportOpen(false)} retryKey={retryKey} />
         {eventForm && <EventDialog key={eventForm === 'new' ? 'new' : JSON.stringify([eventForm.id, eventForm.recurrence_id])} selection={eventForm} userID={userID} calendars={calendars.data ?? []}
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
           onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
