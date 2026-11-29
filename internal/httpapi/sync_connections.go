@@ -39,7 +39,7 @@ type SyncConnectionResource struct {
 	JobStatus        string                   `json:"job_status,omitempty"`
 	Refreshable      bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
 	Collections      []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
-	ReadOnly         bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars, or when the account only granted reading."`
+	ReadOnly         bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, or when the account only granted reading."`
 	NeedsWriteAccess bool                     `json:"needs_write_access,omitempty" doc:"Google accounts only. True when the account was signed in with read-only access. Reauthorize it to edit its events."`
 	PendingChanges   int64                    `json:"pending_changes,omitempty" doc:"Local changes saved but not yet accepted by the provider."`
 	FailedChanges    int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`

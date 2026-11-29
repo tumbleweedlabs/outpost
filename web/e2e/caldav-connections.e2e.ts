@@ -81,7 +81,7 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(calendarsList).toContainText('Home · Following · Read only');
   await homeSwitch.uncheck();
   await expect(calendarsList).toContainText('Home · Following · Two-way sync');
-  const accountSwitch = card.getByRole('switch', { name: /Make every Calendar in .* read only/ });
+  const accountSwitch = card.getByRole('switch', { name: /Make every Calendar and Address Book in .* read only/ });
   await accountSwitch.check();
   await expect(card).toContainText('caldav.example.invalid · Read only');
   await expect(calendarsList).toContainText('Home · Following · Read only for this account');
@@ -106,9 +106,28 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   const remote = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (provider)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
   const local = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (mine)\r\nLOCATION:Allotment\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
   const conflictFixture = (id: string, summary: string, reason = 'changed_remotely') => ({
-    id, connection_id: 'syc_x', collection_id: 'syl_x', event_id: 'evt_' + id, summary, reason, local_op: 'put',
-    created_at: '2027-03-01T10:00:00Z', etag: `"${id}-1"`,
+    id, connection_id: 'syc_x', collection_id: 'syl_x', kind: 'event', item_id: 'evt_' + id, event_id: 'evt_' + id, summary, reason,
+    local_op: 'put', created_at: '2027-03-01T10:00:00Z', etag: `"${id}-1"`,
   });
+  // A Contact and a Contact Group conflict from a provider Address Book.
+  const friends = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const cards = {
+    sco_ada: {
+      id: 'sco_ada', connection_id: 'syc_x', collection_id: 'syl_book', kind: 'contact', item_id: 'cnt_ada', event_id: '', summary: 'Ada by phone',
+      reason: 'changed_remotely', local_op: 'put', created_at: '2027-03-01T10:00:00Z', etag: '"sco_ada-1"',
+      calendar_id: '', address_book_id: friends.id, writable: true,
+      remote_icalendar: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada by phone\r\nEND:VCARD\r\n',
+      local_icalendar: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada\r\nFN:Ada Local\r\nEND:VCARD\r\n',
+      changes: [{ field: 'name', label: 'Name', remote: 'Ada by phone', local: 'Ada Local' }],
+    },
+    sco_pals: {
+      id: 'sco_pals', connection_id: 'syc_x', collection_id: 'syl_book', kind: 'group', item_id: '', event_id: '', summary: 'Pals',
+      reason: 'deleted_remotely', local_op: 'put', created_at: '2027-03-01T10:00:00Z', etag: '"sco_pals-1"',
+      calendar_id: '', address_book_id: friends.id, writable: false, remote_icalendar: '',
+      local_icalendar: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:pals\r\nFN:Pals\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n',
+      changes: [{ field: 'name', label: 'Name', remote: '', local: 'Pals' }],
+    },
+  };
   const all = [
     conflictFixture('sco_garden', 'Garden club'), conflictFixture('sco_book', 'Book club', 'rejected'),
     conflictFixture('sco_lunch', 'Team lunch'), conflictFixture('sco_choir', 'Choir'), conflictFixture('sco_picnic', 'Picnic'),
@@ -125,6 +144,8 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
     await route.fulfill({ json: { resolved } });
   });
   await page.route('**/api/v1/sync/conflicts/*', (route) => {
+    const card = Object.values(cards).find(({ id }) => route.request().url().endsWith('/' + id));
+    if (card) return route.fulfill({ json: card });
     const conflict = all.find(({ id }) => route.request().url().endsWith('/' + id))!;
     return route.fulfill({ json: {
       ...conflict, calendar_id: 'cal_home', writable: conflict.reason !== 'rejected', local_icalendar: local, remote_icalendar: remote,
@@ -140,7 +161,7 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
     resolutions.push({ action: action!, id: id!, headers: request.headers(), body: request.postDataJSON() });
     remaining = remaining.filter((conflict) => conflict.id !== id);
     listed.conflicts = remaining.length;
-    await route.fulfill(action === 'duplicate' ? { status: 201, json: { id: 'evt_copy' } } : { status: 204 });
+    await route.fulfill(action?.startsWith('duplicate') ? { status: 201, json: { id: 'copy' } } : { status: 204 });
   });
   await page.reload();
   await expect(card).toContainText('2 changes waiting to send (1 retrying) · 5 conflicts to review');
@@ -197,6 +218,30 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(card.getByRole('button', { name: /conflicts? to review/ })).toHaveCount(0);
 
   // The calendar sidebar's count opens the same drawer.
+  // Contact conflicts compare vCards, copy into a writable Address Book, and
+  // a Contact Group cannot be copied.
+  remaining = [cards.sco_ada, cards.sco_pals] as unknown as typeof remaining;
+  listed.conflicts = 2;
+  await page.reload();
+  await card.getByRole('button', { name: '2 conflicts to review' }).click();
+  const ada = item('Ada by phone');
+  await ada.locator('summary').first().click();
+  await expect(ada.getByRole('table', { name: 'What changed' })).toContainText('Ada by phoneAda Local');
+  await ada.getByText('Raw vCard').click();
+  await expect(ada.getByLabel('Your version')).toContainText('FN:Ada Local');
+  await expect(ada.getByRole('combobox', { name: 'Address Book for the copy' })).toHaveValue(friends.id);
+  await ada.getByRole('button', { name: 'Duplicate as a separate item' }).click();
+  await expect(drawer.getByText('Saved your edit of Ada by phone as a separate Contact.')).toBeVisible();
+  expect(resolutions.at(-1)).toMatchObject({ action: 'duplicate-contact', id: 'sco_ada', body: { target_id: friends.id } });
+  const pals = item('Pals');
+  await pals.locator('summary').first().click();
+  await pals.getByText('Raw vCard').click();
+  await expect(pals.getByText('The provider deleted this Contact Group.')).toBeVisible();
+  await expect(pals.getByText(/may not change this provider Address Book/)).toBeVisible();
+  await expect(pals.getByRole('button', { name: 'Duplicate as a separate item' })).toHaveCount(0);
+  await expect(pals.getByRole('button', { name: 'Overwrite remote with my edit' })).toBeDisabled();
+  await drawer.getByRole('button', { name: 'Close' }).click();
+
   remaining = [all[0]!];
   listed.conflicts = 1;
   await page.goto('/calendar');
@@ -273,7 +318,7 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   });
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'People · Read only' }).click();
-  await expect(page.getByText('This Address Book is a read-only copy from a Sync Connection.')).toBeVisible();
+  await expect(page.getByText('This Address Book is read only.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New Contact' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'New Group' })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
@@ -294,4 +339,49 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   await expect(page.getByText('Kept 0 contacts as local Address Books.')).toBeVisible();
   const kept = await (await context.request.get('/api/v1/address-books')).json() as { items: { name: string; writable: boolean }[] };
   expect(kept.items.find(({ name }) => name === 'People')).toMatchObject({ writable: true });
+});
+
+// A writable synced Address Book is answered by page routes, because the smoke
+// Instance cannot reach a provider; the local Address Book is real.
+test('warns before a change that also deletes or adds Contacts at the provider', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'carddav-warning@example.test',
+    password: 'outpost CardDAV warning password',
+  });
+  const mine = await post<{ id: string }>(context, origin, '/address-books', { name: 'Mine' });
+  await post(context, origin, `/address-books/${mine.id}/contacts`, { first_name: 'Local', last_name: 'Person' });
+  const phone = 'abk_00000000-0000-7000-8000-0000000000aa';
+  await page.route((url) => url.pathname === '/api/v1/address-books', async (route) => {
+    const real = await route.fetch();
+    const body = await real.json() as { items: Record<string, unknown>[] };
+    const local = body.items.find(({ id }) => id === mine.id)!;
+    body.items.push({ ...local, id: phone, name: 'Phone', slug: 'phone', writable: true,
+      sync_connection_id: 'syc_00000000-0000-7000-8000-0000000000aa' });
+    await route.fulfill({ response: real, json: body });
+  });
+  const ada = { id: 'cnt_ada', etag: '"ada-1"', first_name: 'Ada', last_name: 'Lovelace', display_name: 'Ada Lovelace', organization: '' };
+  await page.route((url) => url.pathname.startsWith(`/api/v1/address-books/${phone}/`), (route) =>
+    route.fulfill({ json: { items: new URL(route.request().url()).pathname.endsWith('/contacts') ? [ada] : [] } }));
+  const warning = 'They will also be deleted from the provider account this Address Book syncs with.';
+
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Phone', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
+  const remove = page.getByRole('dialog', { name: 'Delete 1 Contact?' });
+  await expect(remove).toContainText(warning);
+  await remove.getByRole('button', { name: 'Cancel' }).click();
+  await expect(remove).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Local Person' }).check();
+  await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
+  await expect(remove).toBeVisible();
+  await expect(remove).not.toContainText('provider');
+  await remove.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Move selected Contacts' }).click();
+  const move = page.getByRole('dialog', { name: 'Move 1 Contact' });
+  await expect(move).not.toContainText('provider');
+  await move.getByLabel('Destination Address Book').selectOption({ label: 'Phone' });
+  await expect(move).toContainText('They will be added to the provider account Phone syncs with.');
 });

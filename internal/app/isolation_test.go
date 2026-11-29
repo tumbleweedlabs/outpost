@@ -92,6 +92,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			target.payload = map[string]string{"target_id": createCalendarHTTP(t, f).ID}
 			return target
 		}, allowed: 201},
+		// The fixture conflict is about an event, so its own Workspace is told
+		// to use the event endpoint; another Workspace cannot see it at all.
+		{http.MethodPost, "/api/v1/sync/conflicts/{id}/duplicate-contact"}: {target: syncConflictIsolationTarget, allowed: 409},
 		{http.MethodPost, connectionsPath + "/{id}/conflicts/keep-remote"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
 			conflict := syncConflictIsolationTarget(t, f)
 			var connection string

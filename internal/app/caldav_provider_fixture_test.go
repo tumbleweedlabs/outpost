@@ -342,7 +342,11 @@ func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // write applies a conditional PUT or DELETE to one member. It is called with
 // the lock held.
 func (p *davProvider) write(w http.ResponseWriter, req *http.Request, body string) {
-	slug, member, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, davProviderHome), "/")
+	home := davProviderHome
+	if strings.HasPrefix(req.URL.Path, davProviderBooks) {
+		home = davProviderBooks
+	}
+	slug, member, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, home), "/")
 	record := davProviderWrite{Method: req.Method, Member: member, IfMatch: req.Header.Get("If-Match"),
 		IfNoneMatch: req.Header.Get("If-None-Match"), ContentType: req.Header.Get("Content-Type"), Body: body}
 	reply := func(status int) {
@@ -356,7 +360,7 @@ func (p *davProvider) write(w http.ResponseWriter, req *http.Request, body strin
 		p.mu.Lock()
 	}
 	c := p.collections[slug]
-	if c == nil || member == "" || strings.Contains(member, "/") {
+	if c == nil || c.home() != home || member == "" || strings.Contains(member, "/") {
 		reply(http.StatusNotFound)
 		return
 	}
@@ -432,9 +436,13 @@ func (p *davProvider) collectionResponse(slug string) string {
 		if !p.noSync {
 			reports += `<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>`
 		}
+		privileges := `<D:privilege><D:read/></D:privilege>`
+		if !c.readOnly {
+			privileges += `<D:privilege><D:write/></D:privilege>`
+		}
 		return response(davProviderBooks+slug+"/", `<D:resourcetype><D:collection/><CR:addressbook/></D:resourcetype>`+
 			`<D:displayname>`+html.EscapeString(c.name)+`</D:displayname><CS:getctag>`+p.ctag(c)+`</CS:getctag>`+
-			`<D:current-user-privilege-set><D:privilege><D:read/></D:privilege><D:privilege><D:write/></D:privilege></D:current-user-privilege-set>`+
+			`<D:current-user-privilege-set>`+privileges+`</D:current-user-privilege-set>`+
 			`<D:supported-report-set>`+reports+`</D:supported-report-set>`)
 	}
 	var comps strings.Builder
