@@ -1,3 +1,5 @@
+import { Link } from '@tanstack/react-router';
+import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Pencil, Plus } from 'lucide-react';
@@ -106,6 +108,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     queryFn: ({ signal }) => loadPages<Calendar>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } }))),
   });
+  const subscriptions = useSyncConnections(userID);
   const rangeStart = days[0]!;
   const rangeEnd = addDays(days.at(-1)!, 1);
   const events = useQuery({
@@ -168,7 +171,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     });
   }
 
-  const canCreate = !!calendars.data?.length;
+  const canCreate = calendars.data?.some((calendar) => !calendar.read_only) ?? false;
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const onShortcut = useCallback((action: ShortcutActionId) => {
@@ -222,7 +225,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   // Visibility changes share the Calendar ETag but do not change the fields
   // in this form. Concurrent edits to name or color require an explicit reload.
   const calendarFieldsChanged = currentCalendar && calendarForm && calendarForm !== 'new' &&
-    (currentCalendar.name !== calendarForm.name || currentCalendar.color !== calendarForm.color);
+    (currentCalendar.name !== calendarForm.name || currentCalendar.color !== calendarForm.color || currentCalendar.dav_exposed !== calendarForm.dav_exposed);
 
   function submitCalendar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -234,7 +237,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         requireData(await apiClient.POST('/api/v1/calendars', { body, params: { header: { 'Idempotency-Key': retryKey(body) } } }));
       } else {
         requireData(await apiClient.PATCH('/api/v1/calendars/{id}', {
-          body: { ...body, color: String(data.get('color')) },
+          body: { ...body, color: String(data.get('color')), dav_exposed: data.has('dav_exposed') },
           params: { path: { id: calendarForm.id }, header: { 'If-Match': currentCalendar?.etag ?? calendarForm.etag } },
         }));
       }
@@ -288,6 +291,21 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const schedule = { days, events: scheduled, today, format, busy: pending, onEvent: openEvent };
   const onDay = (day: string) => goToView('day', day);
 
+  function calendarRow(calendar: Calendar) {
+    return (
+      <div className="calendar-collection-row" key={calendar.id}>
+        <label>
+          <input type="checkbox" aria-label={'Show ' + calendar.name} checked={!calendar.hidden} disabled={pending}
+            onChange={(event) => setVisibility(calendar, !event.currentTarget.checked)} />
+          <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
+          <span>{calendar.name}</span>
+        </label>
+        <button type="button" className="icon-button" disabled={pending} onClick={() => openCalendar(calendar)}
+          aria-label={'Edit ' + calendar.name} title={'Edit ' + calendar.name}><Pencil size={14} aria-hidden="true" /></button>
+      </div>
+    );
+  }
+
   return (
     <PillarLayout pillar={pillar} sidebar={
       <>
@@ -298,18 +316,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             <button type="button" className="icon-button" aria-label="New calendar" disabled={pending}
               onClick={() => openCalendar('new')}><Plus size={16} aria-hidden="true" /></button>
           </div>
-          {calendars.data?.map((calendar) => (
-            <div className="calendar-collection-row" key={calendar.id}>
-              <label>
-                <input type="checkbox" aria-label={'Show ' + calendar.name} checked={!calendar.hidden} disabled={pending}
-                  onChange={(event) => setVisibility(calendar, !event.currentTarget.checked)} />
-                <span className="calendar-swatch" style={calendarColor(calendar.color)} aria-hidden="true" />
-                <span>{calendar.name}</span>
-              </label>
-              <button type="button" className="icon-button" disabled={pending} onClick={() => openCalendar(calendar)}
-                aria-label={'Edit ' + calendar.name} title={'Edit ' + calendar.name}><Pencil size={14} aria-hidden="true" /></button>
-            </div>
-          ))}
+          {calendars.data?.filter((calendar) => !calendar.sync_connection_id).map(calendarRow)}
+        </div>
+        <div className="calendar-collection">
+          <div className="calendar-sidebar-heading"><h2>Subscriptions</h2></div>
+          {calendars.data?.filter((calendar) => !!calendar.sync_connection_id).map((calendar) => {
+            const subscription = subscriptions.data?.find(({ id }) => id === calendar.sync_connection_id);
+            return <div key={calendar.id}>
+              {calendarRow(calendar)}
+              <p className="text-xs">Read only{subscription && <> · {syncConnectionStatus(subscription)}</>}</p>
+              {subscription && <SyncNowButton connection={subscription} userID={userID} />}
+            </div>;
+          })}
+          <Link to="/settings/sync-dav">Manage connections</Link>
         </div>
         <div className="calendar-collection-row">
           <label>
@@ -377,12 +396,13 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
         {error && !eventForm && <p role="alert">{error}</p>}
         {calendarForm && (
-          <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color])} onSubmit={submitCalendar}>
+          <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
             <fieldset disabled={pending}>
               <legend>{calendarForm === 'new' ? 'New calendar' : 'Edit calendar'}</legend>
               <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? '' : calendarForm.name} /></label>
               {calendarForm !== 'new' && <label>Calendar color<input type="color" name="color" defaultValue={calendarForm.color} /></label>}
-              {calendarFieldsChanged && <p role="status">The Calendar name or color changed. Reload the Calendar before saving.</p>}
+              {calendarForm !== 'new' && <label><input type="checkbox" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Expose over DAV</label>}
+              {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
               {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {
                 setCalendarForm(currentCalendar);
                 setError('');
