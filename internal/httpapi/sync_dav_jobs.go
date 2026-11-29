@@ -117,6 +117,8 @@ type fetchedCollection struct {
 	ctag       string
 	unchanged  bool
 	google     *googleItemUpdate // Google pieces to store once the result applies
+	// googleContacts are the Google contacts to store once the result applies.
+	googleContacts *googleContactUpdate
 }
 
 type davFetch struct {
@@ -128,6 +130,9 @@ type davFetch struct {
 	bookHome    string
 	collections []fetchedCollection
 	label       string // account name the provider reported
+	// contactsScopeMissing is set once a Google fetch learned whether the
+	// sign-in lets Outpost read contacts.
+	contactsScopeMissing *bool
 }
 
 func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error {
@@ -175,7 +180,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		if current.Kind == googleKind {
 			fetchErr = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
 				var err error
-				fetched, err = fetchGoogleCollections(ctx, deps, client, snapshot, known)
+				fetched, err = fetchGoogleCollections(ctx, deps, client, googleAppAsksForContacts(session.app.Scopes), snapshot, known)
 				if err != nil {
 					return err
 				}
@@ -621,6 +626,11 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 	}
 	if fetched.bookHome != "" && fetched.bookHome != row.AddressbookHomeUrl {
 		if err := q.SetDAVAddressBookHome(ctx, sqlcgen.SetDAVAddressBookHomeParams{AddressbookHomeUrl: fetched.bookHome, ConnectionID: row.ID}); err != nil {
+			return 0, 0, err
+		}
+	}
+	if missing := fetched.contactsScopeMissing; missing != nil && *missing != row.ContactsScopeMissing {
+		if err := q.SetDAVContactsScopeMissing(ctx, sqlcgen.SetDAVContactsScopeMissingParams{ContactsScopeMissing: *missing, ConnectionID: row.ID}); err != nil {
 			return 0, 0, err
 		}
 	}
