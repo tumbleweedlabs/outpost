@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Regenerates scripts/interop/requirements.txt from requirements.in with
+# hashes. Releases from the last 7 days are left out so a freshly published,
+# possibly compromised package cannot slip in. Needs uv.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+cutoff=${OUTPOST_INTEROP_CUTOFF:-$(date -u -d '7 days ago' +%Y-%m-%d)}
+
+uv pip compile --quiet --generate-hashes --universal --python-version 3.12 --no-header \
+	--exclude-newer "$cutoff" \
+	--output-file "$here/requirements.txt" "$here/requirements.in"
+echo "Locked scripts/interop/requirements.txt with releases up to $cutoff" >&2

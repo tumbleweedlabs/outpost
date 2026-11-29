@@ -40,7 +40,7 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
-.PHONY: preflight-setup ci-go ci-contract check-land-group check-renumber-migrations check-ci-runner check-new-tests test-check-new-tests preflight
+.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-ci-runner check-new-tests test-check-new-tests preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -50,9 +50,27 @@ preflight-setup:
 # Vet first so malformed struct tags and similar mistakes fail CI.
 # Stream test events and give Go time to print timeout stacks before CI cancels the job.
 # internal/app takes about 11 minutes, over 15 under heavy load; 30m leaves room.
+# The interop vet only type-checks the real-server tests, so a renamed helper
+# breaks this pass instead of the nightly run.
 ci-go:
 	go vet ./...
+	go vet -tags=interop $(INTEROP_PACKAGES)
 	go test -race -json -timeout=30m ./...
+
+INTEROP_PACKAGES = ./internal/providersync/ ./internal/app/
+
+# Builds the pinned Radicale and vdirsyncer environment from
+# scripts/interop/requirements.txt (cached per lock file) and prints its bin
+# directory. Needs python3 with venv, and network access the first time.
+interop-setup:
+	@scripts/interop/setup
+
+# Runs the DAV interop checks against real Radicale and vdirsyncer
+# (README, "DAV interop"). Kept out of ci-go: the PR suite downloads nothing
+# and runs no outside programs.
+test-interop:
+	bin=$$(scripts/interop/setup) && \
+		OUTPOST_INTEROP_BIN=$$bin go test -race -tags=interop -run '^TestInterop' -count=1 -timeout=20m $(INTEROP_PACKAGES)
 
 # Lints scripts/land-group and runs it against a throwaway repository.
 check-land-group:
@@ -71,10 +89,11 @@ check-new-tests:
 test-check-new-tests:
 	scripts/check-new-tests.test.sh
 
-# Lints the self-hosted runner installer. CI requires shellcheck.
+# Lints the self-hosted runner installer and the interop scripts. CI requires
+# shellcheck.
 check-ci-runner:
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck -x scripts/ci-runner/*.sh; \
+		shellcheck -x scripts/ci-runner/*.sh scripts/interop/setup scripts/interop/lock; \
 	elif [ -n "$$CI" ]; then \
 		echo "shellcheck is required in CI" >&2; exit 1; \
 	else \
