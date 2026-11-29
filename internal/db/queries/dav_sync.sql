@@ -9,7 +9,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, u.id AS user_id, u.status AS user_status
+    d.credential_cipher, d.calendar_home_url, d.read_only, u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -18,7 +18,11 @@ WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav';
 
 -- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
-    d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable
+    d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
+    d.read_only,
+    (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
+    (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
+    (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
@@ -37,16 +41,21 @@ UPDATE dav_connections SET calendar_home_url = ? WHERE connection_id = ?;
 -- name: SetSyncConnectionState :exec
 UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?;
 
--- Polling skips connections that wait for the User to reauthorize them.
+-- Polling skips connections that wait for the User to reauthorize them. A
+-- connection with a local change due for upload is due at once.
 -- name: ListDueDAVConnections :many
-SELECT sc.id, sc.workspace_id, sc.last_attempt_at FROM sync_connections sc
+SELECT sc.id, sc.workspace_id, sc.last_attempt_at,
+    CAST(EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now))
+        AS BOOLEAN) AS push_due
+FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
 WHERE sc.kind = 'caldav' AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
-    AND sc.last_attempt_at <= sqlc.arg(due_before)
+    AND (sc.last_attempt_at <= sqlc.arg(due_before)
+        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now)))
     AND coalesce(j.status, '') NOT IN ('queued', 'running')
 ORDER BY sc.last_attempt_at, sc.id LIMIT 50;
 
@@ -102,12 +111,103 @@ UPDATE calendars SET name = sqlc.arg(name), color = sqlc.arg(color), version = v
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: LinkDAVCalendar :one
-UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = TRUE, dav_exposed = FALSE,
+UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = sqlc.arg(read_only), dav_exposed = FALSE,
     color = sqlc.arg(color)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: ListDAVObjects :many
 SELECT * FROM dav_objects WHERE collection_id = ?;
+
+-- name: GetDAVObject :one
+SELECT * FROM dav_objects WHERE collection_id = ? AND href = ?;
+
+-- name: GetDAVObjectForEvent :one
+SELECT * FROM dav_objects WHERE collection_id = ? AND event_id = ? AND kind = 'event' LIMIT 1;
+
+-- name: SetDAVConnectionReadOnly :exec
+UPDATE dav_connections SET read_only = sqlc.arg(read_only)
+WHERE connection_id = sqlc.arg(connection_id)
+  AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = sqlc.arg(workspace_id));
+
+-- name: SetDAVCollectionReadOnly :one
+UPDATE dav_collections SET read_only = sqlc.arg(read_only)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
+-- name: SetCalendarReadOnly :one
+UPDATE calendars SET read_only = sqlc.arg(read_only), version = version + 1
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
+
+-- name: GetDAVConnectionReadOnly :one
+SELECT read_only FROM dav_connections WHERE connection_id = ?;
+
+-- name: GetDAVPush :one
+SELECT * FROM dav_pushes WHERE collection_id = ? AND href = ?;
+
+-- name: GetDAVPushForEvent :one
+SELECT * FROM dav_pushes WHERE workspace_id = ? AND event_id = ? ORDER BY updated_at DESC LIMIT 1;
+
+-- name: GetCollectionPushForEvent :one
+SELECT * FROM dav_pushes WHERE collection_id = ? AND event_id = ? LIMIT 1;
+
+-- name: UpsertDAVPush :exec
+INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary,
+    next_attempt_at, updated_at)
+VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(event_id),
+    sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary), sqlc.arg(now), sqlc.arg(now))
+ON CONFLICT (collection_id, href) DO UPDATE SET event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
+    summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, error = '',
+    next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
+
+-- name: NextDuePush :one
+SELECT * FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+ORDER BY updated_at, collection_id, href LIMIT 1;
+
+-- name: ListDueDAVPushes :many
+SELECT * FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?;
+
+-- name: CountFailedDAVPushes :one
+SELECT count(*) FROM dav_pushes WHERE connection_id = ? AND error <> '';
+
+-- name: ListCollectionPushes :many
+SELECT * FROM dav_pushes WHERE collection_id = ?;
+
+-- name: DeleteDAVPush :exec
+DELETE FROM dav_pushes WHERE collection_id = ? AND href = ?;
+
+-- name: DeleteDAVPushRevision :execrows
+DELETE FROM dav_pushes WHERE collection_id = ? AND href = ? AND revision = ?;
+
+-- name: RebaseDAVPush :exec
+UPDATE dav_pushes SET base_etag = ?, attempts = 0, error = '' WHERE collection_id = ? AND href = ?;
+
+-- name: FailDAVPush :exec
+UPDATE dav_pushes SET attempts = attempts + 1, error = ?, next_attempt_at = ?
+WHERE collection_id = ? AND href = ? AND revision = ?;
+
+-- name: RetryDAVPushes :exec
+UPDATE dav_pushes SET next_attempt_at = sqlc.arg(now) WHERE connection_id = sqlc.arg(connection_id) AND next_attempt_at > sqlc.arg(now);
+
+-- name: DeleteCollectionPushes :exec
+DELETE FROM dav_pushes WHERE collection_id = ?;
+
+-- name: CreateSyncConflict :exec
+INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail,
+    local_op, local_ical, remote_ical, remote_etag, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ListSyncConflicts :many
+SELECT * FROM sync_conflicts WHERE workspace_id = sqlc.arg(workspace_id) AND connection_id = sqlc.arg(connection_id)
+    AND id > sqlc.arg(after_id)
+ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: GetSyncConflict :one
+SELECT * FROM sync_conflicts WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteSyncConflict :exec
+DELETE FROM sync_conflicts WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteCollectionConflicts :exec
+DELETE FROM sync_conflicts WHERE collection_id = ?;
 
 -- name: UpsertDAVObject :exec
 INSERT INTO dav_objects (collection_id, href, etag, kind, event_id) VALUES (?, ?, ?, ?, ?)

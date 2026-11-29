@@ -57,10 +57,76 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   // The fixture host does not exist, so the first sync reports an error.
   await expect(card.getByRole('status').first()).toContainText('Sync failed');
 
+  // Writability waits for a server-side discovery, which cannot reach the
+  // fixture host, so a route reports what the provider would grant. The
+  // read-only switches still change the real backend.
+  const listed: Record<string, number> = {};
+  await page.route((url) => url.pathname === '/api/v1/sync/connections', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const item of body.items) {
+      Object.assign(item, listed);
+      for (const collection of item.collections ?? []) collection.remote_writable = true;
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+
+  // A writable provider Calendar syncs both ways until the User makes it read only.
+  const calendarsList = card.getByRole('list', { name: /Calendars in/ });
+  await expect(card).toContainText('caldav.example.invalid · Two-way sync');
+  await expect(calendarsList).toContainText('Home · Following · Two-way sync');
+  const homeSwitch = card.getByRole('switch', { name: 'Read only: Home' });
+  await homeSwitch.check();
+  await expect(calendarsList).toContainText('Home · Following · Read only');
+  await homeSwitch.uncheck();
+  await expect(calendarsList).toContainText('Home · Following · Two-way sync');
+  const accountSwitch = card.getByRole('switch', { name: /Make every Calendar in .* read only/ });
+  await accountSwitch.check();
+  await expect(card).toContainText('caldav.example.invalid · Read only');
+  await expect(calendarsList).toContainText('Home · Following · Read only for this account');
+  await expect(homeSwitch).toBeDisabled();
+  await accountSwitch.uncheck();
+  await expect(calendarsList).toContainText('Home · Following · Two-way sync');
+  await expect(homeSwitch).toBeEnabled();
+
+  // The change counts and a conflict also come from routes. The backend's
+  // versions are covered by TestCalDAVTwoWayConflictsHTTP.
+  const remote = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (provider)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const local = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:garden\r\nSUMMARY:Garden club (mine)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const conflict = {
+    id: 'sco_conflict', connection_id: 'syc_x', collection_id: 'syl_x', event_id: 'evt_x', summary: 'Garden club',
+    reason: 'changed_remotely', local_op: 'put', created_at: '2027-03-01T10:00:00Z',
+  };
+  Object.assign(listed, { pending_changes: 2, failed_changes: 1, conflicts: 1 });
+  await page.route('**/api/v1/sync/connections/*/conflicts*', (route) => route.fulfill({ json: { items: [conflict] } }));
+  await page.route('**/api/v1/sync/conflicts/sco_conflict', (route) =>
+    route.fulfill({ json: { ...conflict, local_icalendar: local, remote_icalendar: remote } }));
+  let keptRemote = false;
+  await page.route('**/api/v1/sync/conflicts/sco_conflict/keep-remote', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    keptRemote = true;
+    await route.fulfill({ status: 204 });
+  });
+  await page.reload();
+  await expect(card).toContainText('2 changes waiting to send (1 retrying) · 1 conflict to review');
+  const conflicts = card.getByRole('list', { name: /Conflicts in/ });
+  await expect(conflicts).toContainText('Garden club · Changed on the provider first');
+  await conflicts.getByRole('button', { name: 'Compare versions of Garden club' }).click();
+  const compare = page.getByRole('dialog', { name: 'Garden club' });
+  await expect(compare.getByLabel('Provider version')).toContainText('Garden club (provider)');
+  await expect(compare.getByLabel('Your version')).toContainText('Garden club (mine)');
+  await compare.getByRole('button', { name: 'Keep remote' }).click();
+  await expect(compare).toHaveCount(0);
+  expect(keptRemote).toBe(true);
+  await page.unrouteAll({ behavior: 'wait' });
+
   await page.goto('/calendar');
   const sidebar = page.getByRole('heading', { name: 'caldav.example.invalid · jane@example.test' });
   await expect(sidebar).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Show Home' })).toBeChecked();
+  // The real backend has not seen the provider grant write access yet.
+  await expect(page.getByText('Read only · Following')).toBeVisible();
 
   await page.goto('/settings/sync-dav');
   await card.getByRole('button', { name: 'Disconnect' }).click();

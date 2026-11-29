@@ -83,7 +83,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
   const card = (connection: Connection) => (
     <article className="settings-group" key={connection.id} aria-label={connection.name}>
       <h4>{connection.name}</h4>
-      <p>{connection.origin} · Read only</p>
+      <p>{connection.origin} · {connection.kind === 'caldav' && !connection.read_only ? 'Two-way sync' : 'Read only'}</p>
       <p role="status">{syncConnectionStatus(connection)}
         {!isSyncing(connection) && connection.detail && <>. {connection.detail}</>}
       </p>

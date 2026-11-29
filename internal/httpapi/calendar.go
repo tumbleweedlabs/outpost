@@ -59,6 +59,8 @@ type CalendarEventDocument struct {
 	ICalendar         string                 `json:"icalendar"`
 	Recurrence        *agenda.RecurrenceRule `json:"recurrence,omitempty"`
 	RecurrenceSummary string                 `json:"recurrence_summary,omitempty"`
+	SyncState         string                 `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
+	SyncDetail        string                 `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
 	agenda.Details
 }
 
@@ -476,11 +478,20 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		row, err := store.Queries().GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+		var out *calendarEventOutput
+		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+			if err != nil {
+				return err
+			}
+			out = eventJSON(row)
+			out.Body.SyncState, out.Body.SyncDetail, err = eventSyncState(ctx, q, p.WorkspaceID, row.ID)
+			return err
+		})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return eventJSON(row), nil
+		return out, nil
 	})
 	huma.Register(api, calendarOperation("editCalendarEvent", http.MethodPatch, eventsPath+"/{id}", "Edit an event at the selected recurrence scope"), func(ctx context.Context, in *struct {
 		CalendarEventConditional

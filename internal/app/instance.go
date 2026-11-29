@@ -501,8 +501,9 @@ func (i *Instance) Start(ctx context.Context) error {
 		}
 	}
 
+	// Jobs lets an import into a provider Calendar queue its uploads.
 	if err := httpapi.RegisterCalendarImportJob(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, SSE: i.SSE,
+		Store: i.DB, Clock: i.clock, SSE: i.SSE, Jobs: i.Jobs,
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar import job: %w", err)
