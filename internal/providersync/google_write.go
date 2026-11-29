@@ -1,0 +1,229 @@
+package providersync
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+)
+
+// Writes ask Google to send its usual invitations, updates and
+// cancellations to the attendees, as Google Calendar itself does.
+const googleSendUpdates = "all"
+
+// googleRejection is the body of a Google API error.
+type googleRejection struct {
+	Error struct {
+		Message string `json:"message"`
+		Errors  []struct {
+			Reason string `json:"reason"`
+		} `json:"errors"`
+	} `json:"error"`
+}
+
+// write sends one Calendar API change. A JSON body is sent when body is not
+// nil; out receives the decoded answer when it is not nil. Deleting something
+// Google no longer has counts as done.
+func (c *GoogleClient) write(ctx context.Context, method, target string, query url.Values, ifMatch string, body, out any) error {
+	u, err := url.Parse(target)
+	if err != nil || !c.scope.Allows(u) {
+		return ErrOutOfScope
+	}
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
+	if err != nil {
+		return outbound.ErrURL
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
+	c.auth.Authorize(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if errors.Is(err, outbound.ErrDestination) || errors.Is(err, outbound.ErrURL) {
+			return outbound.ErrDestination
+		}
+		// The change may or may not have landed. The retry reads Google's
+		// copy before writing again.
+		return TemporaryError{}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxGoogleBody+1))
+	if err != nil || len(data) > maxGoogleBody {
+		return TemporaryError{Status: resp.StatusCode}
+	}
+	if resp.StatusCode/100 == 2 {
+		if out == nil || len(bytes.TrimSpace(data)) == 0 {
+			return nil
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			return errors.New("Google Calendar sent an unreadable response.")
+		}
+		return nil
+	}
+	var rejection googleRejection
+	_ = json.Unmarshal(data, &rejection)
+	return googleWriteStatus(resp.StatusCode, method == http.MethodDelete, rejection)
+}
+
+// googleWriteStatus maps a refused Calendar API write to the sync errors.
+func googleWriteStatus(status int, deleting bool, rejection googleRejection) error {
+	limited := false
+	for _, e := range rejection.Error.Errors {
+		switch e.Reason {
+		case "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "backendError":
+			limited = true
+		}
+	}
+	switch {
+	case status == http.StatusUnauthorized:
+		return ErrUnauthorized
+	case status == http.StatusPreconditionFailed, status == http.StatusConflict:
+		// Changed since Outpost read it, or created already.
+		return ErrPrecondition
+	case (status == http.StatusNotFound || status == http.StatusGone) && deleting:
+		return nil
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return ErrPrecondition
+	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 || (status == http.StatusForbidden && limited):
+		return TemporaryError{Status: status}
+	}
+	message := strings.TrimSpace(rejection.Error.Message)
+	if message != "" {
+		message = "Google Calendar refused the change: " + strings.TrimSuffix(message, ".") + "."
+	}
+	return RejectedError{Status: status, Message: message}
+}
+
+func eventQuery() url.Values { return url.Values{"sendUpdates": {googleSendUpdates}} }
+
+func (c *GoogleClient) eventHref(calendarHref, eventID string) string {
+	return calendarHref + "/events/" + url.PathEscape(eventID)
+}
+
+// InsertEvent creates an event and returns Google's copy.
+func (c *GoogleClient) InsertEvent(ctx context.Context, calendarHref string, body map[string]any) (GoogleEvent, error) {
+	var event GoogleEvent
+	err := c.write(ctx, http.MethodPost, calendarHref+"/events", eventQuery(), "", body, &event)
+	return event, err
+}
+
+// PatchEvent changes the fields in body if the event still has etag, and
+// returns Google's copy. Fields body leaves out keep their value on Google.
+func (c *GoogleClient) PatchEvent(ctx context.Context, calendarHref, eventID, etag string, body map[string]any) (GoogleEvent, error) {
+	var event GoogleEvent
+	err := c.write(ctx, http.MethodPatch, c.eventHref(calendarHref, eventID), eventQuery(), etag, body, &event)
+	return event, err
+}
+
+// DeleteEvent deletes an event, or cancels one instance of a series, if it
+// still has etag.
+func (c *GoogleClient) DeleteEvent(ctx context.Context, calendarHref, eventID, etag string) error {
+	return c.write(ctx, http.MethodDelete, c.eventHref(calendarHref, eventID), eventQuery(), etag, nil, nil)
+}
+
+// Event reads one event, including a cancelled one. It returns nil when
+// Google no longer has it.
+func (c *GoogleClient) Event(ctx context.Context, calendarHref, eventID string) (*GoogleEvent, error) {
+	var event GoogleEvent
+	err := c.get(ctx, googleCalendarService, c.eventHref(calendarHref, eventID), nil, &event)
+	if errors.Is(err, ErrGoogleNotFound) || errors.Is(err, ErrInvalidSyncToken) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &event, nil
+}
+
+// EventsByUID reads the pieces of one iCalendar object: the event with that
+// iCalUID and, for a series, its modified and cancelled instances.
+func (c *GoogleClient) EventsByUID(ctx context.Context, calendarHref, uid string) ([]GoogleEvent, error) {
+	var events []GoogleEvent
+	page := ""
+	for range maxSyncRounds {
+		query := url.Values{"iCalUID": {uid}, "showDeleted": {"true"}, "singleEvents": {"false"}, "maxResults": {googlePageSize}}
+		if page != "" {
+			query.Set("pageToken", page)
+		}
+		var body struct {
+			Items         []GoogleEvent `json:"items"`
+			NextPageToken string        `json:"nextPageToken"`
+		}
+		if err := c.get(ctx, googleCalendarService, calendarHref+"/events", query, &body); err != nil {
+			return nil, err
+		}
+		for _, item := range body.Items {
+			if item.ID == "" {
+				continue
+			}
+			if item.ICalUID == "" {
+				item.ICalUID = uid
+			}
+			events = append(events, item)
+		}
+		if page = body.NextPageToken; page == "" {
+			return events, nil
+		}
+	}
+	return nil, errors.New("Google Calendar returned too many pages of events.")
+}
+
+// Instance finds the occurrence of a series that originally started at
+// start, including a cancelled one. It returns nil when the series has no
+// such occurrence.
+func (c *GoogleClient) Instance(ctx context.Context, calendarHref, seriesID string, start GoogleTime) (*GoogleEvent, error) {
+	original := start.DateTime
+	if start.Date != "" {
+		original = start.Date
+	}
+	query := url.Values{"originalStart": {original}, "showDeleted": {"true"}, "maxResults": {"1"}}
+	var body struct {
+		Items []GoogleEvent `json:"items"`
+	}
+	if err := c.get(ctx, googleCalendarService, c.eventHref(calendarHref, seriesID)+"/instances", query, &body); err != nil {
+		if errors.Is(err, ErrGoogleNotFound) {
+			return nil, ErrPrecondition // The series is gone.
+		}
+		return nil, err
+	}
+	if len(body.Items) == 0 || body.Items[0].ID == "" {
+		return nil, nil
+	}
+	return &body.Items[0], nil
+}
+
+// InsertCalendar creates a secondary calendar owned by the account.
+func (c *GoogleClient) InsertCalendar(ctx context.Context, summary, timeZone string) (GoogleCalendar, error) {
+	body := map[string]any{"summary": summary}
+	if timeZone != "" {
+		body["timeZone"] = timeZone
+	}
+	var created GoogleCalendar
+	err := c.write(ctx, http.MethodPost, c.base.String()+"calendars", nil, "", body, &created)
+	if err == nil && created.ID == "" {
+		return created, errors.New("Google Calendar did not report the new calendar.")
+	}
+	created.AccessRole = "owner"
+	return created, err
+}

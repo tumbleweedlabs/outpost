@@ -108,9 +108,12 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const writableSource = addressBooks.find(({ id }) => id === activeBook)?.writable;
-  // A synced Address Book is a read-only copy; Contacts can only be copied out.
+  // A read-only Address Book's Contacts can only be copied out.
   const readOnlySource = writableSource === false;
+  // Changes to a synced Address Book also reach its provider.
+  const syncedSource = !!addressBooks.find(({ id }) => id === activeBook)?.sync_connection_id;
   const readOnlyCard = addressBooks.find(({ id }) => id === card?.address_book_id)?.writable === false;
+  const syncedCard = !!addressBooks.find(({ id }) => id === card?.address_book_id)?.sync_connection_id;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
   const selectedIDs = selection.map(({ id }) => id);
   const list = useInfiniteQuery({
@@ -286,7 +289,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 aria-expanded={book.id === activeBook} disabled={busy}
                 onClick={() => selectGroup('', book.id)}>{book.name}{!book.writable && <small> · Read only</small>}</button>
               {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.writable}
-                select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
+                synced={!!book.sync_connection_id} select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>
           ))}
         </nav>
@@ -316,7 +319,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
           ? 'A selected Contact changed. Select the current Contacts and try again.'
           : merge.error.message}</p>}
         {merge.data && <p role="status">Merged into {displayName(merge.data.card)}.</p>}
-        {mergeOpen && <ContactMergeDialog choices={selection} userID={userID}
+        {mergeOpen && <ContactMergeDialog choices={selection} userID={userID} synced={syncedSource}
           close={(selectionChanged) => {
             setMergeOpen(false);
             if (selectionChanged) {
@@ -334,8 +337,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
               selected={contactID} disabled={busy} onSelect={selectSearchHit} />
             {!query.trim() && activeBook && <>
-              {readOnlySource && <p>This Address Book is a read-only copy from a Sync Connection.
-                To change a Contact, select it and copy it to another Address Book.</p>}
+              {readOnlySource && <p>This Address Book is read only. {syncedSource
+                ? 'Its provider does not allow changes, or they are turned off in Settings.'
+                : ''} To change a Contact, select it and copy it to another Address Book.</p>}
               <div className="contacts-list-actions">
                 {!readOnlySource && <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>}
                 {groupID
@@ -427,7 +431,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 ))}</dl>
                 {mode === 'delete' ? (
                   <>
-                    <p>Delete {displayName(card)} from this Address Book?</p>
+                    <p>Delete {displayName(card)} from this Address Book?
+                      {syncedCard && ' It will also be deleted from the provider account this Address Book syncs with.'}</p>
                     <button type="button" disabled={busy || changed} onClick={() => remove.mutate(deleteETag)}>Confirm deletion</button>
                     <button type="button" disabled={busy} onClick={() => { remove.reset(); setMode(undefined); }}>Cancel</button>
                   </>
@@ -442,7 +447,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             )}
           </section>
         </div>
-        {bulkAction && <BulkContactDialog action={bulkAction} count={selection.length} destinations={destinations}
+        {bulkAction && <BulkContactDialog action={bulkAction} count={selection.length} synced={syncedSource} destinations={destinations}
           moreBooks={books.hasNextPage ? {
             pending: books.isFetchingNextPage, load: () => void books.fetchNextPage(),
           } : undefined}

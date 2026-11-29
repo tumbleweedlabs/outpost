@@ -307,6 +307,71 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	f.assertReadOnlyGoogle(t)
 }
 
+// TestGoogleContactsReadOnlyOnWritableAccountHTTP checks that a Google
+// account whose Calendars accept edits still mirrors its contacts read-only:
+// no switch makes the Address Book writable, edits are refused, and nothing
+// is queued for or sent to the People API.
+func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleFixture(t)
+	f.seed()
+	f.seedContacts()
+	f.google.grantContacts(true)
+	f.askForContacts(t)
+	grant := f.signIn(t, "").Get("oauth_grant")
+	found := f.discoverGoogleAll(t, grant)
+	resp, body := f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": found.Calendars, "address_books": found.AddressBooks})
+	awaitSyncJob(t, f.isolationFixture, jobOf(t, resp, body), "succeeded")
+
+	connection := f.connection(t)
+	if connection.NeedsWriteAccess || connection.ReadOnly || connection.ContactsAccess != "available" {
+		t.Fatalf("the account should be writable with contacts available: %+v", connection)
+	}
+	if !slices.ContainsFunc(connection.Collections, func(c httpapi.SyncCollectionResource) bool { return c.Pillar == "calendar" && c.Writable }) {
+		t.Fatalf("the account's Calendars should accept edits: %+v", connection.Collections)
+	}
+	book := f.collection(t, googleContactsBook)
+	if book.Writable || book.RemoteWritable {
+		t.Fatalf("Google Contacts should be read-only on the provider: %+v", book)
+	}
+
+	// Turning every read-only switch off leaves the contacts read-only.
+	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": false})
+	assertAccountStatus(t, resp, body, 204, "")
+	resp, body = f.post(t, syncCollectionsPath+"/"+book.ID+"/read-only", map[string]bool{"read_only": false})
+	assertAccountStatus(t, resp, body, 204, "")
+	if book = f.collection(t, googleContactsBook); book.Writable {
+		t.Fatalf("a switch made Google Contacts writable: %+v", book)
+	}
+	if listed := listAddressBooks(t, f.davConnectFixture)[book.AddressBookID]; listed.Writable {
+		t.Fatalf("the mirror Address Book became writable: %+v", listed)
+	}
+
+	ada := contactsByName(t, f.davConnectFixture, book.AddressBookID)["Ada Lovelace"]
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = ada.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+ada.ID, map[string]string{"first_name": "Local"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, contactsPath+"/"+ada.ID, nil, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	resp, body = f.post(t, addressBooksPath+"/"+book.AddressBookID+"/contacts", map[string]string{"first_name": "New"})
+	assertAccountStatus(t, resp, body, 403, "read_only_address_book")
+	f.syncNow(t, "succeeded")
+
+	var queued int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE collection_id = ?`, book.ID).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Fatalf("%d Google Contacts changes were queued for Google", queued)
+	}
+	for _, req := range f.peopleRequests("") {
+		if req.Method != http.MethodGet {
+			t.Fatalf("Outpost wrote to the People API: %+v", req)
+		}
+	}
+}
+
 // TestGoogleContactsReauthorizeHTTP covers a Google connection made before
 // Outpost asked for contacts: the Admin adds the scope, the User signs in
 // again, and the contacts become available without touching the Calendars.

@@ -30,8 +30,8 @@ type SyncCollectionResource struct {
 	Name           string `json:"name" doc:"Name reported by the provider."`
 	Color          string `json:"color,omitempty" doc:"Color reported by the provider as #rrggbb."`
 	RemoteWritable bool   `json:"remote_writable" doc:"Whether the provider lets this account change the collection."`
-	ReadOnly       bool   `json:"read_only" doc:"True when the User stopped Outpost from changing this Calendar."`
-	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only."`
+	ReadOnly       bool   `json:"read_only" doc:"True when the User stopped Outpost from changing this Calendar or Address Book."`
+	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only."`
 	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed."`
 	Followed       bool   `json:"followed"`
 	CalendarID     string `json:"calendar_id,omitempty"`
@@ -245,7 +245,7 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
-			return reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{}, username)
+			return reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{}, username, false)
 		})
 	})
 
@@ -288,7 +288,7 @@ func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	err = q.CreateDAVConnection(ctx, sqlcgen.CreateDAVConnectionParams{
 		ConnectionID: connectionID, Provider: account.provider, AccountLabel: account.label,
 		ServerUrl: account.server.String(), Origin: outbound.Origin(account.server), AuthKind: account.authKind,
-		OauthApplicationID: appID, CredentialCipher: cipher,
+		OauthApplicationID: appID, CredentialCipher: cipher, GrantReadOnly: googleGrantReadOnly(kind, account.credential),
 	})
 	if err != nil {
 		return nil, calendarError(ctx, deps, err)
@@ -344,11 +344,27 @@ func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 }
 
 // reauthorizedDAV stores new credentials and starts a sync with them.
-func reauthorizedDAV(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, cipher string, app sql.NullString, label string) (*syncJobOutput, error) {
+// grantReadOnly records that the provider only granted reading.
+func reauthorizedDAV(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, cipher string, app sql.NullString,
+	label string, grantReadOnly bool) (*syncJobOutput, error) {
 	if err := q.UpdateDAVCredentials(ctx, sqlcgen.UpdateDAVCredentialsParams{
 		ConnectionID: row.ID, WorkspaceID: row.WorkspaceID, CredentialCipher: cipher, OauthApplicationID: app, AccountLabel: label,
+		GrantReadOnly: grantReadOnly,
 	}); err != nil {
 		return nil, err
+	}
+	if grantReadOnly != row.GrantReadOnly {
+		// Signing in again with more or less access changes at once
+		// whether the account's Calendars can be edited.
+		collections, err := q.ListDAVCollections(ctx, sqlcgen.ListDAVCollectionsParams{WorkspaceID: row.WorkspaceID, ConnectionID: row.ID})
+		if err != nil {
+			return nil, err
+		}
+		for _, collection := range collections {
+			if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.ReadOnly, grantReadOnly)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := q.SetSyncConnectionState(ctx, sqlcgen.SetSyncConnectionStateParams{
 		WorkspaceID: row.WorkspaceID, ID: row.ID, State: "pending", Detail: "",
@@ -538,6 +554,12 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				if count != in.Body.ExpectedContacts {
 					return nil, NewProblem(409, "disconnect_count_changed", "The number of contacts changed. Review the updated count.")
 				}
+				if err := q.DeleteCollectionPushes(ctx, collection.ID); err != nil {
+					return nil, err
+				}
+				if err := q.DeleteCollectionConflicts(ctx, collection.ID); err != nil {
+					return nil, err
+				}
 				if err := q.DeleteDAVCards(ctx, collection.ID); err != nil {
 					return nil, err
 				}
@@ -584,7 +606,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 }
 
 // listDAVConnectionResources returns a page of DAV connections with their collections.
-func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspace, after string, limit int) ([]SyncConnectionResource, error) {
+// webhooks reports whether Google Calendar webhooks are on for the Instance.
+func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspace, after string, limit int,
+	webhooks bool, now string) ([]SyncConnectionResource, error) {
 	rows, err := q.ListDAVConnections(ctx, sqlcgen.ListDAVConnectionsParams{WorkspaceID: workspace, AfterID: after, PageSize: int64(limit)})
 	if err != nil {
 		return nil, err
@@ -601,12 +625,18 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
 			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
-			ReadOnly:    davAccountReadOnly(row.Kind, row.ReadOnly), PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
+			ReadOnly:    davAccountReadOnly(row.ReadOnly, row.GrantReadOnly), NeedsWriteAccess: row.GrantReadOnly, PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
 			ContactsAccess: googleConnectionContactsAccess(row.Kind, row.OauthScopes, row.ContactsScopeMissing),
 			ConflictPolicy: row.ConflictPolicy,
 		}
 		for _, collection := range collections {
-			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))
+			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.ReadOnly, row.GrantReadOnly)))
+		}
+		if row.Kind == googleKind {
+			resource.Webhooks, resource.WebhooksDetail, err = googleWebhookState(ctx, q, workspace, row.ID, webhooks, collections, now)
+			if err != nil {
+				return nil, err
+			}
 		}
 		items = append(items, resource)
 	}

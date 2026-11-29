@@ -24,8 +24,32 @@ const (
 	GoogleAPI              = "https://www.googleapis.com/calendar/v3/"
 	GoogleAuthorizationURL = "https://accounts.google.com/o/oauth2/v2/auth"
 	GoogleTokenURL         = "https://oauth2.googleapis.com/token"
-	GoogleCalendarScope    = "https://www.googleapis.com/auth/calendar.readonly"
+	// GoogleCalendarScope lets Outpost read and change the account's
+	// Calendars and events. It is what new Google applications ask for.
+	GoogleCalendarScope = "https://www.googleapis.com/auth/calendar"
+	// GoogleReadOnlyScope only lets Outpost read. Accounts that signed in
+	// with it stay read-only until the User signs in again.
+	GoogleReadOnlyScope = "https://www.googleapis.com/auth/calendar.readonly"
+	// GoogleEventsScope lets Outpost change events but not create Calendars.
+	GoogleEventsScope = "https://www.googleapis.com/auth/calendar.events"
 )
+
+// GoogleGrantWrites reports whether a granted OAuth scope list lets Outpost
+// change events.
+func GoogleGrantWrites(scopes string) bool {
+	for _, scope := range strings.Fields(scopes) {
+		if scope == GoogleCalendarScope || scope == GoogleEventsScope {
+			return true
+		}
+	}
+	return false
+}
+
+// GoogleGrantCalendars reports whether a granted OAuth scope list lets
+// Outpost create Calendars.
+func GoogleGrantCalendars(scopes string) bool {
+	return slices.Contains(strings.Fields(scopes), GoogleCalendarScope)
+}
 
 const (
 	maxGoogleBody  = 16 << 20
@@ -80,6 +104,8 @@ type GoogleAttendee struct {
 	ResponseStatus string `json:"responseStatus,omitempty"`
 	Optional       bool   `json:"optional,omitempty"`
 	Resource       bool   `json:"resource,omitempty"`
+	Self           bool   `json:"self,omitempty"`
+	Organizer      bool   `json:"organizer,omitempty"`
 }
 
 type GoogleReminders struct {
@@ -98,9 +124,12 @@ type GoogleConference struct {
 
 // GoogleEvent keeps the Calendar API fields Outpost maps to iCalendar. Google
 // reports a recurring series as a master with RRULE lines plus one event per
-// modified or cancelled instance, all sharing the master's iCalUID.
+// modified or cancelled instance, all sharing the master's iCalUID. Raw is the
+// resource exactly as Google sent it, so storing an event keeps the fields
+// Outpost does not map.
 type GoogleEvent struct {
 	ID                string            `json:"id"`
+	ETag              string            `json:"etag,omitempty"`
 	Status            string            `json:"status,omitempty"`
 	ICalUID           string            `json:"iCalUID,omitempty"`
 	RecurringEventID  string            `json:"recurringEventId,omitempty"`
@@ -121,12 +150,50 @@ type GoogleEvent struct {
 	Reminders         *GoogleReminders  `json:"reminders,omitempty"`
 	HangoutLink       string            `json:"hangoutLink,omitempty"`
 	ConferenceData    *GoogleConference `json:"conferenceData,omitempty"`
+	Raw               json.RawMessage   `json:"-"`
+}
+
+// UnmarshalJSON decodes an event resource and keeps its raw form.
+func (e *GoogleEvent) UnmarshalJSON(data []byte) error {
+	type plain GoogleEvent
+	var event plain
+	if err := json.Unmarshal(data, &event); err != nil {
+		return err
+	}
+	*e = GoogleEvent(event)
+	e.Raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// Data is the event resource to store: the raw resource Google sent, with the
+// identity fields Outpost fills in for tombstones and lone instances.
+func (e GoogleEvent) Data() ([]byte, error) {
+	known, err := json.Marshal(e)
+	if err != nil || len(e.Raw) == 0 {
+		return known, err
+	}
+	var raw, fields map[string]json.RawMessage
+	if json.Unmarshal(e.Raw, &raw) != nil || raw == nil {
+		return known, nil
+	}
+	if err := json.Unmarshal(known, &fields); err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"id", "status", "iCalUID", "recurringEventId", "originalStartTime"} {
+		if value, ok := fields[key]; ok {
+			raw[key] = value
+		}
+	}
+	return json.Marshal(raw)
 }
 
 func (e GoogleEvent) Cancelled() bool { return e.Status == "cancelled" }
 
 // Instance reports whether the event is one occurrence of a recurring series.
 func (e GoogleEvent) Instance() bool { return e.RecurringEventID != "" && e.OriginalStartTime != nil }
+
+// ErrGoogleNotFound reports a calendar or event Google no longer has.
+var ErrGoogleNotFound = errors.New("Google Calendar no longer lists this Calendar.")
 
 // GoogleChanges is one events.list result. A full listing has every live
 // event; an incremental one has only changes, including cancellations.
@@ -252,7 +319,7 @@ func (c *GoogleClient) get(ctx context.Context, service, target string, query ur
 		}
 		return errors.New(service + " refused access. The account may have removed Outpost's permission or reached a usage limit.")
 	case resp.StatusCode == http.StatusNotFound && service == googleCalendarService:
-		return errors.New("Google Calendar no longer lists this Calendar.")
+		return ErrGoogleNotFound
 	case resp.StatusCode/100 == 3:
 		return errors.New(service + " answered with an unexpected redirect.")
 	case resp.StatusCode/100 != 2:

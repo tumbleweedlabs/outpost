@@ -8,7 +8,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -23,22 +22,25 @@ type SyncConflictResource struct {
 	ID           string `json:"id"`
 	ConnectionID string `json:"connection_id"`
 	CollectionID string `json:"collection_id"`
-	EventID      string `json:"event_id" doc:"The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it."`
+	Kind         string `json:"kind" enum:"event,contact,group" doc:"What the change was made to: an event, a Contact or a Contact Group."`
+	ItemID       string `json:"item_id" doc:"The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it."`
+	EventID      string `json:"event_id" doc:"The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id."`
 	Summary      string `json:"summary"`
 	Reason       string `json:"reason" enum:"changed_remotely,deleted_remotely,rejected"`
 	Detail       string `json:"detail,omitempty"`
-	LocalOp      string `json:"local_op" enum:"put,delete" doc:"Whether the unsent local change saved or deleted the event."`
+	LocalOp      string `json:"local_op" enum:"put,delete" doc:"Whether the unsent local change saved or deleted the item."`
 	CreatedAt    string `json:"created_at"`
 	ETag         string `json:"etag" doc:"Changes when a later sync brings a newer provider copy. Send it as If-Match to overwriteRemoteSyncConflict."`
 }
 
 type SyncConflictDocument struct {
 	SyncConflictResource
-	CalendarID      string                 `json:"calendar_id" doc:"The local Calendar that mirrors the provider Calendar."`
-	Writable        bool                   `json:"writable" doc:"Whether Outpost may change the provider Calendar now. Overwriting the provider copy needs it."`
-	LocalICalendar  string                 `json:"local_icalendar" doc:"The local copy that was not sent. For a local delete, the last local copy."`
-	RemoteICalendar string                 `json:"remote_icalendar" doc:"The provider's copy, now live in Outpost. Empty when the provider deleted it."`
-	Changes         []calendar.FieldChange `json:"changes" doc:"Only the event fields that differ between the provider copy and the local edit."`
+	CalendarID      string               `json:"calendar_id" doc:"The local Calendar that mirrors the provider Calendar. Empty for Contacts and Contact Groups."`
+	AddressBookID   string               `json:"address_book_id" doc:"The local Address Book that mirrors the provider Address Book. Empty for events."`
+	Writable        bool                 `json:"writable" doc:"Whether Outpost may change the provider Calendar or Address Book now. Overwriting the provider copy needs it."`
+	LocalICalendar  string               `json:"local_icalendar" doc:"The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy."`
+	RemoteICalendar string               `json:"remote_icalendar" doc:"The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it."`
+	Changes         []SyncConflictChange `json:"changes" doc:"Only the fields that differ between the provider copy and the local edit: event fields for an event, Contact or Contact Group fields for a card."`
 }
 
 type syncConflictOutput struct {
@@ -55,15 +57,19 @@ type syncReadOnlyInput struct {
 }
 
 func conflictJSON(row sqlcgen.SyncConflict) SyncConflictResource {
-	return SyncConflictResource{
-		ID: row.ID, ConnectionID: row.ConnectionID, CollectionID: row.CollectionID, EventID: row.EventID,
+	out := SyncConflictResource{
+		ID: row.ID, ConnectionID: row.ConnectionID, CollectionID: row.CollectionID, Kind: row.ItemKind, ItemID: row.EventID,
 		Summary: row.Summary, Reason: row.Reason, Detail: row.Detail, LocalOp: row.LocalOp, CreatedAt: row.CreatedAt,
 		ETag: calendarETag(row.ID, row.Version),
 	}
+	if row.ItemKind == itemEvent {
+		out.EventID = row.EventID
+	}
+	return out
 }
 
 func registerDAVConflicts(api huma.API, deps Dependencies) {
-	connectionReadOnly := syncOperation("setSyncConnectionReadOnly", http.MethodPost, syncConnectionsPath+"/{id}/read-only", "Stop or allow changes to every Calendar of a provider account")
+	connectionReadOnly := syncOperation("setSyncConnectionReadOnly", http.MethodPost, syncConnectionsPath+"/{id}/read-only", "Stop or allow changes to every Calendar and Address Book of a provider account")
 	connectionReadOnly.DefaultStatus = http.StatusNoContent
 	huma.Register(api, connectionReadOnly, func(ctx context.Context, in *syncReadOnlyInput) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -71,8 +77,8 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
-			if row.Kind == googleKind {
-				return nil, NewProblem(409, "read_only_provider", "Google Calendars are read-only in Outpost.")
+			if row.GrantReadOnly && !in.Body.ReadOnly {
+				return nil, NewProblem(409, "read_only_provider", "Outpost can only read this Google account. Reauthorize it to edit its events.")
 			}
 			if err := q.SetDAVConnectionReadOnly(ctx, sqlcgen.SetDAVConnectionReadOnlyParams{
 				ReadOnly: in.Body.ReadOnly, ConnectionID: row.ID, WorkspaceID: workspace,
@@ -92,7 +98,7 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 		})
 	})
 
-	collectionReadOnly := syncOperation("setSyncCollectionReadOnly", http.MethodPost, syncCollectionsPath+"/{id}/read-only", "Stop or allow changes to one provider Calendar")
+	collectionReadOnly := syncOperation("setSyncCollectionReadOnly", http.MethodPost, syncCollectionsPath+"/{id}/read-only", "Stop or allow changes to one provider Calendar or Address Book")
 	collectionReadOnly.DefaultStatus = http.StatusNoContent
 	huma.Register(api, collectionReadOnly, func(ctx context.Context, in *syncReadOnlyInput) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -169,10 +175,10 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 			}
 			resource := conflictJSON(row)
 			out = syncConflictOutput{ETag: resource.ETag, CacheControl: privateCalendar, Body: SyncConflictDocument{
-				SyncConflictResource: resource, CalendarID: collection.CalendarID.String,
-				Writable:       collection.CalendarID.Valid && !davReadOnly(collection, connectionReadOnly),
+				SyncConflictResource: resource, CalendarID: collection.CalendarID.String, AddressBookID: collection.AddressBookID.String,
+				Writable:       (collection.CalendarID.Valid || collection.AddressBookID.Valid) && !davReadOnly(collection, connectionReadOnly),
 				LocalICalendar: row.LocalIcal, RemoteICalendar: row.RemoteIcal,
-				Changes: calendar.ChangedFields(row.RemoteIcal, conflictLocalCopy(row)),
+				Changes: conflictChanges(ctx, q, row, collection),
 			}}
 			return nil
 		})
@@ -203,7 +209,7 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 }
 
 // conflictLocalCopy is what the local side of a conflict would make the
-// event: nothing, for a local delete.
+// item: nothing, for a local delete.
 func conflictLocalCopy(row sqlcgen.SyncConflict) string {
 	if row.LocalOp == pushDelete {
 		return ""

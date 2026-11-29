@@ -29,8 +29,8 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   await expect(accounts.getByRole('button', { name: 'Continue to sign-in' })).toBeDisabled();
   await expect(accounts.getByLabel('App password')).toHaveCount(0);
 
-  // Admin: Google's endpoints and read-only scopes are filled in.
-  const scopes = 'https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/contacts.readonly';
+  // Admin: Google's endpoints, the Calendar scope and the Contacts scope are filled in.
+  const scopes = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly';
   const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
   await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
   await oauth.getByRole('radio', { name: 'Google' }).check();
@@ -117,4 +117,148 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
     address_books: [contacts],
   });
   expect(authorizations).toHaveLength(3);
+});
+
+// The Google side is covered by TestGoogleCalendarWriteAccessHTTP; routes
+// stand in for an account Google has not linked to this smoke Instance.
+test('asks read-only Google accounts to reauthorize and creates Calendars on writable ones', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'google-write@example.test',
+    password: 'outpost Google write password',
+  });
+  const google = (needsWriteAccess: boolean) => ({
+    id: 'syc_google', kind: 'google', provider: 'google', auth_kind: 'oauth', name: 'Google', origin: 'jane@example.test',
+    calendar_id: '', refreshable: true, state: 'ready', read_only: needsWriteAccess, needs_write_access: needsWriteAccess,
+    conflict_policy: 'review',
+    collections: [{
+      id: 'syl_jane', pillar: 'calendar', name: 'Jane', followed: true, available: true,
+      remote_writable: true, read_only: false, writable: !needsWriteAccess,
+    }],
+  });
+  let needsWriteAccess = true;
+  await page.route('**/api/v1/sync/connections?*', (route) => route.fulfill({ json: { items: [google(needsWriteAccess)] } }));
+  await page.route('**/api/v1/sync/connections', (route) => route.fulfill({ json: { items: [google(needsWriteAccess)] } }));
+  await page.goto('/settings/sync-dav');
+  const card = page.getByRole('article', { name: 'Google' });
+  await expect(card.getByRole('list', { name: 'Calendars in Google' })).toContainText('Jane · Following · Read only until you reauthorize');
+  await expect(card.getByRole('button', { name: 'Reauthorize' })).toHaveAccessibleDescription(/reauthorize and allow Outpost to see, edit/);
+  await expect(card.getByRole('switch')).toHaveCount(0);
+  await expect(card.getByRole('form', { name: 'New Calendar in Google' })).toHaveCount(0);
+
+  needsWriteAccess = false;
+  await page.reload();
+  await expect(card.getByRole('list', { name: 'Calendars in Google' })).toContainText('Jane · Following · Two-way sync');
+  await expect(card.getByRole('switch', { name: 'Read only: Jane' })).toBeVisible();
+  await expect(card.getByText('was signed in with read-only access')).toHaveCount(0);
+  let created: unknown;
+  await page.route('**/api/v1/sync/connections/syc_google/calendars', async (route) => {
+    created = route.request().postDataJSON();
+    await route.fulfill({ status: 201, json: {
+      id: 'syl_trips', pillar: 'calendar', name: 'Trips', followed: true, available: true, remote_writable: true, read_only: false, writable: true,
+    } });
+  });
+  const form = card.getByRole('form', { name: 'New Calendar in Google' });
+  await form.getByLabel('Calendar name').fill('Trips');
+  await form.getByRole('button', { name: 'Create on Google' }).click();
+  await expect(form.getByLabel('Calendar name')).toHaveValue('');
+  expect(created).toEqual({ name: 'Trips' });
+});
+
+// The provider side of a response is covered by TestGoogleCalendarWritesHTTP;
+// a route marks this local event as an invitation to a synced account.
+test('answers an invitation from the event details', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'google-rsvp@example.test',
+    password: 'outpost Google RSVP password',
+  });
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const event = await post<{ id: string; etag: string; summary: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id, summary: 'Garden club', start: '2027-03-09T10:00:00', timezone: 'UTC',
+    attendees: ['organizer@example.test'],
+  });
+  let participation = 'needs_action';
+  const answers: { status: unknown; ifMatch?: string }[] = [];
+  await page.route('**/api/v1/calendar/events/' + event.id, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), participation } });
+  });
+  await page.route('**/api/v1/calendar/events/' + event.id + '/response', async (route) => {
+    const { status } = route.request().postDataJSON();
+    answers.push({ status, ifMatch: route.request().headers()['if-match'] });
+    participation = status;
+    const current = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
+    await route.fulfill({ json: { ...await current.json(), participation }, headers: { ETag: event.etag } });
+  });
+  await page.goto('/calendar?view=agenda&date=2027-03-09');
+  await page.getByRole('button', { name: event.summary, exact: true }).first().click();
+  const details = page.getByRole('dialog', { name: event.summary });
+  const answer = details.getByRole('group', { name: 'You have not answered this invitation.' });
+  for (const name of ['Accept', 'Maybe', 'Decline']) {
+    await expect(answer.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'false');
+  }
+  await answer.getByRole('button', { name: 'Maybe' }).click();
+  const answered = details.getByRole('group', { name: 'Your answer' });
+  await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(details).toBeVisible();
+  await answered.getByRole('button', { name: 'Decline' }).click();
+  await expect(answered.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(answered.getByRole('button', { name: 'Maybe' })).toHaveAttribute('aria-pressed', 'false');
+  expect(answers).toEqual([{ status: 'tentative', ifMatch: event.etag }, { status: 'declined', ifMatch: expect.any(String) }]);
+});
+
+// The smoke Instance's public URL is plain HTTP, so the real backend says
+// why webhooks are unavailable. A routed reply stands in for an Instance
+// Google can reach, and for an account whose webhooks Google refused.
+test('explains when Google webhooks are unavailable and shows their status on the account', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'google-webhooks@example.test',
+    password: 'outpost Google webhooks password',
+  });
+  await page.goto('/settings/sync-dav');
+  const settings = page.getByRole('form', { name: 'Instance sync settings' });
+  const toggle = settings.getByRole('checkbox', { name: 'Instant updates from Google Calendar' });
+  await expect(toggle).toBeDisabled();
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toHaveAccessibleDescription(/Can't be turned on: OUTPOST_PUBLIC_URL must use HTTPS\./);
+
+  const address = 'https://outpost.example.com/api/v1/sync/google/notifications';
+  await page.route('**/api/v1/admin/settings/sync', async (route) => {
+    if (route.request().method() === 'PUT') {
+      // The real Instance refuses webhooks over HTTP, so it saves everything
+      // else and the routed reply reports the switch as on.
+      const { google_webhooks: requested, ...rest } = route.request().postDataJSON();
+      expect(requested).toBe(true);
+      const response = await route.fetch({ postData: rest });
+      expect(response.status()).toBe(200);
+      await route.fulfill({ response, json: { ...await response.json(), google_webhooks: true,
+        google_webhooks_available: true, google_webhook_url: address, google_webhooks_unavailable_reason: undefined } });
+      return;
+    }
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, google_webhooks_available: true, google_webhook_url: address,
+      google_webhooks_unavailable_reason: undefined } });
+  });
+  await page.route((url) => url.pathname === '/api/v1/sync/connections', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, items: [...(body.items ?? []), {
+      id: 'syn_google', kind: 'google', name: 'Google · jane@example.test', provider: 'google', auth_kind: 'oauth',
+      account_label: 'jane@example.test', origin: 'https://www.googleapis.com', state: 'ready', refreshable: true, read_only: true,
+      collections: [], pending_changes: 0, failed_changes: 0, conflicts: 0, webhooks: 'failed',
+      webhooks_detail: 'Google Calendar did not accept the webhook address: Unauthorized WebHook callback channel.',
+    }] } });
+  });
+  await page.reload();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAccessibleDescription(`Google tells Outpost when a Calendar changes, at ${address}. Outpost still checks on the polling schedule above.`);
+  await toggle.check();
+  await settings.getByRole('button', { name: 'Save sync settings' }).click();
+  await expect(settings.getByText('Sync settings saved.')).toBeVisible();
+  await expect(toggle).toBeChecked();
+
+  const card = page.getByRole('article', { name: 'Google · jane@example.test' });
+  await expect(card.getByText('Instant updates are not working, so Outpost checks on its regular schedule. ' +
+    'Google Calendar did not accept the webhook address: Unauthorized WebHook callback channel.')).toBeVisible();
 });

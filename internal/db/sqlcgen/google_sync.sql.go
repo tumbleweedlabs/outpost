@@ -9,6 +9,37 @@ import (
 	"context"
 )
 
+const bumpGoogleWebhook = `-- name: BumpGoogleWebhook :exec
+UPDATE dav_connections SET webhook_seq = webhook_seq + 1
+WHERE connection_id = ?1
+  AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = ?2 AND kind = 'google')
+`
+
+type BumpGoogleWebhookParams struct {
+	ConnectionID string `json:"connection_id"`
+	WorkspaceID  string `json:"workspace_id"`
+}
+
+// A verified notification marks the account due for an incremental pull.
+func (q *Queries) BumpGoogleWebhook(ctx context.Context, arg BumpGoogleWebhookParams) error {
+	_, err := q.db.ExecContext(ctx, bumpGoogleWebhook, arg.ConnectionID, arg.WorkspaceID)
+	return err
+}
+
+const deleteGoogleChannel = `-- name: DeleteGoogleChannel :exec
+DELETE FROM google_calendar_channels WHERE connection_id = ? AND id = ?
+`
+
+type DeleteGoogleChannelParams struct {
+	ConnectionID string `json:"connection_id"`
+	ID           string `json:"id"`
+}
+
+func (q *Queries) DeleteGoogleChannel(ctx context.Context, arg DeleteGoogleChannelParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGoogleChannel, arg.ConnectionID, arg.ID)
+	return err
+}
+
 const deleteGoogleContact = `-- name: DeleteGoogleContact :exec
 DELETE FROM google_contacts WHERE collection_id = ? AND resource_name = ?
 `
@@ -53,6 +84,142 @@ DELETE FROM google_calendar_items WHERE collection_id = ?
 func (q *Queries) DeleteGoogleItems(ctx context.Context, collectionID string) error {
 	_, err := q.db.ExecContext(ctx, deleteGoogleItems, collectionID)
 	return err
+}
+
+const getGoogleChannel = `-- name: GetGoogleChannel :one
+SELECT id, workspace_id, connection_id, calendar_href, state, token_hash, resource_id, address, expires_at, retry_at, detail FROM google_calendar_channels WHERE id = ?
+`
+
+func (q *Queries) GetGoogleChannel(ctx context.Context, id string) (GoogleCalendarChannel, error) {
+	row := q.db.QueryRowContext(ctx, getGoogleChannel, id)
+	var i GoogleCalendarChannel
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.ConnectionID,
+		&i.CalendarHref,
+		&i.State,
+		&i.TokenHash,
+		&i.ResourceID,
+		&i.Address,
+		&i.ExpiresAt,
+		&i.RetryAt,
+		&i.Detail,
+	)
+	return i, err
+}
+
+const getGoogleItem = `-- name: GetGoogleItem :one
+SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND google_id = ?
+`
+
+type GetGoogleItemParams struct {
+	CollectionID string `json:"collection_id"`
+	GoogleID     string `json:"google_id"`
+}
+
+func (q *Queries) GetGoogleItem(ctx context.Context, arg GetGoogleItemParams) (GoogleCalendarItem, error) {
+	row := q.db.QueryRowContext(ctx, getGoogleItem, arg.CollectionID, arg.GoogleID)
+	var i GoogleCalendarItem
+	err := row.Scan(
+		&i.CollectionID,
+		&i.GoogleID,
+		&i.IcalUid,
+		&i.Data,
+	)
+	return i, err
+}
+
+const getGoogleWebhookSeq = `-- name: GetGoogleWebhookSeq :one
+SELECT webhook_seq FROM dav_connections WHERE connection_id = ?
+`
+
+func (q *Queries) GetGoogleWebhookSeq(ctx context.Context, connectionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getGoogleWebhookSeq, connectionID)
+	var webhook_seq int64
+	err := row.Scan(&webhook_seq)
+	return webhook_seq, err
+}
+
+const insertGoogleChannel = `-- name: InsertGoogleChannel :exec
+INSERT INTO google_calendar_channels (id, workspace_id, connection_id, calendar_href, state, token_hash, resource_id,
+    address, expires_at, retry_at, detail)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertGoogleChannelParams struct {
+	ID           string `json:"id"`
+	WorkspaceID  string `json:"workspace_id"`
+	ConnectionID string `json:"connection_id"`
+	CalendarHref string `json:"calendar_href"`
+	State        string `json:"state"`
+	TokenHash    string `json:"token_hash"`
+	ResourceID   string `json:"resource_id"`
+	Address      string `json:"address"`
+	ExpiresAt    string `json:"expires_at"`
+	RetryAt      string `json:"retry_at"`
+	Detail       string `json:"detail"`
+}
+
+func (q *Queries) InsertGoogleChannel(ctx context.Context, arg InsertGoogleChannelParams) error {
+	_, err := q.db.ExecContext(ctx, insertGoogleChannel,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.ConnectionID,
+		arg.CalendarHref,
+		arg.State,
+		arg.TokenHash,
+		arg.ResourceID,
+		arg.Address,
+		arg.ExpiresAt,
+		arg.RetryAt,
+		arg.Detail,
+	)
+	return err
+}
+
+const listGoogleChannels = `-- name: ListGoogleChannels :many
+SELECT id, workspace_id, connection_id, calendar_href, state, token_hash, resource_id, address, expires_at, retry_at, detail FROM google_calendar_channels WHERE workspace_id = ? AND connection_id = ? ORDER BY calendar_href, id
+`
+
+type ListGoogleChannelsParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	ConnectionID string `json:"connection_id"`
+}
+
+func (q *Queries) ListGoogleChannels(ctx context.Context, arg ListGoogleChannelsParams) ([]GoogleCalendarChannel, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleChannels, arg.WorkspaceID, arg.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoogleCalendarChannel{}
+	for rows.Next() {
+		var i GoogleCalendarChannel
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ConnectionID,
+			&i.CalendarHref,
+			&i.State,
+			&i.TokenHash,
+			&i.ResourceID,
+			&i.Address,
+			&i.ExpiresAt,
+			&i.RetryAt,
+			&i.Detail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listGoogleContacts = `-- name: ListGoogleContacts :many
@@ -114,6 +281,86 @@ func (q *Queries) ListGoogleItems(ctx context.Context, collectionID string) ([]G
 	return items, nil
 }
 
+const listGoogleItemsForUID = `-- name: ListGoogleItemsForUID :many
+SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND ical_uid = ? ORDER BY google_id
+`
+
+type ListGoogleItemsForUIDParams struct {
+	CollectionID string `json:"collection_id"`
+	IcalUid      string `json:"ical_uid"`
+}
+
+// The stored pieces of one iCalendar object: a series master with its
+// instances, which share the master's iCalUID.
+func (q *Queries) ListGoogleItemsForUID(ctx context.Context, arg ListGoogleItemsForUIDParams) ([]GoogleCalendarItem, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleItemsForUID, arg.CollectionID, arg.IcalUid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoogleCalendarItem{}
+	for rows.Next() {
+		var i GoogleCalendarItem
+		if err := rows.Scan(
+			&i.CollectionID,
+			&i.GoogleID,
+			&i.IcalUid,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSyncableGoogleConnections = `-- name: ListSyncableGoogleConnections :many
+SELECT sc.id, sc.workspace_id
+FROM sync_connections sc
+JOIN dav_connections d ON d.connection_id = sc.id
+JOIN workspaces w ON w.id = sc.workspace_id
+JOIN users u ON u.id = w.user_id
+WHERE sc.kind = 'google' AND u.status = 'active' AND d.credential_cipher <> ''
+    AND sc.state <> 'reauthorization_required'
+ORDER BY sc.id
+`
+
+type ListSyncableGoogleConnectionsRow struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+// Google accounts a change to the webhook setting resyncs, so their channels
+// open or close without waiting for the next poll.
+func (q *Queries) ListSyncableGoogleConnections(ctx context.Context) ([]ListSyncableGoogleConnectionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSyncableGoogleConnections)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSyncableGoogleConnectionsRow{}
+	for rows.Next() {
+		var i ListSyncableGoogleConnectionsRow
+		if err := rows.Scan(&i.ID, &i.WorkspaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setDAVContactsScopeMissing = `-- name: SetDAVContactsScopeMissing :exec
 UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?
 `
@@ -125,6 +372,49 @@ type SetDAVContactsScopeMissingParams struct {
 
 func (q *Queries) SetDAVContactsScopeMissing(ctx context.Context, arg SetDAVContactsScopeMissingParams) error {
 	_, err := q.db.ExecContext(ctx, setDAVContactsScopeMissing, arg.ContactsScopeMissing, arg.ConnectionID)
+	return err
+}
+
+const setGoogleChannelResult = `-- name: SetGoogleChannelResult :exec
+UPDATE google_calendar_channels SET state = ?, resource_id = ?, expires_at = ?, retry_at = ?, detail = ?
+WHERE connection_id = ? AND id = ? AND state = 'opening'
+`
+
+type SetGoogleChannelResultParams struct {
+	State        string `json:"state"`
+	ResourceID   string `json:"resource_id"`
+	ExpiresAt    string `json:"expires_at"`
+	RetryAt      string `json:"retry_at"`
+	Detail       string `json:"detail"`
+	ConnectionID string `json:"connection_id"`
+	ID           string `json:"id"`
+}
+
+// Google's answer to an opening channel.
+func (q *Queries) SetGoogleChannelResult(ctx context.Context, arg SetGoogleChannelResultParams) error {
+	_, err := q.db.ExecContext(ctx, setGoogleChannelResult,
+		arg.State,
+		arg.ResourceID,
+		arg.ExpiresAt,
+		arg.RetryAt,
+		arg.Detail,
+		arg.ConnectionID,
+		arg.ID,
+	)
+	return err
+}
+
+const setGoogleWebhookSynced = `-- name: SetGoogleWebhookSynced :exec
+UPDATE dav_connections SET webhook_synced_seq = ? WHERE connection_id = ?
+`
+
+type SetGoogleWebhookSyncedParams struct {
+	WebhookSyncedSeq int64  `json:"webhook_synced_seq"`
+	ConnectionID     string `json:"connection_id"`
+}
+
+func (q *Queries) SetGoogleWebhookSynced(ctx context.Context, arg SetGoogleWebhookSyncedParams) error {
+	_, err := q.db.ExecContext(ctx, setGoogleWebhookSynced, arg.WebhookSyncedSeq, arg.ConnectionID)
 	return err
 }
 

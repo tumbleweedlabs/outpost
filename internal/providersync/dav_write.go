@@ -7,17 +7,25 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
 
 // RejectedError means the provider refused a change, for example because the
-// account may not write to the Calendar. Retrying the same change cannot help.
-type RejectedError struct{ Status int }
+// account may not write to the Calendar or Address Book. Retrying the same
+// change cannot help.
+type RejectedError struct {
+	Status  int
+	Message string // the provider's own explanation, when it gave one
+}
 
 func (e RejectedError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	if e.Status == http.StatusForbidden {
-		return "The provider does not allow this account to change this Calendar."
+		return "The provider does not allow this account to make this change."
 	}
 	return fmt.Sprintf("The provider refused the change (HTTP %d).", e.Status)
 }
@@ -27,10 +35,13 @@ func (e RejectedError) Error() string {
 type TemporaryError struct{ Status int }
 
 func (e TemporaryError) Error() string {
+	if e.Status == 0 {
+		return "Could not reach the provider to send the change. Outpost will try again."
+	}
 	return fmt.Sprintf("The provider could not take the change right now (HTTP %d). Outpost will try again.", e.Status)
 }
 
-// Put stores one calendar object. An empty ifMatch creates the object only if
+// Put stores one calendar object or vCard. An empty ifMatch creates the object only if
 // nothing exists at href yet. It returns the new entity tag, which is empty
 // when the provider did not report one.
 func (c *DAVClient) Put(ctx context.Context, href, data, ifMatch string) (string, error) {
@@ -40,6 +51,9 @@ func (c *DAVClient) Put(ctx context.Context, href, data, ifMatch string) (string
 	}
 	header := http.Header{}
 	header.Set("Content-Type", "text/calendar; charset=utf-8")
+	if strings.HasPrefix(strings.TrimLeft(data, "\uFEFF \t\r\n"), "BEGIN:VCARD") {
+		header.Set("Content-Type", "text/vcard; charset=utf-8")
+	}
 	if ifMatch == "" {
 		header.Set("If-None-Match", "*")
 	} else {
@@ -58,7 +72,7 @@ func (c *DAVClient) Put(ctx context.Context, href, data, ifMatch string) (string
 	}
 }
 
-// Delete removes one calendar object if it still has the entity tag ifMatch.
+// Delete removes one calendar object or vCard if it still has the entity tag ifMatch.
 // An object that is already gone counts as removed.
 func (c *DAVClient) Delete(ctx context.Context, href, ifMatch string) error {
 	target, err := url.Parse(href)

@@ -50,6 +50,7 @@ func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
 			}
 			rows, err := q.ListDueDAVConnections(ctx, sqlcgen.ListDueDAVConnectionsParams{
 				DueBefore: davDue(deps, settings.ActivePollMinutes), Now: davNow(deps),
+				WebhookDueBefore: deps.Clock.Now().Add(-googleWebhookSpacing).UTC().Format(db.TimestampFormat),
 			})
 			if err != nil {
 				return err
@@ -60,9 +61,10 @@ func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
 				hub = deps.SSE()
 			}
 			for _, row := range rows {
-				// A User with Outpost open polls at the active interval.
+				// A User with Outpost open polls at the active interval. A
+				// Google notification makes the account due at once.
 				active := hub != nil && hub.WorkspaceConnected(row.WorkspaceID)
-				if !active && !row.PushDue && row.LastAttemptAt > idleDue {
+				if !active && !row.PushDue && !row.WebhookDue && row.LastAttemptAt > idleDue {
 					continue
 				}
 				if _, err := enqueueDAV(ctx, q, manager, row.WorkspaceID, row.ID); err != nil {
@@ -155,13 +157,19 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 	if err != nil {
 		return err
 	}
+	// The webhook notifications this run answers: any that arrive later
+	// leave the account due again.
+	var webhookSeq int64
+	if current.Kind == googleKind {
+		if webhookSeq, err = store.Queries().GetGoogleWebhookSeq(ctx, connectionID); err != nil {
+			return err
+		}
+	}
 	// Local changes go out first, so the fetch below sees the provider
 	// versions they produced and any remaining collision is a real one.
 	var fetched davFetch
 	session, fetchErr := openDAVSession(ctx, deps, settings, current)
-	// Google accounts are read-only: Outpost holds only Google's read-only
-	// Calendar scope, so nothing is ever sent to Google.
-	if fetchErr == nil && current.Kind != googleKind {
+	if fetchErr == nil {
 		fetchErr = pushDAV(ctx, deps, job, session)
 	}
 	if fetchErr == nil {
@@ -173,7 +181,11 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 			fetchErr = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
 				var err error
 				fetched, err = fetchGoogleCollections(ctx, deps, client, googleAppAsksForContacts(session.app.Scopes), snapshot, known)
-				return err
+				if err != nil {
+					return err
+				}
+				syncGoogleChannels(ctx, deps, client, settings, current, fetched)
+				return nil
 			})
 		} else {
 			fetchErr = session.do(ctx, func(client *providersync.DAVClient) error {
@@ -248,6 +260,14 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		}
 		if err := q.FinishSyncConnectionAttempt(ctx, attempt); err != nil {
 			return err
+		}
+		// A failed run answers its notifications too: polling retries it.
+		if current.Kind == googleKind {
+			if err := q.SetGoogleWebhookSynced(ctx, sqlcgen.SetGoogleWebhookSyncedParams{
+				WebhookSyncedSeq: webhookSeq, ConnectionID: connectionID,
+			}); err != nil {
+				return err
+			}
 		}
 		db.AfterCommit(ctx, func() {
 			if hub := deps.SSE(); hub != nil {
@@ -342,7 +362,7 @@ func saveRenewedDAVCredential(ctx context.Context, deps Dependencies, row sqlcge
 		}
 		if err := q.UpdateDAVCredentials(ctx, sqlcgen.UpdateDAVCredentialsParams{
 			ConnectionID: fresh.ID, WorkspaceID: fresh.WorkspaceID, CredentialCipher: cipher,
-			OauthApplicationID: fresh.OauthApplicationID, AccountLabel: fresh.AccountLabel,
+			OauthApplicationID: fresh.OauthApplicationID, AccountLabel: fresh.AccountLabel, GrantReadOnly: googleGrantReadOnly(fresh.Kind, credential),
 		}); err != nil {
 			return err
 		}
@@ -385,6 +405,7 @@ type davSession struct {
 	credential davCredential
 	cipher     string
 	renewed    bool
+	google     *googleSessionInfo // read once per run before Google writes
 }
 
 func openDAVSession(ctx context.Context, deps Dependencies, settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow) (*davSession, error) {
@@ -629,7 +650,7 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		if err := applyRemoteAddressBookName(ctx, deps, q, collection); err != nil {
 			return 0, 0, err
 		}
-		if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.Kind, row.ReadOnly)); err != nil {
+		if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.ReadOnly, row.GrantReadOnly)); err != nil {
 			return 0, 0, err
 		}
 	}

@@ -396,12 +396,14 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := httpapi.RegisterContactImportJob(jobsMgr, store, httpapi.Dependencies{
 		Clock: i.clock,
 		Sync:  func() *wsync.Service { return syncSvc },
+		// Updates in a synced Address Book queue provider uploads.
+		Jobs: i.Jobs,
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Contact import job: %w", err)
 	}
 	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork,
+		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar subscription jobs: %w", err)

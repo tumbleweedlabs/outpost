@@ -51,7 +51,7 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 				members[membership.Group()] = append(members[membership.Group()], uid)
 			}
 		}
-		objects = append(objects, googleObject(people+contact.ResourceName, googleContactCard(contact, uid)))
+		objects = append(objects, googleCardObject(people+contact.ResourceName, googleContactCard(contact, uid)))
 	}
 	names := make([]string, 0, len(userGroups))
 	for name := range userGroups {
@@ -59,12 +59,12 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		objects = append(objects, googleObject(people+name, googleGroupCard(userGroups[name], members[name])))
+		objects = append(objects, googleCardObject(people+name, googleGroupCard(userGroups[name], members[name])))
 	}
 	return objects
 }
 
-func googleObject(href, data string) Object {
+func googleCardObject(href, data string) Object {
 	sum := sha256.Sum256([]byte(data))
 	return Object{Href: href, ETag: `"` + hex.EncodeToString(sum[:16]) + `"`, Data: data}
 }
