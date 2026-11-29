@@ -446,10 +446,11 @@ run `scripts/interop/lock`. The lock leaves out releases from the last seven
 days.
 
 The `DAV interop` workflow (`.github/workflows/interop.yml`) runs
-`make test-interop` every night on `master`, on `v*` tags, and on a pull
-request from this repository when someone adds the `interop` label, and again
-on each push while the label stays. Add it to protocol-heavy changes. It is not
-a required check. To run it by hand on a
+`make test-interop` on `v*` tags, and on a pull request from this repository
+when someone adds the `interop` label, and again on each push while the label
+stays. Nothing runs it on a schedule. A spec that touches sync or DAV server
+code runs `make test-interop` locally before its PR opens, or adds the label
+(`AGENTS.md`, "Testing"). It is not a required check. To run it by hand on a
 branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
 
 Real calendar and contacts apps are checked by hand before a release with

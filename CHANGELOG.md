@@ -196,7 +196,7 @@
 - Events and Contacts synced from a CalDAV or CardDAV account keep their
   CRLF line endings when the server, such as Radicale, sends them unescaped
   in its XML reply. Before, Outpost stored them with bare line feeds.
-- `make test-interop` and the nightly `DAV interop` workflow test Outpost's
+- `make test-interop` and the `DAV interop` workflow test Outpost's
   sync client against a pinned Radicale server, and Outpost's DAV server
   against vdirsyncer. Add the `interop` label to a pull request to run them
   on it. `docs/release-checklist.md` lists the checks to run by hand in Apple

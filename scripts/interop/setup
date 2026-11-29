@@ -19,7 +19,8 @@ root=${OUTPOST_INTEROP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/outpost/interop}
 venv="$root/$digest-py$version"
 
 mkdir -p "$root"
-# Both runners share one cache, so only one of them builds at a time.
+# Interop runs from several worktrees share one cache, so only one of them
+# builds at a time.
 exec 9>"$root/.lock"
 flock 9
 
