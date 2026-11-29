@@ -2,17 +2,14 @@ package app_test
 
 import (
 	"bytes"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -289,17 +286,7 @@ func TestStorageUsageTracksS3Reconciliation(t *testing.T) {
 
 func TestStorageUsageBackfillsExistingIndexOnUpgrade(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00017_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	previous := testutil.MigrationsBefore(t, "storage_usage")
 	f := newIsolationFixture(t, testutil.WithMigrationsFS(previous))
 	active := seedDownloadFile(t, f, "retained.txt", "retain me")
 	trashed := seedDownloadFile(t, f, "trash.txt", "keep in trash")
