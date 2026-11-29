@@ -492,6 +492,12 @@ func (i *Instance) Start(ctx context.Context) error {
 		}
 	}
 
+	if err := httpapi.RegisterCalendarImportJob(jobsMgr, httpapi.Dependencies{
+		Store: i.DB, Clock: i.clock, SSE: i.SSE,
+	}); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Calendar import job: %w", err)
+	}
 	if err := jobsMgr.Start(context.Background()); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
