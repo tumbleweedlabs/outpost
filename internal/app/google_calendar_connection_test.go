@@ -174,11 +174,13 @@ func (f googleFixture) eventsRequests(calendarID string) []googleRequest {
 }
 
 // assertReadOnlyGoogle proves Outpost only read from Google, with a bearer
-// token, and never sent it anywhere else.
+// token, and never sent it anywhere else. Opening and stopping notification
+// channels are the only other requests, and they change no Calendar data.
 func (f googleFixture) assertReadOnlyGoogle(t *testing.T) {
 	t.Helper()
 	for _, req := range f.google.seen() {
-		if req.Method != http.MethodGet || !strings.HasPrefix(req.Authorization, "Bearer ") || !strings.HasPrefix(req.Host, davProviderHost) {
+		push := req.Method == http.MethodPost && (strings.HasSuffix(req.Path, "/events/watch") || req.Path == googleAPIPath+"channels/stop")
+		if (req.Method != http.MethodGet && !push) || !strings.HasPrefix(req.Authorization, "Bearer ") || !strings.HasPrefix(req.Host, davProviderHost) {
 			t.Fatalf("unexpected request to the Calendar API: %+v", req)
 		}
 	}

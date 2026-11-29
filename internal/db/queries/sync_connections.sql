@@ -73,7 +73,7 @@ SELECT * FROM sync_provider_settings WHERE singleton = 1;
 -- name: UpdateSyncProviderSettings :one
 UPDATE sync_provider_settings
 SET feed_poll_minutes = ?, private_origins_json = ?, active_poll_minutes = ?, idle_poll_minutes = ?,
-    revision = revision + 1
+    google_webhooks = ?, revision = revision + 1
 WHERE singleton = 1 RETURNING *;
 
 -- name: ClearUnreadableSubscriptionURLs :exec
