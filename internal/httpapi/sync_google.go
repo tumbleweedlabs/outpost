@@ -317,7 +317,7 @@ func applyGoogleItems(ctx context.Context, q *sqlcgen.Queries, collectionID stri
 		}
 	}
 	for _, event := range update.upserts {
-		data, err := json.Marshal(event)
+		data, err := event.Data()
 		if err != nil {
 			return err
 		}

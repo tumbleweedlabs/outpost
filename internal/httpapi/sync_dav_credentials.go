@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,14 +38,39 @@ type davCredential struct {
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	TokenType    string    `json:"token_type,omitempty"`
 	Expiry       time.Time `json:"expiry,omitzero"`
+	// Scope is what the User granted, as the provider reported it.
+	Scope string `json:"scope,omitempty"`
 }
 
 func (c davCredential) token() *oauth2.Token {
 	return &oauth2.Token{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, TokenType: c.TokenType, Expiry: c.Expiry}
 }
 
-func credentialFromToken(token *oauth2.Token) davCredential {
-	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: token.Expiry}
+// credentialFromToken keeps a token response, timing its expiry on now.
+// requested is the scope Outpost asked for, which a provider that omits the
+// granted scope gave in full. The oauth2 package times expiry on the wall
+// clock, while renewal compares it with Dependencies.Clock; mixing the two
+// renews a fresh token as already expired. A token without a lifetime keeps
+// the package's expiry.
+func credentialFromToken(token *oauth2.Token, requested []string, now time.Time) davCredential {
+	scope, _ := token.Extra("scope").(string)
+	if strings.TrimSpace(scope) == "" {
+		scope = strings.Join(requested, " ")
+	}
+	expiry, seconds := token.Expiry, token.ExpiresIn
+	if seconds == 0 {
+		// A form-encoded response leaves ExpiresIn unset.
+		seconds, _ = strconv.ParseInt(fmt.Sprint(token.Extra("expires_in")), 10, 64)
+	}
+	if seconds > 0 {
+		expiry = now.Add(time.Duration(seconds) * time.Second)
+	}
+	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: expiry, Scope: scope}
+}
+
+// googleGrantReadOnly reports whether a Google sign-in only lets Outpost read.
+func googleGrantReadOnly(kind string, credential davCredential) bool {
+	return kind == googleKind && !providersync.GoogleGrantWrites(credential.Scope)
 }
 
 func sealDAVCredential(ctx context.Context, deps Dependencies, userID, recordID, purpose string, credential davCredential) (string, error) {
@@ -157,9 +184,12 @@ func refreshDAVToken(ctx context.Context, deps Dependencies, policy outbound.Pol
 		}
 		return credential, errors.New("Could not reach the OAuth provider to renew access.")
 	}
-	renewed := credentialFromToken(token)
+	renewed := credentialFromToken(token, nil, deps.Clock.Now())
 	if renewed.RefreshToken == "" {
 		renewed.RefreshToken = credential.RefreshToken
+	}
+	if _, reported := token.Extra("scope").(string); !reported {
+		renewed.Scope = credential.Scope // A refresh keeps the granted scope.
 	}
 	return renewed, nil
 }

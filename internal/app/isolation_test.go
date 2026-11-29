@@ -108,6 +108,18 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			target.payload = map[string]string{"conflict_policy": "remote_wins"}
 			return target
 		}, allowed: 204},
+		{http.MethodPost, connectionsPath + "/{id}/calendars"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davIsolationTarget(t, f)
+			// Only Google accounts can create calendars, so Alice gets 409.
+			target.payload = map[string]string{"name": "Trips"}
+			return target
+		}, allowed: 409},
+		{http.MethodPost, calendarEventsPath + "/{id}/response"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := calendarEventIsolationTarget(t, f)
+			// A local event has no invitation to answer, so Alice gets 409.
+			target.payload = map[string]string{"status": "accepted"}
+			return target
+		}, allowed: 409},
 		{http.MethodPost, "/api/v1/sync/oauth/authorizations"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
 			target := davIsolationTarget(t, f)
 			// A password connection cannot switch to OAuth, so Alice gets 409.
