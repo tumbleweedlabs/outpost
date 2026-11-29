@@ -48,7 +48,7 @@
             "type": "string"
           },
           "sync_connection_id": {
-            "description": "Sync Connection this Address Book is a read-only copy of.",
+            "description": "Sync Connection this Address Book mirrors. It is writable when writable is true.",
             "type": "string"
           },
           "writable": {
@@ -7136,7 +7136,7 @@
             "type": "string"
           },
           "read_only": {
-            "description": "True when the User stopped Outpost from changing this Calendar.",
+            "description": "True when the User stopped Outpost from changing this Calendar or Address Book.",
             "type": "boolean"
           },
           "remote_writable": {
@@ -7151,7 +7151,7 @@
             "type": "string"
           },
           "writable": {
-            "description": "Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only.",
+            "description": "Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only.",
             "type": "boolean"
           }
         },
@@ -7183,18 +7183,31 @@
             "type": "string"
           },
           "event_id": {
-            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it.",
+            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id.",
             "type": "string"
           },
           "id": {
             "type": "string"
           },
+          "item_id": {
+            "description": "The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What the change was made to: an event, a Contact or a Contact Group.",
+            "enum": [
+              "event",
+              "contact",
+              "group"
+            ],
+            "type": "string"
+          },
           "local_icalendar": {
-            "description": "The local copy that was not sent. For a local delete, the last local copy.",
+            "description": "The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy.",
             "type": "string"
           },
           "local_op": {
-            "description": "Whether the unsent local change saved or deleted the event.",
+            "description": "Whether the unsent local change saved or deleted the item.",
             "enum": [
               "put",
               "delete"
@@ -7210,7 +7223,7 @@
             "type": "string"
           },
           "remote_icalendar": {
-            "description": "The provider's copy, now live in Outpost. Empty when the provider deleted it.",
+            "description": "The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it.",
             "type": "string"
           },
           "summary": {
@@ -7223,6 +7236,8 @@
           "id",
           "connection_id",
           "collection_id",
+          "kind",
+          "item_id",
           "event_id",
           "summary",
           "reason",
@@ -7247,14 +7262,27 @@
             "type": "string"
           },
           "event_id": {
-            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it.",
+            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id.",
             "type": "string"
           },
           "id": {
             "type": "string"
           },
+          "item_id": {
+            "description": "The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What the change was made to: an event, a Contact or a Contact Group.",
+            "enum": [
+              "event",
+              "contact",
+              "group"
+            ],
+            "type": "string"
+          },
           "local_op": {
-            "description": "Whether the unsent local change saved or deleted the event.",
+            "description": "Whether the unsent local change saved or deleted the item.",
             "enum": [
               "put",
               "delete"
@@ -7277,6 +7305,8 @@
           "id",
           "connection_id",
           "collection_id",
+          "kind",
+          "item_id",
           "event_id",
           "summary",
           "reason",
@@ -7364,7 +7394,7 @@
             "type": "string"
           },
           "read_only": {
-            "description": "Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars.",
+            "description": "Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books.",
             "type": "boolean"
           },
           "refreshable": {
@@ -29951,7 +29981,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Stop or allow changes to one provider Calendar",
+        "summary": "Stop or allow changes to one provider Calendar or Address Book",
         "tags": [
           "Sync \u0026 DAV"
         ]
@@ -32031,7 +32061,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Stop or allow changes to every Calendar of a provider account",
+        "summary": "Stop or allow changes to every Calendar and Address Book of a provider account",
         "tags": [
           "Sync \u0026 DAV"
         ]

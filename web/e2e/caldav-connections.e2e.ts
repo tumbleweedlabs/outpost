@@ -188,7 +188,7 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   });
   await page.goto('/contacts');
   await page.getByRole('button', { name: 'People · Read only' }).click();
-  await expect(page.getByText('This Address Book is a read-only copy from a Sync Connection.')).toBeVisible();
+  await expect(page.getByText('This Address Book is read only.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'New Contact' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'New Group' })).toHaveCount(0);
   await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();

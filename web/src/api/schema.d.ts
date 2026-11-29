@@ -2505,7 +2505,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop or allow changes to one provider Calendar */
+        /** Stop or allow changes to one provider Calendar or Address Book */
         post: operations["setSyncCollectionReadOnly"];
         delete?: never;
         options?: never;
@@ -2694,7 +2694,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop or allow changes to every Calendar of a provider account */
+        /** Stop or allow changes to every Calendar and Address Book of a provider account */
         post: operations["setSyncConnectionReadOnly"];
         delete?: never;
         options?: never;
@@ -2836,7 +2836,7 @@ export interface components {
             id: string;
             name: string;
             slug: string;
-            /** @description Sync Connection this Address Book is a read-only copy of. */
+            /** @description Sync Connection this Address Book mirrors. It is writable when writable is true. */
             sync_connection_id?: string;
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
@@ -5168,13 +5168,13 @@ export interface components {
              * @enum {string}
              */
             pillar: "calendar" | "contacts";
-            /** @description True when the User stopped Outpost from changing this Calendar. */
+            /** @description True when the User stopped Outpost from changing this Calendar or Address Book. */
             read_only: boolean;
             /** @description Whether the provider lets this account change the collection. */
             remote_writable: boolean;
             /** @enum {string} */
             state?: "error" | "empty_guard";
-            /** @description Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only. */
+            /** @description Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only. */
             writable: boolean;
         };
         SyncConflictDocument: {
@@ -5182,19 +5182,26 @@ export interface components {
             connection_id: string;
             created_at: string;
             detail?: string;
-            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. */
+            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id. */
             event_id: string;
             id: string;
-            /** @description The local copy that was not sent. For a local delete, the last local copy. */
+            /** @description The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it. */
+            item_id: string;
+            /**
+             * @description What the change was made to: an event, a Contact or a Contact Group.
+             * @enum {string}
+             */
+            kind: "event" | "contact" | "group";
+            /** @description The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy. */
             local_icalendar: string;
             /**
-             * @description Whether the unsent local change saved or deleted the event.
+             * @description Whether the unsent local change saved or deleted the item.
              * @enum {string}
              */
             local_op: "put" | "delete";
             /** @enum {string} */
             reason: "changed_remotely" | "deleted_remotely" | "rejected";
-            /** @description The provider's copy, now live in Outpost. Empty when the provider deleted it. */
+            /** @description The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it. */
             remote_icalendar: string;
             summary: string;
         };
@@ -5203,11 +5210,18 @@ export interface components {
             connection_id: string;
             created_at: string;
             detail?: string;
-            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. */
+            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id. */
             event_id: string;
             id: string;
+            /** @description The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it. */
+            item_id: string;
             /**
-             * @description Whether the unsent local change saved or deleted the event.
+             * @description What the change was made to: an event, a Contact or a Contact Group.
+             * @enum {string}
+             */
+            kind: "event" | "contact" | "group";
+            /**
+             * @description Whether the unsent local change saved or deleted the item.
              * @enum {string}
              */
             local_op: "put" | "delete";
@@ -5249,7 +5263,7 @@ export interface components {
             pending_changes?: number;
             /** @enum {string} */
             provider?: "icloud" | "fastmail" | "generic";
-            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars. */
+            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books. */
             read_only?: boolean;
             /** @description Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials. */
             refreshable: boolean;

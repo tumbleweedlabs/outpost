@@ -293,6 +293,12 @@ func convertMergeProperty(line mergeProperty, from, to string) mergeProperty {
 		}
 	case "PHOTO", "LOGO", "SOUND":
 		line.convertMedia(to)
+	case "TEL":
+		// vCard 3.0 has no tel: URIs; its phone values are plain text.
+		if number, ok := strings.CutPrefix(line.value, "tel:"); ok && to == "3.0" {
+			line.value = number
+			line.replaceParameters(nil, "VALUE")
+		}
 	}
 	return line
 }
