@@ -83,6 +83,12 @@ RETURNING *;
 -- name: ListDAVCollections :many
 SELECT * FROM dav_collections WHERE workspace_id = ? AND connection_id = ? ORDER BY remote_name, id;
 
+-- name: ListDAVExposedCollectionIDs :many
+SELECT dc.id FROM dav_collections dc
+LEFT JOIN calendars c ON c.id = dc.calendar_id AND c.workspace_id = dc.workspace_id
+LEFT JOIN address_books a ON a.id = dc.address_book_id AND a.workspace_id = dc.workspace_id
+WHERE dc.workspace_id = ? AND dc.connection_id = ? AND (c.dav_exposed OR a.dav_exposed);
+
 -- name: GetDAVCollection :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND id = ?;
 
@@ -141,7 +147,7 @@ UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = s
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: LinkDAVAddressBook :one
-UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = sqlc.arg(read_only)
+UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = sqlc.arg(read_only), dav_exposed = FALSE
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: SetSyncedAddressBookName :exec
@@ -210,6 +216,16 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only 
 -- name: SetAddressBookReadOnly :one
 UPDATE address_books SET read_only = sqlc.arg(read_only)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
+
+-- Exposure decides whether native DAV clients see the collection. It is
+-- separate from read_only: a hidden collection still syncs with its provider.
+-- name: SetCalendarDAVExposed :one
+UPDATE calendars SET dav_exposed = sqlc.arg(dav_exposed), version = version + 1
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND dav_exposed <> sqlc.arg(dav_exposed) RETURNING *;
+
+-- name: SetAddressBookDAVExposed :one
+UPDATE address_books SET dav_exposed = sqlc.arg(dav_exposed)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND dav_exposed <> sqlc.arg(dav_exposed) RETURNING *;
 
 -- name: GetDAVCardForItem :one
 SELECT * FROM dav_cards WHERE collection_id = sqlc.arg(collection_id) AND kind = sqlc.arg(kind)

@@ -297,6 +297,8 @@ function collectionAccess(connection: Connection, collection: Collection) {
 }
 
 const readOnlyCopy = 'Outpost stops sending changes. Changes already saved are still sent.';
+const davExposureCopy = 'Followed Calendars and Address Books stay hidden from apps such as Apple Calendar, Apple Contacts and DAVx⁵ ' +
+  'that connect to Outpost with an App Password. Turn one on to use it there. Read-only ones stay read only in those apps.';
 
 function webhookCopy(connection: Connection) {
   switch (connection.webhooks) {
@@ -316,19 +318,25 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
   const refresh = () => refreshSynced(client, userID);
   const collections = connection.collections ?? [];
   // Shows the requested value until the refreshed account arrives.
-  const [requested, setRequested] = useState<{ id: string; readOnly: boolean }>();
-  const switchedOn = (id: string, readOnly: boolean) => requested?.id === id ? requested.readOnly : readOnly;
-  const setReadOnly = (path: '/api/v1/sync/connections/{id}/read-only' | '/api/v1/sync/collections/{id}/read-only', id: string, readOnly: boolean) => {
-    setRequested({ id, readOnly });
+  const [requested, setRequested] = useState<{ key: string; on: boolean }>();
+  const switchedOn = (key: string, on: boolean) => requested?.key === key ? requested.on : on;
+  const flip = (key: string, on: boolean, send: () => Promise<Parameters<typeof checkResponse>[0]>) => {
+    setRequested({ key, on });
     void action.run(async () => {
       try {
-        checkResponse(await apiClient.POST(path, { params: { path: { id } }, body: { read_only: readOnly } }));
+        checkResponse(await send());
         await refresh();
       } finally {
         setRequested(undefined);
       }
     });
   };
+  const setReadOnly = (path: '/api/v1/sync/connections/{id}/read-only' | '/api/v1/sync/collections/{id}/read-only', id: string, readOnly: boolean) =>
+    flip(id, readOnly, () => apiClient.POST(path, { params: { path: { id } }, body: { read_only: readOnly } }));
+  const setDAVExposed = (id: string, exposed: boolean) =>
+    flip(id + ':dav', exposed, () => apiClient.POST('/api/v1/sync/collections/{id}/dav-exposure', {
+      params: { path: { id } }, body: { dav_exposed: exposed },
+    }));
   const lists = [
     { label: 'Calendars in ', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
     { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
@@ -349,6 +357,8 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
     </>}
     {connection.kind === 'google' && connection.webhooks && connection.webhooks !== 'off' &&
       <p>{webhookCopy(connection)}</p>}
+    {collections.some(({ followed }) => followed) &&
+      <p id={connection.id + '-dav'}>{davExposureCopy}</p>}
     {lists.map(({ label, items }) => <ul key={label} aria-label={label + connection.name}>
       {items.map((collection) => <li key={collection.id}>
         <strong>{collection.name}</strong> · {collectionStatus(collection)}
@@ -358,6 +368,12 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
           <input type="checkbox" role="switch" checked={switchedOn(collection.id, collection.read_only)} disabled={action.pending || !!connection.read_only}
             onChange={(event) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, event.currentTarget.checked)} />
           {' '}Read only: {collection.name}
+        </label>}
+        {collection.followed && <label>
+          <input type="checkbox" role="switch" checked={switchedOn(collection.id + ':dav', collection.dav_exposed)} disabled={action.pending}
+            aria-describedby={connection.id + '-dav'}
+            onChange={(event) => setDAVExposed(collection.id, event.currentTarget.checked)} />
+          {' '}Show {collection.name} to DAV clients
         </label>}
         <div className="calendar-event-actions">
           {!collection.followed && collection.available && <button type="button" className="secondary-button" disabled={action.pending}

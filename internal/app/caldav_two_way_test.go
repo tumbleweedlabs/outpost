@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,7 +72,22 @@ func (f twoWayFixture) awaitIdle(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	t.Fatalf("the connection never settled: job %v, %d changes due", status, due)
+	var jobError sql.NullString
+	_ = f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT j.last_error FROM sync_connections c
+		JOIN jobs j ON j.id = c.job_id WHERE c.id = ?`, f.connectionID).Scan(&jobError)
+	var pushes []string
+	rows, err := f.ti.DB.Reader().QueryContext(t.Context(), `SELECT href, op, attempts, error, next_attempt_at FROM dav_pushes WHERE connection_id = ?`, f.connectionID)
+	if err == nil {
+		for rows.Next() {
+			var href, op, pushErr, next string
+			var attempts int
+			if rows.Scan(&href, &op, &attempts, &pushErr, &next) == nil {
+				pushes = append(pushes, fmt.Sprintf("%s %s attempts=%d next=%s error=%q", op, href, attempts, next, pushErr))
+			}
+		}
+		_ = rows.Close()
+	}
+	t.Fatalf("the connection never settled: job %v (%s), %d changes due: %v", status, jobError.String, due, pushes)
 }
 
 // awaitJobRow waits for a job to stop, reading the database so it also works
@@ -773,6 +789,51 @@ func TestCalDAVTwoWayFencingHTTP(t *testing.T) {
 			t.Fatalf("unexpected event after the retry: %+v", doc)
 		}
 	})
+}
+
+// TestCalDAVTwoWayChangeDuringFetchHTTP saves a change while a sync job is
+// reading the provider. The job finishes cleanly and queues the next run,
+// which uploads the change.
+func TestCalDAVTwoWayChangeDuringFetchHTTP(t *testing.T) {
+	t.Parallel()
+	f := newTwoWayFixture(t)
+	garden := subscriptionEvents(t, f.isolationFixture)["Garden day"]
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo) // A failed check must not leave the provider waiting.
+	f.provider.onRead(func(method, _ string) {
+		if method == "REPORT" {
+			f.provider.onRead(nil)
+			close(entered)
+			<-release
+		}
+	})
+	garden.ETag = f.edit(t, garden, map[string]string{"summary": "Garden first"}).ETag
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		t.Fatal("the job never read the provider")
+	}
+	job := f.connectionJob(t, f.connectionID)
+	f.edit(t, garden, map[string]string{"summary": "Garden second"})
+	letGo()
+	f.awaitJobRow(t, job)
+	var status string
+	var lastError sql.NullString
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT status, last_error FROM jobs WHERE id = ?`, job).Scan(&status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if status != "succeeded" {
+		t.Fatalf("the job that read the provider ended %s: %s", status, lastError.String)
+	}
+	f.awaitIdle(t)
+	if object, _ := f.provider.object("home", "garden.ics"); !strings.Contains(object.data, "SUMMARY:Garden second\r\n") {
+		t.Fatalf("the change saved during the read never reached the provider:\n%s", object.data)
+	}
+	if connection := f.connection(t); connection.PendingChanges != 0 || connection.Conflicts != 0 {
+		t.Fatalf("the change did not settle: %+v", connection)
+	}
 }
 
 // TestCalDAVTwoWayReadOnlyHTTP covers the account and Calendar switches and a

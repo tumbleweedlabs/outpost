@@ -166,6 +166,19 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       void cache.invalidateQueries({ queryKey: [...root, 'books'] });
     },
   });
+  // Connected Address Books start hidden from native CardDAV apps. The
+  // switch shows the requested state until the list refreshes.
+  const [exposing, setExposing] = useState<{ id: string; exposed: boolean }>();
+  const exposure = useMutation({
+    mutationFn: async ({ id, exposed }: { id: string; exposed: boolean }) => requireData(await apiClient.POST('/api/v1/address-books/{id}/dav-exposure', {
+      params: { path: { id } }, body: { dav_exposed: exposed },
+    })),
+    onSuccess: () => Promise.all([
+      cache.invalidateQueries({ queryKey: [...root, 'books'] }),
+      cache.invalidateQueries({ queryKey: ['calendar', userID, 'sync-connections'] }),
+    ]),
+    onSettled: () => setExposing(undefined),
+  });
   const save = useMutation({
     mutationFn: async ({ body, key, ifMatch }: { body: Edit; key: string; ifMatch: string }) => {
       const result = mode === 'new'
@@ -288,6 +301,17 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 aria-current={book.id === activeBook ? 'true' : undefined}
                 aria-expanded={book.id === activeBook} disabled={busy}
                 onClick={() => selectGroup('', book.id)}>{book.name}{!book.writable && <small> · Read only</small>}</button>
+              {book.id === activeBook && <label className="contacts-book-dav">
+                <input type="checkbox" role="switch" disabled={busy || exposure.isPending}
+                  checked={exposing?.id === book.id ? exposing.exposed : book.dav_exposed}
+                  onChange={(event) => {
+                    const next = { id: book.id, exposed: event.currentTarget.checked };
+                    setExposing(next);
+                    exposure.mutate(next);
+                  }} />
+                {' '}Show {book.name} to DAV clients
+              </label>}
+              {book.id === activeBook && exposure.error && <p role="alert">{exposure.error.message}</p>}
               {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.writable}
                 synced={!!book.sync_connection_id} select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>

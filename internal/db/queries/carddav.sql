@@ -1,10 +1,10 @@
--- Address Books mirrored from a Sync Connection stay out of native CardDAV,
--- as synced Calendars stay out of native CalDAV.
+-- Native CardDAV serves only Address Books the User exposed, as native CalDAV
+-- serves only exposed Calendars. Mirrors of a Sync Connection start hidden.
 -- name: ListDAVAddressBooks :many
-SELECT * FROM address_books WHERE workspace_id = ? AND sync_connection_id IS NULL ORDER BY slug;
+SELECT * FROM address_books WHERE workspace_id = ? AND dav_exposed ORDER BY slug;
 
 -- name: GetDAVAddressBook :one
-SELECT * FROM address_books WHERE workspace_id = ? AND slug = ? AND sync_connection_id IS NULL;
+SELECT * FROM address_books WHERE workspace_id = ? AND slug = ? AND dav_exposed;
 
 -- name: GetDAVContact :one
 SELECT * FROM contacts
