@@ -24,8 +24,10 @@ import (
 )
 
 const (
-	missingGrace = 3 * time.Second
-	missingRetry = time.Second
+	// LocalMissingGrace is how long a local Drive item may stay missing before
+	// a scan deletes it, so an external move keeps the item's identity.
+	LocalMissingGrace = 3 * time.Second
+	missingRetry      = time.Second
 )
 
 type scanOutcome struct {
@@ -108,7 +110,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 
 	now := time.Now()
-	outcome, err = s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, missingGrace)
+	outcome, err = s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, LocalMissingGrace)
 	if err != nil {
 		return outcome, err
 	}
@@ -230,7 +232,7 @@ func (s *Service) reconcileItems(
 		}
 	}
 	retryStep := missingRetry
-	if grace > missingGrace {
+	if grace > LocalMissingGrace {
 		retryStep = grace
 	}
 	for batch := range slices.Chunk(absent, indexBatchSize) {
