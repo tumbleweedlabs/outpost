@@ -210,6 +210,9 @@ func TestCalDAVObjectRoundTripHTTP(t *testing.T) {
 		t.Fatalf("DAV HEAD changed object metadata: %s (%v)", raw, resp.Header)
 	}
 	request(http.MethodGet, webPath, "", map[string]string{"If-None-Match": `"different", W/` + web.ETag}, 304)
+	request(http.MethodHead, webPath, "", map[string]string{"If-None-Match": web.ETag}, 304)
+	request(http.MethodGet, webPath, "", map[string]string{"If-Match": `"stale"`}, 412)
+	request(http.MethodGet, webPath, "", map[string]string{"If-Match": web.ETag}, 200)
 
 	eventWithEnd := strings.Replace(gardenEvent, "DTSTART;VALUE=DATE:20270314", "DTSTART;VALUE=DATE:20270314\r\nDTEND;VALUE=DATE:20270318", 1)
 
