@@ -55,6 +55,10 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	discovered := authenticatedIDOperations(t)
 	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
+		{http.MethodPost, calendarImportsPath + "/preview"}:       {target: calendarImportIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarImportsPath}:                    {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
+		{http.MethodGet, calendarsPath + "/{id}/export"}:          {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodGet, calendarEventsPath + "/{id}/export"}:     {target: calendarEventIsolationTarget, allowed: http.StatusOK},
 		{http.MethodGet, calendarsPath + "/{id}"}:                 {target: calendarIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPatch, calendarsPath + "/{id}"}:               {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarEventsPath}:                     {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
@@ -1028,4 +1032,10 @@ func decodeIsolation[T any](t *testing.T, body []byte) T {
 		t.Fatalf("decode %T: %v", value, err)
 	}
 	return value
+}
+
+func calendarImportIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	cal := createCalendarHTTP(t, f)
+	return isolationTarget{id: cal.ID, payload: map[string]string{"calendar_id": cal.ID, "icalendar": gardenEvent}}
 }
