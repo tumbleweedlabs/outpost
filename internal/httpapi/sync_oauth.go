@@ -463,7 +463,7 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 				return
 			}
 		}
-		credential := credentialFromToken(token, deps.Clock.Now())
+		credential := credentialFromToken(token, cfg.Scopes, deps.Clock.Now())
 		reauthorized := false
 		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			if err := svc.AuthorizeMutation(ctx, q, p, false, false); err != nil {
@@ -496,8 +496,17 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 			if row.Kind == googleKind {
 				label = row.AccountLabel // The next sync confirms the Google account.
 			}
-			_, err = reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{String: app.ID, Valid: true}, label)
-			return err
+			if _, err := reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{String: app.ID, Valid: true}, label, googleGrantReadOnly(row.Kind, credential)); err != nil {
+				return err
+			}
+			if row.Kind != googleKind {
+				return nil
+			}
+			// A sign-in that asked for Contacts is taken as granted until the
+			// next sync, which it queues, says otherwise.
+			return q.SetDAVContactsScopeMissing(ctx, sqlcgen.SetDAVContactsScopeMissingParams{
+				ContactsScopeMissing: !googleAppAsksForContacts(app.Scopes), ConnectionID: row.ID,
+			})
 		})
 		if err != nil {
 			fail("expired")

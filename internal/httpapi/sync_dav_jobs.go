@@ -117,6 +117,8 @@ type fetchedCollection struct {
 	ctag       string
 	unchanged  bool
 	google     *googleItemUpdate // Google pieces to store once the result applies
+	// googleContacts are the Google contacts to store once the result applies.
+	googleContacts *googleContactUpdate
 }
 
 type davFetch struct {
@@ -128,6 +130,9 @@ type davFetch struct {
 	bookHome    string
 	collections []fetchedCollection
 	label       string // account name the provider reported
+	// contactsScopeMissing is set once a Google fetch learned whether the
+	// sign-in lets Outpost read contacts.
+	contactsScopeMissing *bool
 }
 
 func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error {
@@ -164,10 +169,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 	// versions they produced and any remaining collision is a real one.
 	var fetched davFetch
 	session, fetchErr := openDAVSession(ctx, deps, settings, current)
-	// Google accounts are read-only: Outpost holds only Google's read-only
-	// Calendar scope, so no Calendar change is ever sent to Google. The only
-	// writes are opening and stopping notification channels.
-	if fetchErr == nil && current.Kind != googleKind {
+	if fetchErr == nil {
 		fetchErr = pushDAV(ctx, deps, job, session)
 	}
 	if fetchErr == nil {
@@ -178,7 +180,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		if current.Kind == googleKind {
 			fetchErr = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
 				var err error
-				fetched, err = fetchGoogleCollections(ctx, deps, client, snapshot, known)
+				fetched, err = fetchGoogleCollections(ctx, deps, client, googleAppAsksForContacts(session.app.Scopes), snapshot, known)
 				if err != nil {
 					return err
 				}
@@ -360,7 +362,7 @@ func saveRenewedDAVCredential(ctx context.Context, deps Dependencies, row sqlcge
 		}
 		if err := q.UpdateDAVCredentials(ctx, sqlcgen.UpdateDAVCredentialsParams{
 			ConnectionID: fresh.ID, WorkspaceID: fresh.WorkspaceID, CredentialCipher: cipher,
-			OauthApplicationID: fresh.OauthApplicationID, AccountLabel: fresh.AccountLabel,
+			OauthApplicationID: fresh.OauthApplicationID, AccountLabel: fresh.AccountLabel, GrantReadOnly: googleGrantReadOnly(fresh.Kind, credential),
 		}); err != nil {
 			return err
 		}
@@ -403,6 +405,7 @@ type davSession struct {
 	credential davCredential
 	cipher     string
 	renewed    bool
+	google     *googleSessionInfo // read once per run before Google writes
 }
 
 func openDAVSession(ctx context.Context, deps Dependencies, settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow) (*davSession, error) {
@@ -626,6 +629,11 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 			return 0, 0, err
 		}
 	}
+	if missing := fetched.contactsScopeMissing; missing != nil && *missing != row.ContactsScopeMissing {
+		if err := q.SetDAVContactsScopeMissing(ctx, sqlcgen.SetDAVContactsScopeMissingParams{ContactsScopeMissing: *missing, ConnectionID: row.ID}); err != nil {
+			return 0, 0, err
+		}
+	}
 	listed := make(map[string]bool, len(fetched.discovered))
 	for _, remote := range fetched.discovered {
 		listed[remote.Href] = true
@@ -642,7 +650,7 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		if err := applyRemoteAddressBookName(ctx, deps, q, collection); err != nil {
 			return 0, 0, err
 		}
-		if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.Kind, row.ReadOnly)); err != nil {
+		if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.ReadOnly, row.GrantReadOnly)); err != nil {
 			return 0, 0, err
 		}
 	}

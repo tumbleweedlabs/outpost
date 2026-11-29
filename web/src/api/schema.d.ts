@@ -767,6 +767,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/events/{id}/response": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer an invitation as the synced Calendar's account, for the whole series */
+        post: operations["respondToCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/imports": {
         parameters: {
             query?: never;
@@ -2719,7 +2736,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Connect a Google account and follow Calendars */
+        /** Connect a Google account and follow Calendars and Contacts */
         post: operations["createGoogleConnection"];
         delete?: never;
         options?: never;
@@ -2738,6 +2755,23 @@ export interface paths {
         put?: never;
         /** List the Calendars of a signed-in Google account */
         post: operations["discoverGoogleCalendars"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/connections/{id}/calendars": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a Calendar in a Google account and follow it */
+        post: operations["createGoogleCalendar"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3113,6 +3147,11 @@ export interface components {
              * @description Number of native alarms whose offsets the editor does not change.
              */
             other_alarms: number;
+            /**
+             * @description On a synced Calendar whose account is invited: that account's response to the invitation.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
             recurrence?: components["schemas"]["RecurrenceRule"];
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;
@@ -3458,7 +3497,13 @@ export interface components {
             /** @description Return a matching existing folder for an upload batch. A file occupying the name still conflicts. */
             reuse_existing?: boolean;
         };
+        CreateGoogleCalendarRequest: {
+            /** @description The new Calendar's name on Google. */
+            name: string;
+        };
         CreateGoogleConnectionRequest: {
+            /** @description The Google Contacts Address Book from discovery, to follow it. */
+            address_books?: components["schemas"]["DiscoveredAddressBook"][] | null;
             /** @description Calendars from discovery to follow. Others stay available in Settings. */
             calendars: components["schemas"]["DiscoveredCalendar"][] | null;
             /** @description Completed Google sign-in from the shared OAuth flow. */
@@ -3519,6 +3564,13 @@ export interface components {
         DavDiscoverOutputBody: {
             address_books: components["schemas"]["DiscoveredAddressBook"][] | null;
             calendars: components["schemas"]["DiscoveredCalendar"][] | null;
+            /**
+             * @description Google accounts only. sign_in_again: the account did not allow Outpost to see its contacts. admin_required: the Google sign-in option does not ask for contacts, so an Admin must add the Contacts scope first. unavailable: Google Contacts could not be reached; contacts_detail says why.
+             * @enum {string}
+             */
+            contacts_access?: "available" | "sign_in_again" | "admin_required" | "unavailable";
+            /** @description Google accounts only: why Google Contacts could not be reached. */
+            contacts_detail?: string;
         };
         DavSetupOutputBody: {
             /**
@@ -4858,6 +4910,13 @@ export interface components {
             kind: "password" | "totp";
             url: string;
         };
+        RespondToCalendarEventRequest: {
+            /**
+             * @description The account's answer. It applies to every occurrence, and the provider tells the organizer.
+             * @enum {string}
+             */
+            status: "accepted" | "tentative" | "declined";
+        };
         RestoreResult: {
             item: components["schemas"]["Item"];
             /** @description Actual Workspace-relative path, including any collision suffix. */
@@ -5435,6 +5494,11 @@ export interface components {
              * @description Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts.
              */
             conflicts?: number;
+            /**
+             * @description Google accounts only. available: Outpost can read the account's contacts. sign_in_again: the account did not allow Outpost to see its contacts; sign in again with startSyncOAuth and connection_id to add them. admin_required: the Google sign-in option does not ask for contacts; an Admin must add the Contacts scope to it first.
+             * @enum {string}
+             */
+            contacts_access?: "available" | "sign_in_again" | "admin_required";
             detail?: string;
             /**
              * Format: int64
@@ -5448,6 +5512,8 @@ export interface components {
             kind: "ical_feed" | "caldav" | "google";
             last_success_at?: string;
             name: string;
+            /** @description Google accounts only. True when the account was signed in with read-only access. Reauthorize it to edit its events. */
+            needs_write_access?: boolean;
             origin: string;
             /**
              * Format: int64
@@ -5456,7 +5522,7 @@ export interface components {
             pending_changes?: number;
             /** @enum {string} */
             provider?: "icloud" | "fastmail" | "generic" | "google";
-            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, and always for Google accounts, which are read-only. */
+            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, or when the account only granted reading. */
             read_only?: boolean;
             /** @description Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials. */
             refreshable: boolean;
@@ -9737,6 +9803,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarEventResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    respondToCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RespondToCalendarEventRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventDocument"];
                 };
             };
             /** @description Bad Request */
@@ -21590,6 +21785,141 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createGoogleCalendar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGoogleCalendarRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncCollectionResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

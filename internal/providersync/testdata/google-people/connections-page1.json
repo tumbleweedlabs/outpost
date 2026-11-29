@@ -1,0 +1,62 @@
+{
+  "connections": [
+    {
+      "resourceName": "people/c1001",
+      "etag": "%EigBAj0DBAUGBwgJPgoLPwwNDg8QQBESExQVFhc1GSUmLi8wMTQ3Ojs8Pz5AGgQBAgUHIgxkWVVjWHJTd0t0bz0=",
+      "metadata": {
+        "sources": [
+          {"type": "CONTACT", "id": "3e9", "etag": "#u0PzJAb6EtU=", "updateTime": "2027-02-01T08:30:00.123Z"}
+        ],
+        "objectType": "PERSON"
+      },
+      "names": [
+        {
+          "metadata": {"primary": true, "source": {"type": "CONTACT", "id": "3e9"}},
+          "displayName": "Dr. Ada Lovelace",
+          "familyName": "Lovelace",
+          "givenName": "Ada",
+          "honorificPrefix": "Dr.",
+          "displayNameLastFirst": "Lovelace, Ada, Dr.",
+          "unstructuredName": "Dr. Ada Lovelace"
+        }
+      ],
+      "nicknames": [{"metadata": {"primary": true}, "value": "Countess"}],
+      "emailAddresses": [
+        {"metadata": {"primary": true}, "value": "ada@example.test", "type": "work", "formattedType": "Work"},
+        {"metadata": {}, "value": "ada@home.example.test", "type": "home", "formattedType": "Home"},
+        {"metadata": {}, "value": "ada@club.example.test", "type": "Analytical Society", "formattedType": "Analytical Society"}
+      ],
+      "phoneNumbers": [
+        {"metadata": {"primary": true}, "value": "(555) 010-0001", "canonicalForm": "+15550100001", "type": "mobile", "formattedType": "Mobile"},
+        {"metadata": {}, "value": "555 010 0002", "type": "workFax", "formattedType": "Work Fax"},
+        {"metadata": {}, "value": "555 010 0003", "type": "main", "formattedType": "Main"}
+      ],
+      "addresses": [
+        {
+          "metadata": {"primary": true},
+          "formattedValue": "12 St James's Square\nLondon SW1Y 4JH\nUK",
+          "type": "home", "formattedType": "Home",
+          "streetAddress": "12 St James's Square", "city": "London", "postalCode": "SW1Y 4JH", "country": "UK", "countryCode": "GB"
+        }
+      ],
+      "organizations": [{"metadata": {"primary": true}, "name": "Analytical Engines; Ltd", "department": "Research", "title": "Programmer"}],
+      "birthdays": [{"metadata": {"primary": true}, "date": {"year": 1815, "month": 12, "day": 10}}],
+      "events": [
+        {"metadata": {}, "date": {"month": 7, "day": 8}, "type": "anniversary", "formattedType": "Anniversary"},
+        {"metadata": {}, "date": {"year": 1843, "month": 9, "day": 1}, "type": "Notes published", "formattedType": "Notes published"}
+      ],
+      "urls": [{"metadata": {}, "value": "https://ada.example.test", "type": "blog", "formattedType": "Blog"}],
+      "imClients": [{"metadata": {}, "username": "ada@chat.example.test", "type": "work", "formattedType": "Work", "protocol": "jabber", "formattedProtocol": "Jabber"}],
+      "biographies": [{"metadata": {"primary": true}, "value": "Wrote the first program,\nfor the Analytical Engine.", "contentType": "TEXT_PLAIN"}],
+      "relations": [{"metadata": {}, "person": "Charles Babbage", "type": "Collaborator", "formattedType": "Collaborator"}],
+      "memberships": [
+        {"metadata": {"source": {"type": "CONTACT", "id": "3e9"}}, "contactGroupMembership": {"contactGroupId": "myContacts", "contactGroupResourceName": "contactGroups/myContacts"}},
+        {"metadata": {"source": {"type": "CONTACT", "id": "3e9"}}, "contactGroupMembership": {"contactGroupId": "starred", "contactGroupResourceName": "contactGroups/starred"}},
+        {"metadata": {"source": {"type": "CONTACT", "id": "3e9"}}, "contactGroupMembership": {"contactGroupId": "5a1b", "contactGroupResourceName": "contactGroups/5a1b"}}
+      ]
+    }
+  ],
+  "nextPageToken": "page-2",
+  "totalPeople": 2,
+  "totalItems": 2
+}

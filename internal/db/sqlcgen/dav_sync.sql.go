@@ -129,8 +129,8 @@ func (q *Queries) CountSyncConnectionEvents(ctx context.Context, arg CountSyncCo
 
 const createDAVConnection = `-- name: CreateDAVConnection :exec
 INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind,
-    oauth_application_id, credential_cipher, calendar_home_url)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    oauth_application_id, credential_cipher, calendar_home_url, grant_read_only)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateDAVConnectionParams struct {
@@ -143,6 +143,7 @@ type CreateDAVConnectionParams struct {
 	OauthApplicationID sql.NullString `json:"oauth_application_id"`
 	CredentialCipher   string         `json:"credential_cipher"`
 	CalendarHomeUrl    string         `json:"calendar_home_url"`
+	GrantReadOnly      bool           `json:"grant_read_only"`
 }
 
 func (q *Queries) CreateDAVConnection(ctx context.Context, arg CreateDAVConnectionParams) error {
@@ -156,6 +157,7 @@ func (q *Queries) CreateDAVConnection(ctx context.Context, arg CreateDAVConnecti
 		arg.OauthApplicationID,
 		arg.CredentialCipher,
 		arg.CalendarHomeUrl,
+		arg.GrantReadOnly,
 	)
 	return err
 }
@@ -594,6 +596,27 @@ func (q *Queries) FollowDAVCollection(ctx context.Context, arg FollowDAVCollecti
 	return i, err
 }
 
+const getCalendarAccountAddress = `-- name: GetCalendarAccountAddress :one
+SELECT d.account_label
+FROM dav_collections c
+JOIN dav_connections d ON d.connection_id = c.connection_id
+WHERE c.workspace_id = ? AND c.calendar_id = ?
+`
+
+type GetCalendarAccountAddressParams struct {
+	WorkspaceID string         `json:"workspace_id"`
+	CalendarID  sql.NullString `json:"calendar_id"`
+}
+
+// The address of the provider account behind a synced Calendar, which is how
+// the account appears among an event's attendees.
+func (q *Queries) GetCalendarAccountAddress(ctx context.Context, arg GetCalendarAccountAddressParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarAccountAddress, arg.WorkspaceID, arg.CalendarID)
+	var account_label string
+	err := row.Scan(&account_label)
+	return account_label, err
+}
+
 const getCollectionPushForEvent = `-- name: GetCollectionPushForEvent :one
 SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
 `
@@ -803,7 +826,7 @@ func (q *Queries) GetDAVCollectionForAddressBook(ctx context.Context, arg GetDAV
 const getDAVCollectionForCalendar = `-- name: GetDAVCollectionForCalendar :one
 SELECT id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable, available, calendar_id, sync_token, ctag, state, detail, allow_empty, name_preference, color_preference, address_book_id, read_only FROM dav_collections
 WHERE dav_collections.workspace_id = ? AND dav_collections.calendar_id = ?
-    AND NOT EXISTS (SELECT 1 FROM sync_connections sc WHERE sc.id = dav_collections.connection_id AND sc.kind = 'google')
+    AND NOT EXISTS (SELECT 1 FROM dav_connections d WHERE d.connection_id = dav_collections.connection_id AND d.grant_read_only)
 `
 
 type GetDAVCollectionForCalendarParams struct {
@@ -811,8 +834,8 @@ type GetDAVCollectionForCalendarParams struct {
 	CalendarID  sql.NullString `json:"calendar_id"`
 }
 
-// The followed collection a local change to a Calendar is sent to. Google
-// accounts are read-only, so their Calendars never have one.
+// The followed collection a local change to a Calendar is sent to. An
+// account whose sign-in only grants reads never has one.
 func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCollectionForCalendarParams) (DavCollection, error) {
 	row := q.db.QueryRowContext(ctx, getDAVCollectionForCalendar, arg.WorkspaceID, arg.CalendarID)
 	var i DavCollection
@@ -843,7 +866,7 @@ func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCol
 const getDAVConnection = `-- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, sc.conflict_policy,
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, d.grant_read_only, d.contacts_scope_missing, sc.conflict_policy,
     u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
@@ -858,27 +881,29 @@ type GetDAVConnectionParams struct {
 }
 
 type GetDAVConnectionRow struct {
-	ID                 string         `json:"id"`
-	WorkspaceID        string         `json:"workspace_id"`
-	Kind               string         `json:"kind"`
-	State              string         `json:"state"`
-	Detail             string         `json:"detail"`
-	JobID              sql.NullString `json:"job_id"`
-	LastSuccessAt      string         `json:"last_success_at"`
-	LastAttemptAt      string         `json:"last_attempt_at"`
-	Provider           string         `json:"provider"`
-	AccountLabel       string         `json:"account_label"`
-	ServerUrl          string         `json:"server_url"`
-	Origin             string         `json:"origin"`
-	AuthKind           string         `json:"auth_kind"`
-	OauthApplicationID sql.NullString `json:"oauth_application_id"`
-	CredentialCipher   string         `json:"credential_cipher"`
-	CalendarHomeUrl    string         `json:"calendar_home_url"`
-	AddressbookHomeUrl string         `json:"addressbook_home_url"`
-	ReadOnly           bool           `json:"read_only"`
-	ConflictPolicy     string         `json:"conflict_policy"`
-	UserID             string         `json:"user_id"`
-	UserStatus         string         `json:"user_status"`
+	ID                   string         `json:"id"`
+	WorkspaceID          string         `json:"workspace_id"`
+	Kind                 string         `json:"kind"`
+	State                string         `json:"state"`
+	Detail               string         `json:"detail"`
+	JobID                sql.NullString `json:"job_id"`
+	LastSuccessAt        string         `json:"last_success_at"`
+	LastAttemptAt        string         `json:"last_attempt_at"`
+	Provider             string         `json:"provider"`
+	AccountLabel         string         `json:"account_label"`
+	ServerUrl            string         `json:"server_url"`
+	Origin               string         `json:"origin"`
+	AuthKind             string         `json:"auth_kind"`
+	OauthApplicationID   sql.NullString `json:"oauth_application_id"`
+	CredentialCipher     string         `json:"credential_cipher"`
+	CalendarHomeUrl      string         `json:"calendar_home_url"`
+	AddressbookHomeUrl   string         `json:"addressbook_home_url"`
+	ReadOnly             bool           `json:"read_only"`
+	GrantReadOnly        bool           `json:"grant_read_only"`
+	ContactsScopeMissing bool           `json:"contacts_scope_missing"`
+	ConflictPolicy       string         `json:"conflict_policy"`
+	UserID               string         `json:"user_id"`
+	UserStatus           string         `json:"user_status"`
 }
 
 // Google Calendar accounts share the provider account tables with CalDAV.
@@ -904,6 +929,8 @@ func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionPara
 		&i.CalendarHomeUrl,
 		&i.AddressbookHomeUrl,
 		&i.ReadOnly,
+		&i.GrantReadOnly,
+		&i.ContactsScopeMissing,
 		&i.ConflictPolicy,
 		&i.UserID,
 		&i.UserStatus,
@@ -912,13 +939,13 @@ func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionPara
 }
 
 const getDAVConnectionReadOnly = `-- name: GetDAVConnectionReadOnly :one
-SELECT CAST(d.read_only OR sc.kind = 'google' AS BOOLEAN) AS read_only
-FROM dav_connections d JOIN sync_connections sc ON sc.id = d.connection_id
+SELECT CAST(d.read_only OR d.grant_read_only AS BOOLEAN) AS read_only
+FROM dav_connections d
 WHERE d.connection_id = ?
 `
 
-// A Google account is always read-only: Outpost holds only Google's
-// read-only Calendar scope.
+// An account is read only when the User made it so, or when a Google
+// account only granted reading.
 func (q *Queries) GetDAVConnectionReadOnly(ctx context.Context, connectionID string) (bool, error) {
 	row := q.db.QueryRowContext(ctx, getDAVConnectionReadOnly, connectionID)
 	var read_only bool
@@ -1434,13 +1461,14 @@ func (q *Queries) ListDAVCollections(ctx context.Context, arg ListDAVCollections
 const listDAVConnections = `-- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
     d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
-    d.read_only, sc.conflict_policy,
+    d.read_only, d.grant_read_only, d.contacts_scope_missing, sc.conflict_policy, CAST(COALESCE(a.scopes, '') AS TEXT) AS oauth_scopes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
     (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
+LEFT JOIN sync_oauth_applications a ON a.id = d.oauth_application_id
 WHERE sc.workspace_id = ?1 AND sc.id > ?2
 ORDER BY sc.id LIMIT ?3
 `
@@ -1452,23 +1480,26 @@ type ListDAVConnectionsParams struct {
 }
 
 type ListDAVConnectionsRow struct {
-	ID             string         `json:"id"`
-	Kind           string         `json:"kind"`
-	State          string         `json:"state"`
-	Detail         string         `json:"detail"`
-	LastSuccessAt  string         `json:"last_success_at"`
-	JobID          sql.NullString `json:"job_id"`
-	JobStatus      sql.NullString `json:"job_status"`
-	Provider       string         `json:"provider"`
-	AccountLabel   string         `json:"account_label"`
-	Origin         string         `json:"origin"`
-	AuthKind       string         `json:"auth_kind"`
-	Refreshable    bool           `json:"refreshable"`
-	ReadOnly       bool           `json:"read_only"`
-	ConflictPolicy string         `json:"conflict_policy"`
-	PendingChanges int64          `json:"pending_changes"`
-	FailedChanges  int64          `json:"failed_changes"`
-	Conflicts      int64          `json:"conflicts"`
+	ID                   string         `json:"id"`
+	Kind                 string         `json:"kind"`
+	State                string         `json:"state"`
+	Detail               string         `json:"detail"`
+	LastSuccessAt        string         `json:"last_success_at"`
+	JobID                sql.NullString `json:"job_id"`
+	JobStatus            sql.NullString `json:"job_status"`
+	Provider             string         `json:"provider"`
+	AccountLabel         string         `json:"account_label"`
+	Origin               string         `json:"origin"`
+	AuthKind             string         `json:"auth_kind"`
+	Refreshable          bool           `json:"refreshable"`
+	ReadOnly             bool           `json:"read_only"`
+	GrantReadOnly        bool           `json:"grant_read_only"`
+	ContactsScopeMissing bool           `json:"contacts_scope_missing"`
+	ConflictPolicy       string         `json:"conflict_policy"`
+	OauthScopes          string         `json:"oauth_scopes"`
+	PendingChanges       int64          `json:"pending_changes"`
+	FailedChanges        int64          `json:"failed_changes"`
+	Conflicts            int64          `json:"conflicts"`
 }
 
 func (q *Queries) ListDAVConnections(ctx context.Context, arg ListDAVConnectionsParams) ([]ListDAVConnectionsRow, error) {
@@ -1494,7 +1525,10 @@ func (q *Queries) ListDAVConnections(ctx context.Context, arg ListDAVConnections
 			&i.AuthKind,
 			&i.Refreshable,
 			&i.ReadOnly,
+			&i.GrantReadOnly,
+			&i.ContactsScopeMissing,
 			&i.ConflictPolicy,
+			&i.OauthScopes,
 			&i.PendingChanges,
 			&i.FailedChanges,
 			&i.Conflicts,
@@ -2366,15 +2400,17 @@ func (q *Queries) UnfollowDAVCollection(ctx context.Context, arg UnfollowDAVColl
 
 const updateDAVCredentials = `-- name: UpdateDAVCredentials :exec
 UPDATE dav_connections SET credential_cipher = ?1,
-    oauth_application_id = ?2, account_label = ?3
-WHERE connection_id = ?4
-  AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = ?5)
+    oauth_application_id = ?2, account_label = ?3,
+    grant_read_only = ?4
+WHERE connection_id = ?5
+  AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = ?6)
 `
 
 type UpdateDAVCredentialsParams struct {
 	CredentialCipher   string         `json:"credential_cipher"`
 	OauthApplicationID sql.NullString `json:"oauth_application_id"`
 	AccountLabel       string         `json:"account_label"`
+	GrantReadOnly      bool           `json:"grant_read_only"`
 	ConnectionID       string         `json:"connection_id"`
 	WorkspaceID        string         `json:"workspace_id"`
 }
@@ -2384,6 +2420,7 @@ func (q *Queries) UpdateDAVCredentials(ctx context.Context, arg UpdateDAVCredent
 		arg.CredentialCipher,
 		arg.OauthApplicationID,
 		arg.AccountLabel,
+		arg.GrantReadOnly,
 		arg.ConnectionID,
 		arg.WorkspaceID,
 	)

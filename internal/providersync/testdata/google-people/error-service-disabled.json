@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": 403,
+    "message": "People API has not been used in project 123456789 before or it is disabled. Enable it by visiting the API library, then retry.",
+    "status": "PERMISSION_DENIED",
+    "details": [
+      {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED", "domain": "googleapis.com", "metadata": {"service": "people.googleapis.com", "consumer": "projects/123456789"}}
+    ]
+  }
+}

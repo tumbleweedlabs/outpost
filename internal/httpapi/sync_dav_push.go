@@ -85,6 +85,15 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", "", err
 	}
+	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: collection.WorkspaceID, ID: collection.ConnectionID})
+	if err != nil {
+		return "", "", err
+	}
+	if kind == googleKind {
+		// A Google object is named by its iCalendar UID, which Google keeps
+		// as the event's iCalUID.
+		return event.Uid, "", nil
+	}
 	return strings.TrimSuffix(collection.Href, "/") + "/" + davEventName(event.ID, sql.NullString{}), "", nil
 }
 
@@ -162,6 +171,10 @@ type pushResult struct {
 	etag   string
 	remote *providersync.Object // the provider copy, when Outpost had to read it
 	err    error
+	// Google only: the stored events behind the object after the change,
+	// and whether any request of a multi-request change already landed.
+	google   *googleItemUpdate
+	progress bool
 }
 
 // pushDAV uploads the connection's due local changes one at a time. Each
@@ -194,7 +207,12 @@ func pushDAV(ctx context.Context, deps Dependencies, job jobs.Job, session *davS
 		}); err != nil || !current {
 			return err
 		}
-		result := sendPush(ctx, session, collection, push)
+		var result pushResult
+		if session.row.Kind == googleKind {
+			result = sendGooglePush(ctx, deps, session, collection, push)
+		} else {
+			result = sendPush(ctx, session, collection, push)
+		}
 		if errors.Is(result.err, providersync.ErrUnauthorized) || errors.Is(result.err, providersync.ErrOutOfScope) {
 			return result.err
 		}
@@ -265,6 +283,11 @@ func sendPush(ctx context.Context, session *davSession, collection sqlcgen.DavCo
 // attempt after a backoff.
 func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, result pushResult) error {
 	ctx = withoutDAVPush(ctx)
+	if result.google != nil {
+		if err := applyGoogleItems(ctx, q, collection.ID, *result.google); err != nil {
+			return err
+		}
+	}
 	var rejected providersync.RejectedError
 	switch {
 	case result.err == nil:
@@ -288,11 +311,44 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 	case errors.As(result.err, &rejected):
 		return keepRemote(ctx, deps, q, collection, sent, result.remote, conflictRejected, result.err.Error())
 	default:
-		next := deps.Clock.Now().UTC().Add(pushBackoff(sent.Attempts + 1)).Format(db.TimestampFormat)
+		attempts := sent.Attempts
+		if result.progress {
+			// Part of the change reached Google: the retry sends the rest
+			// against the versions those requests produced.
+			if err := recordPartialPush(ctx, q, collection, sent, result.etag); err != nil {
+				return err
+			}
+			attempts = 0
+		}
+		next := deps.Clock.Now().UTC().Add(pushBackoff(attempts + 1)).Format(db.TimestampFormat)
 		return q.FailDAVPush(ctx, sqlcgen.FailDAVPushParams{
 			Error: result.err.Error(), NextAttemptAt: next, CollectionID: sent.CollectionID, Href: sent.Href, Revision: sent.Revision,
 		})
 	}
+}
+
+// recordPartialPush moves a change that partly reached Google onto the
+// version those requests produced, so the stored pieces, the object version
+// and the queued change agree for the retry.
+func recordPartialPush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) error {
+	if etag == "" {
+		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+			return err
+		}
+	} else {
+		eventID := sql.NullString{}
+		if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
+			eventID = sql.NullString{String: event.ID, Valid: true}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+			CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID,
+		}); err != nil {
+			return err
+		}
+	}
+	return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: etag, CollectionID: collection.ID, Href: sent.Href})
 }
 
 // recordUploaded stores the provider version after a successful change. A
@@ -625,11 +681,10 @@ func davReadOnly(collection sqlcgen.DavCollection, connectionReadOnly bool) bool
 }
 
 // davAccountReadOnly reports whether Outpost must not change any Calendar or
-// Address Book of a provider account: the User turned writing off, or it is a
-// Google account, which Outpost reads with Google's read-only Calendar scope
-// and never writes.
-func davAccountReadOnly(kind string, readOnly bool) bool {
-	return readOnly || kind == googleKind
+// Address Book of a provider account: the User turned writing off, or the provider only granted
+// reading, as for a Google account signed in with the read-only scope.
+func davAccountReadOnly(readOnly, grantReadOnly bool) bool {
+	return readOnly || grantReadOnly
 }
 
 // applyDAVAccess keeps a mirror Calendar's or Address Book's read-only flag in

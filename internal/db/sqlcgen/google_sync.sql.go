@@ -40,6 +40,29 @@ func (q *Queries) DeleteGoogleChannel(ctx context.Context, arg DeleteGoogleChann
 	return err
 }
 
+const deleteGoogleContact = `-- name: DeleteGoogleContact :exec
+DELETE FROM google_contacts WHERE collection_id = ? AND resource_name = ?
+`
+
+type DeleteGoogleContactParams struct {
+	CollectionID string `json:"collection_id"`
+	ResourceName string `json:"resource_name"`
+}
+
+func (q *Queries) DeleteGoogleContact(ctx context.Context, arg DeleteGoogleContactParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGoogleContact, arg.CollectionID, arg.ResourceName)
+	return err
+}
+
+const deleteGoogleContacts = `-- name: DeleteGoogleContacts :exec
+DELETE FROM google_contacts WHERE collection_id = ?
+`
+
+func (q *Queries) DeleteGoogleContacts(ctx context.Context, collectionID string) error {
+	_, err := q.db.ExecContext(ctx, deleteGoogleContacts, collectionID)
+	return err
+}
+
 const deleteGoogleItem = `-- name: DeleteGoogleItem :exec
 DELETE FROM google_calendar_items WHERE collection_id = ? AND google_id = ?
 `
@@ -82,6 +105,27 @@ func (q *Queries) GetGoogleChannel(ctx context.Context, id string) (GoogleCalend
 		&i.ExpiresAt,
 		&i.RetryAt,
 		&i.Detail,
+	)
+	return i, err
+}
+
+const getGoogleItem = `-- name: GetGoogleItem :one
+SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND google_id = ?
+`
+
+type GetGoogleItemParams struct {
+	CollectionID string `json:"collection_id"`
+	GoogleID     string `json:"google_id"`
+}
+
+func (q *Queries) GetGoogleItem(ctx context.Context, arg GetGoogleItemParams) (GoogleCalendarItem, error) {
+	row := q.db.QueryRowContext(ctx, getGoogleItem, arg.CollectionID, arg.GoogleID)
+	var i GoogleCalendarItem
+	err := row.Scan(
+		&i.CollectionID,
+		&i.GoogleID,
+		&i.IcalUid,
+		&i.Data,
 	)
 	return i, err
 }
@@ -178,12 +222,78 @@ func (q *Queries) ListGoogleChannels(ctx context.Context, arg ListGoogleChannels
 	return items, nil
 }
 
+const listGoogleContacts = `-- name: ListGoogleContacts :many
+SELECT collection_id, resource_name, data FROM google_contacts WHERE collection_id = ? ORDER BY resource_name
+`
+
+func (q *Queries) ListGoogleContacts(ctx context.Context, collectionID string) ([]GoogleContact, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleContacts, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoogleContact{}
+	for rows.Next() {
+		var i GoogleContact
+		if err := rows.Scan(&i.CollectionID, &i.ResourceName, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGoogleItems = `-- name: ListGoogleItems :many
 SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? ORDER BY google_id
 `
 
 func (q *Queries) ListGoogleItems(ctx context.Context, collectionID string) ([]GoogleCalendarItem, error) {
 	rows, err := q.db.QueryContext(ctx, listGoogleItems, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoogleCalendarItem{}
+	for rows.Next() {
+		var i GoogleCalendarItem
+		if err := rows.Scan(
+			&i.CollectionID,
+			&i.GoogleID,
+			&i.IcalUid,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGoogleItemsForUID = `-- name: ListGoogleItemsForUID :many
+SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND ical_uid = ? ORDER BY google_id
+`
+
+type ListGoogleItemsForUIDParams struct {
+	CollectionID string `json:"collection_id"`
+	IcalUid      string `json:"ical_uid"`
+}
+
+// The stored pieces of one iCalendar object: a series master with its
+// instances, which share the master's iCalUID.
+func (q *Queries) ListGoogleItemsForUID(ctx context.Context, arg ListGoogleItemsForUIDParams) ([]GoogleCalendarItem, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleItemsForUID, arg.CollectionID, arg.IcalUid)
 	if err != nil {
 		return nil, err
 	}
@@ -251,6 +361,20 @@ func (q *Queries) ListSyncableGoogleConnections(ctx context.Context) ([]ListSync
 	return items, nil
 }
 
+const setDAVContactsScopeMissing = `-- name: SetDAVContactsScopeMissing :exec
+UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?
+`
+
+type SetDAVContactsScopeMissingParams struct {
+	ContactsScopeMissing bool   `json:"contacts_scope_missing"`
+	ConnectionID         string `json:"connection_id"`
+}
+
+func (q *Queries) SetDAVContactsScopeMissing(ctx context.Context, arg SetDAVContactsScopeMissingParams) error {
+	_, err := q.db.ExecContext(ctx, setDAVContactsScopeMissing, arg.ContactsScopeMissing, arg.ConnectionID)
+	return err
+}
+
 const setGoogleChannelResult = `-- name: SetGoogleChannelResult :exec
 UPDATE google_calendar_channels SET state = ?, resource_id = ?, expires_at = ?, retry_at = ?, detail = ?
 WHERE connection_id = ? AND id = ? AND state = 'opening'
@@ -291,6 +415,22 @@ type SetGoogleWebhookSyncedParams struct {
 
 func (q *Queries) SetGoogleWebhookSynced(ctx context.Context, arg SetGoogleWebhookSyncedParams) error {
 	_, err := q.db.ExecContext(ctx, setGoogleWebhookSynced, arg.WebhookSyncedSeq, arg.ConnectionID)
+	return err
+}
+
+const upsertGoogleContact = `-- name: UpsertGoogleContact :exec
+INSERT INTO google_contacts (collection_id, resource_name, data) VALUES (?, ?, ?)
+ON CONFLICT (collection_id, resource_name) DO UPDATE SET data = excluded.data
+`
+
+type UpsertGoogleContactParams struct {
+	CollectionID string `json:"collection_id"`
+	ResourceName string `json:"resource_name"`
+	Data         string `json:"data"`
+}
+
+func (q *Queries) UpsertGoogleContact(ctx context.Context, arg UpsertGoogleContactParams) error {
+	_, err := q.db.ExecContext(ctx, upsertGoogleContact, arg.CollectionID, arg.ResourceName, arg.Data)
 	return err
 }
 

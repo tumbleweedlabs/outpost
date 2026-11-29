@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -68,7 +69,11 @@ func registerGoogleConnections(api huma.API, deps Dependencies) {
 			return nil, NewProblem(422, "google_discovery_failed", err.Error())
 		}
 		out := &davDiscoverOutput{CacheControl: privateCalendar}
-		out.Body.AddressBooks = []DiscoveredAddressBook{} // Google contacts are not synced.
+		out.Body.AddressBooks = []DiscoveredAddressBook{}
+		out.Body.ContactsAccess, out.Body.ContactsDetail = googleContactsAccess(ctx, client, account.app)
+		if out.Body.ContactsAccess == contactsAvailable {
+			out.Body.AddressBooks = append(out.Body.AddressBooks, DiscoveredAddressBook{Href: client.ContactsHref(), Name: providersync.GoogleContactsName})
+		}
 		out.Body.Calendars = make([]DiscoveredCalendar, 0, len(calendars))
 		for _, c := range calendars {
 			name := c.Name()
@@ -82,14 +87,15 @@ func registerGoogleConnections(api huma.API, deps Dependencies) {
 		return out, nil
 	})
 
-	create := syncOperation("createGoogleConnection", http.MethodPost, syncConnectionsPath+"/google", "Connect a Google account and follow Calendars")
+	create := syncOperation("createGoogleConnection", http.MethodPost, syncConnectionsPath+"/google", "Connect a Google account and follow Calendars and Contacts")
 	create.DefaultStatus = http.StatusAccepted
 	create.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{protectRequestHash: true})}
 	huma.Register(api, create, func(ctx context.Context, in *struct {
 		IdempotencyKey string `header:"Idempotency-Key" required:"false"`
 		Body           struct {
-			OAuthGrantID string               `json:"oauth_grant_id" minLength:"1" maxLength:"64" doc:"Completed Google sign-in from the shared OAuth flow."`
-			Calendars    []DiscoveredCalendar `json:"calendars" maxItems:"200" doc:"Calendars from discovery to follow. Others stay available in Settings."`
+			OAuthGrantID string                  `json:"oauth_grant_id" minLength:"1" maxLength:"64" doc:"Completed Google sign-in from the shared OAuth flow."`
+			Calendars    []DiscoveredCalendar    `json:"calendars" maxItems:"200" doc:"Calendars from discovery to follow. Others stay available in Settings."`
+			AddressBooks []DiscoveredAddressBook `json:"address_books,omitempty" maxItems:"1" doc:"The Google Contacts Address Book from discovery, to follow it."`
 		}
 	}) (*syncJobOutput, error) {
 		p, err := requirePrincipal(ctx)
@@ -103,8 +109,92 @@ func registerGoogleConnections(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return connectProviderAccount(ctx, deps, q, p, googleKind, account, in.Body.Calendars, nil)
+		for _, book := range in.Body.AddressBooks {
+			if account.app == nil || !googleAppAsksForContacts(account.app.Scopes) || book.Href != providersync.GoogleContactsHref(account.server) {
+				return nil, NewProblem(422, "invalid_address_book_selection", "Choose Address Books from the connection test.")
+			}
+		}
+		return connectProviderAccount(ctx, deps, q, p, googleKind, account, in.Body.Calendars, in.Body.AddressBooks)
 	})
+}
+
+// What a Google sign-in lets Outpost do with the account's contacts.
+const (
+	contactsAvailable     = "available"
+	contactsSignInAgain   = "sign_in_again"
+	contactsAdminRequired = "admin_required"
+	contactsUnavailable   = "unavailable"
+)
+
+var errGoogleContactsNotAsked = errors.New("Outpost's Google sign-in option no longer asks for contacts. Ask an Admin to add the Contacts scope, then sign in again.")
+
+// googleAppAsksForContacts reports whether a Google sign-in option asks for
+// the Contacts scope.
+func googleAppAsksForContacts(scopes string) bool {
+	return slices.Contains(strings.Fields(scopes), providersync.GoogleContactsScope)
+}
+
+// googleContactsAccess checks whether a signed-in Google account lets Outpost
+// read its contacts. Contacts are optional: Calendars connect either way.
+func googleContactsAccess(ctx context.Context, client *providersync.GoogleClient, app *sqlcgen.SyncOauthApplication) (string, string) {
+	if app == nil || !googleAppAsksForContacts(app.Scopes) {
+		return contactsAdminRequired, ""
+	}
+	_, err := client.ContactGroups(ctx)
+	switch {
+	case err == nil:
+		return contactsAvailable, ""
+	case errors.Is(err, providersync.ErrContactsScope):
+		return contactsSignInAgain, ""
+	default:
+		return contactsUnavailable, err.Error()
+	}
+}
+
+// googleConnectionContactsAccess is what Settings shows about a Google
+// connection's contacts, from its sign-in option and its last sync.
+func googleConnectionContactsAccess(kind, appScopes string, scopeMissing bool) string {
+	switch {
+	case kind != googleKind:
+		return ""
+	case !googleAppAsksForContacts(appScopes):
+		return contactsAdminRequired
+	case scopeMissing:
+		return contactsSignInAgain
+	}
+	return contactsAvailable
+}
+
+// requireGoogleContactsAccess refuses to follow a Google account's Contacts
+// while Google does not let Outpost read them. Other accounts pass.
+func requireGoogleContactsAccess(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string) error {
+	row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: connectionID})
+	if err != nil || row.Kind != googleKind {
+		return err
+	}
+	scopes := ""
+	if row.OauthApplicationID.Valid {
+		app, err := q.GetSyncOAuthApplication(ctx, row.OauthApplicationID.String)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		scopes = app.Scopes
+	}
+	switch googleConnectionContactsAccess(row.Kind, scopes, row.ContactsScopeMissing) {
+	case contactsAdminRequired:
+		return NewProblem(409, "contacts_access_required", "Outpost's Google sign-in option does not ask for contacts. Ask an Admin to add the Contacts scope, then choose Reauthorize.")
+	case contactsSignInAgain:
+		return NewProblem(409, "contacts_access_required", "Google is not letting Outpost see this account's contacts. Choose Reauthorize, sign in, and allow Outpost to see your contacts.")
+	}
+	return nil
+}
+
+// googleContactUpdate is the change to an Address Book's stored Google
+// contacts.
+type googleContactUpdate struct {
+	replace bool // drop every stored contact first
+	upserts []providersync.GoogleContact
+	deletes []string
 }
 
 // googleItemUpdate is the change to a collection's stored Google pieces.
@@ -122,12 +212,12 @@ func googleRemindersTag(defaults []providersync.GoogleReminder) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// fetchGoogleCollections lists the account's calendars and the changes of
-// every followed one. known maps each followed collection's object hrefs to
-// the etags already applied.
-func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
+// fetchGoogleCollections lists the account's calendars and Address Book and
+// the changes of every followed one. contacts reports whether the sign-in
+// option asks for contacts. known maps each followed collection's object
+// hrefs to the etags already applied.
+func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, contacts bool,
 	snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (davFetch, error) {
-	// A Google account only has Calendars; it never lists Address Books.
 	result := davFetch{discovered: []providersync.Collection{}, listed: map[providersync.Pillar]bool{}}
 	calendars, err := client.Calendars(ctx)
 	if err != nil {
@@ -157,7 +247,165 @@ func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *prov
 		}
 		result.collections = append(result.collections, item)
 	}
+	if err := fetchGoogleAddressBook(ctx, deps, client, contacts, snapshot, known, &result); err != nil {
+		return result, err
+	}
 	return result, nil
+}
+
+// fetchGoogleAddressBook adds the account's one Address Book, Google
+// Contacts, to a fetch. Contacts need their own scope, which older sign-ins
+// lack: without it the Address Book is neither listed nor removed, and the
+// connection records that signing in again would add it.
+func fetchGoogleAddressBook(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, contacts bool,
+	snapshot []sqlcgen.DavCollection, known map[string]map[string]string, result *davFetch) error {
+	href := client.ContactsHref()
+	var followed *sqlcgen.DavCollection
+	for i, collection := range snapshot {
+		if collection.Pillar == string(providersync.PillarContacts) && collection.Href == href && collection.AddressBookID.Valid {
+			followed = &snapshot[i]
+		}
+	}
+	if !contacts {
+		// The token cannot read contacts, so Google is not asked.
+		if followed != nil {
+			result.collections = append(result.collections, fetchedCollection{collection: *followed, err: errGoogleContactsNotAsked})
+		}
+		return nil
+	}
+	groups, err := client.ContactGroups(ctx)
+	if errors.Is(err, providersync.ErrUnauthorized) {
+		return err
+	}
+	missing := errors.Is(err, providersync.ErrContactsScope)
+	if err == nil || missing {
+		result.contactsScopeMissing = &missing
+	}
+	if err != nil {
+		if followed != nil {
+			result.collections = append(result.collections, fetchedCollection{collection: *followed, err: err})
+		}
+		return nil
+	}
+	result.listed[providersync.PillarContacts] = true
+	result.discovered = append(result.discovered, providersync.Collection{
+		Pillar: providersync.PillarContacts, Href: href, Name: providersync.GoogleContactsName,
+	})
+	if followed == nil {
+		return nil
+	}
+	item := fetchGoogleContacts(ctx, deps, client, *followed, groups, known[followed.ID])
+	if errors.Is(item.err, providersync.ErrUnauthorized) {
+		return item.err
+	}
+	result.collections = append(result.collections, item)
+	return nil
+}
+
+// fetchGoogleContacts reads the account's contact changes and rebuilds every
+// card from the stored contacts merged with them, like fetchGoogleCollection.
+// Cards keep their hrefs and UIDs across full listings, so an expired cursor
+// relists and matches the Contacts Outpost already has.
+func fetchGoogleContacts(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
+	collection sqlcgen.DavCollection, groups []providersync.GoogleContactGroup, known map[string]string) fetchedCollection {
+	item := fetchedCollection{collection: collection, full: true}
+	rows, err := deps.Store().Queries().ListGoogleContacts(ctx, collection.ID)
+	if err != nil {
+		item.err = errors.New("Could not read the saved Google contacts.")
+		return item
+	}
+	token := collection.SyncToken
+	changes, err := client.Contacts(ctx, token)
+	full := token == ""
+	if (errors.Is(err, providersync.ErrInvalidSyncToken) || errors.Is(err, providersync.ErrTooManyChanges)) && token != "" {
+		changes, err = client.Contacts(ctx, "")
+		full = true
+	}
+	if err != nil {
+		item.err = err
+		return item
+	}
+	item.token = changes.Token
+
+	people := make(map[string]providersync.GoogleContact)
+	if !full {
+		for _, row := range rows {
+			var person providersync.GoogleContact
+			if json.Unmarshal([]byte(row.Data), &person) != nil {
+				continue
+			}
+			person.ResourceName = row.ResourceName
+			people[person.ResourceName] = person
+		}
+	}
+	changed, deleted := make(map[string]bool), make(map[string]bool)
+	for _, person := range changes.Contacts {
+		if person.Deleted() {
+			delete(people, person.ResourceName)
+			delete(changed, person.ResourceName)
+			deleted[person.ResourceName] = true
+			continue
+		}
+		people[person.ResourceName] = person
+		changed[person.ResourceName] = true
+		delete(deleted, person.ResourceName)
+	}
+	if len(people) > providersync.MaxCollectionMembers {
+		item.err = errors.New("This Google account has more contacts than Outpost follows (" + strconv.Itoa(providersync.MaxCollectionMembers) + ").")
+		return item
+	}
+	update := &googleContactUpdate{replace: full}
+	list := make([]providersync.GoogleContact, 0, len(people))
+	for name, person := range people {
+		list = append(list, person)
+		if full || changed[name] {
+			update.upserts = append(update.upserts, person)
+		}
+	}
+	if !full {
+		for name := range deleted {
+			update.deletes = append(update.deletes, name)
+		}
+	}
+	slices.SortFunc(update.upserts, func(a, b providersync.GoogleContact) int { return strings.Compare(a.ResourceName, b.ResourceName) })
+	slices.Sort(update.deletes)
+	item.googleContacts = update
+
+	item.members = []providersync.Member{}
+	for _, object := range providersync.GoogleCards(client.PeopleBase(), list, groups) {
+		item.members = append(item.members, providersync.Member{Href: object.Href, ETag: object.ETag})
+		if etag, ok := known[object.Href]; !ok || etag != object.ETag {
+			item.objects = append(item.objects, object)
+		}
+	}
+	return item
+}
+
+// applyGoogleContacts stores the Google contacts behind an applied sync
+// result.
+func applyGoogleContacts(ctx context.Context, q *sqlcgen.Queries, collectionID string, update googleContactUpdate) error {
+	if update.replace {
+		if err := q.DeleteGoogleContacts(ctx, collectionID); err != nil {
+			return err
+		}
+	}
+	for _, person := range update.upserts {
+		data, err := json.Marshal(person)
+		if err != nil {
+			return err
+		}
+		if err := q.UpsertGoogleContact(ctx, sqlcgen.UpsertGoogleContactParams{
+			CollectionID: collectionID, ResourceName: person.ResourceName, Data: string(data),
+		}); err != nil {
+			return err
+		}
+	}
+	for _, name := range update.deletes {
+		if err := q.DeleteGoogleContact(ctx, sqlcgen.DeleteGoogleContactParams{CollectionID: collectionID, ResourceName: name}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fetchGoogleCollection reads one calendar's changes and rebuilds its
@@ -317,7 +565,7 @@ func applyGoogleItems(ctx context.Context, q *sqlcgen.Queries, collectionID stri
 		}
 	}
 	for _, event := range update.upserts {
-		data, err := json.Marshal(event)
+		data, err := event.Data()
 		if err != nil {
 			return err
 		}
