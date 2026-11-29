@@ -11,6 +11,7 @@ export function SettingsLayout() {
         <Link to="/settings/storage">Storage</Link>
         <Link to="/settings/notes">Notes</Link>
         <Link to="/settings/notifications">Notifications</Link>
+        <Link to="/settings/sync-dav">Sync &amp; DAV</Link>
         <Link to="/settings/security" activeOptions={{ exact: true }}>Security</Link>
         <Link to="/settings/security/activity">Security Activity</Link>
         <Link to="/settings/shortcuts">Keyboard Shortcuts</Link>
