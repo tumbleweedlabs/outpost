@@ -1692,6 +1692,33 @@
         ],
         "type": "object"
       },
+      "CreateGoogleConnectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "calendars": {
+            "description": "Calendars from discovery to follow. Others stay available in Settings.",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredCalendar"
+            },
+            "maxItems": 200,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "oauth_grant_id": {
+            "description": "Completed Google sign-in from the shared OAuth flow.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "oauth_grant_id",
+          "calendars"
+        ],
+        "type": "object"
+      },
       "CreateInviteInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2646,6 +2673,21 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "GoogleAccountInput": {
+        "additionalProperties": false,
+        "properties": {
+          "oauth_grant_id": {
+            "description": "Completed Google sign-in from the shared OAuth flow.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "oauth_grant_id"
+        ],
         "type": "object"
       },
       "GroupCreate": {
@@ -7367,7 +7409,8 @@
           "kind": {
             "enum": [
               "ical_feed",
-              "caldav"
+              "caldav",
+              "google"
             ],
             "type": "string"
           },
@@ -7389,12 +7432,13 @@
             "enum": [
               "icloud",
               "fastmail",
-              "generic"
+              "generic",
+              "google"
             ],
             "type": "string"
           },
           "read_only": {
-            "description": "Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books.",
+            "description": "Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, and always for Google accounts, which are read-only.",
             "type": "boolean"
           },
           "refreshable": {
@@ -7532,7 +7576,8 @@
           "provider": {
             "enum": [
               "fastmail",
-              "generic"
+              "generic",
+              "google"
             ],
             "type": "string"
           },
@@ -7545,7 +7590,7 @@
             "type": "string"
           },
           "server_url": {
-            "description": "CalDAV discovery URL for accounts signed in with this application.",
+            "description": "CalDAV discovery URL for accounts signed in with this application. For Google, an optional Calendar API address that replaces Google's own.",
             "type": "string"
           },
           "token_url": {
@@ -7594,7 +7639,8 @@
           "provider": {
             "enum": [
               "fastmail",
-              "generic"
+              "generic",
+              "google"
             ],
             "type": "string"
           },
@@ -7603,7 +7649,7 @@
             "type": "string"
           },
           "server_url": {
-            "description": "Required for generic DAV servers.",
+            "description": "Required for generic DAV servers. Optional for Google, where it replaces the Calendar API address.",
             "maxLength": 2048,
             "type": "string"
           },
@@ -31427,6 +31473,342 @@
           }
         ],
         "summary": "Test an iCalendar subscription URL",
+        "tags": [
+          "Sync \u0026 DAV"
+        ]
+      }
+    },
+    "/api/v1/sync/connections/google": {
+      "post": {
+        "operationId": "createGoogleConnection",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGoogleConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncJobOutputBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Connect a Google account and follow Calendars",
+        "tags": [
+          "Sync \u0026 DAV"
+        ]
+      }
+    },
+    "/api/v1/sync/connections/google/discover": {
+      "post": {
+        "operationId": "discoverGoogleCalendars",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoogleAccountInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DavDiscoverOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List the Calendars of a signed-in Google account",
         "tags": [
           "Sync \u0026 DAV"
         ]
