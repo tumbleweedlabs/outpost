@@ -862,6 +862,32 @@
     border: 1px solid var(--border-hairline);
   }
   .calendar-event-dialog h2 { @apply text-lg font-semibold; }
+  /* The conflict drawer slides in from the inline end and fills the height. */
+  .sync-conflict-drawer[open] {
+    margin-block: 0;
+    margin-inline: auto 0;
+    width: min(40rem, 100%);
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .sync-conflict-list { @apply grid gap-2; }
+  .sync-conflict { @apply rounded-lg p-3; border: 1px solid var(--border-hairline); }
+  .sync-conflict > summary { @apply cursor-pointer; }
+  .sync-conflict-detail { @apply mt-3 grid gap-3; }
+  .sync-conflict-detail h3 { @apply mt-2 text-sm font-semibold; }
+  .sync-conflict-table { @apply overflow-x-auto; }
+  .sync-conflict-table table { @apply w-full text-sm; border-collapse: collapse; }
+  .sync-conflict-table caption { @apply text-start font-semibold; }
+  .sync-conflict-table :is(th, td) { @apply p-1.5 text-start align-top; border-block-end: 1px solid var(--border-hairline); }
+  .sync-conflict-table td { white-space: pre-wrap; }
+  .sync-conflict-empty { color: var(--text-secondary); }
+  .sync-conflict-target { @apply grid gap-1 text-sm; }
+  .sync-conflict-target select { @apply rounded px-2 py-1.5; border: 1px solid var(--border-hairline); background: var(--bg-subtle); }
+  .sync-conflict-confirm { @apply rounded-lg p-3; border: 1px solid var(--border-hairline); background: var(--bg-subtle); }
+  .sync-conflict-policy { @apply grid gap-2; }
+  .sync-conflict-policy > div { @apply grid gap-0.5; }
+  .sync-conflict-policy small { padding-inline-start: 1.5rem; color: var(--text-secondary); }
   .calendar-event-dialog:modal { overscroll-behavior: contain; }
   .calendar-event-dialog::backdrop { background: var(--overlay-scrim); overflow: hidden; overscroll-behavior: contain; }
   .calendar-event-fields { @apply grid min-w-0 gap-3 text-sm; }

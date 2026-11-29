@@ -259,6 +259,7 @@ type DavPush struct {
 	NextAttemptAt string `json:"next_attempt_at"`
 	Error         string `json:"error"`
 	UpdatedAt     string `json:"updated_at"`
+	Overrides     int64  `json:"overrides"`
 }
 
 type DriveFolderLayout struct {
@@ -661,17 +662,19 @@ type SyncConflict struct {
 	RemoteIcal   string `json:"remote_ical"`
 	RemoteEtag   string `json:"remote_etag"`
 	CreatedAt    string `json:"created_at"`
+	Version      int64  `json:"version"`
 }
 
 type SyncConnection struct {
-	ID            string         `json:"id"`
-	WorkspaceID   string         `json:"workspace_id"`
-	Kind          string         `json:"kind"`
-	State         string         `json:"state"`
-	Detail        string         `json:"detail"`
-	LastAttemptAt string         `json:"last_attempt_at"`
-	LastSuccessAt string         `json:"last_success_at"`
-	JobID         sql.NullString `json:"job_id"`
+	ID             string         `json:"id"`
+	WorkspaceID    string         `json:"workspace_id"`
+	Kind           string         `json:"kind"`
+	State          string         `json:"state"`
+	Detail         string         `json:"detail"`
+	LastAttemptAt  string         `json:"last_attempt_at"`
+	LastSuccessAt  string         `json:"last_success_at"`
+	JobID          sql.NullString `json:"job_id"`
+	ConflictPolicy string         `json:"conflict_policy"`
 }
 
 type SyncOauthApplication struct {
