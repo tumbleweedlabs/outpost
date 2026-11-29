@@ -27,13 +27,14 @@ const calendarsPath = "/api/v1/calendars"
 const eventsPath = "/api/v1/calendar/events"
 
 type CalendarResource struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Slug   string `json:"slug"`
-	Color  string `json:"color" doc:"Local display color as #RRGGBB."`
-	Hidden bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
-	Order  int64  `json:"order" doc:"Display order shared with native Calendar clients. Lower values appear first."`
-	ETag   string `json:"etag"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Color    string `json:"color" doc:"Local display color as #RRGGBB."`
+	Hidden   bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
+	ReadOnly bool   `json:"read_only" doc:"Whether this Calendar rejects local event mutations."`
+	Order    int64  `json:"order" doc:"Display order shared with native Calendar clients. Lower values appear first."`
+	ETag     string `json:"etag"`
 }
 
 type CalendarEventResource struct {

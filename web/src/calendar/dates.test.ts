@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createCalendarClock, layoutDayStrips, layoutTimedEvents, scheduleEvents, visibleDays, type CalendarEvent, type CalendarResource } from './dates';
 
 const calendar: CalendarResource = {
-  id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, order: 0, etag: '1',
+  id: 'personal', name: 'Personal', slug: 'personal', color: '#3b82f6', hidden: false, read_only: false, order: 0, etag: '1',
 };
 
 function event(summary: string, start: string, end: string): CalendarEvent {
