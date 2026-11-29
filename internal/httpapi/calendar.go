@@ -366,11 +366,25 @@ func registerCalendars(api huma.API, deps Dependencies) {
 			if in.Body.Name == nil && in.Body.Color == nil && in.Body.Hidden == nil && in.Body.DAVExposed == nil {
 				return nil, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, visibility, or DAV access setting.")
 			}
+			before, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspace, ID: row.ID})
+			if err != nil {
+				return nil, err
+			}
 			row, err = q.UpdateCalendar(ctx, sqlcgen.UpdateCalendarParams{
 				WorkspaceID: workspace, ID: row.ID, Name: row.Name, Color: row.Color, Hidden: row.Hidden, DavExposed: row.DavExposed,
 			})
 			if err != nil {
 				return nil, err
+			}
+			if row.SyncConnectionID.Valid && (row.Name != before.Name || row.Color != before.Color) {
+				// A synced collection keeps the User's name and color as Outpost
+				// preferences instead of following later provider changes.
+				if err := q.SetDAVCollectionPreferences(ctx, sqlcgen.SetDAVCollectionPreferencesParams{
+					WorkspaceID: workspace, CalendarID: sql.NullString{String: row.ID, Valid: true},
+					NamePreference: row.Name != before.Name, ColorPreference: row.Color != before.Color,
+				}); err != nil {
+					return nil, err
+				}
 			}
 			out := calendarJSON(row)
 			err = recordCalendarChange(ctx, deps, q, workspace, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
