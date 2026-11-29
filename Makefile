@@ -40,7 +40,7 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
-.PHONY: preflight-setup ci-go ci-contract preflight
+.PHONY: preflight-setup ci-go ci-contract check-land-group preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -51,7 +51,12 @@ preflight-setup:
 ci-go:
 	go test -race -json -timeout=15m ./...
 
+# Lints scripts/land-group and runs it against a throwaway repository.
+check-land-group:
+	scripts/land-group.test.sh
+
 ci-contract:
+	$(MAKE) check-land-group
 	$(MAKE) check-openapi
 	npm --prefix web test
 	$(MAKE) build-binary

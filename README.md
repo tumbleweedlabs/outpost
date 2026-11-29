@@ -394,7 +394,9 @@ On supported Linux hosts that need Chromium system libraries, run
 `make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps`.
 For readable Go output during iteration, use `go test -race ./path/to/package`.
 For one job, use `make ci-go` (race-enabled Go suite) or `make ci-contract`
-(contract, web tests, production build, licenses and Chromium). Use
+(landing script, contract, web tests, production build, licenses and Chromium).
+`make check-land-group` tests `scripts/land-group` against a throwaway
+repository and lints it with `shellcheck` when installed; CI requires it. Use
 `make oasdiff BASE=origin/master` for the advisory API compatibility report.
 Run one browser/build invocation per worktree at a time. Use separate
 worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
