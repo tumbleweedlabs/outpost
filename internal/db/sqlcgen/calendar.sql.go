@@ -229,6 +229,38 @@ func (q *Queries) GetCalendarEvent(ctx context.Context, arg GetCalendarEventPara
 	return i, err
 }
 
+const getCalendarEventByUID = `-- name: GetCalendarEventByUID :one
+SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? AND uid = ?
+`
+
+type GetCalendarEventByUIDParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+	Uid         string `json:"uid"`
+}
+
+func (q *Queries) GetCalendarEventByUID(ctx context.Context, arg GetCalendarEventByUIDParams) (CalendarEvent, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarEventByUID, arg.WorkspaceID, arg.CalendarID, arg.Uid)
+	var i CalendarEvent
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.CalendarID,
+		&i.Uid,
+		&i.Ical,
+		&i.Summary,
+		&i.StartsAt,
+		&i.UnresolvedStartZone,
+		&i.EditableStart,
+		&i.Recurring,
+		&i.Version,
+		&i.EndsAt,
+		&i.UnresolvedEndZone,
+		&i.DavName,
+	)
+	return i, err
+}
+
 const listCalendarEvents = `-- name: ListCalendarEvents :many
 SELECT id, calendar_id, summary, starts_at, unresolved_start_zone, ends_at, unresolved_end_zone, editable_start, recurring, version,
     CAST(CASE WHEN ends_at = '' THEN ical ELSE '' END AS TEXT) AS legacy_ical
@@ -288,6 +320,38 @@ func (q *Queries) ListCalendarEvents(ctx context.Context, arg ListCalendarEvents
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCalendarExportPayloads = `-- name: ListCalendarExportPayloads :many
+SELECT ical FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? ORDER BY id
+`
+
+type ListCalendarExportPayloadsParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	CalendarID  string `json:"calendar_id"`
+}
+
+func (q *Queries) ListCalendarExportPayloads(ctx context.Context, arg ListCalendarExportPayloadsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listCalendarExportPayloads, arg.WorkspaceID, arg.CalendarID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var ical string
+		if err := rows.Scan(&ical); err != nil {
+			return nil, err
+		}
+		items = append(items, ical)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
