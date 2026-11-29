@@ -1,10 +1,10 @@
 package calendar
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/emersion/go-ical"
 )
@@ -30,7 +30,7 @@ func SearchDocuments(raw string) []SearchDocument {
 	if !payload.Recurring {
 		return docs
 	}
-	clocks := clocksForExpansion(cal, time.Time{})
+	clocks := clocksForExpansion(context.Background(), cal, OccurrenceWindow{})
 	overrides, _ := readOverrides(cal, &clocks)
 	for _, key := range slices.Sorted(maps.Keys(overrides)) {
 		override := overrides[key]
