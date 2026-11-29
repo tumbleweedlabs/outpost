@@ -24,6 +24,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -34,21 +35,22 @@ import (
 // Dependencies supplies runtime collaborators to the HTTP router without
 // coupling routing to globals or a running database.
 type Dependencies struct {
-	Config        func() *config.Config
-	Logger        *slog.Logger
-	Clock         clock.Clock
-	IsReady       func(ctx context.Context) bool
-	IsInitialized func(ctx context.Context) bool
-	Authenticator func() authctx.Authenticator
-	Auth          func() *auth.Service
-	Drive         func() *drive.Service
-	Shares        func() *shares.Service
-	Store         func() *db.Store
-	Crypto        func() *crypto.Service
-	Jobs          func() *jobs.Manager
-	Sync          func() *wsync.Service
-	SSE           func() *sse.Hub
-	StaticFS      fs.FS
+	Config          func() *config.Config
+	Logger          *slog.Logger
+	Clock           clock.Clock
+	IsReady         func(ctx context.Context) bool
+	IsInitialized   func(ctx context.Context) bool
+	Authenticator   func() authctx.Authenticator
+	Auth            func() *auth.Service
+	Drive           func() *drive.Service
+	Shares          func() *shares.Service
+	Store           func() *db.Store
+	Crypto          func() *crypto.Service
+	Jobs            func() *jobs.Manager
+	Sync            func() *wsync.Service
+	SSE             func() *sse.Hub
+	StaticFS        fs.FS
+	ProviderNetwork outbound.Network
 }
 
 // Router wraps the root chi HTTP handler and the Huma OpenAPI 3.1 API instance.
@@ -278,6 +280,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerDrive(authedAPI, deps)
 	registerNotes(authedAPI, deps)
 	registerCalendar(authedAPI, deps)
+	registerSyncConnections(authedAPI, deps)
 	registerContacts(authedAPI, deps)
 	registerContactSearch(authedAPI, deps)
 	registerMergeContacts(authedAPI, deps)
@@ -303,6 +306,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerAdminWorkspaceStorage(adminAPI, adminStepUpAPI, deps)
 	registerAdminInvites(adminAPI, deps)
 	registerAdminSettings(adminAPI, adminStepUpAPI, deps)
+	registerSyncProviderSettings(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageSettings(adminAPI, adminStepUpAPI, deps)
 	registerAdminStorageUsage(adminAPI, adminStepUpAPI, deps)
 	registerOIDCRoutes(root, authedAPI, stepUpAPI, adminAPI, adminStepUpAPI, deps)
