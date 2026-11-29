@@ -87,6 +87,21 @@ func (q *Queries) ClaimJob(ctx context.Context, arg ClaimJobParams) (Job, error)
 	return i, err
 }
 
+const clearCalendarImportPayload = `-- name: ClearCalendarImportPayload :exec
+UPDATE jobs SET payload_json = '{}'
+WHERE id = ? AND lease_owner = ? AND kind = 'calendar.import' AND status = 'running'
+`
+
+type ClearCalendarImportPayloadParams struct {
+	ID         string         `json:"id"`
+	LeaseOwner sql.NullString `json:"lease_owner"`
+}
+
+func (q *Queries) ClearCalendarImportPayload(ctx context.Context, arg ClearCalendarImportPayloadParams) error {
+	_, err := q.db.ExecContext(ctx, clearCalendarImportPayload, arg.ID, arg.LeaseOwner)
+	return err
+}
+
 const completeJob = `-- name: CompleteJob :execrows
 UPDATE jobs
 SET status = 'succeeded',

@@ -185,3 +185,7 @@ FROM jobs
 WHERE workspace_id = sqlc.arg(workspace_id) AND kind = 'drive.s3_mutation' AND status = 'failed'
   AND json_extract(payload_json, '$.Automatic') = 1
   AND json_extract(payload_json, '$.Binding') = sqlc.arg(binding);
+
+-- name: ClearCalendarImportPayload :exec
+UPDATE jobs SET payload_json = '{}'
+WHERE id = ? AND lease_owner = ? AND kind = 'calendar.import' AND status = 'running';
