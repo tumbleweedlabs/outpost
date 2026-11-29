@@ -34,7 +34,10 @@ jobs:
     # Issues are about master; a dispatch on another branch does nothing.
     if: ${{ github.ref == 'refs/heads/master' }}
     runs-on: [self-hosted, outpost]
-    timeout-minutes: 75
+    # 30 minutes past the 90m go test timeout below: setup and building the
+    # race test binaries come first, and the flaky-issues step and artifact
+    # upload must still run after a timeout.
+    timeout-minutes: 120
     env:
       PACKAGES: ${{ inputs.packages || './...' }}
     defaults:
@@ -58,10 +61,11 @@ jobs:
             exit 1
           fi
           set +e
-          # internal/app takes about 7 minutes per race-enabled pass, so three
-          # passes need about 21; -timeout bounds each package's whole run.
+          # internal/app takes about 11 minutes per race-enabled pass, over 15
+          # under heavy load, so three passes get the same 30m each as make ci-go;
+          # -timeout bounds each package's whole run.
           # shellcheck disable=SC2086 # PACKAGES is a list of patterns
-          go test -race -count=3 -shuffle=on -json -timeout=45m $PACKAGES >"$RUNNER_TEMP/stress.json"
+          go test -race -count=3 -shuffle=on -json -timeout=90m $PACKAGES >"$RUNNER_TEMP/stress.json"
           status=$?
           set -e
           echo "exit=$status" >>"$GITHUB_OUTPUT"

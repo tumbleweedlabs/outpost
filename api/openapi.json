@@ -48,7 +48,7 @@
             "type": "string"
           },
           "sync_connection_id": {
-            "description": "Sync Connection this Address Book is a read-only copy of.",
+            "description": "Sync Connection this Address Book mirrors. It is writable when writable is true.",
             "type": "string"
           },
           "writable": {
@@ -519,6 +519,16 @@
             "description": "Number of native alarms whose offsets the editor does not change.",
             "format": "int64",
             "type": "integer"
+          },
+          "participation": {
+            "description": "On a synced Calendar whose account is invited: that account's response to the invitation.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action"
+            ],
+            "type": "string"
           },
           "recurrence": {
             "$ref": "#/components/schemas/RecurrenceRule"
@@ -1692,6 +1702,21 @@
         ],
         "type": "object"
       },
+      "CreateGoogleCalendarRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The new Calendar's name on Google.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateGoogleConnectionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2397,6 +2422,16 @@
         ],
         "type": "object"
       },
+      "DuplicateContactSyncConflictRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "target_id": {
+            "description": "The writable Address Book to hold the copy. Defaults to the conflict's own Address Book.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "DuplicateSyncConflictRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2605,46 +2640,6 @@
         },
         "required": [
           "events"
-        ],
-        "type": "object"
-      },
-      "FieldChange": {
-        "additionalProperties": false,
-        "properties": {
-          "field": {
-            "enum": [
-              "summary",
-              "start",
-              "end",
-              "timezone",
-              "location",
-              "url",
-              "description",
-              "availability",
-              "recurrence",
-              "attendees",
-              "alarms",
-              "other"
-            ],
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "local": {
-            "description": "The local value. Empty when the local edit does not have it.",
-            "type": "string"
-          },
-          "remote": {
-            "description": "The provider's value. Empty when the provider copy does not have it or was deleted.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "field",
-          "label",
-          "remote",
-          "local"
         ],
         "type": "object"
       },
@@ -6051,6 +6046,24 @@
         ],
         "type": "object"
       },
+      "RespondToCalendarEventRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "description": "The account's answer. It applies to every occurrence, and the provider tells the organizer.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "RestoreResult": {
         "additionalProperties": false,
         "properties": {
@@ -7285,7 +7298,7 @@
             "type": "string"
           },
           "read_only": {
-            "description": "True when the User stopped Outpost from changing this Calendar.",
+            "description": "True when the User stopped Outpost from changing this Calendar or Address Book.",
             "type": "boolean"
           },
           "remote_writable": {
@@ -7300,7 +7313,7 @@
             "type": "string"
           },
           "writable": {
-            "description": "Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only.",
+            "description": "Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only.",
             "type": "boolean"
           }
         },
@@ -7316,17 +7329,72 @@
         ],
         "type": "object"
       },
+      "SyncConflictChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "enum": [
+              "summary",
+              "start",
+              "end",
+              "timezone",
+              "location",
+              "url",
+              "description",
+              "availability",
+              "recurrence",
+              "attendees",
+              "alarms",
+              "name",
+              "members",
+              "organization",
+              "emails",
+              "phones",
+              "addresses",
+              "urls",
+              "dates",
+              "title",
+              "nickname",
+              "note",
+              "other"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "local": {
+            "description": "The local value. Empty when the local edit does not have it.",
+            "type": "string"
+          },
+          "remote": {
+            "description": "The provider's value. Empty when the provider copy does not have it or was deleted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "remote",
+          "local"
+        ],
+        "type": "object"
+      },
       "SyncConflictDocument": {
         "additionalProperties": false,
         "properties": {
+          "address_book_id": {
+            "description": "The local Address Book that mirrors the provider Address Book. Empty for events.",
+            "type": "string"
+          },
           "calendar_id": {
-            "description": "The local Calendar that mirrors the provider Calendar.",
+            "description": "The local Calendar that mirrors the provider Calendar. Empty for Contacts and Contact Groups.",
             "type": "string"
           },
           "changes": {
-            "description": "Only the event fields that differ between the provider copy and the local edit.",
+            "description": "Only the fields that differ between the provider copy and the local edit: event fields for an event, Contact or Contact Group fields for a card.",
             "items": {
-              "$ref": "#/components/schemas/FieldChange"
+              "$ref": "#/components/schemas/SyncConflictChange"
             },
             "type": [
               "array",
@@ -7350,18 +7418,31 @@
             "type": "string"
           },
           "event_id": {
-            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it.",
+            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id.",
             "type": "string"
           },
           "id": {
             "type": "string"
           },
+          "item_id": {
+            "description": "The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What the change was made to: an event, a Contact or a Contact Group.",
+            "enum": [
+              "event",
+              "contact",
+              "group"
+            ],
+            "type": "string"
+          },
           "local_icalendar": {
-            "description": "The local copy that was not sent. For a local delete, the last local copy.",
+            "description": "The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy.",
             "type": "string"
           },
           "local_op": {
-            "description": "Whether the unsent local change saved or deleted the event.",
+            "description": "Whether the unsent local change saved or deleted the item.",
             "enum": [
               "put",
               "delete"
@@ -7377,19 +7458,20 @@
             "type": "string"
           },
           "remote_icalendar": {
-            "description": "The provider's copy, now live in Outpost. Empty when the provider deleted it.",
+            "description": "The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it.",
             "type": "string"
           },
           "summary": {
             "type": "string"
           },
           "writable": {
-            "description": "Whether Outpost may change the provider Calendar now. Overwriting the provider copy needs it.",
+            "description": "Whether Outpost may change the provider Calendar or Address Book now. Overwriting the provider copy needs it.",
             "type": "boolean"
           }
         },
         "required": [
           "calendar_id",
+          "address_book_id",
           "writable",
           "local_icalendar",
           "remote_icalendar",
@@ -7397,6 +7479,8 @@
           "id",
           "connection_id",
           "collection_id",
+          "kind",
+          "item_id",
           "event_id",
           "summary",
           "reason",
@@ -7426,14 +7510,27 @@
             "type": "string"
           },
           "event_id": {
-            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it.",
+            "description": "The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id.",
             "type": "string"
           },
           "id": {
             "type": "string"
           },
+          "item_id": {
+            "description": "The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What the change was made to: an event, a Contact or a Contact Group.",
+            "enum": [
+              "event",
+              "contact",
+              "group"
+            ],
+            "type": "string"
+          },
           "local_op": {
-            "description": "Whether the unsent local change saved or deleted the event.",
+            "description": "Whether the unsent local change saved or deleted the item.",
             "enum": [
               "put",
               "delete"
@@ -7456,6 +7553,8 @@
           "id",
           "connection_id",
           "collection_id",
+          "kind",
+          "item_id",
           "event_id",
           "summary",
           "reason",
@@ -7560,6 +7659,10 @@
           "name": {
             "type": "string"
           },
+          "needs_write_access": {
+            "description": "Google accounts only. True when the account was signed in with read-only access. Reauthorize it to edit its events.",
+            "type": "boolean"
+          },
           "origin": {
             "type": "string"
           },
@@ -7578,7 +7681,7 @@
             "type": "string"
           },
           "read_only": {
-            "description": "Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars, and always for Google accounts, which are read-only.",
+            "description": "Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, or when the account only granted reading.",
             "type": "boolean"
           },
           "refreshable": {
@@ -7593,6 +7696,20 @@
               "empty_guard",
               "reauthorization_required"
             ],
+            "type": "string"
+          },
+          "webhooks": {
+            "description": "Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues).",
+            "enum": [
+              "off",
+              "pending",
+              "active",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "webhooks_detail": {
+            "description": "Why Google refused to notify Outpost, when webhooks failed.",
             "type": "string"
           }
         },
@@ -7845,6 +7962,10 @@
             "minimum": 5,
             "type": "integer"
           },
+          "google_webhooks": {
+            "description": "Omit to keep the current value. Turning webhooks on needs a public HTTPS OUTPOST_PUBLIC_URL.",
+            "type": "boolean"
+          },
           "idle_poll_minutes": {
             "description": "Omit to keep the current value.",
             "format": "int64",
@@ -7888,6 +8009,25 @@
             "minimum": 5,
             "type": "integer"
           },
+          "google_webhook_url": {
+            "description": "The address Google sends notifications to.",
+            "readOnly": true,
+            "type": "string"
+          },
+          "google_webhooks": {
+            "description": "Whether Google Calendar accounts ask Google to notify Outpost of changes. Polling continues either way.",
+            "type": "boolean"
+          },
+          "google_webhooks_available": {
+            "description": "Whether Google can reach this Instance. Webhooks need a public HTTPS OUTPOST_PUBLIC_URL.",
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "google_webhooks_unavailable_reason": {
+            "description": "Why webhooks cannot be turned on, when they cannot.",
+            "readOnly": true,
+            "type": "string"
+          },
           "idle_poll_minutes": {
             "description": "Provider polling interval while the User is away.",
             "format": "int64",
@@ -7911,7 +8051,9 @@
           "feed_poll_minutes",
           "active_poll_minutes",
           "idle_poll_minutes",
-          "private_origins"
+          "private_origins",
+          "google_webhooks",
+          "google_webhooks_available"
         ],
         "type": "object"
       },
@@ -14434,6 +14576,184 @@
           }
         ],
         "summary": "Read a specific event occurrence",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/events/{id}/response": {
+      "post": {
+        "operationId": "respondToCalendarEvent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RespondToCalendarEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarEventDocument"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Answer an invitation as the synced Calendar's account, for the whole series",
         "tags": [
           "Calendar"
         ]
@@ -30167,7 +30487,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Stop or allow changes to one provider Calendar",
+        "summary": "Stop or allow changes to one provider Calendar or Address Book",
         "tags": [
           "Sync \u0026 DAV"
         ]
@@ -30642,7 +30962,7 @@
     },
     "/api/v1/sync/conflicts/{id}/duplicate": {
       "post": {
-        "description": "Creates a new event with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. The new event goes to the conflict's own Calendar unless target_id names another writable Calendar; on a provider Calendar it is uploaded like any new event.",
+        "description": "Creates a new event with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. For a Contact conflict, use duplicateContactSyncConflict. The new event goes to the conflict's own Calendar unless target_id names another writable Calendar; on a provider Calendar it is uploaded like any new event.",
         "operationId": "duplicateSyncConflict",
         "parameters": [
           {
@@ -30820,6 +31140,181 @@
         ]
       }
     },
+    "/api/v1/sync/conflicts/{id}/duplicate-contact": {
+      "post": {
+        "description": "Creates a new Contact with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. The new Contact goes to the conflict's own Address Book unless target_id names another writable Address Book; on a provider Address Book it is uploaded like any new Contact. Contact Group conflicts cannot be duplicated, since a second group with the same name would collide; keep the provider copy or overwrite it instead.",
+        "operationId": "duplicateContactSyncConflict",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key, retained for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key, retained for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateContactSyncConflictRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactOutputBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Keep the local edit of a Contact as a separate Contact",
+        "tags": [
+          "Sync \u0026 DAV"
+        ]
+      }
+    },
     "/api/v1/sync/conflicts/{id}/keep-remote": {
       "post": {
         "operationId": "keepRemoteSyncConflict",
@@ -30964,7 +31459,7 @@
     },
     "/api/v1/sync/conflicts/{id}/overwrite": {
       "post": {
-        "description": "Makes the local edit live again and sends it to the provider against the provider copy the conflict shows. If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar, when a later sync brought a newer provider copy, or when another change to the event is still waiting to be sent. If the provider changes the event again before the upload lands, a new Sync Conflict keeps the edit.",
+        "description": "Makes the local edit live again and sends it to the provider against the provider copy the conflict shows. If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar or Address Book, when a later sync brought a newer provider copy, or when another change to the item is still waiting to be sent. If the provider changes the item again before the upload lands, a new Sync Conflict keeps the edit.",
         "operationId": "overwriteRemoteSyncConflict",
         "parameters": [
           {
@@ -32289,6 +32784,182 @@
         ]
       }
     },
+    "/api/v1/sync/connections/{id}/calendars": {
+      "post": {
+        "operationId": "createGoogleCalendar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGoogleCalendarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncCollectionResource"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a Calendar in a Google account and follow it",
+        "tags": [
+          "Sync \u0026 DAV"
+        ]
+      }
+    },
     "/api/v1/sync/connections/{id}/conflict-policy": {
       "post": {
         "description": "Applies to collisions found from now on. Existing Sync Conflicts stay until the User resolves them.",
@@ -33231,7 +33902,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Stop or allow changes to every Calendar of a provider account",
+        "summary": "Stop or allow changes to every Calendar and Address Book of a provider account",
         "tags": [
           "Sync \u0026 DAV"
         ]

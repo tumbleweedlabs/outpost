@@ -85,7 +85,11 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		groupID := id.MustNew(id.PrefixContactGroup)
-		card, projected, err := prepareGroupCard(groupID, in.Body)
+		style, err := nativeGroupStyle(ctx, q, p.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		card, projected, err := prepareGroupCard(groupID, in.Body, style)
 		if err != nil {
 			return nil, err
 		}
@@ -173,6 +177,9 @@ func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	if err := updateGroupMembers(ctx, q, row.ID, projected.MemberUIDs, nil); err != nil {
 		return row, err
 	}
+	if err := noteCardPut(ctx, deps, q, groupCard(row)); err != nil {
+		return row, err
+	}
 	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, projected.MemberUIDs)
 }
 
@@ -258,6 +265,9 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 
 // deleteContactGroupRow removes a group card and keeps its member Contacts.
 func deleteContactGroupRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup) error {
+	if err := noteCardDelete(ctx, deps, q, groupCard(row)); err != nil {
+		return err
+	}
 	if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
 	}
@@ -279,7 +289,9 @@ func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	return appendContactChange(ctx, deps, q, in)
 }
 
-func prepareGroupCard(groupID string, in groupCreate) (string, contacts.GroupCard, error) {
+// prepareGroupCard builds a named group in style, or checks a supplied group
+// vCard, which keeps its own format.
+func prepareGroupCard(groupID string, in groupCreate, style contacts.GroupStyle) (string, contacts.GroupCard, error) {
 	var projected contacts.GroupCard
 	if (in.Name == "") == (in.VCard == "") {
 		return "", projected, NewProblem(422, "invalid_contact_group", "Supply either a Contact Group name or a group vCard")
@@ -289,7 +301,7 @@ func prepareGroupCard(groupID string, in groupCreate) (string, contacts.GroupCar
 		if err != nil {
 			return "", projected, err
 		}
-		return contacts.NewGroupCard(groupID, name), contacts.GroupCard{UID: groupID, Name: name}, nil
+		return contacts.NewGroupCardStyle(groupID, name, style), contacts.GroupCard{UID: groupID, Name: name}, nil
 	}
 	if len(in.VCard) > maxGroupCardBytes {
 		return "", projected, NewProblem(422, "contact_group_too_large", "The group vCard exceeds 1 MiB")
@@ -445,6 +457,9 @@ func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcge
 			return row, err
 		}
 		affected = slices.Concat(projected.MemberUIDs, remove)
+	}
+	if err := noteCardPut(ctx, deps, q, groupCard(row)); err != nil {
+		return row, err
 	}
 	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, affected)
 }

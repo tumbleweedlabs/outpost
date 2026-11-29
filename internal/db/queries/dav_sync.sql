@@ -3,14 +3,14 @@ SELECT kind FROM sync_connections WHERE workspace_id = ? AND id = ?;
 
 -- name: CreateDAVConnection :exec
 INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind,
-    oauth_application_id, credential_cipher, calendar_home_url)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    oauth_application_id, credential_cipher, calendar_home_url, grant_read_only)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- Google Calendar accounts share the provider account tables with CalDAV.
 -- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, d.contacts_scope_missing, sc.conflict_policy,
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, d.grant_read_only, d.contacts_scope_missing, sc.conflict_policy,
     u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
@@ -21,7 +21,7 @@ WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind IN ('caldav', 'google');
 -- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
     d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
-    d.read_only, d.contacts_scope_missing, sc.conflict_policy, CAST(COALESCE(a.scopes, '') AS TEXT) AS oauth_scopes,
+    d.read_only, d.grant_read_only, d.contacts_scope_missing, sc.conflict_policy, CAST(COALESCE(a.scopes, '') AS TEXT) AS oauth_scopes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
     (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
@@ -34,7 +34,8 @@ ORDER BY sc.id LIMIT sqlc.arg(page_size);
 
 -- name: UpdateDAVCredentials :exec
 UPDATE dav_connections SET credential_cipher = sqlc.arg(credential_cipher),
-    oauth_application_id = sqlc.arg(oauth_application_id), account_label = sqlc.arg(account_label)
+    oauth_application_id = sqlc.arg(oauth_application_id), account_label = sqlc.arg(account_label),
+    grant_read_only = sqlc.arg(grant_read_only)
 WHERE connection_id = sqlc.arg(connection_id)
   AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = sqlc.arg(workspace_id));
 
@@ -51,11 +52,15 @@ UPDATE dav_connections SET addressbook_home_url = ? WHERE connection_id = ?;
 UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?;
 
 -- Polling skips connections that wait for the User to reauthorize them. A
--- connection with a local change due for upload is due at once.
+-- connection with a local change due for upload is due at once. A Google
+-- account with an unread webhook notification is due once the last attempt
+-- is older than webhook_due_before.
 -- name: ListDueDAVConnections :many
 SELECT sc.id, sc.workspace_id, sc.last_attempt_at,
     CAST(EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now))
-        AS BOOLEAN) AS push_due
+        AS BOOLEAN) AS push_due,
+    CAST(d.webhook_seq <> d.webhook_synced_seq AND sc.last_attempt_at <= sqlc.arg(webhook_due_before) AS BOOLEAN)
+        AS webhook_due
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -64,7 +69,8 @@ LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
 WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
     AND (sc.last_attempt_at <= sqlc.arg(due_before)
-        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now)))
+        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now))
+        OR (d.webhook_seq <> d.webhook_synced_seq AND sc.last_attempt_at <= sqlc.arg(webhook_due_before)))
     AND coalesce(j.status, '') NOT IN ('queued', 'running')
 ORDER BY sc.last_attempt_at, sc.id LIMIT 50;
 
@@ -82,12 +88,12 @@ SELECT * FROM dav_collections WHERE workspace_id = ? AND connection_id = ? ORDER
 -- name: GetDAVCollection :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND id = ?;
 
--- The followed collection a local change to a Calendar is sent to. Google
--- accounts are read-only, so their Calendars never have one.
+-- The followed collection a local change to a Calendar is sent to. An
+-- account whose sign-in only grants reads never has one.
 -- name: GetDAVCollectionForCalendar :one
 SELECT * FROM dav_collections
 WHERE dav_collections.workspace_id = ? AND dav_collections.calendar_id = ?
-    AND NOT EXISTS (SELECT 1 FROM sync_connections sc WHERE sc.id = dav_collections.connection_id AND sc.kind = 'google');
+    AND NOT EXISTS (SELECT 1 FROM dav_connections d WHERE d.connection_id = dav_collections.connection_id AND d.grant_read_only);
 
 -- name: GetDAVCollectionForAddressBook :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND address_book_id = ?;
@@ -137,7 +143,7 @@ UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = s
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: LinkDAVAddressBook :one
-UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = TRUE
+UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = sqlc.arg(read_only)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: SetSyncedAddressBookName :exec
@@ -203,28 +209,47 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 UPDATE calendars SET read_only = sqlc.arg(read_only), version = version + 1
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
 
--- A Google account is always read-only: Outpost holds only Google's
--- read-only Calendar scope.
+-- name: SetAddressBookReadOnly :one
+UPDATE address_books SET read_only = sqlc.arg(read_only)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
+
+-- name: GetDAVCardForItem :one
+SELECT * FROM dav_cards WHERE collection_id = sqlc.arg(collection_id) AND kind = sqlc.arg(kind)
+    AND (contact_id = sqlc.arg(item_id) OR group_id = sqlc.arg(item_id))
+LIMIT 1;
+
+-- name: GetDAVCard :one
+SELECT * FROM dav_cards WHERE collection_id = ? AND href = ?;
+
+-- name: GetContactCardByUID :one
+SELECT card FROM contacts WHERE workspace_id = ? AND address_book_id = ? AND uid = ? LIMIT 1;
+
+-- An account is read only when the User made it so, or when a Google
+-- account only granted reading.
 -- name: GetDAVConnectionReadOnly :one
-SELECT CAST(d.read_only OR sc.kind = 'google' AS BOOLEAN) AS read_only
-FROM dav_connections d JOIN sync_connections sc ON sc.id = d.connection_id
+SELECT CAST(d.read_only OR d.grant_read_only AS BOOLEAN) AS read_only
+FROM dav_connections d
 WHERE d.connection_id = ?;
 
 -- name: GetDAVPush :one
 SELECT * FROM dav_pushes WHERE collection_id = ? AND href = ?;
 
 -- name: GetDAVPushForEvent :one
-SELECT * FROM dav_pushes WHERE workspace_id = ? AND event_id = ? ORDER BY updated_at DESC LIMIT 1;
+SELECT * FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1;
 
 -- name: GetCollectionPushForEvent :one
-SELECT * FROM dav_pushes WHERE collection_id = ? AND event_id = ? LIMIT 1;
+SELECT * FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1;
+
+-- name: GetCollectionPushForItem :one
+SELECT * FROM dav_pushes WHERE collection_id = sqlc.arg(collection_id) AND item_kind = sqlc.arg(item_kind)
+    AND event_id = sqlc.arg(item_id) LIMIT 1;
 
 -- name: UpsertDAVPush :exec
-INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary,
+INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_kind, event_id, op, base_etag, ical, summary,
     next_attempt_at, updated_at)
-VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(event_id),
+VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(item_kind), sqlc.arg(event_id),
     sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary), sqlc.arg(now), sqlc.arg(now))
-ON CONFLICT (collection_id, href) DO UPDATE SET event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
+ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
     summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
@@ -261,9 +286,9 @@ UPDATE dav_pushes SET next_attempt_at = sqlc.arg(now) WHERE connection_id = sqlc
 DELETE FROM dav_pushes WHERE collection_id = ?;
 
 -- name: CreateSyncConflict :exec
-INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail,
+INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, item_kind, event_id, summary, reason, detail,
     local_op, local_ical, remote_ical, remote_etag, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListSyncConflicts :many
 SELECT * FROM sync_conflicts WHERE workspace_id = sqlc.arg(workspace_id) AND connection_id = sqlc.arg(connection_id)
@@ -383,3 +408,22 @@ DELETE FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?;
 
 -- name: DeleteExpiredSyncOAuthGrants :exec
 DELETE FROM sync_oauth_grants WHERE expires_at <= ?;
+
+-- name: GetCalendarAccountAddress :one
+-- The address of the provider account behind a synced Calendar, which is how
+-- the account appears among an event's attendees.
+SELECT d.account_label
+FROM dav_collections c
+JOIN dav_connections d ON d.connection_id = c.connection_id
+WHERE c.workspace_id = ? AND c.calendar_id = ?;
+
+-- name: SampleAddressBookCardHead :one
+-- The start of one person card in an Address Book, enough to read its VERSION.
+SELECT CAST(substr(card, 1, 512) AS TEXT) AS head FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+ORDER BY id LIMIT 1;
+
+-- name: SampleAddressBookGroupHead :one
+SELECT CAST(substr(card, 1, 512) AS TEXT) AS head FROM contact_groups
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+ORDER BY id LIMIT 1;

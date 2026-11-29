@@ -420,6 +420,12 @@ func saveImportedCard(ctx context.Context, q *sqlcgen.Queries, deps Dependencies
 		return err
 	}
 	card := contacts.RewriteImportCard(action.Card, action.UIDToWrite, nil)
+	if person.ID != "" {
+		// An update in a synced Address Book keeps the book's vCard version.
+		if card, err = nativeContactCard(ctx, q, workspace, bookID, card); err != nil {
+			return err
+		}
+	}
 	switch {
 	case person.ID == "":
 		_, err = insertContactCard(ctx, deps, q, workspace, bookID, id.MustNew(id.PrefixContact), action.UID, "", card)

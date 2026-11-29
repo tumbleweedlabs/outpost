@@ -229,6 +229,9 @@ type DavConnection struct {
 	CalendarHomeUrl      string         `json:"calendar_home_url"`
 	AddressbookHomeUrl   string         `json:"addressbook_home_url"`
 	ReadOnly             bool           `json:"read_only"`
+	WebhookSeq           int64          `json:"webhook_seq"`
+	WebhookSyncedSeq     int64          `json:"webhook_synced_seq"`
+	GrantReadOnly        bool           `json:"grant_read_only"`
 	ContactsScopeMissing bool           `json:"contacts_scope_missing"`
 }
 
@@ -261,6 +264,7 @@ type DavPush struct {
 	Error         string `json:"error"`
 	UpdatedAt     string `json:"updated_at"`
 	Overrides     int64  `json:"overrides"`
+	ItemKind      string `json:"item_kind"`
 }
 
 type DriveFolderLayout struct {
@@ -365,6 +369,20 @@ type EncryptionKey struct {
 	KeyID      string `json:"key_id"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
+}
+
+type GoogleCalendarChannel struct {
+	ID           string `json:"id"`
+	WorkspaceID  string `json:"workspace_id"`
+	ConnectionID string `json:"connection_id"`
+	CalendarHref string `json:"calendar_href"`
+	State        string `json:"state"`
+	TokenHash    string `json:"token_hash"`
+	ResourceID   string `json:"resource_id"`
+	Address      string `json:"address"`
+	ExpiresAt    string `json:"expires_at"`
+	RetryAt      string `json:"retry_at"`
+	Detail       string `json:"detail"`
 }
 
 type GoogleCalendarItem struct {
@@ -670,6 +688,7 @@ type SyncConflict struct {
 	RemoteEtag   string `json:"remote_etag"`
 	CreatedAt    string `json:"created_at"`
 	Version      int64  `json:"version"`
+	ItemKind     string `json:"item_kind"`
 }
 
 type SyncConnection struct {
@@ -715,6 +734,7 @@ type SyncProviderSetting struct {
 	Revision           int64  `json:"revision"`
 	ActivePollMinutes  int64  `json:"active_poll_minutes"`
 	IdlePollMinutes    int64  `json:"idle_poll_minutes"`
+	GoogleWebhooks     bool   `json:"google_webhooks"`
 }
 
 type User struct {

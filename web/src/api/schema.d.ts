@@ -767,6 +767,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/events/{id}/response": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer an invitation as the synced Calendar's account, for the whole series */
+        post: operations["respondToCalendarEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/imports": {
         parameters: {
             query?: never;
@@ -2505,7 +2522,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop or allow changes to one provider Calendar */
+        /** Stop or allow changes to one provider Calendar or Address Book */
         post: operations["setSyncCollectionReadOnly"];
         delete?: never;
         options?: never;
@@ -2559,9 +2576,29 @@ export interface paths {
         put?: never;
         /**
          * Keep the local edit as a separate event
-         * @description Creates a new event with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. The new event goes to the conflict's own Calendar unless target_id names another writable Calendar; on a provider Calendar it is uploaded like any new event.
+         * @description Creates a new event with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. For a Contact conflict, use duplicateContactSyncConflict. The new event goes to the conflict's own Calendar unless target_id names another writable Calendar; on a provider Calendar it is uploaded like any new event.
          */
         post: operations["duplicateSyncConflict"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/conflicts/{id}/duplicate-contact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep the local edit of a Contact as a separate Contact
+         * @description Creates a new Contact with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. The new Contact goes to the conflict's own Address Book unless target_id names another writable Address Book; on a provider Address Book it is uploaded like any new Contact. Contact Group conflicts cannot be duplicated, since a second group with the same name would collide; keep the provider copy or overwrite it instead.
+         */
+        post: operations["duplicateContactSyncConflict"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2596,7 +2633,7 @@ export interface paths {
         put?: never;
         /**
          * Send the local edit to the provider in place of its copy
-         * @description Makes the local edit live again and sends it to the provider against the provider copy the conflict shows. If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar, when a later sync brought a newer provider copy, or when another change to the event is still waiting to be sent. If the provider changes the event again before the upload lands, a new Sync Conflict keeps the edit.
+         * @description Makes the local edit live again and sends it to the provider against the provider copy the conflict shows. If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar or Address Book, when a later sync brought a newer provider copy, or when another change to the item is still waiting to be sent. If the provider changes the item again before the upload lands, a new Sync Conflict keeps the edit.
          */
         post: operations["overwriteRemoteSyncConflict"];
         delete?: never;
@@ -2724,6 +2761,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/connections/{id}/calendars": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a Calendar in a Google account and follow it */
+        post: operations["createGoogleCalendar"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/connections/{id}/conflict-policy": {
         parameters: {
             query?: never;
@@ -2808,7 +2862,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stop or allow changes to every Calendar of a provider account */
+        /** Stop or allow changes to every Calendar and Address Book of a provider account */
         post: operations["setSyncConnectionReadOnly"];
         delete?: never;
         options?: never;
@@ -2950,7 +3004,7 @@ export interface components {
             id: string;
             name: string;
             slug: string;
-            /** @description Sync Connection this Address Book is a read-only copy of. */
+            /** @description Sync Connection this Address Book mirrors. It is writable when writable is true. */
             sync_connection_id?: string;
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
@@ -3093,6 +3147,11 @@ export interface components {
              * @description Number of native alarms whose offsets the editor does not change.
              */
             other_alarms: number;
+            /**
+             * @description On a synced Calendar whose account is invited: that account's response to the invitation.
+             * @enum {string}
+             */
+            participation?: "accepted" | "tentative" | "declined" | "needs_action";
             recurrence?: components["schemas"]["RecurrenceRule"];
             /** @description Original instance start in the occurrence feed, even for moved exceptions. */
             recurrence_id?: string;
@@ -3438,6 +3497,10 @@ export interface components {
             /** @description Return a matching existing folder for an upload batch. A file occupying the name still conflicts. */
             reuse_existing?: boolean;
         };
+        CreateGoogleCalendarRequest: {
+            /** @description The new Calendar's name on Google. */
+            name: string;
+        };
         CreateGoogleConnectionRequest: {
             /** @description The Google Contacts Address Book from discovery, to follow it. */
             address_books?: components["schemas"]["DiscoveredAddressBook"][] | null;
@@ -3664,6 +3727,10 @@ export interface components {
         DuplicateCalendarEventRequest: {
             calendar_id: string;
         };
+        DuplicateContactSyncConflictRequest: {
+            /** @description The writable Address Book to hold the copy. Defaults to the conflict's own Address Book. */
+            target_id?: string;
+        };
         DuplicateSyncConflictRequest: {
             /** @description The writable Calendar to hold the copy. Defaults to the conflict's own Calendar. */
             target_id?: string;
@@ -3725,15 +3792,6 @@ export interface components {
              * @description Number of distinct events (by UID) the feed contains.
              */
             events: number;
-        };
-        FieldChange: {
-            /** @enum {string} */
-            field: "summary" | "start" | "end" | "timezone" | "location" | "url" | "description" | "availability" | "recurrence" | "attendees" | "alarms" | "other";
-            label: string;
-            /** @description The local value. Empty when the local edit does not have it. */
-            local: string;
-            /** @description The provider's value. Empty when the provider copy does not have it or was deleted. */
-            remote: string;
         };
         FieldError: {
             /** @description Machine-readable field validation error code. */
@@ -4852,6 +4910,13 @@ export interface components {
             kind: "password" | "totp";
             url: string;
         };
+        RespondToCalendarEventRequest: {
+            /**
+             * @description The account's answer. It applies to every occurrence, and the provider tells the organizer.
+             * @enum {string}
+             */
+            status: "accepted" | "tentative" | "declined";
+        };
         RestoreResult: {
             item: components["schemas"]["Item"];
             /** @description Actual Workspace-relative path, including any collision suffix. */
@@ -5322,42 +5387,60 @@ export interface components {
              * @enum {string}
              */
             pillar: "calendar" | "contacts";
-            /** @description True when the User stopped Outpost from changing this Calendar. */
+            /** @description True when the User stopped Outpost from changing this Calendar or Address Book. */
             read_only: boolean;
             /** @description Whether the provider lets this account change the collection. */
             remote_writable: boolean;
             /** @enum {string} */
             state?: "error" | "empty_guard";
-            /** @description Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only. */
+            /** @description Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only. */
             writable: boolean;
         };
+        SyncConflictChange: {
+            /** @enum {string} */
+            field: "summary" | "start" | "end" | "timezone" | "location" | "url" | "description" | "availability" | "recurrence" | "attendees" | "alarms" | "name" | "members" | "organization" | "emails" | "phones" | "addresses" | "urls" | "dates" | "title" | "nickname" | "note" | "other";
+            label: string;
+            /** @description The local value. Empty when the local edit does not have it. */
+            local: string;
+            /** @description The provider's value. Empty when the provider copy does not have it or was deleted. */
+            remote: string;
+        };
         SyncConflictDocument: {
-            /** @description The local Calendar that mirrors the provider Calendar. */
+            /** @description The local Address Book that mirrors the provider Address Book. Empty for events. */
+            address_book_id: string;
+            /** @description The local Calendar that mirrors the provider Calendar. Empty for Contacts and Contact Groups. */
             calendar_id: string;
-            /** @description Only the event fields that differ between the provider copy and the local edit. */
-            changes: components["schemas"]["FieldChange"][] | null;
+            /** @description Only the fields that differ between the provider copy and the local edit: event fields for an event, Contact or Contact Group fields for a card. */
+            changes: components["schemas"]["SyncConflictChange"][] | null;
             collection_id: string;
             connection_id: string;
             created_at: string;
             detail?: string;
             /** @description Changes when a later sync brings a newer provider copy. Send it as If-Match to overwriteRemoteSyncConflict. */
             etag: string;
-            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. */
+            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id. */
             event_id: string;
             id: string;
-            /** @description The local copy that was not sent. For a local delete, the last local copy. */
+            /** @description The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it. */
+            item_id: string;
+            /**
+             * @description What the change was made to: an event, a Contact or a Contact Group.
+             * @enum {string}
+             */
+            kind: "event" | "contact" | "group";
+            /** @description The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy. */
             local_icalendar: string;
             /**
-             * @description Whether the unsent local change saved or deleted the event.
+             * @description Whether the unsent local change saved or deleted the item.
              * @enum {string}
              */
             local_op: "put" | "delete";
             /** @enum {string} */
             reason: "changed_remotely" | "deleted_remotely" | "rejected";
-            /** @description The provider's copy, now live in Outpost. Empty when the provider deleted it. */
+            /** @description The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it. */
             remote_icalendar: string;
             summary: string;
-            /** @description Whether Outpost may change the provider Calendar now. Overwriting the provider copy needs it. */
+            /** @description Whether Outpost may change the provider Calendar or Address Book now. Overwriting the provider copy needs it. */
             writable: boolean;
         };
         SyncConflictResource: {
@@ -5367,11 +5450,18 @@ export interface components {
             detail?: string;
             /** @description Changes when a later sync brings a newer provider copy. Send it as If-Match to overwriteRemoteSyncConflict. */
             etag: string;
-            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. */
+            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id. */
             event_id: string;
             id: string;
+            /** @description The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it. */
+            item_id: string;
             /**
-             * @description Whether the unsent local change saved or deleted the event.
+             * @description What the change was made to: an event, a Contact or a Contact Group.
+             * @enum {string}
+             */
+            kind: "event" | "contact" | "group";
+            /**
+             * @description Whether the unsent local change saved or deleted the item.
              * @enum {string}
              */
             local_op: "put" | "delete";
@@ -5422,6 +5512,8 @@ export interface components {
             kind: "ical_feed" | "caldav" | "google";
             last_success_at?: string;
             name: string;
+            /** @description Google accounts only. True when the account was signed in with read-only access. Reauthorize it to edit its events. */
+            needs_write_access?: boolean;
             origin: string;
             /**
              * Format: int64
@@ -5430,12 +5522,19 @@ export interface components {
             pending_changes?: number;
             /** @enum {string} */
             provider?: "icloud" | "fastmail" | "generic" | "google";
-            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars, and always for Google accounts, which are read-only. */
+            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars and Address Books, or when the account only granted reading. */
             read_only?: boolean;
             /** @description Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials. */
             refreshable: boolean;
             /** @enum {string} */
             state: "pending" | "ready" | "error" | "empty_guard" | "reauthorization_required";
+            /**
+             * @description Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues).
+             * @enum {string}
+             */
+            webhooks?: "off" | "pending" | "active" | "failed";
+            /** @description Why Google refused to notify Outpost, when webhooks failed. */
+            webhooks_detail?: string;
         };
         SyncCursorExpiredProblem: {
             /** @description Stable snake_case machine-readable error code. */
@@ -5515,6 +5614,8 @@ export interface components {
             active_poll_minutes?: number;
             /** Format: int64 */
             feed_poll_minutes: number;
+            /** @description Omit to keep the current value. Turning webhooks on needs a public HTTPS OUTPOST_PUBLIC_URL. */
+            google_webhooks?: boolean;
             /**
              * Format: int64
              * @description Omit to keep the current value.
@@ -5531,6 +5632,14 @@ export interface components {
             etag: string;
             /** Format: int64 */
             feed_poll_minutes: number;
+            /** @description The address Google sends notifications to. */
+            readonly google_webhook_url?: string;
+            /** @description Whether Google Calendar accounts ask Google to notify Outpost of changes. Polling continues either way. */
+            google_webhooks: boolean;
+            /** @description Whether Google can reach this Instance. Webhooks need a public HTTPS OUTPOST_PUBLIC_URL. */
+            readonly google_webhooks_available: boolean;
+            /** @description Why webhooks cannot be turned on, when they cannot. */
+            readonly google_webhooks_unavailable_reason?: string;
             /**
              * Format: int64
              * @description Provider polling interval while the User is away.
@@ -9694,6 +9803,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CalendarEventResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    respondToCalendarEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RespondToCalendarEventRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventDocument"];
                 };
             };
             /** @description Bad Request */
@@ -20293,6 +20531,135 @@ export interface operations {
             };
         };
     };
+    duplicateContactSyncConflict: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key, retained for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DuplicateContactSyncConflictRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     keepRemoteSyncConflict: {
         parameters: {
             query?: never;
@@ -21418,6 +21785,141 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createGoogleCalendar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGoogleCalendarRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncCollectionResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
