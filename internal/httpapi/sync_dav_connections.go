@@ -1,0 +1,504 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/providersync"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const syncCollectionsPath = "/api/v1/sync/collections"
+const defaultSyncedColor = "#4f6bed"
+
+// SyncCollectionResource is one remote collection of a DAV Sync Connection.
+type SyncCollectionResource struct {
+	ID             string `json:"id"`
+	Name           string `json:"name" doc:"Name reported by the provider."`
+	Color          string `json:"color,omitempty" doc:"Color reported by the provider as #rrggbb."`
+	RemoteWritable bool   `json:"remote_writable" doc:"Whether the provider lets this account change the collection."`
+	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events until removed."`
+	Followed       bool   `json:"followed"`
+	CalendarID     string `json:"calendar_id,omitempty"`
+	State          string `json:"state,omitempty" enum:"error,empty_guard"`
+	Detail         string `json:"detail,omitempty"`
+}
+
+type davAccountInput struct {
+	Provider     string `json:"provider" enum:"icloud,fastmail,generic"`
+	ServerURL    string `json:"server_url,omitempty" maxLength:"4096" doc:"Discovery URL. Required for generic CalDAV servers."`
+	Username     string `json:"username,omitempty" maxLength:"320"`
+	Password     string `json:"password,omitempty" maxLength:"1024" writeOnly:"true" doc:"App-specific password."`
+	OAuthGrantID string `json:"oauth_grant_id,omitempty" maxLength:"64" doc:"Completed OAuth authorization to use instead of a password."`
+}
+
+type DiscoveredCalendar struct {
+	Href     string `json:"href" maxLength:"4096"`
+	Name     string `json:"name" maxLength:"128"`
+	Color    string `json:"color,omitempty" maxLength:"7"`
+	Writable bool   `json:"writable,omitempty"`
+}
+
+type davDiscoverOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Calendars []DiscoveredCalendar `json:"calendars"`
+	}
+}
+
+// davAccount is a validated account request with usable credentials.
+type davAccount struct {
+	provider   string
+	server     *url.URL
+	authKind   string
+	label      string
+	credential davCredential
+	app        *sqlcgen.SyncOauthApplication
+	grantID    string
+}
+
+func (a davAccount) scope() providersync.Scope { return providersync.ScopeFor(a.provider, a.server) }
+
+// readDAVAccount validates an account request. Password accounts need no
+// database state; OAuth accounts read their completed grant.
+func readDAVAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, userID string, in davAccountInput) (davAccount, error) {
+	account := davAccount{provider: in.Provider, authKind: authBasic}
+	if in.OAuthGrantID == "" {
+		server, err := davServer(in.Provider, in.ServerURL)
+		if err != nil {
+			return account, err
+		}
+		username := strings.TrimSpace(in.Username)
+		if username == "" || in.Password == "" {
+			return account, NewProblem(422, "invalid_credentials", "Enter the account username and app password.")
+		}
+		account.server, account.label = server, username
+		account.credential = davCredential{Username: username, Password: in.Password}
+		return account, nil
+	}
+	grant, err := q.GetSyncOAuthGrant(ctx, sqlcgen.GetSyncOAuthGrantParams{WorkspaceID: workspace, ID: in.OAuthGrantID})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (grant.TokenCipher == "" || grant.ConnectionID.Valid ||
+		grant.ExpiresAt <= deps.Clock.Now().UTC().Format(db.TimestampFormat))) {
+		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in expired. Sign in again.")
+	}
+	if err != nil {
+		return account, err
+	}
+	app, err := q.GetSyncOAuthApplication(ctx, grant.ApplicationID)
+	if err != nil {
+		return account, err
+	}
+	if app.Provider != in.Provider {
+		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in belongs to another provider.")
+	}
+	server, err := davServer(app.Provider, app.ServerUrl)
+	if err != nil {
+		return account, err
+	}
+	credential, err := openDAVCredential(ctx, deps, userID, grant.ID, oauthGrantTokenPurpose, grant.TokenCipher)
+	if err != nil {
+		return account, NewProblem(422, "invalid_oauth_grant", "The provider sign-in could not be read. Sign in again.")
+	}
+	account.server, account.authKind, account.label, account.credential = server, authOAuth, app.Name, credential
+	account.app, account.grantID = &app, grant.ID
+	return account, nil
+}
+
+func registerDAVConnections(api huma.API, deps Dependencies) {
+	discover := syncOperation("discoverCalDAVCalendars", http.MethodPost, syncConnectionsPath+"/caldav/discover", "Test a CalDAV account and list its Calendars")
+	discover.Errors = append(discover.Errors, http.StatusTooManyRequests)
+	huma.Register(api, discover, func(ctx context.Context, in *struct{ Body davAccountInput }) (*davDiscoverOutput, error) {
+		store, p, err := calendarStore(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		var account davAccount
+		var settings sqlcgen.SyncProviderSetting
+		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+				return err
+			}
+			account, err = readDAVAccount(ctx, deps, q, p.WorkspaceID, p.UserID, in.Body)
+			if err != nil {
+				return err
+			}
+			settings, err = q.GetSyncProviderSettings(ctx)
+			return err
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		policy, err := providerPolicy(settings, deps.ProviderNetwork)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		if _, busy := feedTestsInFlight.LoadOrStore(p.UserID, struct{}{}); busy {
+			return nil, NewProblem(429, "feed_test_busy", "Another connection test is still running. Try again when it finishes.")
+		}
+		defer feedTestsInFlight.Delete(p.UserID)
+		client := providersync.NewDAVClient(policy, account.scope(), davAuthorizer(account.authKind, account.credential))
+		found, err := client.Discover(ctx, account.server)
+		if err != nil {
+			return nil, NewProblem(422, "caldav_discovery_failed", err.Error())
+		}
+		out := &davDiscoverOutput{CacheControl: privateCalendar}
+		out.Body.Calendars = make([]DiscoveredCalendar, 0, len(found.Calendars))
+		for _, c := range found.Calendars {
+			out.Body.Calendars = append(out.Body.Calendars, DiscoveredCalendar{Href: c.Href, Name: c.Name, Color: c.Color, Writable: c.Writable})
+		}
+		return out, nil
+	})
+
+	create := syncOperation("createCalDAVConnection", http.MethodPost, syncConnectionsPath+"/caldav", "Connect a CalDAV account and follow Calendars")
+	create.DefaultStatus = http.StatusAccepted
+	create.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{protectRequestHash: true})}
+	huma.Register(api, create, func(ctx context.Context, in *struct {
+		IdempotencyKey string `header:"Idempotency-Key" required:"false"`
+		Body           struct {
+			Provider     string               `json:"provider" enum:"icloud,fastmail,generic"`
+			ServerURL    string               `json:"server_url,omitempty" maxLength:"4096"`
+			Username     string               `json:"username,omitempty" maxLength:"320"`
+			Password     string               `json:"password,omitempty" maxLength:"1024" writeOnly:"true"`
+			OAuthGrantID string               `json:"oauth_grant_id,omitempty" maxLength:"64"`
+			Calendars    []DiscoveredCalendar `json:"calendars" maxItems:"200" doc:"Calendars from discovery to follow. Others stay available in Settings."`
+		}
+	}) (*syncJobOutput, error) {
+		p, err := requirePrincipal(ctx)
+		if err != nil {
+			return nil, err
+		}
+		q := creationQueries(ctx)
+		body := in.Body
+		account, err := readDAVAccount(ctx, deps, q, p.WorkspaceID, p.UserID, davAccountInput{
+			Provider: body.Provider, ServerURL: body.ServerURL, Username: body.Username, Password: body.Password, OAuthGrantID: body.OAuthGrantID,
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		scope := account.scope()
+		for _, selected := range in.Body.Calendars {
+			href, err := url.Parse(selected.Href)
+			if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
+				return nil, NewProblem(422, "invalid_calendar_selection", "Choose Calendars from the connection test.")
+			}
+		}
+		connectionID, err := id.New(id.PrefixSyncConnection)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		cipher, err := sealDAVCredential(ctx, deps, p.UserID, connectionID, davCredentialPurpose, account.credential)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		if err := q.CreateSyncConnection(ctx, sqlcgen.CreateSyncConnectionParams{ID: connectionID, WorkspaceID: p.WorkspaceID, Kind: davKind}); err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		var appID sql.NullString
+		if account.app != nil {
+			appID = sql.NullString{String: account.app.ID, Valid: true}
+		}
+		err = q.CreateDAVConnection(ctx, sqlcgen.CreateDAVConnectionParams{
+			ConnectionID: connectionID, Provider: account.provider, AccountLabel: account.label,
+			ServerUrl: account.server.String(), Origin: outbound.Origin(account.server), AuthKind: account.authKind,
+			OauthApplicationID: appID, CredentialCipher: cipher,
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		if account.grantID != "" {
+			if err := q.DeleteSyncOAuthGrant(ctx, sqlcgen.DeleteSyncOAuthGrantParams{WorkspaceID: p.WorkspaceID, ID: account.grantID}); err != nil {
+				return nil, calendarError(ctx, deps, err)
+			}
+		}
+		for _, selected := range in.Body.Calendars {
+			collection, err := upsertDAVCollection(ctx, q, p.WorkspaceID, connectionID, providersync.Collection{
+				// Writability waits for the first server-side discovery.
+				Href: selected.Href, Name: strings.TrimSpace(selected.Name), Color: providersync.NormalizeColor(selected.Color),
+			})
+			if err != nil {
+				return nil, calendarError(ctx, deps, err)
+			}
+			if collection.CalendarID.Valid {
+				continue // Listed twice.
+			}
+			if err := followDAVCollection(ctx, deps, q, collection); err != nil {
+				return nil, calendarError(ctx, deps, err)
+			}
+		}
+		job, err := enqueueDAV(ctx, q, deps.Jobs(), p.WorkspaceID, connectionID)
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		err = recordCalendarChange(ctx, deps, q, p.WorkspaceID, "sync_connection", connectionID, "", "", wsync.OpUpsert)
+		return acceptedSyncJob(job.ID), calendarError(ctx, deps, err)
+	})
+
+	reauthorize := syncOperation("reauthorizeSyncConnection", http.MethodPost, syncConnectionsPath+"/{id}/reauthorize", "Replace the saved app password and resume sync")
+	reauthorize.DefaultStatus = http.StatusAccepted
+	huma.Register(api, reauthorize, func(ctx context.Context, in *struct {
+		CalendarPath
+		Body struct {
+			Username string `json:"username" minLength:"1" maxLength:"320"`
+			Password string `json:"password" minLength:"1" maxLength:"1024" writeOnly:"true"`
+		}
+	}) (*syncJobOutput, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*syncJobOutput, error) {
+			row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: in.ID})
+			if err != nil {
+				return nil, err
+			}
+			if row.AuthKind != authBasic {
+				return nil, NewProblem(409, "reauthorize_with_oauth", "This connection signs in with the provider. Sign in again instead.")
+			}
+			username := strings.TrimSpace(in.Body.Username)
+			if username == "" {
+				return nil, NewProblem(422, "invalid_credentials", "Enter the account username and app password.")
+			}
+			cipher, err := sealDAVCredential(ctx, deps, row.UserID, row.ID, davCredentialPurpose, davCredential{Username: username, Password: in.Body.Password})
+			if err != nil {
+				return nil, err
+			}
+			return reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{}, username)
+		})
+	})
+
+	registerDAVCollections(api, deps)
+}
+
+// reauthorizedDAV stores new credentials and starts a sync with them.
+func reauthorizedDAV(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, cipher string, app sql.NullString, label string) (*syncJobOutput, error) {
+	if err := q.UpdateDAVCredentials(ctx, sqlcgen.UpdateDAVCredentialsParams{
+		ConnectionID: row.ID, WorkspaceID: row.WorkspaceID, CredentialCipher: cipher, OauthApplicationID: app, AccountLabel: label,
+	}); err != nil {
+		return nil, err
+	}
+	if err := q.SetSyncConnectionState(ctx, sqlcgen.SetSyncConnectionStateParams{
+		WorkspaceID: row.WorkspaceID, ID: row.ID, State: "pending", Detail: "",
+	}); err != nil {
+		return nil, err
+	}
+	job, err := enqueueDAV(ctx, q, deps.Jobs(), row.WorkspaceID, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := recordCalendarChange(ctx, deps, q, row.WorkspaceID, "sync_connection", row.ID, "", "", wsync.OpUpsert); err != nil {
+		return nil, err
+	}
+	return acceptedSyncJob(job.ID), nil
+}
+
+func upsertDAVCollection(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string, c providersync.Collection) (sqlcgen.DavCollection, error) {
+	collectionID, err := id.New(id.PrefixSyncCollection)
+	if err != nil {
+		return sqlcgen.DavCollection{}, err
+	}
+	return q.UpsertDAVCollection(ctx, sqlcgen.UpsertDAVCollectionParams{
+		ID: collectionID, ConnectionID: connectionID, WorkspaceID: workspace, Pillar: "calendar", Href: c.Href,
+		RemoteName: c.Name, RemoteColor: c.Color, RemoteWritable: c.Writable,
+	})
+}
+
+// followDAVCollection creates the read-only local mirror of a collection.
+func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
+	calendarID, err := id.New(id.PrefixCalendar)
+	if err != nil {
+		return err
+	}
+	if _, err := createCalendar(ctx, q, collection.WorkspaceID, calendarID, collection.RemoteName); err != nil {
+		return err
+	}
+	color := collection.RemoteColor
+	if color == "" {
+		color = defaultSyncedColor
+	}
+	cal, err := q.LinkDAVCalendar(ctx, sqlcgen.LinkDAVCalendarParams{
+		WorkspaceID: collection.WorkspaceID, ID: calendarID, Color: color,
+		ConnectionID: sql.NullString{String: collection.ConnectionID, Valid: true},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := q.FollowDAVCollection(ctx, sqlcgen.FollowDAVCollectionParams{
+		WorkspaceID: collection.WorkspaceID, ID: collection.ID, CalendarID: sql.NullString{String: calendarID, Valid: true},
+	}); err != nil {
+		return err
+	}
+	return recordCalendarChange(ctx, deps, q, collection.WorkspaceID, "calendar", cal.ID, "", calendarETag(cal.ID, cal.Version), wsync.OpUpsert)
+}
+
+func collectionJSON(row sqlcgen.DavCollection) SyncCollectionResource {
+	return SyncCollectionResource{
+		ID: row.ID, Name: row.RemoteName, Color: row.RemoteColor, RemoteWritable: row.RemoteWritable,
+		Available: row.Available, Followed: row.CalendarID.Valid, CalendarID: row.CalendarID.String,
+		State: row.State, Detail: row.Detail,
+	}
+}
+
+func registerDAVCollections(api huma.API, deps Dependencies) {
+	follow := syncOperation("followSyncCollection", http.MethodPost, syncCollectionsPath+"/{id}/follow", "Mirror an available remote collection")
+	follow.DefaultStatus = http.StatusAccepted
+	huma.Register(api, follow, func(ctx context.Context, in *CalendarPath) (*syncJobOutput, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*syncJobOutput, error) {
+			collection, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: workspace, ID: in.ID})
+			if err != nil {
+				return nil, err
+			}
+			if !collection.Available {
+				return nil, NewProblem(409, "collection_unavailable", "The provider no longer lists this Calendar.")
+			}
+			if !collection.CalendarID.Valid {
+				if err := followDAVCollection(ctx, deps, q, collection); err != nil {
+					return nil, err
+				}
+			}
+			job, err := enqueueDAV(ctx, q, deps.Jobs(), workspace, collection.ConnectionID)
+			if err != nil {
+				return nil, err
+			}
+			if err := recordCalendarChange(ctx, deps, q, workspace, "sync_connection", collection.ConnectionID, "", "", wsync.OpUpsert); err != nil {
+				return nil, err
+			}
+			return acceptedSyncJob(job.ID), nil
+		})
+	})
+
+	unfollowPath := syncCollectionsPath + "/{id}/unfollow"
+	huma.Register(api, syncOperation("previewSyncCollectionUnfollow", http.MethodGet, unfollowPath, "Count the local copies affected by unfollowing a collection"), func(ctx context.Context, in *CalendarPath) (*disconnectPreviewOutput, error) {
+		store, p, err := calendarStore(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		out := &disconnectPreviewOutput{CacheControl: privateCalendar}
+		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			collection, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
+			if err != nil {
+				return err
+			}
+			if collection.CalendarID.Valid {
+				out.Body.Events, err = q.CountSubscriptionEvents(ctx, sqlcgen.CountSubscriptionEventsParams{WorkspaceID: p.WorkspaceID, CalendarID: collection.CalendarID.String})
+			}
+			return err
+		})
+		return out, calendarError(ctx, deps, err)
+	})
+	unfollow := syncOperation("unfollowSyncCollection", http.MethodPost, unfollowPath, "Stop mirroring a collection and remove or keep its local copy")
+	unfollow.DefaultStatus = http.StatusNoContent
+	huma.Register(api, unfollow, func(ctx context.Context, in *struct {
+		CalendarPath
+		Body struct {
+			ExpectedEvents int64 `json:"expected_events" minimum:"0"`
+			KeepCopies     bool  `json:"keep_copies,omitempty"`
+		}
+	}) (*struct{}, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
+			collection, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: workspace, ID: in.ID})
+			if err != nil {
+				return nil, err
+			}
+			if collection.CalendarID.Valid {
+				count, err := q.CountSubscriptionEvents(ctx, sqlcgen.CountSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: collection.CalendarID.String})
+				if err != nil {
+					return nil, err
+				}
+				if count != in.Body.ExpectedEvents {
+					return nil, NewProblem(409, "disconnect_count_changed", "The number of events changed. Review the updated count.")
+				}
+				if err := q.DeleteDAVObjects(ctx, collection.ID); err != nil {
+					return nil, err
+				}
+				if err := disconnectSubscriptionCalendar(ctx, deps, q, workspace, collection.CalendarID.String, in.Body.KeepCopies); err != nil {
+					return nil, err
+				}
+			}
+			if collection.Available {
+				err = q.UnfollowDAVCollection(ctx, sqlcgen.UnfollowDAVCollectionParams{WorkspaceID: workspace, ID: collection.ID})
+			} else {
+				err = q.DeleteDAVCollection(ctx, sqlcgen.DeleteDAVCollectionParams{WorkspaceID: workspace, ID: collection.ID})
+			}
+			if err != nil {
+				return nil, err
+			}
+			return nil, recordCalendarChange(ctx, deps, q, workspace, "sync_connection", collection.ConnectionID, "", "", wsync.OpUpsert)
+		})
+	})
+
+	allow := syncOperation("allowSyncCollectionEmpty", http.MethodPost, syncCollectionsPath+"/{id}/allow-empty", "Confirm that a collection is really empty and remove its local copies")
+	allow.DefaultStatus = http.StatusAccepted
+	huma.Register(api, allow, func(ctx context.Context, in *CalendarPath) (*syncJobOutput, error) {
+		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*syncJobOutput, error) {
+			collection, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: workspace, ID: in.ID})
+			if err != nil {
+				return nil, err
+			}
+			if collection.State != stateEmptyGuard {
+				return nil, NewProblem(409, "not_guarded", "This Calendar is not waiting for an empty-collection review.")
+			}
+			if err := q.AllowDAVCollectionEmpty(ctx, sqlcgen.AllowDAVCollectionEmptyParams{WorkspaceID: workspace, ID: collection.ID}); err != nil {
+				return nil, err
+			}
+			job, err := enqueueDAV(ctx, q, deps.Jobs(), workspace, collection.ConnectionID)
+			if err != nil {
+				return nil, err
+			}
+			return acceptedSyncJob(job.ID), nil
+		})
+	})
+}
+
+// listDAVConnectionResources returns a page of DAV connections with their collections.
+func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspace, after string, limit int) ([]SyncConnectionResource, error) {
+	rows, err := q.ListDAVConnections(ctx, sqlcgen.ListDAVConnectionsParams{WorkspaceID: workspace, AfterID: after, PageSize: int64(limit)})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SyncConnectionResource, 0, len(rows))
+	for _, row := range rows {
+		collections, err := q.ListDAVCollections(ctx, sqlcgen.ListDAVCollectionsParams{WorkspaceID: workspace, ConnectionID: row.ID})
+		if err != nil {
+			return nil, err
+		}
+		resource := SyncConnectionResource{
+			ID: row.ID, Kind: row.Kind, Name: davConnectionName(row.Provider, row.Origin, row.AccountLabel), Origin: row.Origin,
+			Provider: row.Provider, AuthKind: row.AuthKind, AccountLabel: row.AccountLabel,
+			State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
+			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
+			Collections: make([]SyncCollectionResource, 0, len(collections)),
+		}
+		for _, collection := range collections {
+			resource.Collections = append(resource.Collections, collectionJSON(collection))
+		}
+		items = append(items, resource)
+	}
+	return items, nil
+}
+
+func davConnectionName(provider, origin, label string) string {
+	name := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+	if preset, ok := providersync.Presets[provider]; ok {
+		name = preset.Name
+	}
+	return name + " · " + label
+}
+
+const stateEmptyGuard = "empty_guard"
+
+func davNow(deps Dependencies) string { return deps.Clock.Now().UTC().Format(db.TimestampFormat) }
+
+func davDue(deps Dependencies, minutes int64) string {
+	return deps.Clock.Now().Add(-time.Duration(minutes) * time.Minute).UTC().Format(db.TimestampFormat)
+}
