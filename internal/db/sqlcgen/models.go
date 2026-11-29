@@ -58,6 +58,17 @@ type Calendar struct {
 	SyncConnectionID sql.NullString `json:"sync_connection_id"`
 	ReadOnly         bool           `json:"read_only"`
 	DavExposed       bool           `json:"dav_exposed"`
+	DavRevision      int64          `json:"dav_revision"`
+	DavColorAlpha    string         `json:"dav_color_alpha"`
+	DavSymbolicColor string         `json:"dav_symbolic_color"`
+	DavOrder         int64          `json:"dav_order"`
+}
+
+type CalendarDavChange struct {
+	CalendarID string         `json:"calendar_id"`
+	Name       string         `json:"name"`
+	Revision   int64          `json:"revision"`
+	EventID    sql.NullString `json:"event_id"`
 }
 
 type CalendarEvent struct {

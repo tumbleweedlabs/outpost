@@ -92,8 +92,10 @@
   App Passwords or OAuth tokens with the `dav` scope. Event resources share
   Agenda data and preserve the original iCalendar bytes. Supply `If-Match`
   when replacing or deleting an event and `If-None-Match: *` for create-only
-  retries. This initial endpoint supports discovery and event CRUD. Collection
-  reports and incremental sync are tracked in #189.
+  retries. CalDAV clients can query a range of event occurrences, fetch
+  multiple events, and sync changes and deletions incrementally. Collection
+  renames, Apple calendar colors, and order changes keep the same CalDAV URL
+  and appear in Calendar. Recreating a collection invalidates old sync tokens.
 
 - Create, rename, and delete Contact Groups within an Address Book. Filter by
   Group, assign selected Contacts in bulk, or change membership from a Contact
