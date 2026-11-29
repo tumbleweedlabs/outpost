@@ -2582,6 +2582,8 @@ export interface components {
             hidden: boolean;
             id: string;
             name: string;
+            /** @description Whether this Calendar rejects local event mutations. */
+            read_only: boolean;
             slug: string;
         };
         CapabilityOutputBody: {
