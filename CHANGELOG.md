@@ -149,6 +149,11 @@
   `GET /api/v1/calendar/events/{id}/occurrence` reads one occurrence by its
   `recurrence_id` and day. Existing events are indexed during the upgrade.
 
+- The full event editor suggests Contacts as you add attendees. Search by name
+  or address, pick a suggestion with the keyboard, or type any email address.
+  Contacts search hits include `emails`, and `has_email=true` limits results
+  to Contacts with an email address.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

@@ -1302,6 +1302,13 @@
           "address_book_id": {
             "type": "string"
           },
+          "emails": {
+            "description": "The Contact's usable email addresses in card order, without duplicates.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -1316,7 +1323,8 @@
           "id",
           "address_book_id",
           "address_book",
-          "name_highlight"
+          "name_highlight",
+          "emails"
         ],
         "type": "object"
       },
@@ -15901,6 +15909,16 @@
               "description": "Restrict results to members of this Contact Group.",
               "maxLength": 64,
               "type": "string"
+            }
+          },
+          {
+            "description": "Restrict results to Contacts with at least one EMAIL property, such as for attendee suggestions. A hit's emails list only usable addresses, so it can be empty when every stored address is invalid.",
+            "explode": false,
+            "in": "query",
+            "name": "has_email",
+            "schema": {
+              "description": "Restrict results to Contacts with at least one EMAIL property, such as for attendee suggestions. A hit's emails list only usable addresses, so it can be empty when every stored address is invalid.",
+              "type": "boolean"
             }
           }
         ],

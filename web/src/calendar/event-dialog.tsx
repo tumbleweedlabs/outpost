@@ -8,6 +8,8 @@ import { changeEventTiming, getCalendarEvent, patchCalendarEvent, type Recurrenc
 import type { GridCreateTime, GridTimeChange } from './event-timing';
 
 import { AlarmEditor, type AlarmDraft } from './alarm-editor';
+import { AttendeeField } from './attendee-field';
+import { addAttendees, splitAddresses } from './attendees';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
@@ -50,7 +52,8 @@ type Draft = {
   url: string;
   description: string;
   availability: 'busy' | 'free';
-  attendees: string;
+  attendees: string[];
+  attendeeText: string;
   recurrence?: RecurrenceRule;
   alarms: AlarmDraft[];
 };
@@ -64,7 +67,7 @@ function initialDraft(date: string, calendar: string, timezone: string, event?: 
     allDay, start: event?.wall_start || date + 'T09:00:00',
     end: event?.wall_end ?? '', timezone: !event || allDay ? timezone : event.timezone ?? '',
     location: event?.location ?? '', url: event?.url ?? '', description: event?.description ?? '',
-    availability: event?.availability ?? 'busy', attendees: (event?.attendees ?? []).join(', '),
+    availability: event?.availability ?? 'busy', attendees: event?.attendees ?? [], attendeeText: '',
     alarms: (alarmSource?.alarm_offsets ?? []).map((alarm, index) => ({
       key: index + 1, position: alarm.position, minutes: String(alarm.minutes_before),
     })),
@@ -72,7 +75,7 @@ function initialDraft(date: string, calendar: string, timezone: string, event?: 
 }
 
 function payload(draft: Draft, original?: Draft) {
-  const attendees = draft.attendees.split(/[,\n]/).map((part) => part.trim()).filter(Boolean);
+  const attendees = addAttendees(draft.attendees, splitAddresses(draft.attendeeText));
   const alarmOffsets = draft.alarms.map(({ position, minutes }) => ({ position, minutes_before: Number(minutes) }));
   const alarmsChanged = JSON.stringify(draft.alarms) !== JSON.stringify(original?.alarms ?? []);
   return {
@@ -87,7 +90,7 @@ function payload(draft: Draft, original?: Draft) {
     ...(!original || original.url !== draft.url ? { url: draft.url } : {}),
     ...(!original || original.description !== draft.description ? { description: draft.description } : {}),
     ...(!original || original.availability !== draft.availability ? { availability: draft.availability } : {}),
-    ...(!original || original.attendees !== draft.attendees ? { attendees } : {}),
+    ...(!original || original.attendees.join('\n') !== attendees.join('\n') ? { attendees } : {}),
     ...(draft.recurrence ? { recurrence: draft.recurrence } : {}),
   };
 }
@@ -413,9 +416,9 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
                   <label>Availability<select value={draft.availability} onChange={(change) => update('availability', change.currentTarget.value === 'free' ? 'free' : 'busy')}>
                     <option value="busy">Busy</option><option value="free">Free</option>
                   </select></label>
-                  <label>Attendee addresses<textarea rows={2} spellCheck={false} value={draft.attendees} aria-describedby={id + '-attendees'}
-                    onChange={(change) => update('attendees', change.currentTarget.value)} /></label>
-                  <small id={id + '-attendees'}>Separate email addresses with commas or line breaks.</small>
+                  <AttendeeField userID={userID} attendees={draft.attendees} text={draft.attendeeText}
+                    setAttendees={(change) => setDraft((current) => ({ ...current, attendees: change(current.attendees) }))}
+                    setText={(attendeeText) => update('attendeeText', attendeeText)} />
                 </>}
               </>
             )}

@@ -897,6 +897,24 @@
   .calendar-reminder-toast a { font-weight: 600; text-decoration: underline; overflow-wrap: anywhere; }
 
   .calendar-event-fields small { color: var(--text-secondary); }
+  .calendar-attendees { @apply grid min-w-0 gap-1.5; }
+  .calendar-attendee-list { @apply m-0 flex list-none flex-wrap gap-1.5 p-0; }
+  .calendar-attendee-list li {
+    @apply flex min-w-0 max-w-full items-center gap-1 rounded-full py-0.5 ps-2.5 pe-1;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+    overflow-wrap: anywhere;
+  }
+  .calendar-attendee-list button { @apply grid size-6 flex-none place-items-center rounded-full; color: var(--text-secondary); }
+  .calendar-attendee-list button:hover { color: var(--text-primary); background: var(--selection-bg); }
+  .calendar-attendee-suggestions { @apply grid max-h-56 gap-0.5 overflow-y-auto rounded-md p-1; border: 1px solid var(--border-hairline); }
+  .calendar-attendee-suggestions:empty { display: none; }
+  .calendar-attendee-suggestion { @apply grid min-w-0 cursor-pointer gap-0.5 rounded px-2 py-1.5; overflow-wrap: anywhere; }
+  .calendar-attendee-suggestion[data-highlighted] {
+    background: var(--selection-bg);
+    outline: 1px solid var(--accent-text);
+    outline-offset: -1px;
+  }
   .calendar-event-recurrence { @apply grid min-w-0 gap-3; }
   .calendar-event-recurrence > legend { @apply mb-2 font-medium; }
   .calendar-event-weekdays { @apply flex flex-wrap gap-x-4 gap-y-2; }
