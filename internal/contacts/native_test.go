@@ -92,3 +92,27 @@ func TestWireCardUsesCRLF(t *testing.T) {
 		t.Fatalf("CRLF card changed: %q", got)
 	}
 }
+
+func TestConvertCardDropsTelPrefixInAnyCase(t *testing.T) {
+	t.Parallel()
+	four := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u1\r\nFN:Ada\r\nN:;Ada;;;\r\nTEL;VALUE=uri:TEL:+15550100\r\nEND:VCARD\r\n"
+	three, err := ConvertCard(four, "3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(three, "\r\nTEL:+15550100\r\n") {
+		t.Fatalf("an upper-case tel: URI was kept:\n%s", three)
+	}
+}
+
+func TestEditGroupCardFollowsTheGroupMarker(t *testing.T) {
+	t.Parallel()
+	apple4 := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:g1\r\nFN:Friends\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n"
+	if got := EditGroupCard(apple4, nil, []string{"urn:uuid:a"}, nil); !strings.Contains(got, "\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:a\r\n") {
+		t.Fatalf("an Apple group in vCard 4.0 got another member style:\n%s", got)
+	}
+	kind3 := "BEGIN:VCARD\r\nVERSION:3.0\r\nKIND:group\r\nUID:g1\r\nFN:Friends\r\nEND:VCARD\r\n"
+	if got := EditGroupCard(kind3, nil, []string{"urn:uuid:a"}, nil); !strings.Contains(got, "\r\nMEMBER:urn:uuid:a\r\n") || strings.Contains(got, "X-ADDRESSBOOKSERVER") {
+		t.Fatalf("a KIND:group card got Apple members:\n%s", got)
+	}
+}

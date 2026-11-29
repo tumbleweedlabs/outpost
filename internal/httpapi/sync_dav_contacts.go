@@ -306,7 +306,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 		return true, q.UpsertDAVCard(ctx, record)
 	}
 	if person.ID == "" {
-		contactID, err := id.New(id.PrefixContact)
+		contactID, err := newSyncedCardID(ctx, itemContact, id.PrefixContact)
 		if err != nil {
 			return false, err
 		}
@@ -325,7 +325,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 func upsertSyncedGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID string,
 	current sqlcgen.ContactGroup, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
 	if current.ID == "" {
-		groupID, err := id.New(id.PrefixContactGroup)
+		groupID, err := newSyncedCardID(ctx, itemGroup, id.PrefixContactGroup)
 		if err != nil {
 			return current, err
 		}
