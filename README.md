@@ -444,7 +444,9 @@ The required checks test CalDAV and CardDAV against in-process fixtures only.
 - Outpost's own DAV server against the
   [vdirsyncer](https://vdirsyncer.pimutils.org) client: discovery, the first
   download, changes in both directions, and a repeat sync that changes
-  nothing.
+  nothing. vdirsyncer does not use incremental sync (`sync-collection`) or
+  send stale `If-Match` writes, so the in-process fixtures and the release
+  checklist cover those parts of the server.
 
 It needs `python3` with `venv`. The first run installs the versions pinned in
 `scripts/interop/requirements.txt`, checked against their hashes, into
@@ -458,8 +460,9 @@ days.
 
 The `DAV interop` workflow (`.github/workflows/interop.yml`) runs
 `make test-interop` every night on `master`, on `v*` tags, and on a pull
-request from this repository when someone adds the `interop` label. Add it to
-protocol-heavy changes. It is not a required check. To run it by hand on a
+request from this repository when someone adds the `interop` label, and again
+on each push while the label stays. Add it to protocol-heavy changes. It is not
+a required check. To run it by hand on a
 branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
 
 Real calendar and contacts apps are checked by hand before a release with

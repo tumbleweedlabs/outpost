@@ -228,6 +228,13 @@ func TestInteropRadicaleCardDAV(t *testing.T) {
 	if len(objects) != 2 || !strings.Contains(objects[0].Data+objects[1].Data, "X-PROVIDER-NOTE:keep me") {
 		t.Fatalf("multiget: %+v", objects)
 	}
+	// Radicale sends the CRLF line endings vCard requires raw inside the XML,
+	// which an XML parser turns into bare LF unless Multiget restores them.
+	for _, object := range objects {
+		if strings.Count(object.Data, "\n") != strings.Count(object.Data, "\r\n") {
+			t.Fatalf("multiget lost the CRLF line endings of %s: %q", object.Href, object.Data)
+		}
+	}
 	if _, err := client.Put(ctx, base+"/alice/people/bob.vcf", interopCard("bob@outpost", "Robert"), `"stale"`); !errors.Is(err, ErrPrecondition) {
 		t.Fatalf("a stale card update should fail its precondition: %v", err)
 	}

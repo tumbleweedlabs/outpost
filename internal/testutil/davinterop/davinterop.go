@@ -1,5 +1,5 @@
 // Package davinterop runs real DAV implementations for the interop test tier
-// (make ci-interop). Tests that use it carry the interop build tag, so the
+// (make test-interop). Tests that use it carry the interop build tag, so the
 // lean PR suite never starts a Radicale server or a vdirsyncer process.
 //
 // The tools come from scripts/interop/setup, which installs pinned, hashed
@@ -27,8 +27,9 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
 
-// PublicIP is the documentation address a fake provider hostname resolves
-// to, so Outpost's outbound policy treats Radicale as a public server.
+// PublicIP is the public address a fake provider hostname resolves to (one
+// of example.com's), so Outpost's outbound policy treats Radicale as a public
+// server. Nothing ever dials it: Network sends those connections to Radicale.
 const PublicIP = "93.184.216.34"
 
 // Command builds a command for one of the pinned interop tools. It fails the
@@ -38,7 +39,7 @@ func Command(t testing.TB, ctx context.Context, tool string, args ...string) *ex
 	t.Helper()
 	dir := os.Getenv("OUTPOST_INTEROP_BIN")
 	if dir == "" {
-		t.Fatal("OUTPOST_INTEROP_BIN is not set. Run make ci-interop, or export OUTPOST_INTEROP_BIN=$(scripts/interop/setup).")
+		t.Fatal("OUTPOST_INTEROP_BIN is not set. Run make test-interop, or export OUTPOST_INTEROP_BIN=$(scripts/interop/setup).")
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, tool), args...)
 	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1")
@@ -62,15 +63,16 @@ type output struct {
 	buf    bytes.Buffer
 	marker string
 	seen   chan struct{}
-	once   sync.Once
+	found  bool
 }
 
 func (o *output) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	n, err := o.buf.Write(p)
-	if bytes.Contains(o.buf.Bytes(), []byte(o.marker)) {
-		o.once.Do(func() { close(o.seen) })
+	if !o.found && bytes.Contains(o.buf.Bytes(), []byte(o.marker)) {
+		o.found = true
+		close(o.seen)
 	}
 	return n, err
 }
