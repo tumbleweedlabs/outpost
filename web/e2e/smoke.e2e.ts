@@ -703,11 +703,14 @@ test.describe('Drive', () => {
     await expect(archive.getByRole('cell', { name: 'Budget.txt', exact: true })).toHaveCount(0);
     await breadcrumbs.getByRole('link', { name: 'Drive', exact: true }).click();
     const root = currentTable('Drive');
-    await page.keyboard.down('Control');
+    // Drive copies on Alt or Control. On macOS, Control+click opens the
+    // context menu instead of starting a drag, and Option (Alt) is the copy key.
+    const copyKey = process.platform === 'darwin' ? 'Alt' : 'Control';
+    await page.keyboard.down(copyKey);
     try {
       await root.getByRole('cell', { name: 'Budget.txt', exact: true }).dragTo(root.getByRole('link', { name: 'Music', exact: true }));
     } finally {
-      await page.keyboard.up('Control');
+      await page.keyboard.up(copyKey);
     }
     await expect(page.getByText('Items copied.', { exact: true })).toBeVisible();
     await expect(root.getByRole('cell', { name: 'Budget.txt', exact: true })).toBeVisible();
