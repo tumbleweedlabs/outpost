@@ -1,0 +1,395 @@
+package app_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+)
+
+const calendarImportsPath = "/api/v1/calendar/imports"
+
+const transferEnvelope = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nX-WR-CALNAME:Imported sample\r\n" +
+	"BEGIN:VTIMEZONE\r\nTZID:Fixture/Zone\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0200\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+
+const transferOverride = "BEGIN:VEVENT\r\nUID:series@example.test\r\nDTSTAMP:20260101T000000Z\r\n" +
+	"RECURRENCE-ID;TZID=Fixture/Zone:20270315T090000\r\nDTSTART;TZID=Fixture/Zone:20270315T100000\r\n" +
+	"SUMMARY:Moved occurrence\r\nX-OVERRIDE:keep me\r\nEND:VEVENT\r\n"
+
+const transferMaster = "BEGIN:VEVENT\r\nUID:series@example.test\r\nDTSTAMP:20260101T000000Z\r\n" +
+	"DTSTART;TZID=Fixture/Zone:20270314T090000\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Workshop\r\n" +
+	"X-ORIGINAL;X-DETAIL=\"a:b\":folded\r\n value\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\n" +
+	"DESCRIPTION:Workshop reminder\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+
+const transferOther = "BEGIN:VEVENT\r\nUID:one@example.test\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20270314\r\n" +
+	"SUMMARY:Other event\r\nEND:VEVENT\r\n"
+
+const transferEnd = "END:VCALENDAR\r\n"
+
+type importPreview struct {
+	Events     int
+	Components int
+	Collisions []struct {
+		UID  string
+		ETag string
+	}
+	Warnings []struct {
+		Entry   int
+		Message string
+	}
+}
+
+type importProgress struct {
+	CalendarID string `json:"calendar_id"`
+	Total      int
+	Processed  int
+	Created    int
+	Updated    int
+	Skipped    int
+	Warnings   int
+}
+
+func TestCalendarTransferHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	headers := sameOriginHeaders(f.ti)
+	post := func(path string, payload map[string]any, status int, code string) (*http.Response, []byte) {
+		t.Helper()
+		res, body := doJSONReq(t, f.ti, http.MethodPost, path, payload, f.aliceCookie, headers)
+		assertAccountStatus(t, res, body, status, code)
+		return res, body
+	}
+	preview := func(payload map[string]any) importPreview {
+		t.Helper()
+		_, body := post(calendarImportsPath+"/preview", payload, 200, "")
+		return decodeIsolation[importPreview](t, body)
+	}
+	enqueue := func(payload map[string]any) string {
+		t.Helper()
+		res, body := post(calendarImportsPath, payload, 202, "")
+		job := decodeIsolation[struct {
+			ID string `json:"job_id"`
+		}](t, body)
+		location := res.Header.Get("Location")
+		if job.ID == "" || location != "/api/v1/jobs/"+job.ID {
+			t.Fatalf("invalid import job: %s %s", location, body)
+		}
+		return location
+	}
+	download := func(path string) string {
+		t.Helper()
+		res, body := doJSONReq(t, f.ti, http.MethodGet, path+"/export", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, body, 200, "")
+		if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/calendar") ||
+			!strings.Contains(res.Header.Get("Content-Disposition"), ".ics") ||
+			!strings.Contains(res.Header.Get("Cache-Control"), "no-store") {
+			t.Fatalf("invalid download headers: %v", res.Header)
+		}
+		return string(body)
+	}
+
+	// The damaged event lacks END:VEVENT. The valid event after it must survive.
+	file := transferEnvelope + transferOverride + "BEGIN:VEVENT\r\nUID:broken\r\nNOT-A-PROPERTY\r\n" +
+		transferOther + transferMaster + transferEnd
+	create := map[string]any{"new_calendar_name": "Imported", "icalendar": file}
+	before := preview(create)
+	if before.Events != 2 || before.Components != 4 || len(before.Collisions) != 0 ||
+		len(before.Warnings) != 1 || before.Warnings[0].Entry != 2 {
+		t.Fatalf("unexpected preview: %+v", before)
+	}
+	_, listed := doJSONReq(t, f.ti, http.MethodGet, calendarsPath, nil, f.aliceCookie, nil)
+	if strings.Contains(string(listed), "Imported") {
+		t.Fatal("preview created its destination")
+	}
+
+	duplicateFile := transferEnvelope + transferOverride + transferMaster + transferMaster + transferOverride + transferEnd
+	duplicated := preview(map[string]any{"new_calendar_name": "Duplicate inputs", "icalendar": duplicateFile})
+	if duplicated.Events != 1 || len(duplicated.Warnings) != 2 ||
+		duplicated.Warnings[0].Entry != 3 || duplicated.Warnings[1].Entry != 4 {
+		t.Fatalf("expected repeated masters and exceptions to be reported entry by entry: %+v", duplicated)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.ti.URL+"/api/v1/events?pillars=calendar", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(f.aliceCookie)
+	stream, err := f.ti.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if stream.StatusCode != http.StatusOK {
+		t.Fatalf("Workspace stream status: %d", stream.StatusCode)
+	}
+
+	headers["Idempotency-Key"] = uuid.NewString()
+	location := enqueue(create)
+	if replay := enqueue(create); replay != location {
+		t.Fatalf("idempotent retry started another import: %s", replay)
+	}
+	delete(headers, "Idempotency-Key")
+	assertCalendarImportProgressSSE(t, bufio.NewScanner(stream.Body), strings.TrimPrefix(location, "/api/v1/jobs/"))
+	progress := awaitCalendarImport(t, f, location)
+	if progress.CalendarID == "" || progress.Created != 2 || progress.Warnings != 1 || progress.Processed != 2 {
+		t.Fatalf("unexpected import result: %+v", progress)
+	}
+
+	_, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
+	rows := decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource
+	}](t, body).Items
+	var series httpapi.CalendarEventResource
+	for _, row := range rows {
+		if row.Summary == "Workshop" {
+			series = row
+		}
+	}
+	if len(rows) != 2 || series.ID == "" || !series.Recurring {
+		t.Fatalf("unexpected imported events: %s", body)
+	}
+	seriesPath := calendarEventsPath + "/" + series.ID
+	expectedSeries := transferEnvelope + transferOverride + transferMaster + transferEnd
+	if got := download(seriesPath); got != expectedSeries {
+		t.Fatalf("series export changed payload bytes:\n%s", got)
+	}
+	collection := download(calendarsPath + "/" + progress.CalendarID)
+	if strings.Count(collection, "BEGIN:VCALENDAR") != 1 || strings.Count(collection, "BEGIN:VTIMEZONE") != 1 {
+		t.Fatalf("expected one calendar and shared timezone:\n%s", collection)
+	}
+	for _, component := range []string{transferMaster, transferOther, transferOverride} {
+		if !strings.Contains(collection, component) {
+			t.Fatalf("Calendar export changed component:\n%s", collection)
+		}
+	}
+	res, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-14&end=2027-03-17&timezone=UTC", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	if !strings.Contains(string(body), "Moved occurrence") || !strings.Contains(string(body), "2027-03-15T08:00:00Z") {
+		t.Fatalf("override or its custom timezone was lost: %s", body)
+	}
+
+	repeat := map[string]any{"calendar_id": progress.CalendarID, "icalendar": collection}
+	collisions := preview(repeat).Collisions
+	if len(collisions) != 2 {
+		t.Fatalf("expected two destination collisions: %+v", collisions)
+	}
+	if got := awaitCalendarImport(t, f, enqueue(repeat)); got.Created != 0 || got.Updated != 0 || got.Skipped != 2 {
+		t.Fatalf("default skip changed events: %+v", got)
+	}
+	repeat["icalendar"] = strings.Replace(collection, "SUMMARY:Workshop\r\n", "SUMMARY:Updated workshop\r\n", 1)
+	repeat["duplicate_policy"] = "update"
+	post(calendarImportsPath, repeat, 428, "precondition_required")
+	expected := map[string]string{}
+	for _, collision := range collisions {
+		expected[collision.UID] = collision.ETag
+	}
+	repeat["expected_etags"] = expected
+	if got := awaitCalendarImport(t, f, enqueue(repeat)); got.Created != 0 || got.Updated != 1 || got.Skipped != 1 {
+		t.Fatalf("update did not replace just the changed series: %+v", got)
+	}
+	expectedSeries = strings.Replace(expectedSeries, "SUMMARY:Workshop\r\n", "SUMMARY:Updated workshop\r\n", 1)
+	if got := download(seriesPath); got != expectedSeries {
+		t.Fatalf("update changed identity or unrelated bytes:\n%s", got)
+	}
+	post(calendarImportsPath, repeat, 412, "precondition_failed")
+
+	repeat["duplicate_policy"] = "duplicate"
+	delete(repeat, "expected_etags")
+	if got := awaitCalendarImport(t, f, enqueue(repeat)); got.Created != 2 || got.Updated != 0 {
+		t.Fatalf("duplicate policy did not create copies: %+v", got)
+	}
+	collection = download(calendarsPath + "/" + progress.CalendarID)
+	if strings.Count(collection, "UID:series@example.test\r\n") != 2 ||
+		strings.Count(collection, "UID:one@example.test\r\n") != 1 ||
+		strings.Count(collection, "UID:evt_") != 3 ||
+		strings.Count(collection, "BEGIN:VALARM") != 2 {
+		t.Fatalf("duplicated UIDs or alarms are invalid:\n%s", collection)
+	}
+
+	// A new Calendar can round-trip the export without any destination collisions.
+	roundTrip := map[string]any{"new_calendar_name": "Round trip", "icalendar": collection}
+	if roundPreview := preview(roundTrip); roundPreview.Events != 4 || len(roundPreview.Warnings) != 0 || len(roundPreview.Collisions) != 0 {
+		t.Fatalf("could not re-import Calendar export: %+v", roundPreview)
+	}
+	next := awaitCalendarImport(t, f, enqueue(roundTrip))
+	if got := download(calendarsPath + "/" + next.CalendarID); got != collection {
+		t.Fatalf("Calendar round trip changed bytes:\n%s", got)
+	}
+
+	// The same TZID can denote different source-defined offsets. Keep both
+	// calendar envelopes in the download so neither event changes meaning.
+	otherZone := strings.ReplaceAll(transferEnvelope, "+0200", "+0300")
+	otherUID := strings.Replace(transferMaster, "series@example.test", "different-source@example.test", 1)
+	createCalendarEventHTTP(t, f, map[string]any{
+		"calendar_id": progress.CalendarID,
+		"icalendar":   otherZone + otherUID + transferEnd,
+	}, "")
+	mixedSources := download(calendarsPath + "/" + progress.CalendarID)
+	if strings.Count(mixedSources, "BEGIN:VCALENDAR") != 2 ||
+		!strings.Contains(mixedSources, "TZOFFSETTO:+0200") ||
+		!strings.Contains(mixedSources, "TZOFFSETTO:+0300") {
+		t.Fatalf("Calendar export combined incompatible timezones:\n%s", mixedSources)
+	}
+	mixed := preview(map[string]any{"new_calendar_name": "Mixed sources", "icalendar": mixedSources})
+	if mixed.Events != 5 || len(mixed.Warnings) != 0 {
+		t.Fatalf("could not re-import distinct calendar envelopes: %+v", mixed)
+	}
+
+	res, body = doJSONReq(t, f.ti, http.MethodGet, seriesPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	headers["If-Match"] = res.Header.Get("ETag")
+	res, body = doJSONReq(t, f.ti, http.MethodDelete, seriesPath+"?scope=series", nil, f.aliceCookie, headers)
+	assertAccountStatus(t, res, body, 204, "")
+	res, body = doJSONReq(t, f.ti, http.MethodGet, seriesPath+"/export", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 404, "not_found")
+	res, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	delta := decodeIsolation[struct{ Items []httpapi.SyncChangeItem }](t, body).Items
+	var operations []string
+	for _, change := range delta {
+		if change.ResourceID == series.ID {
+			operations = append(operations, string(change.Op))
+		}
+	}
+	if got := strings.Join(operations, ","); got != "upsert,upsert,delete" {
+		t.Fatalf("expected create, update, delete for original identity, got %q", got)
+	}
+}
+
+func awaitCalendarImport(t *testing.T, f isolationFixture, location string) importProgress {
+	t.Helper()
+	var progress importProgress
+	driveUploadEventually(t, "Calendar import job", func() bool {
+		res, raw := doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, raw, 200, "")
+		job := decodeIsolation[httpapi.JobResponseBody](t, raw)
+		switch job.Status {
+		case "failed", "cancelled":
+			t.Fatalf("import job stopped: %s", raw)
+		case "succeeded":
+			progress = decodeIsolation[importProgress](t, job.Progress)
+			return true
+		}
+		return false
+	})
+	return progress
+}
+
+func assertCalendarImportProgressSSE(t *testing.T, stream *bufio.Scanner, jobID string) {
+	t.Helper()
+	var event string
+	for stream.Scan() {
+		line := stream.Text()
+		if name, ok := strings.CutPrefix(line, "event: "); ok {
+			event = name
+			continue
+		}
+		if data, ok := strings.CutPrefix(line, "data: "); event == "job.updated" && ok {
+			var update struct {
+				JobID    string `json:"job_id"`
+				Progress importProgress
+			}
+			if err := json.Unmarshal([]byte(data), &update); err != nil {
+				t.Fatal(err)
+			}
+			if update.JobID == jobID && update.Progress.Processed > 0 {
+				return
+			}
+		}
+	}
+	t.Fatalf("no SSE progress for Calendar import %s: %v", jobID, stream.Err())
+}
+
+func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	probeStarted := make(chan struct{})
+	aborted := make(chan struct{})
+	f := newIsolationFixture(t, testutil.WithDataDir(dataDir), testutil.WithStartTime(start),
+		testutil.WithJobRegistrar(func(manager *jobs.Manager) error {
+			return manager.Register("test.import_abort_probe", jobs.PoolIO, func(ctx context.Context, _ jobs.RunContext) error {
+				close(probeStarted)
+				<-ctx.Done()
+				close(aborted)
+				return ctx.Err()
+			})
+		}),
+	)
+	if _, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{Kind: "test.import_abort_probe"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-probeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("job cancellation probe did not start")
+	}
+
+	checkpointReached := make(chan importProgress, 1)
+	unblock := make(chan struct{})
+	defer close(unblock)
+	f.ti.Jobs.SetOnJobUpdated(func(job jobs.Job) {
+		if job.Kind != "calendar.import" || job.Status != jobs.StatusRunning {
+			return
+		}
+		var progress importProgress
+		if json.Unmarshal(job.Progress, &progress) == nil && progress.Processed == 20 {
+			checkpointReached <- progress
+			select {
+			case <-aborted:
+			case <-unblock:
+			}
+		}
+	})
+	var file strings.Builder
+	file.WriteString(transferEnvelope)
+	for i := range 23 {
+		file.WriteString(strings.Replace(transferOther, "one@example.test", fmt.Sprintf("event-%d@example.test", i), 1))
+	}
+	file.WriteString(transferEnd)
+	res, body := doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath, map[string]string{
+		"new_calendar_name": "Resumable import", "icalendar": file.String(), "duplicate_policy": "duplicate",
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, body, 202, "")
+	location := res.Header.Get("Location")
+	var first importProgress
+	select {
+	case first = <-checkpointReached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Calendar import did not reach its first durable checkpoint")
+	}
+	f.ti.Jobs.Abort()
+	f.ti.Server.Close()
+	if err := f.ti.Instance.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	f.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir),
+		testutil.WithStartTime(start.Add(jobs.DefaultLeaseDuration+time.Second)))
+	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
+	got := awaitCalendarImport(t, f, location)
+	if got.CalendarID != first.CalendarID || got.Created != 23 || got.Processed != 23 {
+		t.Fatalf("unexpected resumed progress: first=%+v final=%+v", first, got)
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+got.CalendarID+"/export", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	if count := strings.Count(string(body), "BEGIN:VEVENT"); count != 23 {
+		t.Fatalf("recovery wrote %d events, want 23", count)
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodGet, location, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	if job := decodeIsolation[httpapi.JobResponseBody](t, body); job.Attempts != 2 {
+		t.Fatalf("expected the recovered job to have two attempts: %s", body)
+	}
+}
