@@ -80,7 +80,7 @@ Chromium scenario while iterating. Before review, verify each layer the ticket
 touches. Then run `make check-new-tests BASE=origin/<spec branch>`, which
 reruns the tests you added or changed until a flaky one shows itself. Nothing
 runs in CI until the spec PR, so a flake caught here costs minutes and one
-caught there costs the whole spec another 20-minute pass.
+caught there costs the whole spec another 25-minute pass.
 
 Settle the one critic review (`AGENTS.md`), recheck the affected behavior and
 commit.
@@ -156,8 +156,13 @@ asks to land what is there.
    now, and its findings are fixed before the next step.
 2. Run the full [local preflight](../../README.md#local-verification) and
    `make check-new-tests BASE=origin/master`. A failure found here costs
-   nothing; one found in CI costs a 20-minute pass on metered runners. And
-   remember CI builds only what you commit and push.
+   nothing; one found in CI costs a 25-minute pass on metered runners. And
+   remember CI builds only what you commit and push. If the spec touches
+   sync or DAV server code (`internal/providersync`, `internal/sync`,
+   `internal/dav`), also run `make test-interop`, or add the `interop` label
+   when you open the PR in step 4 so GitHub runs it. `make check-new-tests`
+   can report PASS for an `interop`-tagged test without running it, so
+   `make test-interop` is the check for those tests.
 3. Check `master` once more. The preflight takes long enough for `master`
    to move, and CI will test your branch merged with whatever `master` is
    when the PR opens:
@@ -181,7 +186,8 @@ asks to land what is there.
    `master`, which is checked out elsewhere. A merge commit keeps the reviewed
    commits reachable from `master`; leave squash and rebase unused.
 6. Watch the PR until it merges (in T3 Code, `watch_pull_request`). The
-   checks take about 20 minutes. Act when:
+   checks run side by side: `go` takes about 25 minutes and `contract`
+   about 10. Act when:
    - a check fails → see [Failed checks](#failed-checks);
    - GitHub reports a conflict with `master` → see
      [Resolve a conflict](#resolve-a-conflict).

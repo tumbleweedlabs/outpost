@@ -34,7 +34,9 @@ jobs:
 
   contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A green run takes about 10 minutes (9m48s on Nov 29); twice that leaves
+    # room for a slow runner.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
