@@ -3,11 +3,16 @@ package providersync
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"html"
+	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 )
 
 // GoogleInstancePrefix marks the object of a modified instance whose series
@@ -20,8 +25,10 @@ const GoogleInstancePrefix = "instance/"
 // RECURRENCE-ID override per modified instance and an EXDATE per cancelled
 // one. Instances without a visible master become standalone events. The
 // result is deterministic, so its digest doubles as the object's etag.
-// defaults are the calendar's default reminders, used by events that ask for them.
-func GoogleObjects(items []GoogleEvent, defaults []GoogleReminder) []Object {
+// defaults are the calendar's default reminders, used by events that ask for
+// them. account is the Google account address that email reminders go to;
+// without one they are left out, since an email alarm must name its recipient.
+func GoogleObjects(items []GoogleEvent, defaults []GoogleReminder, account string) []Object {
 	items = slices.Clone(items)
 	slices.SortFunc(items, func(a, b GoogleEvent) int { return strings.Compare(a.ID, b.ID) })
 	var master *GoogleEvent
@@ -39,8 +46,10 @@ func GoogleObjects(items []GoogleEvent, defaults []GoogleReminder) []Object {
 		}
 	}
 	var objects []Object
-	add := func(href string, events ...string) {
-		data := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Google Calendar//EN\r\n" + strings.Join(events, "") + "END:VCALENDAR\r\n"
+	add := func(href string, sources []GoogleEvent, recurring bool, events ...string) {
+		body := strings.Join(events, "")
+		data := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost//Google Calendar//EN\r\n" +
+			googleTimezones(body, sources, recurring) + body + "END:VCALENDAR\r\n"
 		sum := sha256.Sum256([]byte(data))
 		objects = append(objects, Object{Href: href, ETag: `"` + hex.EncodeToString(sum[:16]) + `"`, Data: data})
 	}
@@ -64,24 +73,97 @@ func GoogleObjects(items []GoogleEvent, defaults []GoogleReminder) []Object {
 			if instance.Start == nil {
 				continue
 			}
-			overrides = append(overrides, googleVEvent(instance, master.ICalUID, defaults, "RECURRENCE-ID"+params+":"+value, nil))
+			overrides = append(overrides, googleVEvent(instance, master.ICalUID, defaults, account, "RECURRENCE-ID"+params+":"+value, nil))
 		}
-		events := append([]string{googleVEvent(*master, master.ICalUID, defaults, "", exdates)}, overrides...)
-		add(master.ICalUID, events...)
+		events := append([]string{googleVEvent(*master, master.ICalUID, defaults, account, "", exdates)}, overrides...)
+		add(master.ICalUID, append([]GoogleEvent{*master}, instances...), len(master.Recurrence) > 0, events...)
 	} else if master == nil || !master.Cancelled() {
 		for _, instance := range instances {
 			if instance.Cancelled() || instance.Start == nil {
 				continue
 			}
-			add(GoogleInstancePrefix+instance.ID, googleVEvent(instance, instance.ID, defaults, "", nil))
+			add(GoogleInstancePrefix+instance.ID, []GoogleEvent{instance}, false, googleVEvent(instance, instance.ID, defaults, account, "", nil))
 		}
 	}
 	for _, extra := range extras {
 		if extra.Start != nil {
-			add(GoogleInstancePrefix+extra.ID, googleVEvent(extra, extra.ID, defaults, "", nil))
+			add(GoogleInstancePrefix+extra.ID, []GoogleEvent{extra}, len(extra.Recurrence) > 0, googleVEvent(extra, extra.ID, defaults, account, "", nil))
 		}
 	}
 	return objects
+}
+
+// googleTimezones defines every TZID the events use, as RFC 5545 requires,
+// with the offsets from the earliest to the latest time in sources. A series
+// gets its zone's later transitions too.
+func googleTimezones(body string, sources []GoogleEvent, recurring bool) string {
+	zones := map[string]bool{}
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n ", ""), "\r\n") {
+		name, _, _ := strings.Cut(line, ":")
+		for _, param := range strings.Split(name, ";")[1:] {
+			if zone, ok := strings.CutPrefix(param, "TZID="); ok {
+				zones[zone] = true
+			}
+		}
+	}
+	if len(zones) == 0 {
+		return ""
+	}
+	var first, last time.Time
+	for _, source := range sources {
+		for _, t := range []*GoogleTime{source.Start, source.End, source.OriginalStartTime} {
+			if t == nil || t.DateTime == "" {
+				continue
+			}
+			if at, err := time.Parse(time.RFC3339, t.DateTime); err == nil {
+				if first.IsZero() || at.Before(first) {
+					first = at
+				}
+				if last.IsZero() || at.After(last) {
+					last = at
+				}
+			}
+		}
+	}
+	if first.IsZero() {
+		return ""
+	}
+	var out strings.Builder
+	for _, zone := range slices.Sorted(maps.Keys(zones)) {
+		out.WriteString(calendar.TimezoneDefinition(zone, first, last, recurring))
+	}
+	return out.String()
+}
+
+var (
+	googleHTMLTag   = regexp.MustCompile(`(?i)</?(a|b|br|div|em|i|li|ol|p|span|strong|u|ul)\b[^>]*>`)
+	googleHTMLLink  = regexp.MustCompile(`(?is)<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</a\s*>`)
+	googleHTMLBreak = regexp.MustCompile(`(?i)<br\b[^>]*>|</(p|div|li)\s*>`)
+	googleHTMLItem  = regexp.MustCompile(`(?i)<li\b[^>]*>`)
+	googleAnyTag    = regexp.MustCompile(`<[^>]*>`)
+	googleBlankRuns = regexp.MustCompile(`\n{3,}`)
+)
+
+// googleDescription turns the HTML Google's web app writes into descriptions
+// into plain text: tags removed, breaks and paragraphs as new lines, and each
+// link's address kept beside its text. Plain descriptions are unchanged.
+func googleDescription(raw string) string {
+	if !googleHTMLTag.MatchString(raw) {
+		return raw
+	}
+	text := googleHTMLLink.ReplaceAllStringFunc(raw, func(link string) string {
+		parts := googleHTMLLink.FindStringSubmatch(link)
+		href := html.UnescapeString(parts[1] + parts[2])
+		label := strings.TrimSpace(html.UnescapeString(googleAnyTag.ReplaceAllString(parts[3], "")))
+		if label == "" || label == href {
+			return href
+		}
+		return label + " (" + href + ")"
+	})
+	text = googleHTMLBreak.ReplaceAllString(text, "\n")
+	text = googleHTMLItem.ReplaceAllString(text, "- ")
+	text = html.UnescapeString(googleAnyTag.ReplaceAllString(text, ""))
+	return strings.TrimSpace(googleBlankRuns.ReplaceAllString(text, "\n\n"))
 }
 
 // googleTime formats a Google time as iCalendar parameters and value. Timed
@@ -125,7 +207,7 @@ var googlePartstat = map[string]string{
 	"needsAction": "NEEDS-ACTION", "declined": "DECLINED", "tentative": "TENTATIVE", "accepted": "ACCEPTED",
 }
 
-func googleVEvent(event GoogleEvent, uid string, defaults []GoogleReminder, recurrenceID string, exdates []string) string {
+func googleVEvent(event GoogleEvent, uid string, defaults []GoogleReminder, account, recurrenceID string, exdates []string) string {
 	var out strings.Builder
 	line := func(s string) { writeICalLine(&out, s) }
 	out.WriteString("BEGIN:VEVENT\r\n")
@@ -172,7 +254,7 @@ func googleVEvent(event GoogleEvent, uid string, defaults []GoogleReminder, recu
 	}
 	line("SUMMARY:" + escapeText(event.Summary))
 	if event.Description != "" {
-		line("DESCRIPTION:" + escapeText(event.Description))
+		line("DESCRIPTION:" + escapeText(googleDescription(event.Description)))
 	}
 	if event.Location != "" {
 		line("LOCATION:" + escapeText(event.Location))
@@ -225,13 +307,15 @@ func googleVEvent(event GoogleEvent, uid string, defaults []GoogleReminder, recu
 		reminders = event.Reminders.Overrides
 	}
 	for _, reminder := range reminders {
-		if reminder.Minutes < 0 || reminder.Minutes > 40320 {
+		email := reminder.Method == "email"
+		if reminder.Minutes < 0 || reminder.Minutes > 40320 || email && !validAddress(account) {
 			continue
 		}
 		out.WriteString("BEGIN:VALARM\r\n")
-		if reminder.Method == "email" {
+		if email {
 			line("ACTION:EMAIL")
 			line("SUMMARY:" + escapeText(event.Summary))
+			line("ATTENDEE:mailto:" + account)
 		} else {
 			line("ACTION:DISPLAY")
 		}

@@ -148,7 +148,7 @@ func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *prov
 		if !collection.CalendarID.Valid || !available {
 			continue
 		}
-		item := fetchGoogleCollection(ctx, deps, client, collection, remote, known[collection.ID])
+		item := fetchGoogleCollection(ctx, deps, client, collection, remote, result.label, known[collection.ID])
 		if errors.Is(item.err, providersync.ErrUnauthorized) {
 			return result, item.err
 		}
@@ -162,7 +162,7 @@ func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *prov
 // result always lists every object, so the shared apply step removes what
 // disappeared and the empty-collection guard sees the whole Calendar.
 func fetchGoogleCollection(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
-	collection sqlcgen.DavCollection, remote providersync.GoogleCalendar, known map[string]string) fetchedCollection {
+	collection sqlcgen.DavCollection, remote providersync.GoogleCalendar, account string, known map[string]string) fetchedCollection {
 	item := fetchedCollection{collection: collection, ctag: googleRemindersTag(remote.DefaultReminders), full: true}
 	rows, err := deps.Store().Queries().ListGoogleItems(ctx, collection.ID)
 	if err != nil {
@@ -172,8 +172,9 @@ func fetchGoogleCollection(ctx context.Context, deps Dependencies, client *provi
 	token := collection.SyncToken
 	changes, err := client.Events(ctx, collection.Href, token)
 	full := token == ""
-	if errors.Is(err, providersync.ErrInvalidSyncToken) && token != "" {
-		// Google expired the cursor: list everything and reconcile by UID.
+	if (errors.Is(err, providersync.ErrInvalidSyncToken) || errors.Is(err, providersync.ErrTooManyChanges)) && token != "" {
+		// Google expired the cursor, or too much changed since it: list
+		// everything and reconcile by UID.
 		changes, err = client.Events(ctx, collection.Href, "")
 		full = true
 	}
@@ -227,7 +228,7 @@ func fetchGoogleCollection(ctx context.Context, deps Dependencies, client *provi
 	slices.Sort(uids)
 	item.members = []providersync.Member{}
 	for _, uid := range uids {
-		for _, object := range providersync.GoogleObjects(groups[uid], remote.DefaultReminders) {
+		for _, object := range providersync.GoogleObjects(groups[uid], remote.DefaultReminders, account) {
 			item.members = append(item.members, providersync.Member{Href: object.Href, ETag: object.ETag})
 			if etag, ok := known[object.Href]; !ok || etag != object.ETag {
 				item.objects = append(item.objects, object)

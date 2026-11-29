@@ -240,8 +240,14 @@ func (c *GoogleClient) Calendars(ctx context.Context) ([]GoogleCalendar, error) 
 	return nil, errors.New("Google Calendar returned too many pages of calendars.")
 }
 
+// ErrTooManyChanges reports more changes since a sync token than Outpost
+// reads at once, such as after a bulk import. Listing the calendar again
+// reads only what is live.
+var ErrTooManyChanges = errors.New("Google Calendar reported too many changes to read at once.")
+
 // Events lists a calendar. An empty token lists every live event; otherwise
-// only changes since the token, and ErrInvalidSyncToken once Google expired it.
+// only changes since the token, ErrInvalidSyncToken once Google expired it,
+// and ErrTooManyChanges when there are too many to read.
 func (c *GoogleClient) Events(ctx context.Context, href, syncToken string) (GoogleChanges, error) {
 	var result GoogleChanges
 	page := ""
@@ -269,6 +275,9 @@ func (c *GoogleClient) Events(ctx context.Context, href, syncToken string) (Goog
 			}
 		}
 		if len(result.Events) > MaxCollectionMembers {
+			if syncToken != "" {
+				return result, ErrTooManyChanges
+			}
 			return result, errors.New("This Google Calendar has more events than Outpost follows (" + strconv.Itoa(MaxCollectionMembers) + ").")
 		}
 		if page = body.NextPageToken; page == "" {
