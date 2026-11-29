@@ -658,7 +658,7 @@ func TestCalendarSubscriptionUpgradeHTTP(t *testing.T) {
 	resp, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/admin/settings/sync", nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, raw, 200, "")
 	settings := decodeIsolation[httpapi.SyncProviderSettings](t, raw)
-	if settings.FeedPollMinutes != 60 || len(settings.PrivateOrigins) != 0 {
+	if settings.FeedPollMinutes != 60 || settings.ActivePollMinutes != 3 || settings.IdlePollMinutes != 20 || len(settings.PrivateOrigins) != 0 {
 		t.Fatalf("unexpected default sync settings: %+v", settings)
 	}
 }
