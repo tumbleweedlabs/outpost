@@ -61,6 +61,7 @@ type CalendarEventDocument struct {
 	RecurrenceSummary string                 `json:"recurrence_summary,omitempty"`
 	SyncState         string                 `json:"sync_state,omitempty" enum:"pending,failed" doc:"On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried."`
 	SyncDetail        string                 `json:"sync_detail,omitempty" doc:"Why the last upload failed."`
+	Participation     string                 `json:"participation,omitempty" enum:"accepted,tentative,declined,needs_action" doc:"On a synced Calendar whose account is invited: that account's response to the invitation."`
 	agenda.Details
 }
 
@@ -270,6 +271,7 @@ func registerCalendar(api huma.API, deps Dependencies) {
 	registerCalendarSearch(api, deps)
 	registerCalendarOccurrenceLookup(api, deps)
 	registerCalendarEventDuplicate(api, deps)
+	registerCalendarEventResponse(api, deps)
 	registerBirthdayOccurrences(api, deps)
 	registerCalendarImport(api, deps)
 	registerCalendarExport(api, deps)
@@ -492,6 +494,10 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			}
 			out = eventJSON(row)
 			out.Body.SyncState, out.Body.SyncDetail, err = eventSyncState(ctx, q, p.WorkspaceID, row.ID)
+			if err != nil {
+				return err
+			}
+			out.Body.Participation, err = eventParticipation(ctx, q, row)
 			return err
 		})
 		if err != nil {

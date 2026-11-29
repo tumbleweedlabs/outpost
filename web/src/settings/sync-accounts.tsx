@@ -34,8 +34,8 @@ const providers: { id: Provider; name: string; guide: string }[] = [
   },
   {
     id: 'google', name: 'Google',
-    guide: 'Sign in with your Google account and choose the calendars to follow. Outpost only reads them and never changes ' +
-      'anything on Google.',
+    guide: 'Sign in with your Google account and choose the calendars to follow. Edits, invitations and your answers to ' +
+      'them go back to Google, and Google emails the guests as usual.',
   },
   {
     id: 'fastmail', name: 'Fastmail',
@@ -86,8 +86,8 @@ export function ConnectCalendarAccount({ userID }: { userID: string }) {
     returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
   return <>
     <p>Follow calendars and address books from iCloud, Google, Fastmail, or another CalDAV or CardDAV server.
-      Changes you make to CalDAV Calendars and CardDAV Address Books in Outpost are sent back to the provider, unless you make the account,
-      a Calendar or an Address Book read only. Google Calendars are read only in Outpost for now.</p>
+      Changes you make to Google and CalDAV Calendars and CardDAV Address Books in Outpost are sent back to the provider, unless you make
+      the account, a Calendar or an Address Book read only.</p>
     <p role="status">{notice}</p>
     <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
   </>;
@@ -290,8 +290,8 @@ export function SyncChanges({ connection, userID }: { connection: Connection; us
 }
 
 function collectionAccess(connection: Connection, collection: Collection) {
-  if (connection.kind === 'google') return 'Read only';
   if (!collection.remote_writable) return 'Read only on the provider';
+  if (connection.needs_write_access) return 'Read only until you reauthorize';
   if (connection.read_only) return 'Read only for this account';
   return collection.read_only ? 'Read only' : 'Two-way sync';
 }
@@ -341,8 +341,9 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
     { label: 'Calendars in ', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
     { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
   ].filter(({ items }) => items.length > 0);
-  // Google accounts are always read only, so they have no switches.
-  const twoWay = connection.kind === 'caldav';
+  // A Google account signed in with read-only access has no switches until
+  // it is reauthorized.
+  const twoWay = connection.kind === 'caldav' || (connection.kind === 'google' && !connection.needs_write_access);
   return <>
     <p role="status"><SyncChanges {...{ connection, userID }} /></p>
     {twoWay && <>
@@ -394,10 +395,42 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
       </li>)}
     </ul>)}
     <ActionError error={action.error} />
+    {connection.kind === 'google' && twoWay && !connection.read_only && <NewGoogleCalendar {...{ connection, userID }} />}
+    {connection.needs_write_access && <p id={connection.id + '-write-access'}>
+      {connection.name} was signed in with read-only access, so Outpost can only read it. To edit its events and answer
+      invitations, reauthorize and allow Outpost to see, edit, share and delete your Google calendars.
+    </p>}
     {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
-      <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}>Reauthorize</button>}
+      <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}
+        aria-describedby={connection.needs_write_access ? connection.id + '-write-access' : undefined}>Reauthorize</button>}
     {unfollow && <UnfollowDialog collection={unfollow} userID={userID} close={() => setUnfollow(undefined)} />}
   </>;
+}
+
+/** Creates a Calendar on Google. Google assigns its ID, so this waits for Google. */
+function NewGoogleCalendar({ connection, userID }: { connection: Connection; userID: string }) {
+  const client = useQueryClient();
+  const action = useAction();
+  const titleID = useId();
+  return <form className="account-form" method="post" aria-labelledby={titleID}
+    action={`/api/v1/sync/connections/${connection.id}/calendars`}
+    onSubmit={submit((data, form) => void action.run(async () => {
+      requireData(await apiClient.POST('/api/v1/sync/connections/{id}/calendars', {
+        params: { path: { id: connection.id } }, body: { name: value(data, 'name').trim() },
+      }));
+      form.reset();
+      await refreshSynced(client, userID);
+    }))}>
+    <h5 id={titleID}>New Calendar in {connection.name}</h5>
+    <fieldset className="account-form" disabled={action.pending}>
+      <legend className="sr-only">Calendar details</legend>
+      <Field label="Calendar name" name="name" required maxLength={128} autoComplete="off" />
+    </fieldset>
+    <ActionError error={action.error} />
+    <div className="calendar-event-actions">
+      <button className="secondary-button" type="submit" disabled={action.pending}>Create on Google</button>
+    </div>
+  </form>;
 }
 
 const policyChoices: { id: ConflictPolicyName; label: string; hint: string }[] = [
@@ -813,7 +846,7 @@ export function OAuthApplications({ userID }: { userID: string }) {
 // needs the client ID and secret from Google Cloud.
 const googleDefaults = {
   name: 'Google', authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
-  token_url: 'https://oauth2.googleapis.com/token', scopes: 'https://www.googleapis.com/auth/calendar.readonly',
+  token_url: 'https://oauth2.googleapis.com/token', scopes: 'https://www.googleapis.com/auth/calendar',
 };
 
 function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
