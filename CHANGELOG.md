@@ -139,6 +139,11 @@
   supports the `contacts:` selector. The authenticated Contacts search API is
   available at `GET /api/v1/contacts/search`.
 
+- The full event editor suggests Contacts as you add attendees. Search by name
+  or address, pick a suggestion with the keyboard, or type any email address.
+  Contacts search hits include `emails`, and `has_email=true` limits results
+  to Contacts with an email address.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

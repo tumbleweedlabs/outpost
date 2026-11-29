@@ -322,3 +322,53 @@ func TestContactSearchBackfillAndBatch(t *testing.T) {
 		t.Fatalf("Workspace deletion left FTS rows: %d, %v", count, err)
 	}
 }
+
+func TestContactSearchSuggestsAttendeeEmails(t *testing.T) {
+	f := newIsolationFixture(t)
+	bob := isolationFixture{ti: f.ti, aliceCookie: f.bobCookie}
+	book := groupBook(t, f, "Attendees")
+	headers := sameOriginHeaders(f.ti)
+	create := func(f isolationFixture, book, name string, emails ...string) string {
+		t.Helper()
+		details := []map[string]any{{"line": -1, "label": "", "kind": "TEL", "value": "+1 415 555 0100"}}
+		for _, email := range emails {
+			details = append(details, map[string]any{"line": -1, "label": "", "kind": "EMAIL", "value": email})
+		}
+		resp, body := doJSONReq(t, f.ti, "POST", book+"/contacts", map[string]any{"first_name": name, "last_name": "Marigold", "details": details}, f.aliceCookie, headers)
+		assertAccountStatus(t, resp, body, 201, "")
+		return decodeIsolation[struct{ ID string }](t, body).ID
+	}
+	ada := create(f, book, "Ada", "ada@work.example", "not an address", "ada@WORK.example", "ada@home.example")
+	create(f, book, "Phoneonly")
+	create(bob, groupBook(t, bob, "Bob Private"), "Bea", "bea@work.example")
+
+	type hit struct {
+		ID     string
+		Emails []string
+	}
+	page := func(query url.Values) (out struct {
+		Items      []hit
+		TotalCount int `json:"total_count"`
+	}) {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, contactSearchPath+"?"+query.Encode(), nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, 200, "")
+		return decodeIsolation[struct {
+			Items      []hit
+			TotalCount int `json:"total_count"`
+		}](t, body)
+	}
+	if all := page(url.Values{"q": {"marigold"}}); all.TotalCount != 2 {
+		t.Fatalf("plain search should keep Contacts without email: %+v", all)
+	}
+	for _, term := range []string{"marigold", "ada", "work.example", "home.exa"} {
+		got := page(url.Values{"q": {term}, "has_email": {"true"}})
+		if got.TotalCount != 1 || len(got.Items) != 1 || got.Items[0].ID != ada ||
+			!slices.Equal(got.Items[0].Emails, []string{"ada@work.example", "ada@home.example"}) {
+			t.Fatalf("attendee suggestions for %q: %+v", term, got)
+		}
+	}
+	if other := page(url.Values{"q": {"bea"}, "has_email": {"true"}}); other.TotalCount != 0 || len(other.Items) != 0 {
+		t.Fatalf("another Workspace's Contact leaked into suggestions: %+v", other)
+	}
+}
