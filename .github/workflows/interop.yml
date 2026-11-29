@@ -2,15 +2,14 @@ name: DAV interop
 
 # Runs Outpost's CalDAV and CardDAV code against real implementations (README,
 # "DAV interop"): the sync client against a pinned Radicale server, and the
-# embedded DAV server against the vdirsyncer client. The landing queue's
-# go and contract checks never run this; it is not a required check and
+# embedded DAV server against the vdirsyncer client. The required go and
+# contract checks never run this; it is not a required check and
 # blocks no merge. It runs every night on master, on release tags, by hand,
 # and on a pull request labeled "interop" (for protocol-heavy changes): when
 # the label is added, and on every push while it stays.
 on:
   schedule:
-    # 11:23 UTC, before the 12:17 stress run takes a runner. The checks take
-    # a few minutes.
+    # 11:23 UTC (03:23 Pacific). The checks take a few minutes.
     - cron: "23 11 * * *"
   push:
     tags: ["v*"]
@@ -24,8 +23,7 @@ permissions:
 jobs:
   interop:
     # Only the "interop" label starts a pull request run, and only for
-    # branches in this repository: code from a fork never reaches the
-    # self-hosted runners.
+    # branches in this repository.
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
@@ -37,9 +35,7 @@ jobs:
     concurrency:
       group: interop-${{ github.ref }}
       cancel-in-progress: true
-    # CI_RUNS_ON='["self-hosted","outpost"]' routes the job to this project's
-    # self-hosted runners (ADR-0023). Delete the variable to use hosted runners.
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     # Ten minutes past make test-interop's 20m go test timeout, for checkout,
     # the Python environment and building the race test binaries.
     timeout-minutes: 30
@@ -50,12 +46,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          # Self-hosted runners keep GOCACHE and GOMODCACHE warm on disk.
-          cache: ${{ runner.environment == 'github-hosted' }}
-      # The self-hosted runners bring their own python3 with venv
-      # (scripts/ci-runner/install.sh) and cache the environment between runs.
-      - if: ${{ runner.environment == 'github-hosted' }}
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: make test-interop
