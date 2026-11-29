@@ -396,7 +396,8 @@ For readable Go output during iteration, use `go test -race ./path/to/package`.
 For one job, use `make ci-go` (race-enabled Go suite) or `make ci-contract`
 (landing script, contract, web tests, production build, licenses and Chromium).
 `make check-land-group` tests `scripts/land-group` against a throwaway
-repository and lints it with `shellcheck` when installed; CI requires it. Use
+repository and lints it with `shellcheck` when installed; CI requires it.
+`make check-ci-runner` lints the runner scripts the same way. Use
 `make oasdiff BASE=origin/master` for the advisory API compatibility report.
 Run one browser/build invocation per worktree at a time. Use separate
 worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
@@ -406,6 +407,14 @@ fresh temporary data directory and loopback port for each smoke test. The smoke
 tests fail if Chromium requests another HTTP origin. Failed runs retain a trace and
 Outpost process logs in `web/test-results/`. The PR workflow runs these checks
 with Chromium and treats the OpenAPI breaking-change report as informational.
+
+The required `go` and `contract` jobs run these same `make` targets on two
+self-hosted runners on the development machine while the `CI_RUNS_ON`
+repository variable is set, and on GitHub-hosted runners when it is deleted
+([ADR-0023](docs/adr/0023-required-ci-runs-on-a-self-hosted-runner.md)).
+`scripts/ci-runner/install.sh` sets the runners up and
+`scripts/ci-runner/uninstall.sh` removes them; both need sudo and
+`GH_TOKEN="$(gh auth token)"` passed through with `sudo --preserve-env=GH_TOKEN`.
 
 ## Direct TLS
 
