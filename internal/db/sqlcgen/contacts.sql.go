@@ -12,7 +12,7 @@ import (
 
 const createAddressBook = `-- name: CreateAddressBook :one
 INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, ?, ?)
-ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, name, slug, dav_revision
+ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only
 `
 
 type CreateAddressBookParams struct {
@@ -36,6 +36,8 @@ func (q *Queries) CreateAddressBook(ctx context.Context, arg CreateAddressBookPa
 		&i.Name,
 		&i.Slug,
 		&i.DavRevision,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
 	)
 	return i, err
 }
@@ -100,7 +102,7 @@ func (q *Queries) DeleteContact(ctx context.Context, arg DeleteContactParams) er
 }
 
 const getAddressBook = `-- name: GetAddressBook :one
-SELECT id, workspace_id, name, slug, dav_revision FROM address_books WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only FROM address_books WHERE workspace_id = ? AND id = ?
 `
 
 type GetAddressBookParams struct {
@@ -117,6 +119,8 @@ func (q *Queries) GetAddressBook(ctx context.Context, arg GetAddressBookParams) 
 		&i.Name,
 		&i.Slug,
 		&i.DavRevision,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
 	)
 	return i, err
 }
@@ -149,7 +153,7 @@ func (q *Queries) GetContact(ctx context.Context, arg GetContactParams) (Contact
 }
 
 const listAddressBooks = `-- name: ListAddressBooks :many
-SELECT id, workspace_id, name, slug, dav_revision FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?
+SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?
 `
 
 type ListAddressBooksParams struct {
@@ -173,6 +177,8 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 			&i.Name,
 			&i.Slug,
 			&i.DavRevision,
+			&i.SyncConnectionID,
+			&i.ReadOnly,
 		); err != nil {
 			return nil, err
 		}

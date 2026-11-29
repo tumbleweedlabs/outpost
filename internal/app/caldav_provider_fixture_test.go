@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-// davProvider is an in-process CalDAV provider. It implements discovery,
+// davProvider is an in-process CalDAV and CardDAV provider. It implements discovery,
 // sync-collection with expiring tokens, CTag/PROPFIND listing and multiget,
 // and records every request so tests can prove Outpost only reads.
 type davProvider struct {
@@ -30,6 +30,11 @@ type davProvider struct {
 	oauth http.HandlerFunc
 	// home and rootRedirect, when set, point discovery at another origin.
 	home, rootRedirect string
+	// carddav reports an address book home once an address book is added.
+	carddav bool
+	// denyBooks answers 401 under the address book home, like an app
+	// password that reaches only CalDAV.
+	denyBooks bool
 }
 
 type davProviderRequest struct {
@@ -40,6 +45,7 @@ type davProviderCollection struct {
 	name, color string
 	components  []string
 	readOnly    bool
+	card        bool // An address book under davProviderBooks.
 	objects     map[string]davProviderObject
 	changes     map[string]int // member name -> revision of its latest change
 }
@@ -53,6 +59,23 @@ func newDAVProvider(username, password string) *davProvider {
 }
 
 const davProviderHome = "/calendars/alice/"
+const davProviderBooks = "/addressbooks/alice/"
+
+// addBook adds a CardDAV address book. put and remove work on it by slug.
+func (p *davProvider) addBook(slug, name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.carddav = true
+	p.collections[slug] = &davProviderCollection{name: name, card: true,
+		objects: make(map[string]davProviderObject), changes: make(map[string]int)}
+}
+
+func (c *davProviderCollection) home() string {
+	if c.card {
+		return davProviderBooks
+	}
+	return davProviderHome
+}
 
 func (p *davProvider) addCollection(slug, name, color string, components ...string) {
 	p.mu.Lock()
@@ -172,7 +195,7 @@ func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Redirect(w, req, "/dav/", http.StatusMovedPermanently)
 		return
 	}
-	if !p.authorized(req) {
+	if !p.authorized(req) || (p.denyBooks && strings.HasPrefix(req.URL.Path, davProviderBooks)) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="fixture"`)
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -192,13 +215,19 @@ func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if p.home != "" {
 			home = p.home
 		}
-		p.multistatus(w, "", response(path, `<C:calendar-home-set><D:href>`+html.EscapeString(home)+`</D:href></C:calendar-home-set>`))
-	case path == davProviderHome:
+		props := `<C:calendar-home-set><D:href>` + html.EscapeString(home) + `</D:href></C:calendar-home-set>`
+		if p.carddav {
+			props += `<CR:addressbook-home-set><D:href>` + davProviderBooks + `</D:href></CR:addressbook-home-set>`
+		}
+		p.multistatus(w, "", response(path, props))
+	case path == davProviderHome || path == davProviderBooks:
 		responses := []string{response(path, `<D:resourcetype><D:collection/></D:resourcetype>`)}
 		if req.Header.Get("Depth") == "1" {
 			slugs := make([]string, 0, len(p.collections))
-			for slug := range p.collections {
-				slugs = append(slugs, slug)
+			for slug, c := range p.collections {
+				if c.home() == path {
+					slugs = append(slugs, slug)
+				}
 			}
 			sort.Strings(slugs)
 			for _, slug := range slugs {
@@ -206,10 +235,14 @@ func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		p.multistatus(w, "", responses...)
-	case strings.HasPrefix(path, davProviderHome):
-		slug, member, _ := strings.Cut(strings.TrimPrefix(path, davProviderHome), "/")
+	case strings.HasPrefix(path, davProviderHome) || strings.HasPrefix(path, davProviderBooks):
+		home := davProviderHome
+		if strings.HasPrefix(path, davProviderBooks) {
+			home = davProviderBooks
+		}
+		slug, member, _ := strings.Cut(strings.TrimPrefix(path, home), "/")
 		c := p.collections[slug]
-		if c == nil || member != "" {
+		if c == nil || member != "" || c.home() != home {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -232,7 +265,7 @@ func (p *davProvider) multistatus(w http.ResponseWriter, token string, responses
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(http.StatusMultiStatus)
 	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" `+
-		`xmlns:A="http://apple.com/ns/ical/" xmlns:CS="http://calendarserver.org/ns/">`+strings.Join(responses, ""))
+		`xmlns:CR="urn:ietf:params:xml:ns:carddav" xmlns:A="http://apple.com/ns/ical/" xmlns:CS="http://calendarserver.org/ns/">`+strings.Join(responses, ""))
 	if token != "" {
 		_, _ = io.WriteString(w, `<D:sync-token>`+html.EscapeString(token)+`</D:sync-token>`)
 	}
@@ -241,6 +274,16 @@ func (p *davProvider) multistatus(w http.ResponseWriter, token string, responses
 
 func (p *davProvider) collectionResponse(slug string) string {
 	c := p.collections[slug]
+	if c.card {
+		reports := `<D:supported-report><D:report><CR:addressbook-multiget/></D:report></D:supported-report>`
+		if !p.noSync {
+			reports += `<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>`
+		}
+		return response(davProviderBooks+slug+"/", `<D:resourcetype><D:collection/><CR:addressbook/></D:resourcetype>`+
+			`<D:displayname>`+html.EscapeString(c.name)+`</D:displayname><CS:getctag>`+p.ctag(c)+`</CS:getctag>`+
+			`<D:current-user-privilege-set><D:privilege><D:read/></D:privilege><D:privilege><D:write/></D:privilege></D:current-user-privilege-set>`+
+			`<D:supported-report-set>`+reports+`</D:supported-report-set>`)
+	}
 	var comps strings.Builder
 	for _, comp := range c.components {
 		comps.WriteString(`<C:comp name="` + comp + `"/>`)
@@ -265,7 +308,7 @@ func (p *davProvider) propfindCollection(w http.ResponseWriter, req *http.Reques
 	responses := []string{p.collectionResponse(slug)}
 	if req.Header.Get("Depth") == "1" {
 		for _, member := range sortedMembers(c) {
-			responses = append(responses, response(davProviderHome+slug+"/"+member, `<D:resourcetype/><D:getetag>`+
+			responses = append(responses, response(c.home()+slug+"/"+member, `<D:resourcetype/><D:getetag>`+
 				html.EscapeString(c.objects[member].etag)+`</D:getetag>`))
 		}
 	}
@@ -293,7 +336,7 @@ func (p *davProvider) report(w http.ResponseWriter, body, slug string, c *davPro
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	base := davProviderHome + slug + "/"
+	base := c.home() + slug + "/"
 	switch report.XMLName.Local {
 	case "sync-collection":
 		if p.noSync {
@@ -331,7 +374,11 @@ func (p *davProvider) report(w http.ResponseWriter, body, slug string, c *davPro
 			}
 		}
 		p.multistatus(w, p.token(c), responses...)
-	case "calendar-multiget":
+	case "calendar-multiget", "addressbook-multiget":
+		data := "C:calendar-data"
+		if c.card {
+			data = "CR:address-data"
+		}
 		var responses []string
 		for _, href := range report.Hrefs {
 			u, err := url.Parse(href)
@@ -345,7 +392,7 @@ func (p *davProvider) report(w http.ResponseWriter, body, slug string, c *davPro
 				continue
 			}
 			responses = append(responses, response(base+member, `<D:getetag>`+html.EscapeString(object.etag)+`</D:getetag>`+
-				`<C:calendar-data>`+html.EscapeString(object.data)+`</C:calendar-data>`))
+				`<`+data+`>`+html.EscapeString(object.data)+`</`+data+`>`))
 		}
 		p.multistatus(w, "", responses...)
 	default:
@@ -357,6 +404,19 @@ func providerEvent(uid, summary, date string) string {
 	return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Provider//EN\r\nBEGIN:VEVENT\r\nUID:" + uid +
 		"\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:" + date + "\r\nSUMMARY:" + summary +
 		"\r\nX-PROVIDER-NOTE:keep me\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+}
+
+func providerCard(uid, name string, extra ...string) string {
+	return "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:" + name + "\r\nN:" + name + ";;;;\r\n" +
+		strings.Join(extra, "") + "END:VCARD\r\n"
+}
+
+func providerGroup(uid, name string, members ...string) string {
+	var lines strings.Builder
+	for _, member := range members {
+		lines.WriteString("MEMBER:urn:uuid:" + member + "\r\n")
+	}
+	return "BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nUID:" + uid + "\r\nFN:" + name + "\r\n" + lines.String() + "END:VCARD\r\n"
 }
 
 func providerTask(uid, summary string) string {
