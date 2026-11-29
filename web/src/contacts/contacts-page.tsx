@@ -108,6 +108,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
   const writableSource = addressBooks.find(({ id }) => id === activeBook)?.writable;
+  // A synced Address Book is a read-only copy; Contacts can only be copied out.
+  const readOnlySource = writableSource === false;
+  const readOnlyCard = addressBooks.find(({ id }) => id === card?.address_book_id)?.writable === false;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
   const selectedIDs = selection.map(({ id }) => id);
   const list = useInfiniteQuery({
@@ -200,9 +203,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         params: { path: { id: activeBook } },
         body: { action, destination_book_id: destination?.id, contacts: selection.map(({ id, if_match }) => ({ id, if_match })) },
       })),
-    onSuccess: async (_, { destination }) => {
-      if (selectedIDs.includes(contactID)) select('');
-      for (const id of selectedIDs) {
+    onSuccess: async (_, { action, destination }) => {
+      if (action !== 'copy' && selectedIDs.includes(contactID)) select('');
+      for (const id of action === 'copy' ? [] : selectedIDs) {
         cache.removeQueries({ queryKey: [...root, 'card', id] });
         cache.removeQueries({ queryKey: [...root, 'vcard', id] });
       }
@@ -258,7 +261,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
     ? selection.find(({ id }) => id === bulkError.contactID)
     : undefined;
   const bulkFailure = bulkError instanceof APIError && bulkError.status < 500
-    ? `No Contacts were ${bulk.variables?.action === 'move' ? 'moved' : 'deleted'}. ${failedContact?.name ? `${failedContact.name}: ` : ''}${bulkError.message}${
+    ? `No Contacts were ${{ move: 'moved', copy: 'copied', delete: 'deleted' }[bulk.variables?.action ?? 'delete']}. ${failedContact?.name ? `${failedContact.name}: ` : ''}${bulkError.message}${
       isStale(bulkError) || bulkError.status === 404 ? ' Clear the selection and choose the current Contacts before trying again.' : ''
     }`
     : 'Could not confirm the result. Check the Address Book before trying again.';
@@ -281,8 +284,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               <button type="button" className="section-link"
                 aria-current={book.id === activeBook ? 'true' : undefined}
                 aria-expanded={book.id === activeBook} disabled={busy}
-                onClick={() => selectGroup('', book.id)}>{book.name}</button>
-              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy}
+                onClick={() => selectGroup('', book.id)}>{book.name}{!book.writable && <small> · Read only</small>}</button>
+              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.writable}
                 select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>
           ))}
@@ -306,7 +309,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
         {bulk.error && <p className="contact-bulk-feedback" role="alert">{bulkFailure}</p>}
         <p className="contact-bulk-feedback" role="status">
           {bulk.data && (bulk.variables?.destination
-            ? `Moved ${selectionLabel(bulk.data.count)} to ${bulk.variables.destination.name}.`
+            ? `${bulk.variables.action === 'copy' ? 'Copied' : 'Moved'} ${selectionLabel(bulk.data.count)} to ${bulk.variables.destination.name}.`
             : `Deleted ${selectionLabel(bulk.data.count)}.`)}
         </p>
         {merge.error && <p role="alert">{isStale(merge.error)
@@ -331,8 +334,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
               selected={contactID} disabled={busy} onSelect={selectSearchHit} />
             {!query.trim() && activeBook && <>
+              {readOnlySource && <p>This Address Book is a read-only copy from a Sync Connection.
+                To change a Contact, select it and copy it to another Address Book.</p>}
               <div className="contacts-list-actions">
-                <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>
+                {!readOnlySource && <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>}
                 {groupID
                   ? <a className="contact-transfer-link" href={`/api/v1/contact-groups/${groupID}/export`}>Export Group</a>
                   : <a className="contact-transfer-link" href={`/api/v1/address-books/${activeBook}/export`}>Export Address Book</a>}
@@ -344,12 +349,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {(selection.length > 0 || assignmentGroupID) && (
                 <div className="contact-bulk-assignment">
                   <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
-                  <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
+                  {!readOnlySource && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
                     initialGroupID={assignmentGroupID} complete={(assigned) => {
                       setSelection((current) => current.filter(({ id }) => !assigned.includes(id)));
                       setAssignmentGroupID('');
-                    }} />
+                    }} />}
                   <div className="contact-bulk-actions">
+                    {selection.length > 0 && <button type="button" disabled={busy || (!destinations.length && !books.hasNextPage)}
+                      onClick={() => { bulk.reset(); setBulkAction('copy'); }}>Copy selected Contacts</button>}
                     {selection.length > 0 && writableSource && <>
                       <button type="button" disabled={busy || (!destinations.length && !books.hasNextPage)}
                         onClick={() => { bulk.reset(); setBulkAction('move'); }}>Move selected Contacts</button>
@@ -368,8 +375,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                       setAssignmentGroupID('');
                     }}>Clear selection</button>
                   </div>
-                  {selection.length > 0 && writableSource && !destinations.length && !books.hasNextPage &&
-                    <p>Create another Address Book to move Contacts.</p>}
+                  {selection.length > 0 && !destinations.length && !books.hasNextPage &&
+                    <p>Create another Address Book to {writableSource ? 'move or copy' : 'copy'} Contacts.</p>}
                 </div>
               )}
               {list.isSuccess && rows.length === 0 && <p>{groupID ? 'No Contacts in this Group' : 'No contacts in this Address Book'}</p>}
@@ -410,7 +417,8 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 </div>
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
-                {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id} />}
+                {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id}
+                  readOnly={readOnlyCard} />}
                 <dl>{card.details?.map((d) => (
                   <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
                     <dd>{d.address
@@ -424,10 +432,11 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                     <button type="button" disabled={busy} onClick={() => { remove.reset(); setMode(undefined); }}>Cancel</button>
                   </>
                 ) : <>
-                  <button type="button" disabled={busy} onClick={() => { save.reset(); setMode('edit'); }}>Edit Contact</button>
+                  {!readOnlyCard && <button type="button" disabled={busy} onClick={() => { save.reset(); setMode('edit'); }}>Edit Contact</button>}
                   <RawVCard key={card.id} userID={userID} contactID={card.id} />
                   <a className="contact-transfer-link" href={`/api/v1/contacts/${card.id}/export`}>Export Contact</a>
-                  <button type="button" disabled={busy} onClick={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}>Delete Contact</button>
+                  {!readOnlyCard && <button type="button" disabled={busy}
+                    onClick={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}>Delete Contact</button>}
                 </>}
               </>
             )}

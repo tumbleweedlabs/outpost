@@ -9,7 +9,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, u.id AS user_id, u.status AS user_status
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -33,6 +33,9 @@ WHERE connection_id = sqlc.arg(connection_id)
 
 -- name: SetDAVCalendarHome :exec
 UPDATE dav_connections SET calendar_home_url = ? WHERE connection_id = ?;
+
+-- name: SetDAVAddressBookHome :exec
+UPDATE dav_connections SET addressbook_home_url = ? WHERE connection_id = ?;
 
 -- name: SetSyncConnectionState :exec
 UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?;
@@ -67,6 +70,9 @@ SELECT * FROM dav_collections WHERE workspace_id = ? AND id = ?;
 -- name: GetDAVCollectionForCalendar :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND calendar_id = ?;
 
+-- name: GetDAVCollectionForAddressBook :one
+SELECT * FROM dav_collections WHERE workspace_id = ? AND address_book_id = ?;
+
 -- name: MarkDAVCollectionUnavailable :exec
 UPDATE dav_collections SET available = FALSE WHERE workspace_id = ? AND id = ?;
 
@@ -75,8 +81,13 @@ UPDATE dav_collections SET calendar_id = sqlc.arg(calendar_id), sync_token = '',
     name_preference = FALSE, color_preference = FALSE, allow_empty = FALSE
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
+-- name: FollowDAVAddressBookCollection :one
+UPDATE dav_collections SET address_book_id = sqlc.arg(address_book_id), sync_token = '', ctag = '', state = '',
+    detail = '', name_preference = FALSE, color_preference = FALSE, allow_empty = FALSE
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
 -- name: UnfollowDAVCollection :exec
-UPDATE dav_collections SET calendar_id = NULL, sync_token = '', ctag = '', state = '', detail = '', allow_empty = FALSE
+UPDATE dav_collections SET calendar_id = NULL, address_book_id = NULL, sync_token = '', ctag = '', state = '', detail = '', allow_empty = FALSE
 WHERE workspace_id = ? AND id = ?;
 
 -- name: DeleteDAVCollection :exec
@@ -105,6 +116,51 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = TRUE, dav_exposed = FALSE,
     color = sqlc.arg(color)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
+-- name: LinkDAVAddressBook :one
+UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = TRUE
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
+-- name: SetSyncedAddressBookName :exec
+UPDATE address_books SET name = sqlc.arg(name) WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- Keeping copies turns a mirrored Address Book into an ordinary local one.
+-- name: DetachSyncedAddressBook :exec
+UPDATE address_books SET sync_connection_id = NULL, read_only = FALSE WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteAddressBook :exec
+DELETE FROM address_books WHERE workspace_id = ? AND id = ?;
+
+-- name: CountSyncConnectionContacts :one
+SELECT count(*) FROM contacts p
+JOIN address_books a ON a.id = p.address_book_id AND a.workspace_id = p.workspace_id
+WHERE a.workspace_id = ? AND a.sync_connection_id = ?;
+
+-- name: CountAddressBookContacts :one
+SELECT count(*) FROM contacts WHERE workspace_id = ? AND address_book_id = ?;
+
+-- name: ListSyncConnectionAddressBooks :many
+SELECT * FROM address_books WHERE workspace_id = ? AND sync_connection_id = ? ORDER BY id;
+
+-- name: ListAddressBookContactIDs :many
+SELECT id FROM contacts WHERE workspace_id = ? AND address_book_id = ? ORDER BY id;
+
+-- name: ListAddressBookGroupIDs :many
+SELECT id FROM contact_groups WHERE workspace_id = ? AND address_book_id = ? ORDER BY id;
+
+-- name: ListDAVCards :many
+SELECT * FROM dav_cards WHERE collection_id = ?;
+
+-- name: UpsertDAVCard :exec
+INSERT INTO dav_cards (collection_id, href, etag, kind, contact_id, group_id) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (collection_id, href) DO UPDATE SET etag = excluded.etag, kind = excluded.kind,
+    contact_id = excluded.contact_id, group_id = excluded.group_id;
+
+-- name: DeleteDAVCard :exec
+DELETE FROM dav_cards WHERE collection_id = ? AND href = ?;
+
+-- name: DeleteDAVCards :exec
+DELETE FROM dav_cards WHERE collection_id = ?;
 
 -- name: ListDAVObjects :many
 SELECT * FROM dav_objects WHERE collection_id = ?;

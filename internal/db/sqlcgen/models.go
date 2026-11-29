@@ -16,11 +16,13 @@ type ActiveNoteFolder struct {
 }
 
 type AddressBook struct {
-	ID          string `json:"id"`
-	WorkspaceID string `json:"workspace_id"`
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	DavRevision int64  `json:"dav_revision"`
+	ID               string         `json:"id"`
+	WorkspaceID      string         `json:"workspace_id"`
+	Name             string         `json:"name"`
+	Slug             string         `json:"slug"`
+	DavRevision      int64          `json:"dav_revision"`
+	SyncConnectionID sql.NullString `json:"sync_connection_id"`
+	ReadOnly         bool           `json:"read_only"`
 }
 
 type AddressBookDavChange struct {
@@ -184,6 +186,15 @@ type ContactsFtsEntry struct {
 	ContactID string `json:"contact_id"`
 }
 
+type DavCard struct {
+	CollectionID string         `json:"collection_id"`
+	Href         string         `json:"href"`
+	Etag         string         `json:"etag"`
+	Kind         string         `json:"kind"`
+	ContactID    sql.NullString `json:"contact_id"`
+	GroupID      sql.NullString `json:"group_id"`
+}
+
 type DavCollection struct {
 	ID              string         `json:"id"`
 	ConnectionID    string         `json:"connection_id"`
@@ -202,6 +213,7 @@ type DavCollection struct {
 	AllowEmpty      bool           `json:"allow_empty"`
 	NamePreference  bool           `json:"name_preference"`
 	ColorPreference bool           `json:"color_preference"`
+	AddressBookID   sql.NullString `json:"address_book_id"`
 }
 
 type DavConnection struct {
@@ -214,6 +226,7 @@ type DavConnection struct {
 	OauthApplicationID sql.NullString `json:"oauth_application_id"`
 	CredentialCipher   string         `json:"credential_cipher"`
 	CalendarHomeUrl    string         `json:"calendar_home_url"`
+	AddressbookHomeUrl string         `json:"addressbook_home_url"`
 }
 
 type DavObject struct {

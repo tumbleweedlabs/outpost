@@ -50,7 +50,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Move or delete selected Contacts
+         * Move, copy or delete selected Contacts
          * @description Applies to one source Address Book. Every Contact requires its observed ETag. The whole selection is left unchanged if any Contact fails. A problem specific to a selected Contact includes a contact_id extension.
          */
         post: operations["bulkContacts"];
@@ -2540,7 +2540,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Connect a CalDAV account and follow Calendars */
+        /** Connect a CalDAV or CardDAV account and follow Calendars and Address Books */
         post: operations["createCalDAVConnection"];
         delete?: never;
         options?: never;
@@ -2557,7 +2557,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test a CalDAV account and list its Calendars */
+        /** Test a CalDAV or CardDAV account and list its Calendars and Address Books */
         post: operations["discoverCalDAVCalendars"];
         delete?: never;
         options?: never;
@@ -2751,6 +2751,8 @@ export interface components {
             id: string;
             name: string;
             slug: string;
+            /** @description Sync Connection this Address Book is a read-only copy of. */
+            sync_connection_id?: string;
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
         };
@@ -2857,15 +2859,15 @@ export interface components {
         };
         BulkContactsInputBody: {
             /** @enum {string} */
-            action: "move" | "delete";
+            action: "move" | "copy" | "delete";
             contacts: components["schemas"]["BulkContactSelection"][] | null;
-            /** @description Required for a move. Must differ from the source Address Book. */
+            /** @description Required for a move or copy. Must differ from the source Address Book. A copy gets a new identity and leaves the source unchanged, so it also works from a read-only Address Book. */
             destination_book_id?: string;
         };
         BulkContactsOutputBody: {
             /**
              * Format: int64
-             * @description Number of Contacts moved or deleted
+             * @description Number of Contacts moved, copied or deleted
              */
             count: number;
         };
@@ -3185,8 +3187,10 @@ export interface components {
             scope: "dav";
         };
         CreateCalDAVConnectionRequest: {
+            /** @description Address Books from discovery to follow as read-only copies. Others stay available in Settings. */
+            address_books?: components["schemas"]["DiscoveredAddressBook"][] | null;
             /** @description Calendars from discovery to follow. Others stay available in Settings. */
-            calendars: components["schemas"]["DiscoveredCalendar"][] | null;
+            calendars?: components["schemas"]["DiscoveredCalendar"][] | null;
             oauth_grant_id?: string;
             password?: string;
             /** @enum {string} */
@@ -3281,6 +3285,7 @@ export interface components {
             username?: string;
         };
         DavDiscoverOutputBody: {
+            address_books: components["schemas"]["DiscoveredAddressBook"][] | null;
             calendars: components["schemas"]["DiscoveredCalendar"][] | null;
         };
         DavSetupOutputBody: {
@@ -3346,13 +3351,27 @@ export interface components {
             wall_start: string;
         };
         DisconnectCounts: {
+            /**
+             * Format: int64
+             * @description Contacts in Address Books the connection mirrors.
+             */
+            contacts: number;
             /** Format: int64 */
             events: number;
         };
         DisconnectSyncConnectionRequest: {
+            /**
+             * Format: int64
+             * @description Contacts the preview counted.
+             */
+            expected_contacts?: number;
             /** Format: int64 */
             expected_events: number;
             keep_copies?: boolean;
+        };
+        DiscoveredAddressBook: {
+            href: string;
+            name: string;
         };
         DiscoveredCalendar: {
             color?: string;
@@ -5033,7 +5052,8 @@ export interface components {
             latest_seq: number;
         };
         SyncCollectionResource: {
-            /** @description False when the provider no longer lists the collection. A followed collection keeps its cached events until removed. */
+            address_book_id?: string;
+            /** @description False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed. */
             available: boolean;
             calendar_id?: string;
             /** @description Color reported by the provider as #rrggbb. */
@@ -5043,6 +5063,11 @@ export interface components {
             id: string;
             /** @description Name reported by the provider. */
             name: string;
+            /**
+             * @description Whether the collection holds events or contacts.
+             * @enum {string}
+             */
+            pillar: "calendar" | "contacts";
             /** @description Whether the provider lets this account change the collection. */
             remote_writable: boolean;
             /** @enum {string} */
@@ -5253,6 +5278,11 @@ export interface components {
             retention_days: number;
         };
         UnfollowSyncCollectionRequest: {
+            /**
+             * Format: int64
+             * @description Contacts the preview counted. Required when unfollowing an Address Book.
+             */
+            expected_contacts?: number;
             /** Format: int64 */
             expected_events: number;
             keep_copies?: boolean;

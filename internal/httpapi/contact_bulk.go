@@ -6,7 +6,9 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -18,20 +20,20 @@ type bulkContactSelection struct {
 type bulkContactsInput struct {
 	ContactIDInput
 	Body struct {
-		Action            string                 `json:"action" enum:"move,delete"`
-		DestinationBookID string                 `json:"destination_book_id,omitempty" doc:"Required for a move. Must differ from the source Address Book."`
+		Action            string                 `json:"action" enum:"move,copy,delete"`
+		DestinationBookID string                 `json:"destination_book_id,omitempty" doc:"Required for a move or copy. Must differ from the source Address Book. A copy gets a new identity and leaves the source unchanged, so it also works from a read-only Address Book."`
 		Contacts          []bulkContactSelection `json:"contacts" minItems:"1" maxItems:"200"`
 	}
 }
 
 type bulkContactsOutput struct {
 	Body struct {
-		Count int `json:"count" doc:"Number of Contacts moved or deleted"`
+		Count int `json:"count" doc:"Number of Contacts moved, copied or deleted"`
 	}
 }
 
 func registerBulkContacts(api huma.API, deps Dependencies) {
-	op := contactsOperation("bulkContacts", "POST", booksPath+"/{id}/contacts/bulk", "Move or delete selected Contacts")
+	op := contactsOperation("bulkContacts", "POST", booksPath+"/{id}/contacts/bulk", "Move, copy or delete selected Contacts")
 	op.Description = "Applies to one source Address Book. Every Contact requires its observed ETag. The whole selection is left unchanged if any Contact fails. A problem specific to a selected Contact includes a contact_id extension."
 	op.Errors = append(op.Errors, http.StatusConflict, http.StatusPreconditionFailed, http.StatusPreconditionRequired)
 	op.MaxBodyBytes = 64 << 10
@@ -50,22 +52,26 @@ func bulkContacts(ctx context.Context, deps Dependencies, in *bulkContactsInput)
 		return nil, err
 	}
 	dest := in.Body.DestinationBookID
-	if (in.Body.Action == "move") != (dest != "") {
-		return nil, NewProblem(422, "invalid_destination", "Supply a destination Address Book for moves only")
+	copying := in.Body.Action == "copy"
+	if (in.Body.Action != "delete") != (dest != "") {
+		return nil, NewProblem(422, "invalid_destination", "Supply a destination Address Book for moves and copies only")
 	}
 
 	err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := svc.AuthorizeMutation(ctx, q, p, false, false); err != nil {
 			return mapAuthError(ctx, deps.Logger, err)
 		}
-		// All current Address Books are local. The collection owner with write
-		// scope can mutate them. Provider-backed books will also need their own
-		// write capability checked on both sides of a move.
-		if err := checkAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
+		// A copy only reads its source, so it may come from a read-only
+		// Address Book. Moves and deletes change both sides.
+		check := writableAddressBook
+		if copying {
+			check = checkAddressBook
+		}
+		if err := check(ctx, q, p.WorkspaceID, in.ID); err != nil {
 			return err
 		}
 		if dest != "" {
-			if err := checkAddressBook(ctx, q, p.WorkspaceID, dest); err != nil {
+			if err := writableAddressBook(ctx, q, p.WorkspaceID, dest); err != nil {
 				return err
 			}
 			if dest == in.ID {
@@ -91,11 +97,21 @@ func bulkContacts(ctx context.Context, deps Dependencies, in *bulkContactsInput)
 			if err := requireContactMatch(current, item.IfMatch); err != nil {
 				return withBulkContactID(err, item.ID)
 			}
+			if copying {
+				// Copy now so the selection never holds every card at once.
+				if err := copyContact(ctx, deps, q, current, dest); err != nil {
+					return withBulkContactID(err, item.ID)
+				}
+				continue
+			}
 			// Moves and deletes use the row's identity. Drop the vCard before
 			// retaining the selection, since each card can include a photo.
 			current.Card = ""
 			selected = append(selected, current)
 			uids = append(uids, current.Uid)
+		}
+		if copying {
+			return nil
 		}
 		if err := removeContactsFromGroups(ctx, deps, q, p.WorkspaceID, in.ID, uids); err != nil {
 			return err
@@ -126,6 +142,21 @@ func withBulkContactID(err error, id string) error {
 	if errors.As(err, &problem) {
 		return problem.WithExtension("contact_id", id)
 	}
+	return err
+}
+
+// copyContact adds a writable copy of a Contact to another Address Book. The
+// copy gets its own identity, so the source and any provider keep theirs.
+// Custom properties and inline categories travel with the card; Contact Group
+// membership stays with the source Address Book.
+func copyContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.Contact, dest string) error {
+	contactID := id.MustNew(id.PrefixContact)
+	uid := contacts.NormalizeUID(contactID)
+	if err := ensureAvailableAddressObjectUID(ctx, q, current.WorkspaceID, dest, uid); err != nil {
+		return err
+	}
+	_, err := insertContactCard(ctx, deps, q, current.WorkspaceID, dest, contactID, uid, "",
+		contacts.RewriteImportCard(current.Card, "urn:uuid:"+uid, nil))
 	return err
 }
 

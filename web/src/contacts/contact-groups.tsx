@@ -80,10 +80,12 @@ function groupChanged(error: Error | null) {
 
 type DialogAction = { kind: 'create' } | { kind: 'rename' | 'delete'; group: Group };
 
-export function ContactGroupSidebar({ scope, groupID, disabled, select, addMembers }: {
+export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, select, addMembers }: {
   scope: Scope;
   groupID: string;
   disabled: boolean;
+  /** A synced Address Book shows its Groups without the editing actions. */
+  readOnly?: boolean;
   select: (id: string) => void;
   addMembers: (id: string) => void;
 }) {
@@ -107,8 +109,8 @@ export function ContactGroupSidebar({ scope, groupID, disabled, select, addMembe
       </ul>
       {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>More Groups</button>}
-      <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'create' })}>New Group</button>
-      {active && <div className="contact-groups-actions">
+      {!readOnly && <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'create' })}>New Group</button>}
+      {active && !readOnly && <div className="contact-groups-actions">
         <button type="button" disabled={disabled} onClick={() => addMembers(active.id)}>Add members</button>
         <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'rename', group: active })}>Rename Group</button>
         <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'delete', group: active })}>Delete Group</button>
@@ -216,7 +218,7 @@ export function GroupAssignment({ scope, contactIDs, existing, bulk, initialGrou
   );
 }
 
-export function ContactGroupChips({ scope, contactID }: { scope: Scope; contactID: string }) {
+export function ContactGroupChips({ scope, contactID, readOnly }: { scope: Scope; contactID: string; readOnly?: boolean }) {
   const query = useInfiniteQuery({
     queryKey: [...membershipKey(scope), contactID],
     initialPageParam: undefined as string | undefined,
@@ -235,10 +237,10 @@ export function ContactGroupChips({ scope, contactID }: { scope: Scope; contactI
         {memberships.map((group) => (
           <li key={group.id}>
             <span>{group.name}</span>
-            <button type="button" aria-label={'Remove from ' + group.name} disabled={mutation.isPending}
+            {!readOnly && <button type="button" aria-label={'Remove from ' + group.name} disabled={mutation.isPending}
               onClick={() => mutation.mutate({ kind: 'edit', group, body: { remove_contact_ids: [contactID] } })}>
               <span aria-hidden="true">×</span>
-            </button>
+            </button>}
           </li>
         ))}
       </ul>}
@@ -249,7 +251,7 @@ export function ContactGroupChips({ scope, contactID }: { scope: Scope; contactI
       {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>More memberships</button>}
       {(mutation.error || query.error) && <p role="alert">{(mutation.error || query.error)?.message}</p>}
-      {query.isSuccess && <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships}
+      {query.isSuccess && !readOnly && <GroupAssignment scope={scope} contactIDs={[contactID]} existing={memberships}
         disabled={mutation.isPending} />}
     </div>
   );

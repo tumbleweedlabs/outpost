@@ -22,7 +22,8 @@ export function BulkContactDialog({ action, count, destinations, moreBooks, clos
   const destinationID = useId();
   const [bookID, setBookID] = useState('');
   const destination = destinations.find(({ id }) => id === bookID);
-  const move = action === 'move';
+  const move = action !== 'delete';
+  const verb = action === 'copy' ? 'Copy' : 'Move';
 
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -32,10 +33,11 @@ export function BulkContactDialog({ action, count, destinations, moreBooks, clos
   return (
     <dialog ref={dialog} className="contact-bulk-dialog" aria-labelledby={headingID}
       aria-describedby={descriptionID} onClose={close}>
-      <h2 id={headingID}>{move ? `Move ${selectionLabel(count)}` : `Delete ${selectionLabel(count)}?`}</h2>
-      <p id={descriptionID}>{move
-        ? 'Moving removes the selected Contacts from their Groups in this Address Book.'
-        : 'The selected Contacts and their Group memberships will be permanently deleted.'}</p>
+      <h2 id={headingID}>{move ? `${verb} ${selectionLabel(count)}` : `Delete ${selectionLabel(count)}?`}</h2>
+      <p id={descriptionID}>{action === 'copy'
+        ? 'Each copy is a new, editable Contact with the same details. Group memberships are not copied.'
+        : move ? 'Moving removes the selected Contacts from their Groups in this Address Book.'
+          : 'The selected Contacts and their Group memberships will be permanently deleted.'}</p>
       <form aria-labelledby={headingID} onSubmit={(event) => {
         event.preventDefault();
         if (move && !destination) return;
@@ -55,7 +57,7 @@ export function BulkContactDialog({ action, count, destinations, moreBooks, clos
         <div className="contact-bulk-dialog-actions">
           <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
           <button type="submit" disabled={move && !destination}>
-            {move ? 'Move Contacts' : 'Delete Contacts'}
+            {move ? `${verb} Contacts` : 'Delete Contacts'}
           </button>
         </div>
       </form>
