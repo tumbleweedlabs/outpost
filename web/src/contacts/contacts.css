@@ -28,6 +28,11 @@
 .contacts-books nav {
   margin-block-end: 1rem;
 }
+.contacts-book-dav {
+  display: block;
+  padding-block: .25rem;
+  font-size: .875rem;
+}
 .contacts-books button, .contacts-surface button {
   min-height: 2.5rem;
 }

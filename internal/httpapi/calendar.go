@@ -388,6 +388,12 @@ func registerCalendars(api huma.API, deps Dependencies) {
 					return nil, err
 				}
 			}
+			if row.SyncConnectionID.Valid && row.DavExposed != before.DavExposed {
+				// Settings shows the same switch with the provider account.
+				if err := recordCalendarChange(ctx, deps, q, workspace, "sync_connection", row.SyncConnectionID.String, "", "", wsync.OpUpsert); err != nil {
+					return nil, err
+				}
+			}
 			out := calendarJSON(row)
 			err = recordCalendarChange(ctx, deps, q, workspace, "calendar", row.ID, "", out.ETag, wsync.OpUpsert)
 			return out, err

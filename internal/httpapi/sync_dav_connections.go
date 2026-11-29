@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ type SyncCollectionResource struct {
 	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only."`
 	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed."`
 	Followed       bool   `json:"followed"`
+	DAVExposed     bool   `json:"dav_exposed" doc:"Whether native CalDAV and CardDAV clients see this followed collection through Outpost. Off until the User turns it on."`
 	CalendarID     string `json:"calendar_id,omitempty"`
 	AddressBookID  string `json:"address_book_id,omitempty"`
 	State          string `json:"state,omitempty" enum:"error,empty_guard"`
@@ -248,6 +250,7 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 
 	registerDAVCollections(api, deps)
 	registerDAVConflicts(api, deps)
+	registerDAVExposure(api, deps)
 }
 
 // connectProviderAccount stores a new provider account, follows the chosen
@@ -595,8 +598,14 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			ReadOnly:    davAccountReadOnly(row.Kind, row.ReadOnly), PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
 			ConflictPolicy: row.ConflictPolicy,
 		}
+		exposed, err := q.ListDAVExposedCollectionIDs(ctx, sqlcgen.ListDAVExposedCollectionIDsParams{WorkspaceID: workspace, ConnectionID: row.ID})
+		if err != nil {
+			return nil, err
+		}
 		for _, collection := range collections {
-			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))
+			item := collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly))
+			item.DAVExposed = slices.Contains(exposed, collection.ID)
+			resource.Collections = append(resource.Collections, item)
 		}
 		if row.Kind == googleKind {
 			resource.Webhooks, resource.WebhooksDetail, err = googleWebhookState(ctx, q, workspace, row.ID, webhooks, collections, now)

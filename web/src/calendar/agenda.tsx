@@ -549,7 +549,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
               <legend>{calendarForm === 'new' ? 'New calendar' : 'Edit calendar'}</legend>
               <label>Calendar name<input name="name" required maxLength={128} autoFocus defaultValue={calendarForm === 'new' ? '' : calendarForm.name} /></label>
               {calendarForm !== 'new' && <label>Calendar color<input type="color" name="color" defaultValue={calendarForm.color} /></label>}
-              {calendarForm !== 'new' && <label><input type="checkbox" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Expose over DAV</label>}
+              {calendarForm !== 'new' && <label><input type="checkbox" role="switch" name="dav_exposed" defaultChecked={calendarForm.dav_exposed} /> Show to DAV clients</label>}
               {calendarFieldsChanged && <p role="status">The Calendar settings changed. Reload the Calendar before saving.</p>}
               {calendarFieldsChanged && currentCalendar && <button className="secondary-button" type="button" onClick={() => {
                 setCalendarForm(currentCalendar);

@@ -41,6 +41,9 @@ type davProvider struct {
 	// beforeWrite runs, without the lock, before a write is applied. It
 	// sees the member and the uploaded body.
 	beforeWrite func(member, body string)
+	// beforeRead runs, without the lock, before a PROPFIND or REPORT is
+	// answered. It sees the method and the path.
+	beforeRead func(method, path string)
 	// noWriteETag leaves the ETag header off successful PUT replies.
 	noWriteETag bool
 	// writeRedirect, when set, answers every write with a redirect there.
@@ -111,6 +114,12 @@ func (p *davProvider) onWrite(fn func(member, body string)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.beforeWrite = fn
+}
+
+func (p *davProvider) onRead(fn func(method, path string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.beforeRead = fn
 }
 
 func (p *davProvider) setNoWriteETag() {
@@ -260,11 +269,14 @@ func (p *davProvider) ctag(c *davProviderCollection) string {
 
 func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	p.mu.Lock()
-	oauth := p.oauth
+	oauth, read := p.oauth, p.beforeRead
 	p.mu.Unlock()
 	if strings.HasPrefix(req.URL.Path, "/oauth/") && oauth != nil {
 		oauth(w, req)
 		return
+	}
+	if read != nil && (req.Method == "PROPFIND" || req.Method == "REPORT") {
+		read(req.Method, req.URL.Path)
 	}
 	body, _ := io.ReadAll(req.Body)
 	p.mu.Lock()

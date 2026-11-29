@@ -85,7 +85,9 @@ func davObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.Da
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", "", err
 	}
-	return strings.TrimSuffix(collection.Href, "/") + "/" + davEventName(event.ID, sql.NullString{}), "", nil
+	// A new event keeps the member name a native client chose, so a phone and
+	// the provider agree on its URL.
+	return strings.TrimSuffix(collection.Href, "/") + "/" + davMemberSegment(davEventName(event.ID, event.DavName)), "", nil
 }
 
 // noteDAVPut records, in the transaction of a local change, that the event

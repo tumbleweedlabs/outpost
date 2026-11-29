@@ -44,8 +44,12 @@ func (d cardDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 	switch r.Method {
 	case http.MethodOptions:
 		if d.target.kind != davAddressBookHomeResource {
-			if _, err := d.addressBook(r.Context(), d.store.Queries()); err != nil {
+			book, err := d.addressBook(r.Context(), d.store.Queries())
+			if err != nil {
 				return err
+			}
+			if book.ReadOnly {
+				allow = strings.TrimSuffix(allow, ", PUT, DELETE")
 			}
 		}
 		w.Header().Set("Allow", allow)
