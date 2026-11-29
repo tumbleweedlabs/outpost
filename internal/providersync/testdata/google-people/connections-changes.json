@@ -1,0 +1,17 @@
+{
+  "connections": [
+    {
+      "resourceName": "people/c1002",
+      "etag": "%EgUBAi43PRoEAQIFByIMWFhRY3FtR0VWOUU9",
+      "metadata": {"sources": [{"type": "CONTACT", "id": "3ea"}], "deleted": true, "objectType": "PERSON"}
+    },
+    {
+      "resourceName": "people/c1003",
+      "etag": "%EgUBAi43PRoEAQIFByIMM0JkWm1pY0hBY009",
+      "metadata": {"sources": [{"type": "CONTACT", "id": "3eb", "updateTime": "2027-02-03T10:00:00Z"}], "objectType": "PERSON"},
+      "names": [{"metadata": {"primary": true}, "displayName": "Grace Hopper", "familyName": "Hopper", "givenName": "Grace"}],
+      "emailAddresses": [{"metadata": {"primary": true}, "value": "grace@example.test", "type": "other", "formattedType": "Other"}]
+    }
+  ],
+  "nextSyncToken": "EMeT5o6sMxoECAEQAw"
+}

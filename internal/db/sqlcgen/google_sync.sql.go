@@ -9,6 +9,29 @@ import (
 	"context"
 )
 
+const deleteGoogleContact = `-- name: DeleteGoogleContact :exec
+DELETE FROM google_contacts WHERE collection_id = ? AND resource_name = ?
+`
+
+type DeleteGoogleContactParams struct {
+	CollectionID string `json:"collection_id"`
+	ResourceName string `json:"resource_name"`
+}
+
+func (q *Queries) DeleteGoogleContact(ctx context.Context, arg DeleteGoogleContactParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGoogleContact, arg.CollectionID, arg.ResourceName)
+	return err
+}
+
+const deleteGoogleContacts = `-- name: DeleteGoogleContacts :exec
+DELETE FROM google_contacts WHERE collection_id = ?
+`
+
+func (q *Queries) DeleteGoogleContacts(ctx context.Context, collectionID string) error {
+	_, err := q.db.ExecContext(ctx, deleteGoogleContacts, collectionID)
+	return err
+}
+
 const deleteGoogleItem = `-- name: DeleteGoogleItem :exec
 DELETE FROM google_calendar_items WHERE collection_id = ? AND google_id = ?
 `
@@ -30,6 +53,33 @@ DELETE FROM google_calendar_items WHERE collection_id = ?
 func (q *Queries) DeleteGoogleItems(ctx context.Context, collectionID string) error {
 	_, err := q.db.ExecContext(ctx, deleteGoogleItems, collectionID)
 	return err
+}
+
+const listGoogleContacts = `-- name: ListGoogleContacts :many
+SELECT collection_id, resource_name, data FROM google_contacts WHERE collection_id = ? ORDER BY resource_name
+`
+
+func (q *Queries) ListGoogleContacts(ctx context.Context, collectionID string) ([]GoogleContact, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleContacts, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoogleContact{}
+	for rows.Next() {
+		var i GoogleContact
+		if err := rows.Scan(&i.CollectionID, &i.ResourceName, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listGoogleItems = `-- name: ListGoogleItems :many
@@ -62,6 +112,36 @@ func (q *Queries) ListGoogleItems(ctx context.Context, collectionID string) ([]G
 		return nil, err
 	}
 	return items, nil
+}
+
+const setDAVContactsScopeMissing = `-- name: SetDAVContactsScopeMissing :exec
+UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?
+`
+
+type SetDAVContactsScopeMissingParams struct {
+	ContactsScopeMissing bool   `json:"contacts_scope_missing"`
+	ConnectionID         string `json:"connection_id"`
+}
+
+func (q *Queries) SetDAVContactsScopeMissing(ctx context.Context, arg SetDAVContactsScopeMissingParams) error {
+	_, err := q.db.ExecContext(ctx, setDAVContactsScopeMissing, arg.ContactsScopeMissing, arg.ConnectionID)
+	return err
+}
+
+const upsertGoogleContact = `-- name: UpsertGoogleContact :exec
+INSERT INTO google_contacts (collection_id, resource_name, data) VALUES (?, ?, ?)
+ON CONFLICT (collection_id, resource_name) DO UPDATE SET data = excluded.data
+`
+
+type UpsertGoogleContactParams struct {
+	CollectionID string `json:"collection_id"`
+	ResourceName string `json:"resource_name"`
+	Data         string `json:"data"`
+}
+
+func (q *Queries) UpsertGoogleContact(ctx context.Context, arg UpsertGoogleContactParams) error {
+	_, err := q.db.ExecContext(ctx, upsertGoogleContact, arg.CollectionID, arg.ResourceName, arg.Data)
+	return err
 }
 
 const upsertGoogleItem = `-- name: UpsertGoogleItem :exec

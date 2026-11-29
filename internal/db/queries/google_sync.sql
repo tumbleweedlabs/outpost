@@ -10,3 +10,19 @@ DELETE FROM google_calendar_items WHERE collection_id = ? AND google_id = ?;
 
 -- name: DeleteGoogleItems :exec
 DELETE FROM google_calendar_items WHERE collection_id = ?;
+
+-- name: ListGoogleContacts :many
+SELECT * FROM google_contacts WHERE collection_id = ? ORDER BY resource_name;
+
+-- name: UpsertGoogleContact :exec
+INSERT INTO google_contacts (collection_id, resource_name, data) VALUES (?, ?, ?)
+ON CONFLICT (collection_id, resource_name) DO UPDATE SET data = excluded.data;
+
+-- name: DeleteGoogleContact :exec
+DELETE FROM google_contacts WHERE collection_id = ? AND resource_name = ?;
+
+-- name: DeleteGoogleContacts :exec
+DELETE FROM google_contacts WHERE collection_id = ?;
+
+-- name: SetDAVContactsScopeMissing :exec
+UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?;
