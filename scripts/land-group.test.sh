@@ -524,6 +524,23 @@ LOG
         "e2e smoke.e2e.ts:3613|go-test example.com/landtest/calc TestAdd|vitest src/contacts/search.test.ts|"
 }
 
+# Acknowledgement order survives a clock that steps back, and ready_at stays
+# fixed-width text.
+test_ack_order_survives_clock_steps() {
+    setup ack_order
+    ticket 51 "First handoff" 'echo first >first.txt'
+    ticket 52 "Second handoff" 'echo second >second.txt'
+    ticket 53 "Third handoff" 'echo third >third.txt'
+    LAND_GROUP_CLOCK_MS=1795920790099 ack 51
+    LAND_GROUP_CLOCK_MS=1795920789500 ack 52
+    ack 53
+    assert_eq "$("$script" list | awk '$2 ~ /^#5[123]$/ {printf "%s,", $2}')" "#51,#52,#53,"
+    assert_eq "$(ticket_field 51 .ready_at)" "2026-11-29T02:53:10.099Z"
+    assert_eq "$(ticket_field 52 .ready_at)" "2026-11-29T02:53:10.100Z"
+    [[ $(ticket_field 53 .ready_at) =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]] ||
+        fail "ready_at is not a fixed-width UTC timestamp: $(ticket_field 53 .ready_at)"
+}
+
 base_path=$PATH
 lint
 run test_dependency_order
@@ -536,6 +553,7 @@ run test_hosted_infrastructure
 run test_default_selection
 run test_bisect_new_package
 run test_bisect_plan_parses_reporters
+run test_ack_order_survives_clock_steps
 
 if ((failures)); then
     printf '%d land-group test(s) failed\n' "$failures" >&2
