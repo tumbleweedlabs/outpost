@@ -393,3 +393,101 @@ func TestCalendarImportResumesAfterCommittedBatchHTTP(t *testing.T) {
 		t.Fatalf("expected the recovered job to have two attempts: %s", body)
 	}
 }
+
+// Detaching an occurrence through the REST editor and then importing over it
+// both go through the shared Calendar mutation path: the export carries the
+// detached occurrence, Skip keeps it, and Update replaces the whole series.
+func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	headers := sameOriginHeaders(f.ti)
+	enqueue := func(payload map[string]any) importProgress {
+		t.Helper()
+		res, body := doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath, payload, f.aliceCookie, headers)
+		assertAccountStatus(t, res, body, 202, "")
+		return awaitCalendarImport(t, f, res.Header.Get("Location"))
+	}
+	occurrences := func() string {
+		t.Helper()
+		res, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/calendar/occurrences?start=2027-03-14&end=2027-03-17&timezone=UTC", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, res, body, 200, "")
+		return string(body)
+	}
+
+	original := transferEnvelope + transferOverride + transferMaster + transferEnd
+	imported := enqueue(map[string]any{"new_calendar_name": "Detached", "icalendar": original})
+	_, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
+	rows := decodeIsolation[struct{ Items []httpapi.CalendarEventResource }](t, body).Items
+	if len(rows) != 1 {
+		t.Fatalf("expected one imported series: %s", body)
+	}
+	series := readScopedEvent(t, f, rows[0].ID)
+	headers["If-Match"] = series.ETag
+	var first string
+	for _, item := range decodeIsolation[struct{ Items []httpapi.CalendarEventResource }](t, []byte(occurrences())).Items {
+		if item.Summary == "Workshop" {
+			first = item.RecurrenceID
+		}
+	}
+	if first == "" {
+		t.Fatal("no unmodified occurrence to detach")
+	}
+	res, body := doJSONReq(t, f.ti, http.MethodPatch, scopedEventPath(series.ID, "occurrence", first),
+		map[string]string{"summary": "Detached here"}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, body, 200, "")
+	delete(headers, "If-Match")
+
+	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+series.ID+"/export", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	exported := string(body)
+	for _, want := range []string{"SUMMARY:Detached here", "SUMMARY:Moved occurrence", "X-OVERRIDE:keep me", "X-ORIGINAL;X-DETAIL=\"a:b\":folded\r\n value"} {
+		if !strings.Contains(exported, want) {
+			t.Fatalf("export lost %q:\n%s", want, exported)
+		}
+	}
+	if got := occurrences(); !strings.Contains(got, "Detached here") || !strings.Contains(got, "Moved occurrence") {
+		t.Fatalf("expected both detached occurrences: %s", got)
+	}
+
+	repeat := map[string]any{"calendar_id": imported.CalendarID, "icalendar": exported}
+	if got := enqueue(repeat); got.Skipped != 1 || got.Created != 0 || got.Updated != 0 {
+		t.Fatalf("re-importing the export should skip the series: %+v", got)
+	}
+
+	// Updating from the original source removes the occurrence detached in
+	// Outpost and keeps the source's own exception.
+	res, body = doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath+"/preview",
+		map[string]any{"calendar_id": imported.CalendarID, "icalendar": original}, f.aliceCookie, headers)
+	assertAccountStatus(t, res, body, 200, "")
+	collisions := decodeIsolation[importPreview](t, body).Collisions
+	if len(collisions) != 1 || collisions[0].UID != "series@example.test" {
+		t.Fatalf("expected the series to match: %s", body)
+	}
+	update := map[string]any{
+		"calendar_id": imported.CalendarID, "icalendar": original, "duplicate_policy": "update",
+		"expected_etags": map[string]string{collisions[0].UID: collisions[0].ETag},
+	}
+	if got := enqueue(update); got.Updated != 1 {
+		t.Fatalf("update did not replace the detached series: %+v", got)
+	}
+	if got := occurrences(); strings.Contains(got, "Detached here") || !strings.Contains(got, "Moved occurrence") {
+		t.Fatalf("update kept the Outpost-only detached occurrence: %s", got)
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+series.ID+"/export", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	if string(body) != original {
+		t.Fatalf("update did not restore the source bytes:\n%s", body)
+	}
+
+	res, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	var operations []string
+	for _, change := range decodeIsolation[struct{ Items []httpapi.SyncChangeItem }](t, body).Items {
+		if change.ResourceID == series.ID {
+			operations = append(operations, string(change.Op))
+		}
+	}
+	if got := strings.Join(operations, ","); got != "upsert,upsert,upsert" {
+		t.Fatalf("expected import, detach and update changes for the series, got %q", got)
+	}
+}
