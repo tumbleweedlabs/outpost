@@ -133,6 +133,16 @@ func moveContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cur
 	if err := ensureAvailableAddressObjectUID(ctx, q, current.WorkspaceID, dest, current.Uid); err != nil {
 		return err
 	}
+	// The card keeps its DAV member name, so the name must be free at the destination.
+	taken, err := q.HasDAVAddressObjectName(ctx, sqlcgen.HasDAVAddressObjectNameParams{
+		WorkspaceID: current.WorkspaceID, AddressBookID: dest, Name: davCardName(current.ID, current.DavName),
+	})
+	if err != nil {
+		return err
+	}
+	if taken.Bool {
+		return NewProblem(409, "duplicate_contact_name", "The destination Address Book already contains a card at this DAV URL")
+	}
 	row, err := q.MoveContact(ctx, sqlcgen.MoveContactParams{
 		WorkspaceID: current.WorkspaceID, ID: current.ID, AddressBookID: dest,
 	})

@@ -26,6 +26,8 @@ func davEventSegment(id string, name sql.NullString) string {
 	return url.PathEscape(davEventName(id, name))
 }
 
+func davMemberSegment(name string) string { return url.PathEscape(name) }
+
 func davEventName(id string, name sql.NullString) string {
 	if name.Valid {
 		return name.String

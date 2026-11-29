@@ -1,0 +1,213 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/dav"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+)
+
+func (d cardDAVRequest) readCard(w http.ResponseWriter, r *http.Request) error {
+	var object davAddressObject
+	var tag string
+	err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		book, err := d.addressBook(ctx, q)
+		if err != nil {
+			return err
+		}
+		object, err = d.object(ctx, q, book.ID)
+		if err != nil {
+			return err
+		}
+		tag = object.etag()
+		_, err = d.checkCardDAVIf(r, q, book, tag)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", tag)
+	status := davPreconditionStatus(r, tag, false, false)
+	if status == http.StatusNotModified {
+		w.WriteHeader(status)
+		return nil
+	}
+	if status != 0 {
+		return davFailure{status: status}
+	}
+	card := object.card()
+	w.Header().Set("Content-Type", cardContentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(card)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = io.WriteString(w, card)
+	}
+	return nil
+}
+
+func (d cardDAVRequest) writeCard(w http.ResponseWriter, r *http.Request) error {
+	var entry contacts.ImportEntry
+	var payloadErr error
+	if r.Method == http.MethodPut {
+		entry, payloadErr = readDAVCard(w, r)
+	}
+	var etag string
+	var created bool
+	err := d.store.WriteTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := d.authorizeWrite(ctx, q); err != nil {
+			return err
+		}
+		book, err := d.addressBook(ctx, q)
+		if err != nil {
+			return err
+		}
+		current, err := d.object(ctx, q, book.ID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		created = errors.Is(err, sql.ErrNoRows)
+		if created && r.Method == http.MethodDelete {
+			return sql.ErrNoRows
+		}
+		tag := ""
+		if !created {
+			tag = current.etag()
+		}
+		ifMatch, err := d.checkCardDAVIf(r, q, book, tag)
+		if err != nil {
+			return err
+		}
+		if status := davPreconditionStatus(r, tag, true, ifMatch); status != 0 {
+			return davFailure{status: status}
+		}
+		if r.Method == http.MethodDelete {
+			return d.deleteCard(ctx, q, current)
+		}
+		if payloadErr != nil {
+			return payloadErr
+		}
+		if created {
+			etag, err = d.createCard(ctx, q, book, entry)
+		} else {
+			etag, err = d.replaceCard(ctx, q, current, entry)
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if r.Method == http.MethodPut {
+		w.Header().Set("ETag", etag)
+	}
+	if created {
+		w.Header().Set("Location", d.target.href)
+		w.WriteHeader(http.StatusCreated)
+	} else {
+		w.WriteHeader(http.StatusNoContent)
+	}
+	return nil
+}
+
+// readDAVCard validates a PUT body before the write transaction starts.
+func readDAVCard(w http.ResponseWriter, r *http.Request) (contacts.ImportEntry, error) {
+	if !hasDAVMediaType(r, "text/vcard", "text/x-vcard", "text/directory") {
+		return contacts.ImportEntry{}, cardDAVError(http.StatusForbidden, "supported-address-data")
+	}
+	raw, err := readDAVBody(w, r, contacts.MaxCardBytes)
+	if err != nil {
+		return contacts.ImportEntry{}, err
+	}
+	entry, err := contacts.InspectDAV(string(raw))
+	if err != nil {
+		return entry, cardDAVError(http.StatusForbidden, "valid-address-data")
+	}
+	if entry.Group {
+		if _, err := validateGroupName(entry.Name); err != nil {
+			return entry, cardDAVError(http.StatusForbidden, "valid-address-data")
+		}
+	}
+	return entry, nil
+}
+
+func (d cardDAVRequest) uidConflict(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, uid string) error {
+	person, group, err := addressObjectWithUID(ctx, q, d.caller.workspaceID, book.ID, uid)
+	if err != nil {
+		return err
+	}
+	object := davAddressObject{contact: person, group: group}
+	if person.ID == "" && group.ID == "" {
+		return nil
+	}
+	href := davAddressBookPath(d.handle, book.Slug) + davMemberSegment(object.name())
+	return cardDAVError(http.StatusForbidden, "no-uid-conflict", dav.TextProperty("href", href))
+}
+
+// createCard stores the exact client bytes under the client's member name.
+func (d cardDAVRequest) createCard(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, entry contacts.ImportEntry) (string, error) {
+	if err := d.uidConflict(ctx, q, book, entry.UID); err != nil {
+		return "", err
+	}
+	if entry.Group {
+		projected, err := contacts.ParseGroupCard(entry.Card)
+		if err != nil {
+			return "", cardDAVError(http.StatusForbidden, "valid-address-data")
+		}
+		groupID, err := id.New(id.PrefixContactGroup)
+		if err != nil {
+			return "", err
+		}
+		row, err := insertContactGroupCard(ctx, d.deps, q, d.caller.workspaceID, book.ID, groupID, d.target.name, entry.Card, projected)
+		return contactGroupETag(row.ID, row.Version), err
+	}
+	contactID, err := id.New(id.PrefixContact)
+	if err != nil {
+		return "", err
+	}
+	row, err := insertContactCard(ctx, d.deps, q, d.caller.workspaceID, book.ID, contactID, entry.UID, d.target.name, entry.Card)
+	return contactETag(row), err
+}
+
+// replaceCard keeps the card's identity. A Contact stays a Contact and a
+// Contact Group stays a Contact Group.
+func (d cardDAVRequest) replaceCard(ctx context.Context, q *sqlcgen.Queries, current davAddressObject, entry contacts.ImportEntry) (string, error) {
+	if current.uid() != entry.UID {
+		return "", cardDAVError(http.StatusForbidden, "no-uid-conflict", dav.TextProperty("href", d.target.href))
+	}
+	if current.isGroup() != entry.Group {
+		return "", cardDAVError(http.StatusForbidden, "valid-address-data")
+	}
+	if !entry.Group {
+		row, err := replaceContactCard(ctx, d.deps, q, current.contact, entry.Card)
+		return contactETag(row), err
+	}
+	if entry.Card == current.group.Card {
+		return current.etag(), nil
+	}
+	before, err := contacts.ParseGroupCard(current.group.Card)
+	if err != nil {
+		return "", err
+	}
+	after, err := contacts.ParseGroupCard(entry.Card)
+	if err != nil {
+		return "", cardDAVError(http.StatusForbidden, "valid-address-data")
+	}
+	row, err := persistContactGroupUpdate(ctx, d.deps, q, current.group, after.Name, entry.Card,
+		memberDifference(after.MemberUIDs, before.MemberUIDs), memberDifference(before.MemberUIDs, after.MemberUIDs))
+	return contactGroupETag(row.ID, row.Version), err
+}
+
+// Deleting a Contact also removes it from its Contact Groups, as in the
+// browser. Deleting a Contact Group keeps its member Contacts.
+func (d cardDAVRequest) deleteCard(ctx context.Context, q *sqlcgen.Queries, current davAddressObject) error {
+	if current.isGroup() {
+		return deleteContactGroupRow(ctx, d.deps, q, current.group)
+	}
+	return deleteContact(ctx, d.deps, q, current.contact)
+}

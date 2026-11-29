@@ -387,7 +387,7 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "group-upgrade@example.test", "group-upgrade", isolationPassword)
-	book := groupBook(t, isolationFixture{ti: older, aliceCookie: cookie}, "Existing Address Book")
+	book := addressBooksPath + "/" + seedLegacyAddressBook(t, older, user.WorkspaceID, "existing-address-book", "Existing Address Book")
 	contactID := id.MustNew(id.PrefixContact)
 	card := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + contactID + "\r\nFN:Ada\r\nN:;Ada;;;\r\nEND:VCARD\r\n"
 	// Use the previous version's schema since the current Contact route writes UID.

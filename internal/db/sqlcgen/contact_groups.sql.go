@@ -52,18 +52,19 @@ func (q *Queries) CheckContactGroupInBook(ctx context.Context, arg CheckContactG
 }
 
 const createContactGroup = `-- name: CreateContactGroup :one
-INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card)
-VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING RETURNING id, workspace_id, address_book_id, uid, name, card, version
+INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card, dav_name)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT DO NOTHING RETURNING id, workspace_id, address_book_id, uid, name, card, version, dav_name
 `
 
 type CreateContactGroupParams struct {
-	ID            string `json:"id"`
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	Uid           string `json:"uid"`
-	Name          string `json:"name"`
-	Card          string `json:"card"`
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspace_id"`
+	AddressBookID string         `json:"address_book_id"`
+	Uid           string         `json:"uid"`
+	Name          string         `json:"name"`
+	Card          string         `json:"card"`
+	DavName       sql.NullString `json:"dav_name"`
 }
 
 func (q *Queries) CreateContactGroup(ctx context.Context, arg CreateContactGroupParams) (ContactGroup, error) {
@@ -74,6 +75,7 @@ func (q *Queries) CreateContactGroup(ctx context.Context, arg CreateContactGroup
 		arg.Uid,
 		arg.Name,
 		arg.Card,
+		arg.DavName,
 	)
 	var i ContactGroup
 	err := row.Scan(
@@ -84,6 +86,7 @@ func (q *Queries) CreateContactGroup(ctx context.Context, arg CreateContactGroup
 		&i.Name,
 		&i.Card,
 		&i.Version,
+		&i.DavName,
 	)
 	return i, err
 }
@@ -117,7 +120,7 @@ func (q *Queries) DeleteContactGroupMember(ctx context.Context, arg DeleteContac
 }
 
 const getContactGroup = `-- name: GetContactGroup :one
-SELECT id, workspace_id, address_book_id, uid, name, card, version FROM contact_groups WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, address_book_id, uid, name, card, version, dav_name FROM contact_groups WHERE workspace_id = ? AND id = ?
 `
 
 type GetContactGroupParams struct {
@@ -136,6 +139,7 @@ func (q *Queries) GetContactGroup(ctx context.Context, arg GetContactGroupParams
 		&i.Name,
 		&i.Card,
 		&i.Version,
+		&i.DavName,
 	)
 	return i, err
 }
@@ -332,7 +336,7 @@ func (q *Queries) ListGroupsForContact(ctx context.Context, arg ListGroupsForCon
 
 const updateContactGroup = `-- name: UpdateContactGroup :one
 UPDATE OR IGNORE contact_groups SET name = ?, card = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, uid, name, card, version
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, uid, name, card, version, dav_name
 `
 
 type UpdateContactGroupParams struct {
@@ -358,6 +362,7 @@ func (q *Queries) UpdateContactGroup(ctx context.Context, arg UpdateContactGroup
 		&i.Name,
 		&i.Card,
 		&i.Version,
+		&i.DavName,
 	)
 	return i, err
 }

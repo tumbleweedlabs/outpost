@@ -100,6 +100,19 @@
   multiple events, and sync changes and deletions incrementally. Collection
   renames, Apple calendar colors, and order changes keep the same CalDAV URL
   and appear in Calendar. Recreating a collection invalidates old sync tokens.
+- Apple Contacts, DAVx⁵, Thunderbird and other CardDAV clients can sync local
+  Address Books. Discovery starts at `/.well-known/carddav` and uses the same
+  server URL, username and App Password as CalDAV. Each Address Book has a
+  stable URL at `/dav/<handle>/contacts/<slug>/`, listed in
+  **Settings → Sync & DAV**. Clients read and write Contact cards and Contact
+  Group cards, both Apple `X-ADDRESSBOOKSERVER-MEMBER` and vCard 4.0
+  `KIND:group` style, as the exact vCard bytes they sent. Browser edits keep
+  custom labels and unknown fields, and DAV changes appear in Contacts right
+  away. Clients can search with `addressbook-query`, fetch several cards at
+  once, and sync changes and deletions incrementally. `GET /api/v1/me/dav`
+  adds `calendar_home_url` and `contacts_home_url`. A bulk move now returns
+  `409 duplicate_contact_name` when the destination already holds a card at
+  the same DAV URL. The OPTIONS `DAV` header now lists `addressbook`.
 
 - Create, rename, and delete Contact Groups within an Address Book. Filter by
   Group, assign selected Contacts in bulk, or change membership from a Contact
