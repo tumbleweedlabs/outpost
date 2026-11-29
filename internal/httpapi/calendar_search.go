@@ -58,12 +58,12 @@ func registerCalendarSearch(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		result, err := searchCalendar(ctx, store, principal.WorkspaceID, *in)
+		result, err := searchCalendar(ctx, store, principal.WorkspaceID, deps.Clock.Now(), *in)
 		return &calendarSearchOutput{privateCalendar, result}, calendarError(ctx, deps, err)
 	})
 }
 
-func searchCalendar(ctx context.Context, store *db.Store, workspace string, in calendarSearchInput) (calendarSearchResults, error) {
+func searchCalendar(ctx context.Context, store *db.Store, workspace string, now time.Time, in calendarSearchInput) (calendarSearchResults, error) {
 	result := calendarSearchResults{Page: pagination.Page[calendarSearchHit]{Items: []calendarSearchHit{}}}
 	in.Query = strings.TrimSpace(in.Query)
 	scope := fmt.Sprintf("%x:", sha256.Sum256([]byte(strings.Join(
@@ -208,6 +208,23 @@ WHERE calendar_fts MATCH ?4 AND e.workspace_id = ?5
 				}
 				result.HasMore, result.NextCursor = true, &next
 				break
+			}
+			if window == nil && source == "" {
+				// A series hit opens its next occurrence that shows the series text.
+				event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: hit.ID})
+				if err != nil {
+					return err
+				}
+				if event.Recurring {
+					occurrence, ok, err := calendar.NextOccurrence(ctx, event.Ical, now, "")
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					result.Incomplete = result.Incomplete || err != nil
+					if ok {
+						hit.Start, hit.RecurrenceID = occurrence.Start, occurrence.RecurrenceID
+					}
+				}
 			}
 			hit.SummaryHighlight = fts.Highlights(marked, summary)
 			for _, text := range []string{location, attendees, description} {

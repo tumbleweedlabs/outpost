@@ -96,7 +96,7 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 		}
 		if store != nil && (pillar == "" || pillar == "calendar") {
 			wg.Go(func() {
-				calendarResults, calendarErr = searchCalendar(ctx, store, principal.WorkspaceID, calendarSearchInput{
+				calendarResults, calendarErr = searchCalendar(ctx, store, principal.WorkspaceID, deps.Clock.Now(), calendarSearchInput{
 					Query: query, Limit: input.Limit,
 				})
 			})

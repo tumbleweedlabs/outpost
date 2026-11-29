@@ -90,9 +90,10 @@ writer gets it in its own transaction without calling an indexing function:
 
 - Insert, iCalendar update and delete each replace or remove the event's rows. This covers interactive edits, occurrence and following splits, DAV writes, bulk upserts and future sync, and cascading Calendar and Workspace deletes.
 - The triggers call `outpost_calendar_search_documents`, a deterministic SQL function registered by `internal/db`. Every connection that writes events must load that package. Outpost's own connections do; an external SQLite shell cannot write events.
-- Each event has one row for the series master and one per changed, uncancelled exception. Generated occurrences are not stored, so an unbounded series costs one row.
+- Each event has one row for the series master and one per uncancelled exception whose summary, location, attendees or description differ from it. Generated occurrences and exceptions that only move an instance are not stored, so a series costs one row however many instances are dragged.
 
 `GET /api/v1/calendar/search` accepts optional `calendar_id` and a `start`/`end` range of at most 93 days in a viewer `timezone`.
-With a range, each matching row is expanded to check that one of its occurrences overlaps the range; a series hit reports its first matching occurrence.
+With a range, each matching row is expanded to check that one of its occurrences overlaps the range; a series hit reports its first matching occurrence. Without a range, a series hit reports its next occurrence within a year, or the series start if there is none.
+Results stay in relevance order inside a range, like every per-pillar search; sort overrides are a later addition. A range search has no SQL limit: each page rescans the remaining matches until it fills, which the 93-day bound keeps affordable.
 The cursor is bound to the authenticated Workspace, query and filters, and tracks live BM25 rank like Contacts.
 Results open `/calendar?event=<ID>&occurrence=<recurrence ID>&occurrenceDate=<day>`; the Agenda reads that occurrence through `GET /api/v1/calendar/events/{id}/occurrence` when it is outside the loaded period.
