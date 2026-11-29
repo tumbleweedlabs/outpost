@@ -92,8 +92,10 @@
   App Passwords or OAuth tokens with the `dav` scope. Event resources share
   Agenda data and preserve the original iCalendar bytes. Supply `If-Match`
   when replacing or deleting an event and `If-None-Match: *` for create-only
-  retries. This initial endpoint supports discovery and event CRUD. Collection
-  reports and incremental sync are tracked in #189.
+  retries. CalDAV clients can query a range of event occurrences, fetch
+  multiple events, and sync changes and deletions incrementally. Collection
+  renames, Apple calendar colors, and order changes keep the same CalDAV URL
+  and appear in Calendar. Recreating a collection invalidates old sync tokens.
 
 - Create, rename, and delete Contact Groups within an Address Book. Filter by
   Group, assign selected Contacts in bulk, or change membership from a Contact
@@ -136,6 +138,21 @@
   Book and Group filters. The Command Palette includes Contacts results and
   supports the `contacts:` selector. The authenticated Contacts search API is
   available at `GET /api/v1/contacts/search`.
+- Search Calendar events by summary, location, attendee, or description from
+  the Agenda (`/` or Search events), with optional Calendar and date filters.
+  A date filter matches the occurrences that actually fall in the range, and a
+  repeating series appears once alongside occurrences with changed details.
+  Results open the matching occurrence, or a series' next occurrence, and
+  Escape returns to the view you were in. The
+  Command Palette includes Calendar results and supports the `calendar:`
+  selector. The API is `GET /api/v1/calendar/search`, and
+  `GET /api/v1/calendar/events/{id}/occurrence` reads one occurrence by its
+  `recurrence_id` and day. Existing events are indexed during the upgrade.
+
+- The full event editor suggests Contacts as you add attendees. Search by name
+  or address, pick a suggestion with the keyboard, or type any email address.
+  Contacts search hits include `emails`, and `has_email=true` limits results
+  to Contacts with an email address.
 
 ## v0.1.0-alpha
 

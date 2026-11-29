@@ -58,6 +58,17 @@ type Calendar struct {
 	SyncConnectionID sql.NullString `json:"sync_connection_id"`
 	ReadOnly         bool           `json:"read_only"`
 	DavExposed       bool           `json:"dav_exposed"`
+	DavRevision      int64          `json:"dav_revision"`
+	DavColorAlpha    string         `json:"dav_color_alpha"`
+	DavSymbolicColor string         `json:"dav_symbolic_color"`
+	DavOrder         int64          `json:"dav_order"`
+}
+
+type CalendarDavChange struct {
+	CalendarID string         `json:"calendar_id"`
+	Name       string         `json:"name"`
+	Revision   int64          `json:"revision"`
+	EventID    sql.NullString `json:"event_id"`
 }
 
 type CalendarEvent struct {
@@ -75,6 +86,24 @@ type CalendarEvent struct {
 	EndsAt              string         `json:"ends_at"`
 	UnresolvedEndZone   string         `json:"unresolved_end_zone"`
 	DavName             sql.NullString `json:"dav_name"`
+}
+
+type CalendarFt struct {
+	WsToken      string `json:"ws_token"`
+	EventToken   string `json:"event_token"`
+	EventID      string `json:"event_id"`
+	RecurrenceID string `json:"recurrence_id"`
+	StartsAt     string `json:"starts_at"`
+	Summary      string `json:"summary"`
+	Location     string `json:"location"`
+	Attendees    string `json:"attendees"`
+	Description  string `json:"description"`
+}
+
+type CalendarSearchUpdate struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Ical        string `json:"ical"`
 }
 
 type CalendarSubscription struct {

@@ -64,7 +64,7 @@ func DueReminders(ctx context.Context, raw string, w ReminderWindow) ([]Reminder
 	if err != nil {
 		return nil, err
 	}
-	clocks := clocksForExpansion(cal, window.End)
+	clocks := clocksForExpansion(ctx, cal, window)
 	due := make(map[string][]time.Time)
 	match := func(event ical.Event, start, end occurrenceDate, key string) bool {
 		var times []time.Time

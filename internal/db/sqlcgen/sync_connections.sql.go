@@ -100,7 +100,7 @@ func (q *Queries) DeleteSyncConnection(ctx context.Context, arg DeleteSyncConnec
 
 const detachSubscriptionCalendar = `-- name: DetachSubscriptionCalendar :one
 UPDATE calendars SET sync_connection_id = NULL, read_only = FALSE, version = version + 1
-WHERE workspace_id = ?1 AND id = ?2 RETURNING id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed
+WHERE workspace_id = ?1 AND id = ?2 RETURNING id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order
 `
 
 type DetachSubscriptionCalendarParams struct {
@@ -122,6 +122,10 @@ func (q *Queries) DetachSubscriptionCalendar(ctx context.Context, arg DetachSubs
 		&i.SyncConnectionID,
 		&i.ReadOnly,
 		&i.DavExposed,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }
@@ -219,7 +223,7 @@ func (q *Queries) GetSyncProviderSettings(ctx context.Context) (SyncProviderSett
 
 const linkSubscriptionCalendar = `-- name: LinkSubscriptionCalendar :one
 UPDATE calendars SET sync_connection_id = ?1, read_only = TRUE, dav_exposed = FALSE
-WHERE workspace_id = ?2 AND id = ?3 RETURNING id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed
+WHERE workspace_id = ?2 AND id = ?3 RETURNING id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order
 `
 
 type LinkSubscriptionCalendarParams struct {
@@ -242,6 +246,10 @@ func (q *Queries) LinkSubscriptionCalendar(ctx context.Context, arg LinkSubscrip
 		&i.SyncConnectionID,
 		&i.ReadOnly,
 		&i.DavExposed,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }
