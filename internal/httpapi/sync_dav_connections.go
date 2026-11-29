@@ -600,6 +600,7 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
 			ReadOnly:    davAccountReadOnly(row.Kind, row.ReadOnly), PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
 			ContactsAccess: googleConnectionContactsAccess(row.Kind, row.OauthScopes, row.ContactsScopeMissing),
+			ConflictPolicy: row.ConflictPolicy,
 		}
 		for _, collection := range collections {
 			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))

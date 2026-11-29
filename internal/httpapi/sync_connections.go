@@ -43,6 +43,7 @@ type SyncConnectionResource struct {
 	FailedChanges  int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`
 	Conflicts      int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
 	ContactsAccess string                   `json:"contacts_access,omitempty" enum:"available,sign_in_again,admin_required" doc:"Google accounts only. available: Outpost can read the account's contacts. sign_in_again: the account did not allow Outpost to see its contacts; sign in again with startSyncOAuth and connection_id to add them. admin_required: the Google sign-in option does not ask for contacts; an Admin must add the Contacts scope to it first."`
+	ConflictPolicy string                   `json:"conflict_policy,omitempty" enum:"review,remote_wins,local_wins" doc:"Provider accounts only. How a version collision is settled: review keeps the provider copy and saves the local edit as a Sync Conflict, remote_wins keeps the provider copy without saving the edit, and local_wins sends the edit again against the provider's new version. A change the provider refuses is always kept for review."`
 }
 
 type syncFeedURL struct {
