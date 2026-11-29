@@ -12,30 +12,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
-const (
-	highlightStartSentinel = "\uE001\uE002"
-	highlightEndSentinel   = "\uE003\uE004"
-)
-
 var ErrInvalidSearch = errors.New("drive: invalid search options")
 
-// HighlightSpan marks a half-open [Start, End) range in Unicode code points
-// within a HighlightedText's plain Text string.
-type HighlightSpan struct {
-	Start int `json:"start" doc:"Inclusive Unicode code point offset."`
-	End   int `json:"end" doc:"Exclusive Unicode code point offset."`
-}
-
-// HighlightedText carries plain unescaped text alongside explicit highlight
-// spans so clients never render raw HTML from search results.
-type HighlightedText struct {
-	Text  string          `json:"text" doc:"Plain unescaped text."`
-	Spans []HighlightSpan `json:"spans" doc:"Sorted, non-overlapping highlight spans in Unicode code points."`
-}
+type HighlightSpan = fts.HighlightSpan
+type HighlightedText = fts.HighlightedText
 
 // SearchHit represents a single Workspace-scoped Drive search match.
 type SearchHit struct {
@@ -137,7 +122,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, opts SearchOpt
 			return nil
 		}
 
-		wsToken := workspaceSearchToken(workspaceID)
+		wsToken := fts.WorkspaceToken(workspaceID)
 		matchExpr := buildDriveFTSMatch(wsToken, parsed)
 		nowUnix := s.clock.Now().Unix()
 
@@ -340,8 +325,8 @@ func queryDriveSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, bas
 
 	hasTextRank := len(parsed.positiveTerms) > 0
 	args := make([]any, 0, len(baseArgs)+15)
-	args = append(args, hasTextRank, highlightStartSentinel, highlightEndSentinel, highlightStartSentinel, highlightEndSentinel,
-		hasTextRank, highlightStartSentinel, highlightEndSentinel)
+	args = append(args, hasTextRank, fts.HighlightStart, fts.HighlightEnd, fts.HighlightStart, fts.HighlightEnd,
+		hasTextRank, fts.HighlightStart, fts.HighlightEnd)
 	args = append(args, baseArgs...)
 
 	var q strings.Builder
@@ -427,9 +412,9 @@ FROM matched `)
 			Starred:       starredInt != 0,
 			Hidden:        pathClassification(relPath, kind) == hidden,
 			InTrash:       parsed.inTrash,
-			NameHighlight: extractHighlights(hlName, name),
-			PathHighlight: extractHighlights(hlPath, relPath),
-			BodySnippet:   driveBodySnippet(hlBody),
+			NameHighlight: fts.Highlights(hlName, name),
+			PathHighlight: fts.Highlights(hlPath, relPath),
+			BodySnippet:   fts.Snippet(hlBody),
 		}
 		if kind == "file" && modifiedNs != 0 {
 			mod := time.Unix(0, modifiedNs).UTC()
@@ -451,92 +436,6 @@ FROM matched `)
 		return nil, fmt.Errorf("drive search: iterate rows: %w", err)
 	}
 	return rows, nil
-}
-
-// extractHighlights converts FTS5 sentinel-wrapped text into plain text plus
-// non-overlapping Unicode code point spans. If markers are malformed or the
-// stripped text disagrees with canonical, it safely falls back to plain
-// canonical text with empty spans.
-func extractHighlights(marked, canonical string) HighlightedText {
-	if !strings.Contains(marked, highlightStartSentinel) {
-		return HighlightedText{Text: canonical, Spans: make([]HighlightSpan, 0)}
-	}
-	var plain strings.Builder
-	spans := make([]HighlightSpan, 0, 4)
-	runePos := 0
-	rest := marked
-	for len(rest) > 0 {
-		startIdx := strings.Index(rest, highlightStartSentinel)
-		if startIdx < 0 {
-			plain.WriteString(rest)
-			break
-		}
-		prefix := rest[:startIdx]
-		plain.WriteString(prefix)
-		runePos += utf8.RuneCountInString(prefix)
-		rest = rest[startIdx+len(highlightStartSentinel):]
-
-		endIdx := strings.Index(rest, highlightEndSentinel)
-		if endIdx < 0 {
-			return HighlightedText{Text: canonical, Spans: make([]HighlightSpan, 0)}
-		}
-		segment := rest[:endIdx]
-		plain.WriteString(segment)
-		segLen := utf8.RuneCountInString(segment)
-		if segLen > 0 {
-			spanStart := runePos
-			spanEnd := runePos + segLen
-			if len(spans) > 0 && spans[len(spans)-1].End == spanStart {
-				spans[len(spans)-1].End = spanEnd
-			} else {
-				spans = append(spans, HighlightSpan{Start: spanStart, End: spanEnd})
-			}
-			runePos = spanEnd
-		}
-		rest = rest[endIdx+len(highlightEndSentinel):]
-	}
-	if plain.String() != canonical {
-		return HighlightedText{Text: canonical, Spans: make([]HighlightSpan, 0)}
-	}
-	return HighlightedText{Text: canonical, Spans: spans}
-}
-
-var snippetMarkers = strings.NewReplacer(highlightStartSentinel, "", highlightEndSentinel, "")
-
-func driveBodySnippet(marked string) *HighlightedText {
-	if !strings.Contains(marked, highlightStartSentinel) {
-		return nil
-	}
-	snippet := extractHighlights(marked, snippetMarkers.Replace(marked))
-	if len(snippet.Spans) == 0 {
-		return nil
-	}
-	// FTS5 bounds the token count, but a single token can be very long.
-	// Bound the returned excerpt around the first match in code points.
-	const maxRunes = 320
-	text := []rune(snippet.Text)
-	if len(text) <= maxRunes {
-		return &snippet
-	}
-	start := min(max(0, snippet.Spans[0].Start-maxRunes/4), len(text)-maxRunes)
-	end := start + maxRunes
-	snippet.Text = string(text[start:end])
-	offset := 0
-	if start > 0 {
-		snippet.Text = "…" + snippet.Text
-		offset = 1
-	}
-	if end < len(text) {
-		snippet.Text += "…"
-	}
-	spans := snippet.Spans[:0]
-	for _, span := range snippet.Spans {
-		if lo, hi := max(span.Start, start), min(span.End, end); lo < hi {
-			spans = append(spans, HighlightSpan{Start: lo - start + offset, End: hi - start + offset})
-		}
-	}
-	snippet.Spans = spans
-	return &snippet
 }
 
 func encodeSearchCursor(fingerprint, sortBy string, row driveSearchRow) pagination.Cursor {

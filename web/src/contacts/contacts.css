@@ -63,7 +63,7 @@
   color: var(--accent-text);
   text-decoration: underline;
 }
-.contact-vcard-dialog:modal {
+.contact-vcard-dialog:modal, .contact-bulk-dialog:modal {
   margin: auto;
   inline-size: min(44rem, calc(100% - 2rem));
   padding: 1rem;
@@ -74,7 +74,7 @@
   box-shadow: var(--shadow-overlay);
   overscroll-behavior: contain;
 }
-.contact-vcard-dialog::backdrop {
+.contact-vcard-dialog::backdrop, .contact-bulk-dialog::backdrop {
   background: var(--overlay-scrim);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -201,4 +201,97 @@
 .contact-photo-crop-actions button:last-child {
   color: var(--accent-text);
   background: var(--selection-bg);
+}
+
+.contact-bulk-dialog:modal {
+  inline-size: min(28rem, calc(100% - 2rem));
+}
+.contact-bulk-dialog form {
+  display: grid;
+  gap: .5rem;
+  margin-block-start: .75rem;
+}
+.contact-bulk-actions, .contact-bulk-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.contact-bulk-dialog-actions {
+  justify-content: end;
+  margin-block-start: .5rem;
+}
+.contact-bulk-feedback:not(:empty) {
+  padding: .5rem 1rem;
+}
+
+.contact-transfer-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  justify-self: start;
+}
+.contact-import-dialog {
+  max-block-size: calc(100dvh - 2rem);
+}
+.contact-import-dialog fieldset,
+.contact-import-dialog label {
+  display: grid;
+  gap: .375rem;
+  min-inline-size: 0;
+}
+.contact-import-dialog fieldset,
+.contact-import-dialog section {
+  margin-block: .75rem;
+}
+.contact-import-dialog progress {
+  inline-size: 100%;
+}
+.contact-import-warnings {
+  max-block-size: min(14rem, 35dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.contacts-search {
+  margin-block-end: .75rem;
+}
+
+.contacts-search form {
+  display: grid;
+  gap: .375rem;
+}
+
+.contacts-search label:not(:first-child) {
+  margin-block-start: .375rem;
+}
+
+.contacts-search-input {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+}
+
+.contacts-search-input input {
+  flex: 1;
+  min-inline-size: 8rem;
+}
+
+.contacts-search ul {
+  display: grid;
+  gap: .375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contacts-search li button {
+  display: grid;
+  gap: .25rem;
+  width: 100%;
+  padding: .5rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.contacts-search li button[aria-current] {
+  background-color: var(--selection-bg);
 }

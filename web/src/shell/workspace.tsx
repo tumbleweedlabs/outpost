@@ -164,7 +164,7 @@ function WorkspaceChrome({ user }: { user: User }) {
             </div>
           </main>
           {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
-            canSearch={!!capabilities?.features.drive} close={() => setOverlay(null)} />}
+            canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts} close={() => setOverlay(null)} />}
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
         </div>
       </DriveUploads>

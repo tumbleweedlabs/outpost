@@ -390,6 +390,13 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register maintenance jobs: %w", err)
 	}
+	if err := httpapi.RegisterContactImportJob(jobsMgr, store, httpapi.Dependencies{
+		Clock: i.clock,
+		Sync:  func() *wsync.Service { return syncSvc },
+	}); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Contact import job: %w", err)
+	}
 	if err := driveSvc.RegisterS3Jobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register S3 Drive jobs: %w", err)

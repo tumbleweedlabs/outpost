@@ -63,6 +63,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
 		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
 
+		{"GET", contactSearchPath}: {
+			target: contactIsolationTarget(false), queryID: "address_book_id", allowed: 200,
+		},
 		{"GET", addressBooksPath + "/{id}/contacts"}:  {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}: {target: contactIsolationTarget(false), allowed: 201},
 		{"GET", contactsPath + "/{id}"}:               {target: contactIsolationTarget(true), allowed: 200},
@@ -76,6 +79,19 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{"GET", contactGroupsPath + "/{id}"}:          {target: contactGroupIsolationTarget(true), allowed: 200},
 		{"PATCH", contactGroupsPath + "/{id}"}:        {target: contactGroupIsolationTarget(true), allowed: 200},
 		{"DELETE", contactGroupsPath + "/{id}"}:       {target: contactGroupIsolationTarget(true), allowed: 204},
+
+		{"POST", addressBooksPath + "/{id}/contacts/bulk"}: {target: bulkContactIsolationTarget, allowed: 200},
+		{"GET", addressBooksPath + "/{id}/export"}:         {target: contactIsolationTarget(false), allowed: 200},
+		{"GET", contactsPath + "/{id}/export"}:             {target: contactIsolationTarget(true), allowed: 200},
+		{"GET", contactGroupsPath + "/{id}/export"}:        {target: contactGroupIsolationTarget(true), allowed: 200},
+
+		{"POST", contactsPath + "/import/preview"}: {target: contactImportIsolationTarget, allowed: 200},
+		{"POST", contactsPath + "/import"}:         {target: contactImportIsolationTarget, allowed: 202},
+		{"POST", contactsPath + "/export"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := contactIsolationTarget(true)(t, f)
+			target.payload = map[string][]string{"contact_ids": {target.id}}
+			return target
+		}, allowed: 200},
 
 		{http.MethodGet, "/api/v1/jobs/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
@@ -693,20 +709,16 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			op := decodeIsolation[operation](t, data)
 			hasResourceID := strings.Contains(path, "{id}")
 			for _, param := range op.Parameters {
-				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id") {
+				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id" || param.Name == "address_book_id") {
 					hasResourceID = true
 				}
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			if _, hasItemIDs := bodyProps["item_ids"]; hasItemIDs {
-				hasResourceID = true
-			}
-			if _, hasCalendarID := bodyProps["calendar_id"]; hasCalendarID {
-				hasResourceID = true
-			}
-			if _, hasItemID := bodyProps["item_id"]; hasItemID {
-				hasResourceID = true
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids"} {
+				if _, ok := bodyProps[key]; ok {
+					hasResourceID = true
+				}
 			}
 			for _, property := range bodyProps {
 				var nested struct {

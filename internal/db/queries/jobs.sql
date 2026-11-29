@@ -43,6 +43,7 @@ LIMIT 1;
 -- name: FailExpiredLeasedJobsAtMaxAttempts :many
 UPDATE jobs
 SET status = 'failed',
+    payload_json = CASE WHEN kind = 'contacts.import' THEN '{}' ELSE payload_json END,
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = COALESCE(last_error, 'job lease expired after max attempts'),
@@ -110,6 +111,17 @@ SET status = 'succeeded',
     updated_at = ?
 WHERE id = ? AND status = 'running' AND lease_owner = ?;
 
+-- name: CompleteJobAndClearPayload :execrows
+UPDATE jobs
+SET status = 'succeeded',
+    lease_owner = NULL,
+    lease_expires_at = NULL,
+    last_error = NULL,
+    progress_json = ?,
+    payload_json = '{}',
+    updated_at = ?
+WHERE id = ? AND status = 'running' AND lease_owner = ?;
+
 -- name: RetryJob :execrows
 UPDATE jobs
 SET status = 'queued',
@@ -123,6 +135,7 @@ WHERE id = ? AND status = 'running' AND lease_owner = ?;
 -- name: FailJob :execrows
 UPDATE jobs
 SET status = 'failed',
+    payload_json = CASE WHEN kind = 'contacts.import' THEN '{}' ELSE payload_json END,
     lease_owner = NULL,
     lease_expires_at = NULL,
     last_error = ?,

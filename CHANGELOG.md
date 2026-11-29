@@ -70,6 +70,33 @@
   `/api/v1/address-books/{id}/groups` and `/api/v1/contact-groups/{id}`.
   Use `group_id` to filter an Address Book’s Contacts.
 
+- Move selected Contacts to another writable Address Book or delete them after
+  confirmation. The bulk endpoint at
+  `POST /api/v1/address-books/{id}/contacts/bulk` takes each Contact's
+  listed ETag as `if_match` and applies the batch atomically. Moves keep
+  Contact IDs and canonical vCards, remove source Group memberships, and
+  report the destination as the new parent in the Workspace change log. A
+  destination Group that already references a moved Contact's UID gains that
+  Contact as a member. A rejection for an individual Contact includes its ID.
+
+- Import vCard 3.0 and 4.0 files into Contacts. Preview UID collisions and
+  malformed entries, choose or create an Address Book, then skip, update, or
+  duplicate existing cards. Import reports reading, saving, and completion.
+  A new Address Book and its imported cards are saved together. Cards retain
+  custom fields, embedded photos, and separate group cards. Download an
+  Address Book, Contact Group with its members, selected Contacts, or a single
+  Contact.
+- Use `POST /api/v1/contacts/import/preview` and
+  `POST /api/v1/contacts/import` to preview and queue an import. The latter
+  returns a job URL. Use `GET .../{id}/export` on Address Books, Contact
+  Groups, and Contacts, or `POST /api/v1/contacts/export` with
+  `contact_ids` for selections. All exports return a `text/vcard` attachment.
+
+- Search Contacts by name, details, notes, or Group, with optional Address
+  Book and Group filters. The Command Palette includes Contacts results and
+  supports the `contacts:` selector. The authenticated Contacts search API is
+  available at `GET /api/v1/contacts/search`.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

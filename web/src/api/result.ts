@@ -12,7 +12,7 @@ const messages: Record<string, string> = {
 };
 
 export class APIError extends Error {
-  constructor(readonly status: number, readonly code: string, detail?: string) {
+  constructor(readonly status: number, readonly code: string, detail?: string, readonly contactID?: string) {
     super(messages[code] ?? detail ?? 'The request failed. Try again.');
   }
 }
@@ -21,14 +21,14 @@ type APIResult = { response: Response; error?: unknown };
 
 export function checkResponse({ response, error }: APIResult) {
   if (response.ok) return;
-  const problem = error as { code?: string; detail?: string; title?: string; retry_after_seconds?: number } | undefined;
+  const problem = error as { code?: string; detail?: string; title?: string; retry_after_seconds?: number; contact_id?: string } | undefined;
   if (response.status === 429) {
     const seconds = problem?.retry_after_seconds;
     throw new APIError(429, 'rate_limited', seconds
       ? 'Too many attempts. Try again in ' + seconds + ' seconds.'
       : 'Too many attempts. Wait and try again.');
   }
-  throw new APIError(response.status, problem?.code ?? '', problem?.detail ?? problem?.title);
+  throw new APIError(response.status, problem?.code ?? '', problem?.detail ?? problem?.title, problem?.contact_id);
 }
 
 export function requireData<T>(result: APIResult & { data?: T }): T {
