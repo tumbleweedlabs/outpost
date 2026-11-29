@@ -8,7 +8,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
-import { AccountDetails, ConnectCalendarAccount, OAuthApplications } from './sync-accounts';
+import { AccountDetails, ConnectCalendarAccount, OAuthApplications, refreshSynced } from './sync-accounts';
 
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
@@ -105,7 +105,7 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
     <section className="settings-group" aria-labelledby="sync-title">
       <h2 id="sync-title">Sync &amp; DAV</h2>
       <p role="status">{notice}</p>
-      <h3 id="accounts-title" ref={accountsHeading} tabIndex={-1}>Calendar accounts</h3>
+      <h3 id="accounts-title" ref={accountsHeading} tabIndex={-1}>Calendar and contacts accounts</h3>
       <ConnectCalendarAccount userID={userID} />
       {status}
       {connections.data?.filter(({ kind }) => kind === 'caldav').map(card)}
@@ -234,6 +234,14 @@ function SubscribeForm({ userID }: { userID: string }) {
   </form>;
 }
 
+/** Names what a disconnect affects, by the kinds of collection it follows. */
+function affectedItems(events: number, contacts: number, follows: { calendars: boolean; books: boolean }) {
+  const parts: string[] = [];
+  if (follows.calendars || events || !follows.books) parts.push(`${events} ${events === 1 ? 'event' : 'events'}`);
+  if (follows.books || contacts) parts.push(`${contacts} ${contacts === 1 ? 'contact' : 'contacts'}`);
+  return parts.join(' and ');
+}
+
 function DisconnectDialog({ connection, userID, close, disconnected }: {
   connection: Connection; userID: string; close: () => void; disconnected: (message: string) => void;
 }) {
@@ -242,6 +250,13 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
   const client = useQueryClient();
   const action = useAction();
   const params = { path: { id: connection.id } };
+  const follows = {
+    books: !!connection.collections?.some(({ pillar, followed }) => pillar === 'contacts' && followed),
+    calendars: connection.kind !== 'caldav' ||
+      !!connection.collections?.some(({ pillar, followed }) => pillar !== 'contacts' && followed),
+  };
+  const local = connection.kind !== 'caldav' ? 'a local Calendar' : follows.books && follows.calendars
+    ? 'local Calendars and Address Books' : follows.books ? 'local Address Books' : 'local Calendars';
   const count = useQuery({
     queryKey: ['sync-disconnect', userID, connection.id],
     staleTime: 0,
@@ -255,33 +270,33 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
   return <dialog ref={dialog} className="calendar-event-dialog" aria-labelledby={titleID}
     onCancel={(event) => { if (action.pending) event.preventDefault(); }} onClose={close}>
     <h2 id={titleID}>Disconnect {connection.name}?</h2>
-    {count.isPending && <p role="status">Counting events…</p>}
-    {count.isError && <p role="alert">Could not count affected events.</p>}
+    {count.isPending && <p role="status">Counting affected items…</p>}
+    {count.isError && <p role="alert">Could not count affected items.</p>}
     <form className="account-form" method="post" aria-labelledby={titleID} action={disconnectPath.replace('{id}', connection.id)}
       onSubmit={submit((form) => void action.run(async () => {
         if (!count.data) return;
-        const events = count.data.events;
+        const { events, contacts } = count.data;
         const keep = value(form, 'copies') === 'keep';
         try {
           checkResponse(await apiClient.POST(disconnectPath, { params, body: {
-            expected_events: events, keep_copies: keep,
+            expected_events: events, expected_contacts: contacts, keep_copies: keep,
           } }));
         } catch (error) {
           if (error instanceof APIError && error.code === 'disconnect_count_changed') await count.refetch();
           throw error;
         }
-        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        await refreshSynced(client, userID);
         dialog.current?.close();
-        const noun = events === 1 ? 'event' : 'events';
-        const local = connection.kind === 'caldav' ? 'local Calendars' : 'a local Calendar';
+        const affected = affectedItems(events, contacts, follows);
         disconnected(`Disconnected ${connection.name}. ` +
-          (keep ? `Kept ${events} ${noun} as ${local}.` : `Removed ${events} synced ${noun}.`));
+          (keep ? `Kept ${affected} as ${local}.` : `Removed the synced copies of ${affected}.`));
       }))}>
       {count.data && <fieldset disabled={action.pending || count.isFetching}>
-        <legend>{count.data.events} {count.data.events === 1 ? 'event' : 'events'} affected</legend>
+        <legend>{affectedItems(count.data.events, count.data.contacts, follows)} affected</legend>
         <label><input type="radio" name="copies" value="remove" defaultChecked /> Remove synced copies from Outpost</label>
-        <label><input type="radio" name="copies" value="keep" /> Keep as {connection.kind === 'caldav' ? 'local Calendars' : 'a local Calendar'}</label>
+        <label><input type="radio" name="copies" value="keep" /> Keep as {local}</label>
       </fieldset>}
+      {follows.books && <p>Removing also deletes the Contact Groups imported with these Address Books.</p>}
       <p>The provider keeps its data either way.</p>
       <ActionError error={action.error} />
       {action.pending && <p role="status">Disconnecting…</p>}
