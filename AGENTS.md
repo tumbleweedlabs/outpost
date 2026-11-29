@@ -6,7 +6,7 @@ Issues and specs are tracked in GitHub Issues (`tumbleweedlabs/outpost`) via the
 
 ### Triage labels
 
-Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), plus the workflow labels `on-spec-branch`, `parked` and `needs-integration`. See `docs/agents/triage-labels.md`.
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), plus the workflow label `on-spec-branch`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
@@ -16,9 +16,9 @@ An ADR states the decision as it stands today. When a decision changes, rewrite 
 
 ### Spec branches, worktrees & PRs
 
-A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/0024-specs-land-as-one-pr-through-the-landing-queue.md)). [The landing procedure](docs/agents/landing.md) has the commands for every step below.
+A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/0024-specs-build-on-a-spec-branch-and-land-as-one-pr.md)). [The landing procedure](docs/agents/landing.md) has the commands for every step below.
 
-- **Repair before you build.** Before starting new work, look for open PRs labeled `parked` or `needs-integration` and finish those first — they are closer to done than anything you would start.
+- **Land stuck PRs before you build.** Before starting new work, look for open PRs to `master` that are red, behind `master` or conflicted, and land those first — they are closer to done than anything you would start. Leave a draft, or a PR whose checks are still running, to the session that opened it. When you can't tell whether a session is still working on a stuck PR, ask the user before you push to it.
 - **Each spec has a spec branch.** `spec/<issue>-<slug>` is cut from `origin/master` and pushed when the spec is split into tickets. The spec issue names it on a `Branch:` line at the top of its body, and a ticket finds its branch through its parent spec. The copy on GitHub is the one that counts, because new worktrees start from it.
 - **Start only unblocked tickets.** A ticket is ready when every ticket it depends on is closed, or is open with the `on-spec-branch` label on the same spec branch. Work on any number of unblocked tickets in parallel.
 - **One ticket per worktree and branch.** Build each ticket in its own git worktree on `feat/<ticket>-<slug>`, cut from `origin/<spec branch>`.
@@ -27,18 +27,18 @@ A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/00
   - *Under an orchestrator (`/implement-spec`):* settle your critic review, commit on your ticket branch and report back. The orchestrator merges it into the spec branch, pushes, and confirms its copy matches GitHub's before starting more workers.
 
   Then label the ticket `on-spec-branch`. It stays open until the spec PR merges.
-- **Keep the spec branch close to `master`.** Merge `origin/master` into the spec branch before each wave of tickets and before opening the spec PR.
-- **Land the spec as one PR.** When the spec's tickets are on the branch, or the user asks for what is there, run the full local preflight and open one PR from the spec branch to `master`. It says `Closes #<ticket>` for every ticket on the branch, and `Closes #<spec>` when that is all of them (`Part of #<spec>` otherwise). Arm auto-merge and kick the landing queue; it updates the branch from `master`, runs the one `go` + `contract` pass, and merges with a merge commit. Act again only on a `parked` or `needs-integration` label. This PR is the first time CI sees the work, and it opens ready for review, with no draft PR along the way.
-- **One-off tickets land alone.** A ticket with no parent spec (a bug, a flaky test) is built on `feat/<issue>-<slug>` cut from `origin/master` and lands as its own PR with `Closes #<issue>`, through the same critic review and queue.
+- **Keep the spec branch close to `master`.** Merge `origin/master` into the spec branch before each wave of tickets and again right before opening the spec PR, so the PR opens up to date.
+- **Land the spec as one PR.** When the spec's tickets are on the branch, or the user asks for what is there, run the full local preflight and open one PR from the spec branch to `master`. It says `Closes #<ticket>` for every ticket on the branch, and `Closes #<spec>` when that is all of them (`Part of #<spec>` otherwise). Opening it starts the required `go` and `contract` checks on GitHub's runners. Arm auto-merge, which lands it with a merge commit when both pass, and watch it until it merges. If a check fails, fix it on the branch and push. If `master` moves first, GitHub holds the merge until you merge `origin/master` in again, which reruns the checks. This PR is the first time CI sees the work, and it opens ready for review, with no draft PR along the way.
+- **One-off tickets land alone.** A ticket with no parent spec (a bug, a flaky test) is built on `feat/<issue>-<slug>` cut from `origin/master` and lands as its own PR with `Closes #<issue>`, through the same critic review, checks and auto-merge.
 - **Docs and agent rules may go straight to `master`.** A change that touches no code, tests, workflows or build files (`AGENTS.md`, `docs/`, `GLOSSARY.md`, `CHANGELOG.md`, `README.md`) may be committed and pushed to `master` with no PR, CI run or critic review. When GitHub rejects that push, stop and tell the user. Everything else lands through a PR, unless the user asks for a direct push by name.
 - **Migrations**: a new migration takes the next number on your base, and its number may change before it lands ([ADR-0025](docs/adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)). Tests refer to migrations by name (`testutil.MigrationsBefore`), never by number or filename prefix. When the branch you merged in already has your number, run `scripts/renumber-migrations <that branch>` as [the landing procedure](docs/agents/landing.md#renumber-a-migration) describes.
 - **Specs carry no `ready-for-agent` label.** Once a spec issue is split into tickets, remove `ready-for-agent` from the spec so only actionable tickets carry it.
 
 ### Testing
 
-- **Tests wait on what they check.** A test waits on an observable event, row, response or SSE message, never on `time.Sleep` or a fixed wall-clock deadline. CI runs on a loaded development machine, where a sleep that is long enough locally is too short.
+- **Tests wait on what they check.** A test waits on an observable event, row, response or SSE message, never on `time.Sleep` or a fixed wall-clock deadline. CI runs on small shared machines, where a sleep that is long enough locally is too short.
 - **Stress new tests before handoff.** After local verification and before the critic review, run `make check-new-tests BASE=origin/<spec branch>` (`BASE=origin/master` for a one-off ticket, and for the whole spec before its PR opens). It reruns each top-level Go test you added or changed with `go test -race -count=5 -shuffle=on`, and each changed `web/e2e/*.e2e.ts` file with `--repeat-each=3`. Fix any failure, then paste its summary into the review request and the completion report. It finishes at once when no test changed.
-- **Flaky tests on `master` become issues.** `.github/workflows/stress.yml` runs the Go suite three times in shuffled order every night on the self-hosted runners and opens or updates one `Flaky test: <package>.<Test>` issue per failing test. Treat those issues like any other `needs-triage` bug.
+- **A flaky test gets an issue.** When a test fails in CI and passes on a rerun, open a `Flaky test: <package>.<Test>` issue labeled `bug` and `needs-triage` with the failing output and the run link, or comment on the one that exists. Nothing hunts for flaky tests on a schedule, so this report is the only record.
 
 ### Critic review (once per ticket)
 

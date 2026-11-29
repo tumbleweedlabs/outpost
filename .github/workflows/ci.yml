@@ -1,32 +1,26 @@
 name: CI
 
-# One CI pass per PR (ADR-0024): opening a PR runs nothing, and the
-# required go and contract checks sit as "Expected", which blocks the merge.
-# advance-queue.yml dispatches this workflow on a PR branch when the PR
-# reaches the front of the landing queue, freshly updated from master, so the
-# single pass always tests the tree that is about to land.
+# The two required checks, go and contract, run on every PR to master: when
+# it opens and on each push to it (ADR-0024). GitHub tests the PR merged with
+# master as master stood when the run started. Pushing to a spec branch runs
+# nothing. workflow_dispatch runs the same jobs on any branch by hand; GitHub
+# leaves those runs out of a PR's required checks.
 on:
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
-# A newer dispatch on the same branch supersedes the previous run.
+# A newer push to the same PR supersedes the previous run.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# statuses: write lets each job report its verdict as a commit status.
-# GitHub leaves workflow_dispatch check runs out of a PR's status rollup, so
-# the required go and contract contexts are satisfied by these statuses, which
-# the Actions app posts on the head SHA (the ruleset pins the contexts to the
-# Actions integration).
 permissions:
   contents: read
-  statuses: write
 
 jobs:
   go:
-    # CI_RUNS_ON='["self-hosted","outpost"]' routes the job to this project's
-    # self-hosted runners (ADR-0023). Delete the variable to use hosted runners.
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     # Ten minutes past make ci-go's 30m go test timeout: checkout, setup-go,
     # go vet and building the test binaries come first, and Go must still
     # print the timeout stacks before the job is cancelled.
@@ -36,24 +30,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          # Self-hosted runners keep GOCACHE and GOMODCACHE warm on disk.
-          cache: ${{ runner.environment == 'github-hosted' }}
       - run: make ci-go
-      - name: Report the required go status
-        # curl, not gh: the self-hosted runners have no gh CLI.
-        if: ${{ always() && job.status != 'cancelled' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          curl -sf -X POST -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
-            -d "{\"state\":\"${{ job.status == 'success' && 'success' || 'failure' }}\",\"context\":\"go\",\"description\":\"Dispatched landing pass\",\"target_url\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
 
   contract:
-    # CI_RUNS_ON='["self-hosted","outpost"]' routes the job to this project's
-    # self-hosted runners (ADR-0023). Delete the variable to use hosted runners.
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -62,17 +42,13 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          # Self-hosted runners keep GOCACHE and GOMODCACHE warm on disk.
-          cache: ${{ runner.environment == 'github-hosted' }}
       - uses: actions/setup-node@v6
         with:
           node-version: 26
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-          package-manager-cache: ${{ runner.environment == 'github-hosted' }}
+          cache: npm
           cache-dependency-path: web/package-lock.json
-      # --with-deps installs Chromium's system libraries with apt, which only
-      # hosted runners have. scripts/ci-runner/install.sh checks them on Arch.
-      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=${{ runner.environment == 'github-hosted' && '--with-deps' || '' }}
+      # --with-deps installs Chromium's system libraries with apt.
+      - run: make preflight-setup PLAYWRIGHT_INSTALL_FLAGS=--with-deps
       - run: make ci-contract
       - name: Upload browser diagnostics
         if: failure()
@@ -85,16 +61,14 @@ jobs:
       - name: Report OpenAPI breaking changes
         if: ${{ !cancelled() }}
         continue-on-error: true
-        # Dispatched runs have no pull_request payload, so compare against the
-        # branch's merge base with master (fetch-depth is 0 above).
-        run: BASE="$(git merge-base HEAD origin/master)" make oasdiff
-      - name: Report the required contract status
-        # curl, not gh: the self-hosted runners have no gh CLI.
-        if: ${{ always() && job.status != 'cancelled' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+        # Compare against master. On a PR the checkout is GitHub's merge of
+        # the PR into master, so master is that commit's first parent. A
+        # dispatched run compares against where the branch left master
+        # (fetch-depth is 0 above).
         run: |
-          curl -sf -X POST -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
-            -d "{\"state\":\"${{ job.status == 'success' && 'success' || 'failure' }}\",\"context\":\"contract\",\"description\":\"Dispatched landing pass\",\"target_url\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base="$(git rev-parse HEAD^1)"
+          else
+            base="$(git merge-base HEAD origin/master)"
+          fi
+          make oasdiff BASE="$base"
