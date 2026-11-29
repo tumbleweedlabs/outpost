@@ -206,7 +206,7 @@ func (q *Queries) GetCalendarSubscription(ctx context.Context, arg GetCalendarSu
 }
 
 const getSyncProviderSettings = `-- name: GetSyncProviderSettings :one
-SELECT singleton, feed_poll_minutes, private_origins_json, revision, active_poll_minutes, idle_poll_minutes FROM sync_provider_settings WHERE singleton = 1
+SELECT singleton, feed_poll_minutes, private_origins_json, revision, active_poll_minutes, idle_poll_minutes, google_webhooks FROM sync_provider_settings WHERE singleton = 1
 `
 
 func (q *Queries) GetSyncProviderSettings(ctx context.Context) (SyncProviderSetting, error) {
@@ -219,6 +219,7 @@ func (q *Queries) GetSyncProviderSettings(ctx context.Context) (SyncProviderSett
 		&i.Revision,
 		&i.ActivePollMinutes,
 		&i.IdlePollMinutes,
+		&i.GoogleWebhooks,
 	)
 	return i, err
 }
@@ -460,8 +461,8 @@ func (q *Queries) UpdateSubscriptionValidators(ctx context.Context, arg UpdateSu
 const updateSyncProviderSettings = `-- name: UpdateSyncProviderSettings :one
 UPDATE sync_provider_settings
 SET feed_poll_minutes = ?, private_origins_json = ?, active_poll_minutes = ?, idle_poll_minutes = ?,
-    revision = revision + 1
-WHERE singleton = 1 RETURNING singleton, feed_poll_minutes, private_origins_json, revision, active_poll_minutes, idle_poll_minutes
+    google_webhooks = ?, revision = revision + 1
+WHERE singleton = 1 RETURNING singleton, feed_poll_minutes, private_origins_json, revision, active_poll_minutes, idle_poll_minutes, google_webhooks
 `
 
 type UpdateSyncProviderSettingsParams struct {
@@ -469,6 +470,7 @@ type UpdateSyncProviderSettingsParams struct {
 	PrivateOriginsJson string `json:"private_origins_json"`
 	ActivePollMinutes  int64  `json:"active_poll_minutes"`
 	IdlePollMinutes    int64  `json:"idle_poll_minutes"`
+	GoogleWebhooks     bool   `json:"google_webhooks"`
 }
 
 func (q *Queries) UpdateSyncProviderSettings(ctx context.Context, arg UpdateSyncProviderSettingsParams) (SyncProviderSetting, error) {
@@ -477,6 +479,7 @@ func (q *Queries) UpdateSyncProviderSettings(ctx context.Context, arg UpdateSync
 		arg.PrivateOriginsJson,
 		arg.ActivePollMinutes,
 		arg.IdlePollMinutes,
+		arg.GoogleWebhooks,
 	)
 	var i SyncProviderSetting
 	err := row.Scan(
@@ -486,6 +489,7 @@ func (q *Queries) UpdateSyncProviderSettings(ctx context.Context, arg UpdateSync
 		&i.Revision,
 		&i.ActivePollMinutes,
 		&i.IdlePollMinutes,
+		&i.GoogleWebhooks,
 	)
 	return i, err
 }

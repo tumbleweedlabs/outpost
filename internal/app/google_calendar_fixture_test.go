@@ -20,7 +20,9 @@ const googleAPIPath = "/calendar/v3/"
 // Outpost reads: the calendar list and events.list with paging, sync tokens
 // that expire, tombstones for deleted events, and recurring series reported as
 // a master plus exception events. It records every request so tests can prove
-// Outpost only reads, and can hold an events request to test fencing.
+// Outpost only reads, and can hold an events request to test fencing. It also
+// opens and stops push notification channels (events.watch, channels.stop),
+// so tests can send the notifications Google would.
 type googleProvider struct {
 	mu        sync.Mutex
 	bearer    string
@@ -32,6 +34,20 @@ type googleProvider struct {
 	// hold, when set, blocks the next events request until it is closed and
 	// signals arrived once the request is waiting.
 	hold, arrived chan struct{}
+	// now dates channel expirations; tests point it at the Instance clock.
+	now      func() time.Time
+	channels []*googleFakeChannel
+	// refuseWatch, when set, is the error events.watch answers with.
+	refuseWatch string
+	// lifetime caps how long a channel stays open, as Google may.
+	lifetime time.Duration
+}
+
+// googleFakeChannel is a notification channel the fake opened.
+type googleFakeChannel struct {
+	ID, ResourceID, CalendarID, Address, Token string
+	Expires                                    time.Time
+	Stopped                                    bool
 }
 
 type googleRequest struct {
@@ -52,7 +68,9 @@ type googleFakeEvent struct {
 // googlePageSize is small so every listing exercises paging.
 const googlePageSize = 2
 
-func newGoogleProvider() *googleProvider { return &googleProvider{version: 1} }
+func newGoogleProvider() *googleProvider {
+	return &googleProvider{version: 1, now: time.Now, lifetime: 7 * 24 * time.Hour}
+}
 
 func (p *googleProvider) calendar(id string) *googleFakeCalendar {
 	for _, c := range p.calendars {
@@ -165,15 +183,20 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		googleError(w, http.StatusUnauthorized, "Invalid Credentials")
 		return
 	}
-	if req.Method != http.MethodGet {
-		p.mu.Unlock()
-		googleError(w, http.StatusMethodNotAllowed, "Only reads are expected")
-		return
-	}
 	rest, ok := strings.CutPrefix(req.URL.EscapedPath(), googleAPIPath)
 	if !ok {
 		p.mu.Unlock()
 		googleError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if req.Method == http.MethodPost {
+		defer p.mu.Unlock()
+		p.push(w, req, rest)
+		return
+	}
+	if req.Method != http.MethodGet {
+		p.mu.Unlock()
+		googleError(w, http.StatusMethodNotAllowed, "Only reads are expected")
 		return
 	}
 	if rest == "users/me/calendarList" {
@@ -307,4 +330,121 @@ func googleEvent(id, summary, start string, fields ...map[string]any) map[string
 		}
 	}
 	return event
+}
+
+// googleResourceID is the stable id Google gives one calendar's events.
+func googleResourceID(calendarID string) string { return "res-" + url.PathEscape(calendarID) }
+
+// push answers events.watch and channels.stop, the only writes Outpost sends.
+func (p *googleProvider) push(w http.ResponseWriter, req *http.Request, rest string) {
+	var body struct {
+		ID, Type, Address, Token, ResourceID string
+		Params                               map[string]string
+	}
+	if json.NewDecoder(req.Body).Decode(&body) != nil || body.ID == "" {
+		googleError(w, http.StatusBadRequest, "Invalid channel")
+		return
+	}
+	if rest == "channels/stop" {
+		for _, channel := range p.channels {
+			if channel.ID == body.ID && channel.ResourceID == body.ResourceID && !channel.Stopped {
+				channel.Stopped = true
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		googleError(w, http.StatusNotFound, "Channel not found")
+		return
+	}
+	escaped, ok := strings.CutPrefix(rest, "calendars/")
+	escaped, ok2 := strings.CutSuffix(escaped, "/events/watch")
+	id, err := url.PathUnescape(escaped)
+	if !ok || !ok2 || err != nil || p.calendar(id) == nil {
+		googleError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if p.refuseWatch != "" {
+		googleError(w, http.StatusBadRequest, p.refuseWatch)
+		return
+	}
+	if body.Type != "web_hook" || !strings.HasPrefix(body.Address, "https://") || body.Token == "" {
+		googleError(w, http.StatusBadRequest, "WebHook callback must be HTTPS: "+body.Address)
+		return
+	}
+	for _, channel := range p.channels {
+		if channel.ID == body.ID {
+			googleError(w, http.StatusBadRequest, "Channel id not unique")
+			return
+		}
+	}
+	ttl := p.lifetime
+	if seconds, err := strconv.Atoi(body.Params["ttl"]); err == nil && time.Duration(seconds)*time.Second < ttl {
+		ttl = time.Duration(seconds) * time.Second
+	}
+	channel := &googleFakeChannel{
+		ID: body.ID, ResourceID: googleResourceID(id), CalendarID: id, Address: body.Address, Token: body.Token,
+		Expires: p.now().Add(ttl),
+	}
+	p.channels = append(p.channels, channel)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"kind": "api#channel", "id": channel.ID, "resourceId": channel.ResourceID,
+		"resourceUri": "https://www.googleapis.com/calendar/v3/calendars/" + escaped + "/events", "token": channel.Token,
+		"expiration": strconv.FormatInt(channel.Expires.UnixMilli(), 10),
+	})
+}
+
+// openChannels returns copies of the channels not stopped or expired.
+func (p *googleProvider) openChannels(calendarID string) []googleFakeChannel {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var open []googleFakeChannel
+	for _, channel := range p.channels {
+		if !channel.Stopped && channel.Expires.After(p.now()) && (calendarID == "" || channel.CalendarID == calendarID) {
+			open = append(open, *channel)
+		}
+	}
+	return open
+}
+
+func (p *googleProvider) allChannels() []googleFakeChannel {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	all := make([]googleFakeChannel, 0, len(p.channels))
+	for _, channel := range p.channels {
+		all = append(all, *channel)
+	}
+	return all
+}
+
+func (p *googleProvider) setRefuseWatch(message string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refuseWatch = message
+}
+
+func (p *googleProvider) setNow(now func() time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now = now
+}
+
+func (p *googleProvider) setLifetime(d time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lifetime = d
+}
+
+// googleNotification is the request Google sends for a channel. Its headers
+// are the whole message; the body is empty.
+func googleNotification(channel googleFakeChannel, state string, number int) http.Header {
+	header := http.Header{}
+	header.Set("X-Goog-Channel-ID", channel.ID)
+	header.Set("X-Goog-Channel-Token", channel.Token)
+	header.Set("X-Goog-Resource-ID", channel.ResourceID)
+	header.Set("X-Goog-Resource-URI", "https://www.googleapis.com/calendar/v3/calendars/"+url.PathEscape(channel.CalendarID)+"/events")
+	header.Set("X-Goog-Resource-State", state)
+	header.Set("X-Goog-Message-Number", strconv.Itoa(number))
+	header.Set("X-Goog-Channel-Expiration", channel.Expires.UTC().Format(http.TimeFormat))
+	return header
 }
