@@ -932,7 +932,7 @@ run_targets() {
             echo "skip $pkg: not present at this prefix"
             continue
         fi
-        tests=$(awk -F'\t' -v p="$pkg" '$1 == p {print $2}' <<<"$pkg_tests" | paste -sd'|')
+        tests=$(awk -F'\t' -v p="$pkg" '$1 == p {print $2}' <<<"$pkg_tests" | paste -sd'|' -)
         (cd -- "$wt" && go test -race -json -count=1 -run "^($tests)\$" "$pkg") || status=1
     done < <(awk -F'\t' '$1 == "go-test" {print $2}' <<<"$targets" | sort -u)
     while IFS= read -r pkg; do
