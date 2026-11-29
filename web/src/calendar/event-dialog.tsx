@@ -133,7 +133,8 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
   const cancelledAction = useRef<'edit' | 'delete' | null>(null);
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const [mode, setMode] = useState<Mode>(selection === 'new' ? 'quick' : 'details');
-  const [draft, setDraft] = useState(() => initialDraft(date, calendars[0]?.id ?? '', timezone));
+  const writable = calendars.filter((calendar) => !calendar.read_only);
+  const [draft, setDraft] = useState(() => initialDraft(date, writable[0]?.id ?? '', timezone));
   const [snapshot, setSnapshot] = useState<EventDocument>();
   const [original, setOriginal] = useState<Draft>();
   const [scope, setScope] = useState<RecurrenceScope>('occurrence');
@@ -147,6 +148,8 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
   });
   const event = details.data;
   const recurring = event?.recurring ?? false;
+  const sourceCalendar = calendars.find(({ id }) => id === event?.calendar_id);
+  const readOnly = sourceCalendar?.read_only === true;
   const occurrence = selection === 'new' ? undefined : selection.occurrence_details;
   const shown = occurrence && selection !== 'new' ? { ...selection, ...occurrence } : event;
   const recurrenceID = selection === 'new' ? undefined : selection.recurrence_id;
@@ -160,9 +163,10 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
   const title = mode === 'details'
     ? (shown ?? (selection === 'new' ? undefined : selection))?.summary || 'Untitled event'
     : mode === 'editScope' ? 'Edit recurring event'
-      : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series'
-        : mode === 'delete' && scoped ? 'Delete recurring event?'
-          : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
+      : mode === 'duplicate' && readOnly ? (snapshot?.recurring ? 'Copy series to Calendar' : 'Copy to Calendar')
+        : mode === 'duplicate' && snapshot?.recurring ? 'Duplicate series'
+          : mode === 'delete' && scoped ? 'Delete recurring event?'
+            : mode === 'edit' && wholeSeries ? 'Edit series' : editorTitles[mode];
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -217,7 +221,7 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
   }
 
   function prepareEdit(source?: EventEditSource, alarmSource = source) {
-    const next = initialDraft(date, calendars[0]?.id ?? '', timezone, source, alarmSource);
+    const next = initialDraft(date, writable[0]?.id ?? '', timezone, source, alarmSource);
     setOriginal(next);
     setDraft(next);
     setMode('edit');
@@ -232,7 +236,9 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
       else prepareEdit(event);
       return;
     }
-    setDraft(initialDraft(date, calendars[0]?.id ?? '', timezone, event));
+    const draft = initialDraft(date, writable[0]?.id ?? '', timezone, event);
+    if (readOnly && next === 'duplicate') draft.calendar_id = writable[0]?.id ?? '';
+    setDraft(draft);
     setMode(next);
   }
 
@@ -288,7 +294,7 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
 
   const calendarField = (
     <label>Calendar<select ref={calendarInput} required value={draft.calendar_id} onChange={(change) => update('calendar_id', change.currentTarget.value)}>
-      {calendars.map(({ id: value, name }) => <option key={value} value={value}>{name}</option>)}
+      {writable.map(({ id: value, name }) => <option key={value} value={value}>{name}</option>)}
     </select></label>
   );
   const dateType = draft.allDay ? 'date' : 'datetime-local';
@@ -308,7 +314,7 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
           {staleSelection && <p role="status">This series changed. Close these details and select the occurrence again.</p>}
           {shown && (
             <dl className="calendar-event-details">
-              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === shown.calendar_id)?.name}</dd>
+              <dt>Calendar</dt><dd>{calendars.find((calendar) => calendar.id === shown.calendar_id)?.name}{readOnly && ' · Read only'}</dd>
               <dt>Start</dt><dd><time dateTime={shown.start}>{detailTime(shown.wall_start, format, shown.timezone)}</time></dd>
               {shown.start.length === 10 ? shown.end > addDays(shown.start, 1) && <>
                 <dt>Last day</dt><dd>{detailTime(addDays(shown.end, -1), format)}</dd>
@@ -326,13 +332,13 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
           )}
           <div className="calendar-event-actions">
             {join && <a className="primary-button" href={join} target="_blank" rel="noopener noreferrer">Join meeting</a>}
-            {event && <button className="secondary-button" type="button" ref={editButton} disabled={staleSelection} onClick={() => openAction('edit')}>
+            {event && sourceCalendar && !readOnly && <button className="secondary-button" type="button" ref={editButton} disabled={staleSelection} onClick={() => openAction('edit')}>
               Edit event
             </button>}
-            {event && !!calendars.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
-              {recurring ? 'Duplicate series' : 'Duplicate event'}
+            {event && !!writable.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
+              {readOnly ? (recurring ? 'Copy series to Calendar' : 'Copy to Calendar') : (recurring ? 'Duplicate series' : 'Duplicate event')}
             </button>}
-            {event && <button className="secondary-button" type="button" ref={deleteButton} disabled={staleSelection} onClick={() => openAction('delete')}>
+            {event && sourceCalendar && !readOnly && <button className="secondary-button" type="button" ref={deleteButton} disabled={staleSelection} onClick={() => openAction('delete')}>
               Delete event
             </button>}
             <button className="secondary-button" type="button" onClick={onClose}>Close</button>

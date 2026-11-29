@@ -45,6 +45,17 @@
   in Settings → Notifications. The REST API exposes
   editable `alarm_offsets` and `GET /api/v1/calendar/reminders`.
 
+- In **Settings → Sync & DAV**, test and subscribe to a published iCalendar
+  URL. Subscriptions refresh hourly by default, support Sync now with live job
+  status, and keep existing events when a populated feed unexpectedly comes
+  back empty. Copy an event to a writable Calendar or disconnect and choose
+  whether to keep local copies. Subscribed Calendars are read-only with DAV
+  exposure off by default. Admins can set the polling interval and allow
+  exact named private-network origins in Instance sync settings.
+- `/api/v1/sync/connections` lists subscriptions and provides testing, setup,
+  refresh, and disconnect endpoints. Calendar resources expose `read_only`,
+  `dav_exposed`, and the associated `sync_connection_id` when present.
+
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe
   creation and conditional edits and deletion.

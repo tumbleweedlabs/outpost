@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
@@ -79,6 +80,7 @@ type Options struct {
 	Authenticator    authctx.Authenticator
 	MigrationsFS     fs.FS
 	StaticFS         fs.FS
+	ProviderNetwork  outbound.Network
 	RegisterJobs     func(m *jobs.Manager) error
 	JobLeaseDuration time.Duration
 	JobBaseBackoff   time.Duration
@@ -174,21 +176,22 @@ func New(opts Options) (*Instance, error) {
 	}
 
 	router, err := httpapi.NewRouter(httpapi.Dependencies{
-		Config:        inst.Config,
-		Logger:        logger,
-		Clock:         clk,
-		IsReady:       inst.IsReady,
-		IsInitialized: inst.IsInitialized,
-		Authenticator: inst.Authenticator,
-		Auth:          inst.Auth,
-		Drive:         inst.Drive,
-		Shares:        inst.Shares,
-		Store:         inst.DB,
-		Crypto:        inst.Crypto,
-		Jobs:          inst.Jobs,
-		Sync:          inst.Sync,
-		SSE:           inst.SSE,
-		StaticFS:      opts.StaticFS,
+		Config:          inst.Config,
+		Logger:          logger,
+		Clock:           clk,
+		IsReady:         inst.IsReady,
+		IsInitialized:   inst.IsInitialized,
+		Authenticator:   inst.Authenticator,
+		Auth:            inst.Auth,
+		Drive:           inst.Drive,
+		Shares:          inst.Shares,
+		Store:           inst.DB,
+		Crypto:          inst.Crypto,
+		Jobs:            inst.Jobs,
+		Sync:            inst.Sync,
+		SSE:             inst.SSE,
+		StaticFS:        opts.StaticFS,
+		ProviderNetwork: opts.ProviderNetwork,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app: init http router: %w", err)
@@ -396,6 +399,12 @@ func (i *Instance) Start(ctx context.Context) error {
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Contact import job: %w", err)
+	}
+	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
+		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork,
+	}); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register Calendar subscription jobs: %w", err)
 	}
 	if err := driveSvc.RegisterS3Jobs(jobsMgr); err != nil {
 		_ = i.Close()

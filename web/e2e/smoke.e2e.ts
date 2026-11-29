@@ -3986,3 +3986,75 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await search.fill('copy');
   await expect(status).toHaveText('No matching Contacts');
 });
+
+test('manages a read-only Calendar subscription from Sync & DAV', async ({ page, context, origin, dataDir }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const local = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const feed = await post<{ id: string }>(context, origin, '/calendars', { name: 'Published schedule' });
+  const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: feed.id, summary: 'Community concert', start: '2027-03-14',
+  });
+  const connection = 'syn_01ab7736-a7a2-7000-8000-000000000003';
+  // The HTTP suite uses a policy-checked in-process network fixture. Seed its
+  // resulting storage state for native browser interaction with the binary.
+  const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+  try {
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    database.prepare(`
+      INSERT INTO sync_connections (id, workspace_id, kind, state)
+      SELECT ?, workspace_id, 'ical_feed', 'ready' FROM calendars WHERE id = ?
+    `).run(connection, feed.id);
+    database.prepare(`
+      INSERT INTO calendar_subscriptions (connection_id, origin, source_cipher)
+      VALUES (?, 'https://calendar.example.test', '')
+    `).run(connection);
+    database.prepare('UPDATE calendars SET sync_connection_id = ?, read_only = TRUE, dav_exposed = FALSE WHERE id = ?')
+      .run(connection, feed.id);
+    database.exec('COMMIT');
+  } finally {
+    database.close();
+  }
+
+  await page.goto('/calendar?view=agenda&date=2027-03-14');
+  const eventButton = page.getByRole('button', { name: 'Community concert', exact: true });
+  await eventButton.click();
+  const details = page.getByRole('dialog', { name: 'Community concert' });
+  await expect(details.getByText('Published schedule · Read only')).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Edit event' })).toHaveCount(0);
+  await expect(details.getByRole('button', { name: 'Delete event' })).toHaveCount(0);
+  await details.getByRole('button', { name: 'Copy to Calendar' }).click();
+  const copy = page.getByRole('dialog', { name: 'Copy to Calendar' });
+  await expect(copy.getByRole('combobox', { name: 'Calendar' })).toHaveValue(local.id);
+  await expect(copy.getByRole('option')).toHaveText('Personal');
+  await copy.getByRole('button', { name: 'Copy to Calendar' }).click();
+  await expect(eventButton).toHaveCount(2);
+
+  await page.getByRole('link', { name: 'Manage connections' }).click();
+  await expect(page.getByRole('heading', { name: 'Sync & DAV' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Manage App Passwords in Security' })).toBeVisible();
+  await expect(page.getByText('Server URL', { exact: true })).toBeVisible();
+  await page.getByLabel('iCalendar feed URL').fill(origin + '/fixture.ics');
+  await page.getByRole('button', { name: 'Test URL' }).click();
+  await expect(page.getByRole('alert')).toContainText('blocked by the Instance outbound policy');
+
+  const saved = page.getByRole('article', { name: 'Published schedule' });
+  await expect(saved.getByText('Up to date')).toBeVisible();
+  const disconnect = saved.getByRole('button', { name: 'Disconnect', exact: true });
+  await disconnect.click();
+  const confirmation = page.getByRole('dialog', { name: 'Disconnect Published schedule?' });
+  await expect(confirmation.getByText('1 event affected')).toBeVisible();
+  await expect(confirmation.getByRole('radio', { name: 'Remove synced copies from Outpost' })).toBeChecked();
+  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(disconnect).toBeFocused();
+
+  await disconnect.click();
+  await confirmation.getByRole('radio', { name: 'Keep as a local Calendar' }).check();
+  await confirmation.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect(saved).toHaveCount(0);
+  await page.goto('/calendar?view=agenda&date=2027-03-14');
+  const response = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
+  await expect(response).toBeOK();
+  await page.getByRole('button', { name: 'Community concert', exact: true }).first().click();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Edit event' })).toBeVisible();
+});

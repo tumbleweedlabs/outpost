@@ -9,7 +9,7 @@ SELECT * FROM calendars WHERE workspace_id = ? AND id = ?;
 SELECT * FROM calendars WHERE workspace_id = sqlc.arg(workspace_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(page_size);
 
 -- name: UpdateCalendar :one
-UPDATE calendars SET name = ?, color = ?, hidden = ?, version = version + 1
+UPDATE calendars SET name = ?, color = ?, hidden = ?, dav_exposed = ?, version = version + 1
 WHERE workspace_id = ? AND id = ? RETURNING *;
 
 -- name: CreateCalendarEvent :one
