@@ -2898,6 +2898,8 @@ export interface components {
         ContactSearchHit: {
             address_book: string;
             address_book_id: string;
+            /** @description The Contact's usable email addresses in card order, without duplicates. */
+            emails: string[];
             id: string;
             name_highlight: components["schemas"]["HighlightedText"];
             snippet?: components["schemas"]["HighlightedText"];
@@ -10555,6 +10557,8 @@ export interface operations {
                 address_book_id?: string;
                 /** @description Restrict results to members of this Contact Group. */
                 group_id?: string;
+                /** @description Restrict results to Contacts with at least one EMAIL property, such as for attendee suggestions. A hit's emails list only usable addresses, so it can be empty when every stored address is invalid. */
+                has_email?: boolean;
             };
             header?: never;
             path?: never;

@@ -3091,7 +3091,7 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await full.getByLabel('Meeting URL').fill('https://meet.example.test/team');
   await full.getByLabel('Description').fill('Read the brief');
   await full.getByRole('combobox', { name: 'Availability' }).selectOption('free');
-  await full.getByLabel('Attendee addresses').fill('alex@example.test, pat@example.test');
+  await full.getByRole('combobox', { name: 'Add attendee' }).fill('alex@example.test, pat@example.test');
   await full.getByRole('button', { name: 'Save event' }).press('Enter');
 
   const event = page.getByRole('button', { name: 'Planning', exact: true });
@@ -3138,6 +3138,66 @@ test('opens, edits and duplicates Calendar event details with the keyboard', asy
   await editor.getByRole('button', { name: 'Save event' }).press('Enter');
   await expect(editor.getByRole('alert')).toContainText('This item changed');
   await expect(editor.getByLabel('Event title')).toHaveValue('My draft title');
+});
+
+test('suggests Contact addresses when adding event attendees', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const calendar = await post<{ id: string }>(context, origin, '/calendars', { name: 'Personal' });
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Friends' });
+  const email = (value: string) => ({ line: -1, label: '', kind: 'EMAIL', value });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Alex', last_name: 'Rivera', details: [email('alex@work.test'), email('alex.r@home.test')],
+  });
+  await post(context, origin, '/address-books/' + book.id + '/contacts', {
+    first_name: 'Rivera', last_name: 'Phone', details: [{ line: -1, label: '', kind: 'TEL', value: '555 0100' }],
+  });
+  const event = await post<{ id: string }>(context, origin, '/calendar/events', {
+    calendar_id: calendar.id, summary: 'Standup', start: '2027-03-14T09:00:00', end: '2027-03-14T09:30:00', timezone: 'UTC',
+  });
+  await page.goto('/calendar?view=agenda&date=2027-03-14');
+  await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
+  await page.getByRole('dialog', { name: 'Standup' }).getByRole('button', { name: 'Edit event' }).press('Enter');
+  const editor = page.getByRole('dialog', { name: 'Edit event' });
+  const input = editor.getByRole('combobox', { name: 'Add attendee' });
+  const attendees = editor.getByRole('list', { name: 'Attendees' });
+
+  await input.fill('rivera');
+  const suggestions = editor.getByRole('listbox');
+  await expect(suggestions.getByRole('option')).toHaveCount(2);
+  await expect(suggestions.getByRole('option').first()).toContainText('Alex Rivera');
+  await expect(suggestions.getByRole('option').first()).toContainText('alex@work.test');
+  await expect(suggestions.getByRole('option').nth(1)).toContainText('alex.r@home.test');
+  await input.press('ArrowDown');
+  await input.press('Enter');
+  await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test']);
+  await expect(input).toHaveValue('');
+  await expect(input).toBeFocused();
+  await expect(editor).toBeVisible();
+
+  await input.fill('alex');
+  await expect(suggestions.getByRole('option')).toHaveText([/alex@work\.test/]);
+  await input.fill('sam@example.test');
+  await expect(suggestions.getByRole('option').first()).toContainText('sam@example.test');
+  await input.press('Enter');
+  await input.fill('drop@example.test');
+  await input.press('Enter');
+  await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'drop@example.test']);
+  await attendees.getByRole('button', { name: 'Remove drop@example.test' }).click();
+  await input.fill('lee@example.test');
+  await input.press('Escape');
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Save event' }).press('Enter');
+  await expect(editor).toBeHidden();
+
+  const saved = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
+  await expect(saved).toBeOK();
+  expect((await saved.json()).attendees).toEqual(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
+  await page.reload();
+  await page.getByRole('button', { name: 'Standup', exact: true }).press('Enter');
+  const details = page.getByRole('dialog', { name: 'Standup' });
+  await expect(details.getByText('alex.r@home.test, sam@example.test, lee@example.test')).toBeVisible();
+  await details.getByRole('button', { name: 'Edit event' }).press('Enter');
+  await expect(attendees.getByRole('listitem')).toHaveText(['alex.r@home.test', 'sam@example.test', 'lee@example.test']);
 });
 
 test('preserves imported recurrence when editing details and hides unsafe meeting links', async ({ page, context, origin }) => {
