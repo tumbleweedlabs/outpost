@@ -40,7 +40,7 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
-.PHONY: preflight-setup ci-go ci-contract check-land-group check-renumber-migrations check-ci-runner preflight
+.PHONY: preflight-setup ci-go ci-contract check-land-group check-renumber-migrations check-ci-runner check-new-tests test-check-new-tests preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -60,6 +60,15 @@ check-land-group:
 # Lints scripts/renumber-migrations and runs it against throwaway repositories.
 check-renumber-migrations:
 	scripts/renumber-migrations.test.sh
+
+# Stresses the Go tests and Chromium scenarios added or changed since BASE
+# before handoff (AGENTS.md, Testing). Does nothing when no test changed.
+check-new-tests:
+	scripts/check-new-tests $(BASE)
+
+# Lints scripts/check-new-tests and runs it against throwaway repositories.
+test-check-new-tests:
+	scripts/check-new-tests.test.sh
 
 # Lints the self-hosted runner installer. CI requires shellcheck.
 check-ci-runner:
@@ -81,4 +90,4 @@ ci-contract:
 	$(MAKE) check-licenses
 	npm --prefix web run test:e2e
 
-preflight: ci-go ci-contract
+preflight: ci-go ci-contract test-check-new-tests
