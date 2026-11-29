@@ -738,7 +738,7 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	s3.Rename("poll-bucket", "ws/Project/note.txt", "ws/RenamedProject/note.txt")
 	res, raw := doJSONReq(t, f.ti, http.MethodPost, driveRescanPath, nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
-	eventuallyDrive(t, 5*time.Second, "rescan to observe external moves", func() bool {
+	eventuallyDrive(t, "rescan to observe external moves", func() bool {
 		items := listDrive(t, f.ti, f.aliceCookie, "").Items
 		observed := slices.ContainsFunc(items, func(i drive.Item) bool { return i.Name == "Archive" }) &&
 			slices.ContainsFunc(items, func(i drive.Item) bool { return i.Name == "RenamedProject" })
@@ -787,7 +787,7 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 
 	// 4. Adaptive polling cadence: active (30s with SSE) vs idle (10m without SSE or recent Drive activity).
 	// First test active cadence with live SSE connection.
-	streamCtx, cancelStream := context.WithTimeout(t.Context(), 10*time.Second)
+	streamCtx, cancelStream := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancelStream()
 	since := latestWorkspaceChange(t, f.ti, f.alice.WorkspaceID)
 	live := openWorkspaceStream(t, streamCtx, f.ti, f.aliceCookie, nil, since)
@@ -801,7 +801,7 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	cancelStream()
 
 	// Wait for SSE connection count to drop to 0, then advance past activity window so workspace becomes idle.
-	eventuallyDrive(t, 5*time.Second, "SSE disconnect", func() bool {
+	eventuallyDrive(t, "SSE disconnect", func() bool {
 		return f.ti.SSE.WorkspaceConnections(f.alice.WorkspaceID) == 0
 	})
 	lastActiveCheck := getDriveWatch(t, f.ti, f.aliceCookie).LastChecked
@@ -814,7 +814,7 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	}
 	s3.Put("poll-bucket", "ws/IdlePoll.txt", []byte("idle poll file"), baseTime.Add(15*time.Minute))
 	f.ti.Clock.Advance(drive.S3IdlePollInterval + time.Second)
-	eventuallyDrive(t, 5*time.Second, "idle poll to pick up IdlePoll.txt", func() bool {
+	eventuallyDrive(t, "idle poll to pick up IdlePoll.txt", func() bool {
 		return slices.ContainsFunc(listDrive(t, f.ti, f.aliceCookie, "").Items, func(i drive.Item) bool {
 			return i.Name == "IdlePoll.txt"
 		})
@@ -827,11 +827,11 @@ func TestDriveS3AdaptivePollingRescanReadThroughAndMoves(t *testing.T) {
 	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
 	select {
 	case <-listStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(driveWaitLimit):
 		t.Fatal("S3 listing did not start")
 	}
 	s3.Put("poll-bucket", "ws/Recovered/alpha-back.txt", []byte("newer than the listing"), baseTime.Add(16*time.Minute))
-	readCtx, cancelRead := context.WithTimeout(t.Context(), 3*time.Second)
+	readCtx, cancelRead := context.WithTimeout(t.Context(), driveWaitLimit)
 	defer cancelRead()
 	req, err := http.NewRequestWithContext(readCtx, http.MethodGet, f.ti.URL+itemDownloadPath(alpha.ID), nil)
 	if err != nil {
@@ -1118,7 +1118,7 @@ func TestDriveS3TUSAndNoteBytes(t *testing.T) {
 	s3.Put(bucket, "ws/Notes/External.md", []byte("---\nRemoteStatus: Remotewillow\n---\n"), time.Time{})
 	res, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/drive/rescan", nil, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, res, body, http.StatusAccepted, "")
-	eventuallyDrive(t, 10*time.Second, "S3 external Note search", func() bool {
+	eventuallyDrive(t, "S3 external Note search", func() bool {
 		return searchNotesHTTP(t, f.ti, f.aliceCookie, nil, url.Values{"q": {"remotestatus = remotewillow"}}).TotalCount == 1
 	})
 
