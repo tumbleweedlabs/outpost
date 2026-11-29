@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 )
 
@@ -57,13 +56,13 @@ func (f twoWayFixture) setConflictPolicy(t *testing.T, policy string) {
 	}
 }
 
-func findChange(changes []calendar.FieldChange, field string) (calendar.FieldChange, bool) {
+func findChange(changes []httpapi.SyncConflictChange, field string) (httpapi.SyncConflictChange, bool) {
 	for _, change := range changes {
 		if change.Field == field {
 			return change, true
 		}
 	}
-	return calendar.FieldChange{}, false
+	return httpapi.SyncConflictChange{}, false
 }
 
 // TestSyncConflictOverwriteHTTP checks that Overwrite remote sends the local
