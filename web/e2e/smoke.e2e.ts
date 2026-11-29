@@ -573,13 +573,35 @@ test.describe('Drive', () => {
     for (const filename of ['report.final.PDF', 'README']) {
       await writeFile(join(directory, filename), 'Rename fixture');
     }
+    // The fixtures reach the Reports list only after a Drive scan indexes
+    // them, which can outlast an action timeout on a loaded machine.
+    const fixtures = ['report.final.PDF', 'Project.v1', 'README'];
+    const itemsURL = origin + '/api/v1/drive/items';
+    const folderID = async (parent: string | undefined, name: string) => {
+      const listing = await context.request.get(itemsURL, { params: parent ? { parent_id: parent } : {} });
+      await expect(listing).toBeOK();
+      const items = (await listing.json()).items as components['schemas']['Item'][];
+      const folder = items.find((item) => item.name === name);
+      expect(folder, 'Drive lists the ' + name + ' folder').toBeDefined();
+      return folder!.id;
+    };
+    const reportsID = await folderID(await folderID(undefined, 'Files'), 'Reports');
+    await post(context, origin, '/drive/rescan');
+    await expect.poll(async () => {
+      const listing = await context.request.get(itemsURL, { params: { parent_id: reportsID } });
+      await expect(listing).toBeOK();
+      return ((await listing.json()).items as components['schemas']['Item'][]).map(({ name }) => name);
+    }, { message: 'Drive has indexed the rename fixtures', timeout: 20_000 }).toEqual(expect.arrayContaining(fixtures));
+
     await page.goto('/drive');
     await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
     await page.getByRole('table', { name: 'Files list' }).getByRole('link', { name: 'Reports', exact: true }).dblclick();
-    await page.keyboard.press('ControlOrMeta+.');
-
     const reports = page.getByRole('table', { name: 'Reports list' });
     const checkbox = (name: string) => reports.getByRole('checkbox', { name: 'Select ' + name, exact: true });
+    await page.keyboard.press('ControlOrMeta+.');
+    // Act only on the hidden-files listing, so its refetch can't redraw an open menu.
+    await expect(reports.getByRole('cell', { name: '.hidden.txt', exact: true })).toBeVisible();
+    for (const fixture of fixtures) await expect(checkbox(fixture)).toBeVisible();
     const dialog = page.getByRole('dialog', { name: 'Rename item' });
     const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
     for (const entry of [
