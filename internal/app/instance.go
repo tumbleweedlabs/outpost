@@ -403,7 +403,7 @@ func (i *Instance) Start(ctx context.Context) error {
 		return fmt.Errorf("app: register Contact import job: %w", err)
 	}
 	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
-		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork,
+		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar subscription jobs: %w", err)

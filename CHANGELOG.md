@@ -115,6 +115,21 @@
   keeps event IDs. New endpoints: `POST /api/v1/sync/connections/google/discover`
   and `/google`. OAuth applications accept `provider: google`, where
   `server_url` optionally replaces the Calendar API address.
+- Admins can turn on instant updates from Google Calendar under **Settings →
+  Sync & DAV**. It is off by default and needs an HTTPS `OUTPOST_PUBLIC_URL`
+  on a public host name; the setting says why when it can't be turned on.
+  Google then tells Outpost when a followed Calendar changes, and Outpost runs
+  its usual incremental sync within seconds. Polling continues, so a refused,
+  expired, or lost notification only delays an update until the next check.
+  Outpost renews each notification channel a day before it expires and stops
+  it on disconnect or when the setting is turned off. Notifications must match
+  a channel Outpost opened (its ID, token, and resource); anything else gets
+  `404`, and repeated misses from one address get `429`. Contacts and CalDAV
+  accounts keep polling. Instance sync settings add `google_webhooks`, plus read-only
+  `google_webhooks_available`, `google_webhooks_unavailable_reason`, and
+  `google_webhook_url`. Google Sync Connections add `webhooks` (`off`,
+  `pending`, `active`, or `failed`) and `webhooks_detail`. Google posts to
+  `POST /api/v1/sync/google/notifications`.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

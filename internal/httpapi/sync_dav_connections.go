@@ -573,7 +573,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 }
 
 // listDAVConnectionResources returns a page of DAV connections with their collections.
-func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspace, after string, limit int) ([]SyncConnectionResource, error) {
+// webhooks reports whether Google Calendar webhooks are on for the Instance.
+func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspace, after string, limit int,
+	webhooks bool, now string) ([]SyncConnectionResource, error) {
 	rows, err := q.ListDAVConnections(ctx, sqlcgen.ListDAVConnectionsParams{WorkspaceID: workspace, AfterID: after, PageSize: int64(limit)})
 	if err != nil {
 		return nil, err
@@ -595,6 +597,12 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 		}
 		for _, collection := range collections {
 			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))
+		}
+		if row.Kind == googleKind {
+			resource.Webhooks, resource.WebhooksDetail, err = googleWebhookState(ctx, q, workspace, row.ID, webhooks, collections, now)
+			if err != nil {
+				return nil, err
+			}
 		}
 		items = append(items, resource)
 	}

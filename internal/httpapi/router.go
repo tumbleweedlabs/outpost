@@ -282,6 +282,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerCalendar(authedAPI, deps)
 	registerSyncConnections(authedAPI, deps)
 	registerSyncOAuthFlow(root, authedAPI, deps)
+	registerGoogleWebhooks(root, deps)
 	registerContacts(authedAPI, deps)
 	registerContactSearch(authedAPI, deps)
 	registerMergeContacts(authedAPI, deps)
