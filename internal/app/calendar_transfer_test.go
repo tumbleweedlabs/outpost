@@ -417,14 +417,18 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	original := transferEnvelope + transferOverride + transferMaster + transferEnd
 	imported := enqueue(map[string]any{"new_calendar_name": "Detached", "icalendar": original})
 	_, body := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
-	rows := decodeIsolation[struct{ Items []httpapi.CalendarEventResource }](t, body).Items
+	rows := decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource
+	}](t, body).Items
 	if len(rows) != 1 {
 		t.Fatalf("expected one imported series: %s", body)
 	}
 	series := readScopedEvent(t, f, rows[0].ID)
 	headers["If-Match"] = series.ETag
 	var first string
-	for _, item := range decodeIsolation[struct{ Items []httpapi.CalendarEventResource }](t, []byte(occurrences())).Items {
+	for _, item := range decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource
+	}](t, []byte(occurrences())).Items {
 		if item.Summary == "Workshop" {
 			first = item.RecurrenceID
 		}
@@ -489,5 +493,46 @@ func TestCalendarImportOverDetachedOccurrenceHTTP(t *testing.T) {
 	}
 	if got := strings.Join(operations, ","); got != "upsert,upsert,upsert" {
 		t.Fatalf("expected import, detach and update changes for the series, got %q", got)
+	}
+}
+
+// Client exports carry METHOD and other component types. Only the calendar
+// properties and timezones belong in each stored event, or CalDAV clients
+// could not write the event back.
+func TestCalendarImportKeepsOnlyEventDataHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	todo := "BEGIN:VTODO\r\nUID:task@example.test\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
+	envelope := strings.Replace(transferEnvelope, "PRODID:-//Test//EN\r\n", "PRODID:-//Test//EN\r\nMETHOD:PUBLISH\r\n", 1)
+	file := envelope + todo + transferOther + todo + transferEnd
+	res, body := doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath,
+		map[string]any{"new_calendar_name": "Client export", "icalendar": file}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, body, 202, "")
+	if got := awaitCalendarImport(t, f, res.Header.Get("Location")); got.Created != 1 || got.Warnings != 0 {
+		t.Fatalf("unexpected import result: %+v", got)
+	}
+	_, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath, nil, f.aliceCookie, nil)
+	rows := decodeIsolation[struct {
+		Items []httpapi.CalendarEventResource
+	}](t, body).Items
+	if len(rows) != 1 {
+		t.Fatalf("expected one imported event: %s", body)
+	}
+	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+rows[0].ID+"/export", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	if want := transferEnvelope + transferOther + transferEnd; string(body) != want {
+		t.Fatalf("stored event kept non-event data:\n%s", body)
+	}
+
+	// An unclosed task at the end of the file must not leak into the event.
+	unclosed := transferEnvelope + strings.Replace(transferOther, "one@", "two@", 1) + "BEGIN:VTODO\r\nUID:open-task\r\n" + transferEnd
+	res, body = doJSONReq(t, f.ti, http.MethodPost, calendarImportsPath,
+		map[string]any{"new_calendar_name": "Unclosed task", "icalendar": unclosed}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, res, body, 202, "")
+	second := awaitCalendarImport(t, f, res.Header.Get("Location"))
+	res, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+second.CalendarID+"/export", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, res, body, 200, "")
+	if want := transferEnvelope + strings.Replace(transferOther, "one@", "two@", 1) + transferEnd; string(body) != want {
+		t.Fatalf("stored event kept an unclosed task:\n%s", body)
 	}
 }

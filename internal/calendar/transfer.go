@@ -44,11 +44,14 @@ type calendarObject struct {
 }
 
 // calendarObjects separates raw VEVENTs from the surrounding calendar data.
+// Shared data is the calendar's own properties and its VTIMEZONEs. METHOD and
+// other component types (VTODO, VJOURNAL, VFREEBUSY) are left out, because a
+// stored event must be a valid CalDAV object resource (RFC 4791 §4.1).
 // A new event or calendar boundary also ends a damaged event, so it cannot
 // consume subsequent valid entries.
 func calendarObjects(raw string) (objects []calendarObject) {
 	var object calendarObject
-	var active bool
+	var active, skipping bool
 	var sharedStart, eventStart, otherDepth int
 	addShared := func(end int) {
 		if sharedStart < end {
@@ -60,12 +63,20 @@ func calendarObjects(raw string) (objects []calendarObject) {
 			object.events = append(object.events, calendarSpan{eventStart, start})
 			sharedStart = start
 		}
+		if skipping {
+			sharedStart = start
+		}
 		addShared(end)
 		object.closed = closed
 		objects = append(objects, object)
 		active = false
 	}
 	walkCalendarLines(raw, func(line string, start, end int) {
+		if active && eventStart < 0 && otherDepth == 0 && isMethodLine(line) {
+			addShared(start)
+			sharedStart = end
+			return
+		}
 		if !strings.EqualFold(line[:min(len(line), 6)], "BEGIN:") &&
 			!strings.EqualFold(line[:min(len(line), 4)], "END:") {
 			return
@@ -75,7 +86,7 @@ func calendarObjects(raw string) (objects []calendarObject) {
 			if active {
 				finishObject(start, start, false)
 			}
-			active = true
+			active, skipping = true, false
 			object = calendarObject{}
 			sharedStart, eventStart, otherDepth = start, -1, 0
 		case "BEGIN:VEVENT":
@@ -98,12 +109,21 @@ func calendarObjects(raw string) (objects []calendarObject) {
 				finishObject(start, end, true)
 			}
 		default:
-			if active && eventStart < 0 {
-				if strings.HasPrefix(upper, "BEGIN:") {
-					otherDepth++
-				} else {
-					otherDepth = max(0, otherDepth-1)
+			if !active || eventStart >= 0 {
+				return
+			}
+			if strings.HasPrefix(upper, "BEGIN:") {
+				if otherDepth == 0 && upper != "BEGIN:VTIMEZONE" {
+					addShared(start)
+					skipping = true
 				}
+				otherDepth++
+				return
+			}
+			otherDepth = max(0, otherDepth-1)
+			if otherDepth == 0 && skipping {
+				skipping = false
+				sharedStart = end
 			}
 		}
 	})
@@ -111,6 +131,12 @@ func calendarObjects(raw string) (objects []calendarObject) {
 		finishObject(len(raw), len(raw), false)
 	}
 	return objects
+}
+
+func isMethodLine(line string) bool {
+	name, _, _ := strings.Cut(line, ":")
+	name, _, _ = strings.Cut(name, ";")
+	return strings.EqualFold(name, "METHOD")
 }
 
 func calendarBytes(raw string, shared, events []calendarSpan) string {
