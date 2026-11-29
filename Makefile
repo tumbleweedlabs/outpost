@@ -49,9 +49,10 @@ preflight-setup:
 
 # Vet first so malformed struct tags and similar mistakes fail CI.
 # Stream test events and give Go time to print timeout stacks before CI cancels the job.
+# internal/app takes about 11 minutes, over 15 under heavy load; 30m leaves room.
 ci-go:
 	go vet ./...
-	go test -race -json -timeout=15m ./...
+	go test -race -json -timeout=30m ./...
 
 # Lints scripts/land-group and runs it against a throwaway repository.
 check-land-group:
