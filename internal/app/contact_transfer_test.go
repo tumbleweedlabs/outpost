@@ -12,7 +12,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -25,7 +28,7 @@ func TestContactImportExport(t *testing.T) {
 	photo := "PHOTO;ENCODING=b;TYPE=JPEG:" + strings.Repeat("YWJj", 10) + "\r\n" +
 		strings.Repeat(" "+strings.Repeat("YWJj", 16)+"\r\n", 350)
 	card := strings.Replace(baseCard, "FN:Ada", photo+"FN:Ada", 1)
-	const group = "BEGIN:VCARD\nVERSION:4.0\nKIND:group\nFN:Research\nUID:urn:uuid:12345678-abcd-4444-8888-123456789def\nMEMBER;X-KEEP=yes:urn:uuid:12345678-abcd-4444-8888-123456789abc\nX-OUTPOST-TEST:Group\nEND:VCARD\n"
+	const group = "BEGIN:VCARD\nVERSION:4.0\nKIND:group\nFN:Surveyors\nUID:urn:uuid:12345678-abcd-4444-8888-123456789def\nMEMBER;X-KEEP=yes:urn:uuid:12345678-abcd-4444-8888-123456789abc\nX-OUTPOST-TEST:Group\nEND:VCARD\n"
 	const broken = "BEGIN:VCARD\nVERSION:5.0\nEND:VCARD\n"
 	headers := sameOriginHeaders(f.ti)
 	payload := map[string]string{"new_address_book_name": "Imported", "vcard": group + broken + card}
@@ -154,6 +157,10 @@ func TestContactImportExport(t *testing.T) {
 	}
 	export(contactsPath+"/"+item.ID, card)
 	export(groupPath, group+card)
+	assertContactSearchIDs(t, f, `"ada lovelace"`, job.AddressBookID, item.ID)
+	// The group term differs from the inline CATEGORIES on this Contact.
+	assertContactSearchIDs(t, f, "surveyors", job.AddressBookID, item.ID)
+	renamedGroup := strings.Replace(group, "FN:Surveyors", "FN:Observatory", 1)
 
 	payload = map[string]string{"address_book_id": job.AddressBookID, "vcard": group + strings.Replace(card, "Ada Lovelace", "Augusta Lovelace", 1)}
 	resp, body = doJSONReq(t, f.ti, "POST", transfer+"/preview", payload, f.aliceCookie, headers)
@@ -176,9 +183,21 @@ func TestContactImportExport(t *testing.T) {
 	finish(start(), `"skipped":2`)
 	export(contactsPath+"/"+item.ID, card)
 	payload["duplicate_policy"] = "update"
-	finish(start(), `"updated":1`)
 	changed := strings.Replace(card, "Ada Lovelace", "Augusta Lovelace", 1)
+	changed = strings.Replace(changed, "N:Lovelace;Ada", "N:Lovelace;Augusta", 1)
+	payload["vcard"] = renamedGroup + changed
+	finish(start(), `"updated":2`)
 	export(contactsPath+"/"+item.ID, changed)
+	assertContactSearchIDs(t, f, `"ada lovelace"`, job.AddressBookID)
+	assertContactSearchIDs(t, f, `"augusta lovelace"`, job.AddressBookID, item.ID)
+	assertContactSearchIDs(t, f, "surveyors", job.AddressBookID)
+	assertContactSearchIDs(t, f, "observatory", job.AddressBookID, item.ID)
+
+	// A changed group name reindexes unchanged members and removes old terms.
+	payload["vcard"] = strings.Replace(renamedGroup, "Observatory", "Planetarium", 1)
+	finish(start(), `"updated":1`)
+	assertContactSearchIDs(t, f, "observatory", job.AddressBookID)
+	assertContactSearchIDs(t, f, "planetarium", job.AddressBookID, item.ID)
 	typeConflict := strings.Replace(group, "12345678-abcd-4444-8888-123456789def", "12345678-abcd-4444-8888-123456789abc", 1)
 	payload["vcard"] = typeConflict
 	finish(start(), `"type_conflicts":1`)
@@ -188,6 +207,7 @@ func TestContactImportExport(t *testing.T) {
 	payload["vcard"] = emptyGroup
 	finish(start(), `"updated":1`)
 	export(groupPath, emptyGroup)
+	assertContactSearchIDs(t, f, "planetarium", job.AddressBookID)
 	groupList := bookPath + "/contacts?group_id=" + strings.TrimPrefix(groupPath, contactGroupsPath+"/")
 	resp, body = doJSONReq(t, f.ti, "GET", groupList, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
@@ -336,18 +356,35 @@ func TestContactImportUpgradePreservesGroups(t *testing.T) {
 	}
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
-	_, cookie := setupAdminHTTP(t, older, "import-upgrade@example.test", "import-upgrade", isolationPassword)
+	user, cookie := setupAdminHTTP(t, older, "import-upgrade@example.test", "import-upgrade", isolationPassword)
 	book := groupBook(t, isolationFixture{ti: older, aliceCookie: cookie}, "Existing")
-	headers := sameOriginHeaders(older)
-	resp, body := doJSONReq(t, older, "POST", book+"/contacts", map[string]string{"first_name": "Pat"}, cookie, headers)
-	assertAccountStatus(t, resp, body, 201, "")
-	person := decodeIsolation[struct{ ID string }](t, body)
-	resp, body = doJSONReq(t, older, "POST", book+"/groups", map[string]string{"name": "Existing Group"}, cookie, headers)
-	assertAccountStatus(t, resp, body, 201, "")
-	group := decodeIsolation[groupDocument](t, body)
+	bookID := strings.TrimPrefix(book, addressBooksPath+"/")
+	q := older.DB.WriteQueries()
+	// Seed the old schema without invoking the current search-index writers.
+	person, err := q.CreateContact(t.Context(), sqlcgen.CreateContactParams{
+		ID: id.MustNew(id.PrefixContact), WorkspaceID: user.WorkspaceID, AddressBookID: bookID,
+		FirstName: "Pat", Uid: "legacy-import-person",
+		Card: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:legacy-import-person\r\nFN:Pat\r\nN:;Pat;;;\r\nEND:VCARD\r\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupID := id.MustNew(id.PrefixContactGroup)
+	group, err := q.CreateContactGroup(t.Context(), sqlcgen.CreateContactGroupParams{
+		ID: groupID, WorkspaceID: user.WorkspaceID, AddressBookID: bookID,
+		Uid: groupID, Name: "Existing Group",
+		Card: contacts.EditGroupCard(contacts.NewGroupCard(groupID, "Existing Group"), nil, []string{person.Uid}, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.InsertContactGroupMember(t.Context(), sqlcgen.InsertContactGroupMemberParams{
+		GroupID: group.ID, MemberUid: person.Uid,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	path := contactGroupsPath + "/" + group.ID
-	headers["If-Match"] = group.ETag
-	resp, body = doJSONReq(t, older, "PATCH", path, map[string][]string{"add_contact_ids": {person.ID}}, cookie, headers)
+	resp, body := doJSONReq(t, older, "GET", path, nil, cookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	before := decodeIsolation[groupDocument](t, body)
 	var priorVersion int
@@ -375,4 +412,5 @@ func TestContactImportUpgradePreservesGroups(t *testing.T) {
 	if len(members) != 1 || members[0].ID != person.ID {
 		t.Fatalf("group membership lost across upgrade: %s", body)
 	}
+	assertContactSearchIDs(t, isolationFixture{ti: upgraded, aliceCookie: cookie}, `"existing group"`, bookID, person.ID)
 }

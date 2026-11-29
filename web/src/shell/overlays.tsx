@@ -2,8 +2,9 @@ import { skipToken, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { ArrowUpRight, BookOpen, Command, File, Folder, Search } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Command, ContactRound, File, Folder, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { searchContactsRequest } from '../contacts/search';
 import { Dialog } from '../components/ui/dialog';
 import { isIndexing } from '../drive/listing';
 import { HighlightedTextView, searchDriveRequest, type HighlightedText } from '../drive/search';
@@ -25,8 +26,8 @@ export interface PaletteEntry {
 
 const paletteLimit = 5;
 
-export function CommandPalette({ entries, userID, canSearch, close }: {
-  entries: PaletteEntry[]; userID: string; canSearch: boolean; close: () => void;
+export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, close }: {
+  entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; close: () => void;
 }) {
   const [search, setSearch] = useState('');
   const [settledQuery, setSettledQuery] = useState('');
@@ -34,15 +35,21 @@ export function CommandPalette({ entries, userID, canSearch, close }: {
   const navigate = useNavigate();
   const term = search.trimStart();
   const commandsOnly = term.startsWith('>');
-  const prefix = canSearch ? term.match(/^(drive|notes):/i) : null;
-  const pillar = prefix?.[1]?.toLowerCase();
-  const q = (commandsOnly ? term.slice(1) : term.slice(prefix?.[0].length ?? 0)).trim();
+  const canSearch = canSearchDrive || canSearchContacts;
+  const searchablePillars = [
+    ...(canSearchDrive ? ['drive', 'notes'] : []),
+    ...(canSearchContacts ? ['contacts'] : []),
+  ];
+  const candidate = term.match(/^(drive|notes|contacts):/i)?.[1]?.toLowerCase();
+  const pillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
+  const q = term.slice(commandsOnly ? 1 : pillar ? pillar.length + 1 : 0).trim();
   const local = pillar ? [] : entries.filter(({ label, kind }) =>
     (!commandsOnly || kind === 'command') && label.toLowerCase().includes(q.toLowerCase()));
   const searching = canSearch && !commandsOnly && q !== '';
   const ready = searching && q === settledQuery;
-  const driveQ = ready && pillar !== 'notes' ? q : '';
-  const notesQ = ready && pillar !== 'drive' ? q : '';
+  const driveQ = ready && canSearchDrive && (!pillar || pillar === 'drive') ? q : '';
+  const notesQ = ready && canSearchDrive && (!pillar || pillar === 'notes') ? q : '';
+  const contactsQ = ready && canSearchContacts && (!pillar || pillar === 'contacts') ? q : '';
   // Leave room for Drive hits that also appear in the Notes group.
   const driveLimit = notesQ ? paletteLimit * 2 : paletteLimit;
 
@@ -64,19 +71,25 @@ export function CommandPalette({ entries, userID, canSearch, close }: {
     retry: false,
     refetchInterval: (query) => isIndexing(query.state.error) ? 1000 : false,
   });
+  const contacts = useQuery({
+    queryKey: ['contacts', userID, 'search', 'palette', contactsQ],
+    queryFn: contactsQ ? ({ signal }) => searchContactsRequest({ q: contactsQ, limit: paletteLimit }, signal) : skipToken,
+    retry: false,
+  });
   const driveHits = drive.data?.items ?? [];
   const needsNoteFolders = driveHits.some((hit) => hit.kind === 'file' && !hit.hidden && !hit.in_trash && isMarkdownFile(hit.name));
   const noteFolders = useNoteFolders(userID, needsNoteFolders);
-  const pending = searching && (!ready || (!!driveQ && drive.isPending) || (!!notesQ && notes.isPending)
-    || (needsNoteFolders && noteFolders.isPending));
-  const noteHits = pending ? [] : notes.data?.items ?? [];
+  const driveNotesPending = (!!driveQ && drive.isPending) || (!!notesQ && notes.isPending)
+    || (needsNoteFolders && noteFolders.isPending);
+  const pending = searching && (!ready || driveNotesPending || (!!contactsQ && contacts.isPending));
+  const noteHits = driveNotesPending ? [] : notes.data?.items ?? [];
   const noteIDs = new Set(noteHits.map((hit) => hit.id));
   const noteEntries: PaletteEntry[] = noteHits.map((hit) => ({
     id: hit.id, label: hit.title, kind: 'result', icon: BookOpen, path: hit.path,
     highlight: hit.title_highlight, snippet: hit.snippet,
     run: () => void navigate({ to: '/notes/$noteId', params: { noteId: hit.id }, search: {} }),
   }));
-  const uniqueDriveHits = pending ? [] : driveHits.filter((hit) => !noteIDs.has(hit.id)).slice(0, paletteLimit);
+  const uniqueDriveHits = driveNotesPending ? [] : driveHits.filter((hit) => !noteIDs.has(hit.id)).slice(0, paletteLimit);
   const driveEntries: PaletteEntry[] = uniqueDriveHits.map((hit) => ({
     id: hit.id, label: hit.name, kind: 'result', icon: hit.kind === 'folder' ? Folder : File,
     highlight: hit.name_highlight, path: hit.path, snippet: hit.body_snippet,
@@ -100,18 +113,29 @@ export function CommandPalette({ entries, userID, canSearch, close }: {
     id: 'all-notes', label: 'See all in Notes', kind: 'navigation', icon: Search,
     run: () => void navigate({ to: '/notes', search: { q } }),
   });
-  if (!pending && driveHits.length) driveEntries.push({
+  if (!driveNotesPending && driveHits.length) driveEntries.push({
     id: 'all-drive', label: 'See all in Drive', kind: 'navigation', icon: Search,
     run: () => void navigate({ to: '/drive', search: { q } }),
+  });
+  const contactEntries: PaletteEntry[] = (contacts.data?.items ?? []).map((hit) => ({
+    id: hit.id, label: hit.name_highlight.text, kind: 'result', icon: ContactRound, path: hit.address_book,
+    highlight: hit.name_highlight, snippet: hit.snippet,
+    run: () => void navigate({ to: '/contacts', search: { contact: hit.id } }),
+  }));
+  if (contactEntries.length) contactEntries.push({
+    id: 'all-contacts', label: 'See all in Contacts', kind: 'navigation', icon: Search,
+    run: () => void navigate({ to: '/contacts', search: { q } }),
   });
   const groups = [
     { title: 'Notes', entries: noteEntries },
     { title: 'Drive', entries: driveEntries },
+    { title: 'Contacts', entries: contactEntries },
   ].filter((group) => group.entries.length > 0);
   const visible = [...local, ...groups.flatMap((group) => group.entries)];
   const errorText = [
     driveQ && drive.isError ? (isIndexing(drive.error) ? 'Indexing Drive…' : 'Could not search Drive.') : '',
     notesQ && notes.isError ? (isIndexing(notes.error) ? 'Indexing Notes…' : 'Could not search Notes.') : '',
+    contactsQ && contacts.isError ? 'Could not search Contacts.' : '',
   ].filter(Boolean).join(' ');
   const emptyText = pillar && !q ? 'Enter a search term' : 'No matches';
 
@@ -128,8 +152,10 @@ export function CommandPalette({ entries, userID, canSearch, close }: {
         <div className="palette-field">
           <Search size={18} aria-hidden="true" />
           <Combobox.Input ref={input} aria-label="Search and commands" data-testid="command-input" maxLength={1024}
-            placeholder={canSearch ? 'Search or type drive:, notes:, or >' : 'Search or type > for commands'}
-            aria-description={canSearch ? 'Use drive: or notes: to search one pillar. Type > for commands.' : 'Type > for commands.'}
+            placeholder="Search or type > for commands"
+            aria-description={canSearch
+              ? `Use ${searchablePillars.map((name) => name + ':').join(', ')} to search one pillar. Type > for commands.`
+              : 'Type > for commands.'}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventBaseUIHandler();
             }} />

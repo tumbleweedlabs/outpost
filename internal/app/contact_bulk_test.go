@@ -59,6 +59,12 @@ func TestBulkMoveContacts(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, "GET", cardPath, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	original := decodeIsolation[struct{ VCard string }](t, body).VCard
+	destGroupCard := strings.Replace(contacts.NewGroupCard("assembly", "Assembly"), "END:VCARD",
+		"X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+strings.TrimPrefix(ada.ID, "cnt_")+"\r\nEND:VCARD", 1)
+	resp, body = doJSONReq(t, f.ti, "POST", dest+"/groups", map[string]string{"vcard": destGroupCard}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 201, "")
+	assertContactSearchIDs(t, f, "friends", sourceID, ada.ID, lin.ID, stays.ID)
+	assertContactSearchIDs(t, f, "assembly", destID)
 	since := contactDelta(t, f, 0).LatestSeq
 
 	batch := contactBatch{"move", destID, []selectedContact{ada, {lin.ID, `"obsolete"`}}}
@@ -141,6 +147,16 @@ func TestBulkMoveContacts(t *testing.T) {
 	if changedContacts != 2 || changedGroups != 1 {
 		t.Fatalf("want two Contact changes and one Group change, got %d and %d", changedContacts, changedGroups)
 	}
+
+	assertContactSearchIDs(t, f, "friends", sourceID, stays.ID)
+	assertContactSearchIDs(t, f, "ada", sourceID)
+	assertContactSearchIDs(t, f, "friends", destID)
+	assertContactSearchIDs(t, f, "assembly", destID, ada.ID)
+	resp, body = doJSONReq(t, f.ti, "POST", dest+"/contacts/bulk",
+		contactBatch{"delete", "", []selectedContact{{ID: ada.ID, IfMatch: newETag}}}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	assertContactSearchIDs(t, f, "ada", destID)
+	assertContactSearchIDs(t, f, "assembly", destID)
 }
 
 func TestBulkContactFailuresAndDelete(t *testing.T) {

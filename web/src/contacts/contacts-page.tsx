@@ -10,6 +10,7 @@ import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelection
 import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, ExportSelectedContacts } from './contact-transfer';
+import { ContactSearch } from './search';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -67,10 +68,9 @@ function ContactEmail({ value }: { value: string }) {
   return <a className="contact-email" href={`mailto:${recipient}`}>{value}</a>;
 }
 
-export function ContactsPage({ userID, contactID, onSelectContact }: {
-  userID: string;
-  contactID: string;
-  onSelectContact: (id: string) => void;
+export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange }: {
+  userID: string; contactID: string; onSelectContact: (contact: string) => void;
+  query: string; onQueryChange: (query: string) => void;
 }) {
   const cache = useQueryClient();
   const root = ['contacts', userID];
@@ -132,6 +132,15 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
     setAssignmentGroupID('');
     select('', book);
   }
+  function selectSearchHit(id: string, book: string) {
+    if (book !== activeBook) {
+      bulk.reset();
+      setGroupID('');
+      setSelection([]);
+      setAssignmentGroupID('');
+    }
+    select(id, book);
+  }
   async function refreshAfterConflict(error: Error) {
     if (isStale(error)) {
       await detail.refetch();
@@ -166,7 +175,8 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
         ? { ...item, if_match: result.etag, name: displayName(result.card) }
         : item));
       select(result.card.id);
-      void cache.invalidateQueries({ queryKey: [...root, 'list', activeBook] });
+      void cache.invalidateQueries({ queryKey: [...root, 'list', result.card.address_book_id] });
+      void cache.invalidateQueries({ queryKey: [...root, 'search'] });
     },
   });
   const remove = useMutation({
@@ -273,7 +283,10 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
             <ContactImport userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook} disabled={busy}
               loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
               imported={(id) => selectGroup('', id)} />
-            {activeBook && <>
+            <ContactSearch userID={userID} draft={query} books={addressBooks} setDraft={onQueryChange}
+              moreBooks={books.hasNextPage && !books.isFetchingNextPage ? () => void books.fetchNextPage() : undefined}
+              selected={contactID} disabled={busy} onSelect={selectSearchHit} />
+            {!query.trim() && activeBook && <>
               <div className="contacts-list-actions">
                 <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>
                 {groupID
@@ -323,7 +336,7 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
               {list.hasNextPage && <button type="button" disabled={list.isFetchingNextPage}
                 onClick={() => void list.fetchNextPage()}>Load more Contacts</button>}
             </>}
-            {books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
+            {!query.trim() && books.isSuccess && !activeBook && !contactID && <p>Create an Address Book to add Contacts.</p>}
           </section>
           <section className="contacts-detail" aria-label="Contact details">
             {(contactID || mode) && <button className="contacts-back" type="button" disabled={busy} onClick={() => select('')}>Back to Contacts</button>}

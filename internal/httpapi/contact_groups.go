@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -171,7 +173,7 @@ func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	if err := updateGroupMembers(ctx, q, row.ID, projected.MemberUIDs, nil); err != nil {
 		return row, err
 	}
-	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert)
+	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, projected.MemberUIDs)
 }
 
 func ensureGroupNameAvailable(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, groupID, name string) error {
@@ -246,7 +248,11 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 			if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
-			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete)
+			projected, err := contacts.ParseGroupCard(current.Card)
+			if err != nil {
+				return err
+			}
+			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete, projected.MemberUIDs)
 		}
 		row, err = editContactGroup(ctx, deps, q, current, *edit)
 		return err
@@ -254,7 +260,10 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 	return row, err
 }
 
-func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op) error {
+func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op, affectedUIDs []string) error {
+	if err := db.RefreshContactSearchGroups(ctx, q, row.WorkspaceID, row.AddressBookID, affectedUIDs); err != nil {
+		return err
+	}
 	in := wsync.AppendInput{WorkspaceID: row.WorkspaceID, ResourceType: "contact_group", ResourceID: row.ID, ParentID: row.AddressBookID, Op: op}
 	if op == wsync.OpUpsert {
 		in.ETag = contactGroupETag(row.ID, row.Version)
@@ -404,15 +413,16 @@ func updateContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	if len(card) > maxGroupCardBytes {
 		return current, NewProblem(422, "contact_group_too_large", "The group vCard exceeds 1 MiB")
 	}
+	nextName := current.Name
 	if name != nil {
-		current.Name = *name
+		nextName = *name
 	}
-	return persistContactGroupUpdate(ctx, deps, q, current, card, add, remove)
+	return persistContactGroupUpdate(ctx, deps, q, current, nextName, card, add, remove)
 }
 
-func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.ContactGroup, card string, add, remove []string) (sqlcgen.ContactGroup, error) {
+func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.ContactGroup, name, card string, add, remove []string) (sqlcgen.ContactGroup, error) {
 	row, err := q.UpdateContactGroup(ctx, sqlcgen.UpdateContactGroupParams{
-		WorkspaceID: current.WorkspaceID, ID: current.ID, Name: current.Name, Card: card,
+		WorkspaceID: current.WorkspaceID, ID: current.ID, Name: name, Card: card,
 	})
 	if err != nil {
 		return row, groupWriteError(err)
@@ -420,7 +430,15 @@ func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcge
 	if err := updateGroupMembers(ctx, q, row.ID, add, remove); err != nil {
 		return row, err
 	}
-	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert)
+	affected := slices.Concat(add, remove)
+	if name != current.Name {
+		projected, err := contacts.ParseGroupCard(row.Card)
+		if err != nil {
+			return row, err
+		}
+		affected = slices.Concat(projected.MemberUIDs, remove)
+	}
+	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, affected)
 }
 
 func updateGroupMembers(ctx context.Context, q *sqlcgen.Queries, groupID string, add, remove []string) error {

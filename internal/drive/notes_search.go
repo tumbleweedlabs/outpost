@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 )
 
@@ -69,10 +70,10 @@ func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
 			return parsed, nil
 		}
 	}
-	for _, lex := range lexSearchQuery(opts.Query) {
-		if !lex.quoted {
-			key, value, filter := splitFilterOperator(lex.text)
-			if filter && key == "folder" && applyFilterOperator(&parsed.parsedSearchQuery, key, value, lex.negated) {
+	for _, lex := range fts.Lex(opts.Query) {
+		if !lex.Quoted {
+			key, value, filter := splitFilterOperator(lex.Text)
+			if filter && key == "folder" && applyFilterOperator(&parsed.parsedSearchQuery, key, value, lex.Negated) {
 				continue
 			}
 			if filter && key == "tag" {
@@ -80,7 +81,7 @@ func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
 				if err != nil {
 					return parsed, err
 				}
-				if lex.negated {
+				if lex.Negated {
 					parsed.excludeTags = appendUnique(parsed.excludeTags, tag)
 				} else {
 					parsed.includeTags = appendUnique(parsed.includeTags, tag)
@@ -88,7 +89,7 @@ func parseNoteSearch(opts NoteSearchOptions) (parsedNoteSearch, error) {
 				continue
 			}
 		}
-		addSearchTextTerm(&parsed.parsedSearchQuery, lex.text, lex.quoted, lex.negated)
+		addSearchTextTerm(&parsed.parsedSearchQuery, lex.Text, lex.Quoted, lex.Negated)
 	}
 	parsed.hasUserFilter = parsed.hasUserFilter || len(parsed.includeTags) > 0 || len(parsed.excludeTags) > 0
 	return parsed, nil
@@ -186,7 +187,7 @@ WHERE notes_fts MATCH ? AND note.workspace_id = ?`)
 	if propertiesEnabled {
 		columns += " properties"
 	}
-	args := []any{buildFTSMatch(workspaceSearchToken(workspaceID), columns+"}", parsed.parsedSearchQuery), workspaceID}
+	args := []any{fts.Match(fts.WorkspaceToken(workspaceID), columns+"}", parsed.positiveTerms, parsed.excludedTerms), workspaceID}
 	if parsed.propertyName != "" {
 		if propertiesEnabled {
 			query.WriteString(` AND EXISTS (
@@ -265,7 +266,7 @@ func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, base
 	query.WriteString(`)
 	SELECT item_id, note_folder_id, title, rel_path, modified_ns, sort_name, rank_score, hl_title, hl_path, hl_body, hl_headings, hl_aliases, hl_tags, hl_properties
 	FROM matched `)
-	args := []any{hasText, rankDay, highlightStartSentinel, highlightEndSentinel}
+	args := []any{hasText, rankDay, fts.HighlightStart, fts.HighlightEnd}
 	args = append(args, baseArgs...)
 
 	order := "sort_name, item_id"
@@ -316,10 +317,10 @@ func queryNoteSearchRows(ctx context.Context, tx *sql.Tx, fromWhere string, base
 			modified := time.Unix(0, pos.modified).UTC()
 			hit.ModifiedAt = &modified
 		}
-		hit.TitleHighlight = extractHighlights(title, hit.Title)
-		hit.PathHighlight = extractHighlights(path, hit.Path)
+		hit.TitleHighlight = fts.Highlights(title, hit.Title)
+		hit.PathHighlight = fts.Highlights(path, hit.Path)
 		for _, snippet := range []string{body, headings, aliases, tags, properties} {
-			if excerpt := driveBodySnippet(snippet); excerpt != nil {
+			if excerpt := fts.Snippet(snippet); excerpt != nil {
 				hit.Snippet = excerpt
 				break
 			}

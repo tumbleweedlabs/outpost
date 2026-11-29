@@ -5,20 +5,15 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
 const driveFTSUserColumns = "{name rel_path extension media_category body_text}"
 
-type searchTerm struct {
-	tokens []string
-	phrase bool
-}
-
 type parsedSearchQuery struct {
-	positiveTerms       []searchTerm
-	excludedTerms       []searchTerm
+	positiveTerms       []fts.Term
+	excludedTerms       []fts.Term
 	includeTypes        []string
 	excludeTypes        []string
 	includeExts         []string
@@ -31,12 +26,6 @@ type parsedSearchQuery struct {
 	onlyHidden          bool
 	onlyStarred         bool
 	hasUserFilter       bool
-}
-
-type rawLexeme struct {
-	text    string
-	quoted  bool
-	negated bool
 }
 
 func parseSearchQuery(opts SearchOptions) parsedSearchQuery {
@@ -74,85 +63,20 @@ func parseSearchQuery(opts SearchOptions) parsedSearchQuery {
 		parsed.hasUserFilter = true
 	}
 
-	for _, lex := range lexSearchQuery(opts.Query) {
-		if lex.quoted {
-			addSearchTextTerm(&parsed, lex.text, true, lex.negated)
+	for _, lex := range fts.Lex(opts.Query) {
+		if lex.Quoted {
+			addSearchTextTerm(&parsed, lex.Text, true, lex.Negated)
 			continue
 		}
-		if key, val, ok := splitFilterOperator(lex.text); ok {
-			if applyFilterOperator(&parsed, key, val, lex.negated) {
+		if key, val, ok := splitFilterOperator(lex.Text); ok {
+			if applyFilterOperator(&parsed, key, val, lex.Negated) {
 				continue
 			}
 		}
-		addSearchTextTerm(&parsed, lex.text, false, lex.negated)
+		addSearchTextTerm(&parsed, lex.Text, false, lex.Negated)
 	}
 
 	return parsed
-}
-
-func lexSearchQuery(raw string) []rawLexeme {
-	var lexemes []rawLexeme
-	i := 0
-	n := len(raw)
-	for i < n {
-		for i < n {
-			r, size := utf8.DecodeRuneInString(raw[i:])
-			if !unicode.IsSpace(r) {
-				break
-			}
-			i += size
-		}
-		if i >= n {
-			break
-		}
-		negated := false
-		if raw[i] == '-' && i+1 < n {
-			next, _ := utf8.DecodeRuneInString(raw[i+1:])
-			if !unicode.IsSpace(next) {
-				negated = true
-				i++
-			}
-		}
-		if raw[i] == '"' {
-			i++
-			start := i
-			for i < n && raw[i] != '"' {
-				i++
-			}
-			text := raw[start:i]
-			if i < n && raw[i] == '"' {
-				i++
-			}
-			if strings.TrimSpace(text) != "" {
-				lexemes = append(lexemes, rawLexeme{text: text, quoted: true, negated: negated})
-			}
-			continue
-		}
-		start := i
-		for i < n {
-			r, size := utf8.DecodeRuneInString(raw[i:])
-			if unicode.IsSpace(r) {
-				break
-			}
-			if raw[i] == '"' {
-				// Support operator with quoted value such as folder:"My Folder/Sub".
-				i++
-				for i < n && raw[i] != '"' {
-					i++
-				}
-				if i < n && raw[i] == '"' {
-					i++
-				}
-				continue
-			}
-			i += size
-		}
-		token := raw[start:i]
-		if token != "" {
-			lexemes = append(lexemes, rawLexeme{text: token, quoted: false, negated: negated})
-		}
-	}
-	return lexemes
 }
 
 func splitFilterOperator(token string) (key, val string, ok bool) {
@@ -278,41 +202,17 @@ func applyFilterOperator(parsed *parsedSearchQuery, key, val string, negated boo
 }
 
 func addSearchTextTerm(parsed *parsedSearchQuery, raw string, phrase, negated bool) {
-	tokens := extractUnicode61Tokens(raw)
+	tokens := fts.Tokenize(raw)
 	if len(tokens) == 0 {
 		return
 	}
-	term := searchTerm{tokens: tokens, phrase: phrase}
+	term := fts.Term{Tokens: tokens, Phrase: phrase}
 	if negated {
 		parsed.excludedTerms = append(parsed.excludedTerms, term)
 	} else {
 		parsed.positiveTerms = append(parsed.positiveTerms, term)
 	}
 	parsed.hasUserFilter = true
-}
-
-// extractUnicode61Tokens splits raw text along the same token boundaries as
-// SQLite FTS5's unicode61 tokenizer (letters, digits, and combining marks stay
-// inside tokens; punctuation and whitespace split tokens). Because quotes,
-// colons, operators, and wildcards are never emitted, the resulting tokens are
-// safe to quote inside an FTS5 MATCH expression.
-func extractUnicode61Tokens(raw string) []string {
-	var tokens []string
-	var cur strings.Builder
-	for _, r := range raw {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) {
-			cur.WriteRune(r)
-			continue
-		}
-		if cur.Len() > 0 {
-			tokens = append(tokens, cur.String())
-			cur.Reset()
-		}
-	}
-	if cur.Len() > 0 {
-		tokens = append(tokens, cur.String())
-	}
-	return tokens
 }
 
 func normalizeFolderFilter(raw string) string {
@@ -344,45 +244,7 @@ func appendUnique(items []string, value string) []string {
 // unconditionally intersects with the auth-derived ws_token and scopes all user
 // terms strictly to metadata/content columns (never ws_token).
 func buildDriveFTSMatch(wsToken string, parsed parsedSearchQuery) string {
-	return buildFTSMatch(wsToken, driveFTSUserColumns, parsed)
-}
-
-func buildFTSMatch(wsToken, userColumns string, parsed parsedSearchQuery) string {
-	base := "ws_token : " + wsToken
-	if len(parsed.positiveTerms) > 0 {
-		parts := make([]string, 0, len(parsed.positiveTerms)+1)
-		parts = append(parts, base)
-		for _, term := range parsed.positiveTerms {
-			parts = append(parts, formatFTSTerm(userColumns, term, !term.phrase))
-		}
-		base = strings.Join(parts, " AND ")
-	}
-	if len(parsed.excludedTerms) == 0 {
-		return base
-	}
-	excl := make([]string, 0, len(parsed.excludedTerms))
-	for _, term := range parsed.excludedTerms {
-		excl = append(excl, formatFTSTerm(userColumns, term, false))
-	}
-	return "(" + base + ") NOT (" + strings.Join(excl, " OR ") + ")"
-}
-
-func formatFTSTerm(userColumns string, term searchTerm, prefix bool) string {
-	if len(term.tokens) == 1 {
-		if !prefix {
-			return userColumns + ` : "` + term.tokens[0] + `"`
-		}
-		return userColumns + ` : "` + term.tokens[0] + `"*`
-	}
-	parts := make([]string, len(term.tokens))
-	for i, tok := range term.tokens {
-		if prefix && i == len(term.tokens)-1 {
-			parts[i] = `"` + tok + `"*`
-		} else {
-			parts[i] = `"` + tok + `"`
-		}
-	}
-	return userColumns + " : (" + strings.Join(parts, " + ") + ")"
+	return fts.Match(wsToken, driveFTSUserColumns, parsed.positiveTerms, parsed.excludedTerms)
 }
 
 func searchCursorFingerprint(workspaceID string, opts SearchOptions, sort string) string {

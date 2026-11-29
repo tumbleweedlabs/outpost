@@ -3762,3 +3762,82 @@ test('previews and imports vCards into a new Address Book and exports Contacts',
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Ada Lovelace', exact: true })).toHaveCount(2);
 });
+
+test('searches Contacts in place and opens a card from the Command Palette', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const home = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const work = await post<{ id: string }>(context, origin, '/address-books', { name: 'Work' });
+  const ada = await post<{ id: string }>(context, origin, '/address-books/' + home.id + '/contacts', {
+    first_name: 'Áda', last_name: 'Quartz',
+    details: [
+      { line: -1, kind: 'NOTE', label: '', value: 'Literal <strong>ridge</strong> notes' },
+      { line: -1, kind: 'TEL', label: '', value: '+1 (415) 555-6327' },
+    ],
+  });
+  await post(context, origin, '/address-books/' + home.id + '/contacts', { first_name: 'Lin Quartz' });
+  await post(context, origin, '/address-books/' + work.id + '/contacts', { first_name: 'Grace Quartz' });
+  const group = await post<{ id: string; etag: string }>(context, origin, '/address-books/' + home.id + '/groups', { name: 'Neighbors' });
+  await expect(await context.request.patch(origin + '/api/v1/contact-groups/' + group.id, {
+    headers: { Origin: origin, 'If-Match': group.etag },
+    data: { add_contact_ids: [ada.id] },
+  })).toBeOK();
+
+  await page.goto('/contacts');
+  const search = page.getByRole('searchbox', { name: 'Search Contacts' });
+  await expect(search).toBeVisible();
+  await page.keyboard.press('/');
+  await expect(search).toBeFocused();
+  await search.fill('quar');
+  const contactsSearch = page.getByRole('search', { name: 'Search Contacts' });
+  await expect(contactsSearch.getByRole('status')).toHaveText('3 matching Contacts');
+  await contactsSearch.getByLabel('Address Book').selectOption({ label: 'Personal' });
+  await expect(contactsSearch.getByRole('status')).toHaveText('2 matching Contacts');
+  await contactsSearch.getByLabel('Contact Group').selectOption({ label: 'Neighbors' });
+  await expect(contactsSearch.getByRole('status')).toHaveText('1 matching Contact');
+  await search.fill('ridge');
+  const hit = contactsSearch.getByRole('button', { name: /Áda Quartz/ });
+  await expect(hit).toContainText('Literal <strong>ridge</strong> notes');
+  await expect(hit.locator('mark')).toHaveText('ridge');
+  await expect(hit.locator('strong')).toHaveCount(0);
+  await hit.click();
+  await expect(page.getByRole('heading', { name: 'Áda Quartz' })).toBeVisible();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+
+  await page.goto('/contacts?q=4155556327');
+  await expect(search).toHaveValue('4155556327');
+  await expect(contactsSearch.getByRole('button', { name: /Áda Quartz/ })).toBeVisible();
+
+  await page.goto('/mail');
+  await expect(page.getByTestId('workspace-shell')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+k');
+  const palette = page.getByRole('dialog', { name: 'Search and commands' });
+  const command = palette.getByRole('combobox');
+  const contacts = palette.getByRole('group', { name: 'Contacts', exact: true });
+  await command.fill('quartz');
+  await expect(contacts.getByRole('option', { name: /Áda Quartz/ })).toBeVisible();
+  await command.fill('contacts:ridge');
+  await expect(contacts.getByRole('option', { name: /Áda Quartz/ })).toBeVisible();
+  await expect(palette.getByRole('group', { name: /^(Notes|Drive)$/ })).toHaveCount(0);
+  await contacts.getByRole('option', { name: 'See all in Contacts' }).click();
+  await expect(search).toHaveValue('ridge');
+  await expect(contactsSearch.getByRole('status')).toHaveText('1 matching Contact');
+  await hit.click();
+  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByLabel('First name').fill('Draft name');
+  await search.fill('');
+  await search.pressSequentially('quartz');
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'quartz');
+  await search.press('Escape');
+  await expect(page).toHaveURL((url) => !url.searchParams.has('q') && url.searchParams.get('contact') === ada.id);
+  await expect(page.getByLabel('First name')).toHaveValue('Draft name');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await page.keyboard.press('ControlOrMeta+k');
+  await command.fill('contacts:ridge');
+  await contacts.getByRole('option', { name: /Áda Quartz/ }).click();
+  await expect(page).toHaveURL(new RegExp('/contacts\\?contact=' + ada.id));
+  await expect(page.getByRole('heading', { name: 'Áda Quartz' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Áda Quartz' })).toBeVisible();
+});

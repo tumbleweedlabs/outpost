@@ -92,6 +92,11 @@
   Groups, and Contacts, or `POST /api/v1/contacts/export` with
   `contact_ids` for selections. All exports return a `text/vcard` attachment.
 
+- Search Contacts by name, details, notes, or Group, with optional Address
+  Book and Group filters. The Command Palette includes Contacts results and
+  supports the `contacts:` selector. The authenticated Contacts search API is
+  available at `GET /api/v1/contacts/search`.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance
