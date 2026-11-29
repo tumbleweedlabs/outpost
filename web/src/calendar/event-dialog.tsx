@@ -169,6 +169,10 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   const full = mode === 'create' || mode === 'edit';
   const staleSelection = !!recurrenceID && selection !== 'new' && !!event && selection.etag !== event.etag;
   const readOnly = selection !== 'new' && !writable.some(({ id }) => id === (event?.calendar_id ?? selection.calendar_id));
+  // Edits to a synced Calendar go to the provider account too.
+  const eventCalendarID = selection === 'new' ? '' : event?.calendar_id ?? selection.calendar_id;
+  const targetCalendarID = full || mode === 'duplicate' ? draft.calendar_id : eventCalendarID;
+  const providerSynced = !!writable.find(({ id }) => id === targetCalendarID)?.sync_connection_id;
   // A grid change can apply to the series only when shifting the master is
   // valid: the rule is a plain one without detached occurrences, and a move
   // to another day does not leave the rule's fixed weekdays.
@@ -347,8 +351,12 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
               {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
                 .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
               {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
+              {event?.sync_state && <><dt>Sync</dt><dd role="status">{event.sync_state === 'failed'
+                ? 'Not sent to the provider yet. Outpost will retry' + (event.sync_detail ? ': ' + event.sync_detail : '.')
+                : 'Waiting to send to the provider'}</dd></>}
             </dl>
           )}
+          {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
           <div className="calendar-event-actions">
             {join && <a className="primary-button" href={join} target="_blank" rel="noopener noreferrer">Join meeting</a>}
             {event && !readOnly && <button className="secondary-button" type="button" ref={editButton} disabled={staleSelection} onClick={() => openAction('edit')}>
@@ -422,6 +430,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
                 </>}
               </>
             )}
+            {providerSynced && <small>Saving sends this change to the provider account.</small>}
             <div className="calendar-event-actions">
               {mode === 'quick' && <button className="secondary-button" type="button" onClick={() => setMode('create')}>More options</button>}
               <button ref={cancelButton} className="secondary-button" type="button" onClick={dismiss}>Cancel</button>

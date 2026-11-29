@@ -237,7 +237,14 @@ func TestCalendarSearchBackfillAndSharedBatch(t *testing.T) {
 	user, cookie := setupAdminHTTP(t, older, "calendar-upgrade@example.test", "calendar-upgrade", isolationPassword)
 	original := isolationFixture{ti: older, aliceCookie: cookie}
 	cal := createCalendarHTTP(t, original)
-	legacy := createCalendarEventHTTP(t, original, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
+	// Seed the historical schema directly: today's write path expects tables
+	// that later migrations add.
+	legacy := httpapi.CalendarEventResource{ID: id.MustNew(id.PrefixEvent)}
+	if _, err := older.DB.Writer().ExecContext(t.Context(), `
+INSERT INTO calendar_events (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
+VALUES (?, ?, ?, 'search-series', ?, 'Orchard regular', '2027-03-08T23:30:00Z', '', FALSE, TRUE)`, legacy.ID, user.WorkspaceID, cal.ID, searchSeries); err != nil {
+		t.Fatal(err)
+	}
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}

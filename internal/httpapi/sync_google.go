@@ -68,6 +68,7 @@ func registerGoogleConnections(api huma.API, deps Dependencies) {
 			return nil, NewProblem(422, "google_discovery_failed", err.Error())
 		}
 		out := &davDiscoverOutput{CacheControl: privateCalendar}
+		out.Body.AddressBooks = []DiscoveredAddressBook{} // Google contacts are not synced.
 		out.Body.Calendars = make([]DiscoveredCalendar, 0, len(calendars))
 		for _, c := range calendars {
 			name := c.Name()
@@ -102,7 +103,7 @@ func registerGoogleConnections(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return connectProviderAccount(ctx, deps, q, p, googleKind, account, in.Body.Calendars)
+		return connectProviderAccount(ctx, deps, q, p, googleKind, account, in.Body.Calendars, nil)
 	})
 }
 
@@ -125,18 +126,20 @@ func googleRemindersTag(defaults []providersync.GoogleReminder) string {
 // every followed one. known maps each followed collection's object hrefs to
 // the etags already applied.
 func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
-	snapshot []sqlcgen.DavCollection, known map[string]map[string]string, renewed *davCredential) (davFetch, error) {
-	result := davFetch{credential: renewed, discovered: []providersync.Collection{}}
+	snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (davFetch, error) {
+	// A Google account only has Calendars; it never lists Address Books.
+	result := davFetch{discovered: []providersync.Collection{}, listed: map[providersync.Pillar]bool{}}
 	calendars, err := client.Calendars(ctx)
 	if err != nil {
 		return result, err
 	}
+	result.listed[providersync.PillarCalendar] = true
 	listed := make(map[string]providersync.GoogleCalendar, len(calendars))
 	for _, c := range calendars {
 		href := client.CalendarHref(c.ID)
 		listed[href] = c
 		result.discovered = append(result.discovered, providersync.Collection{
-			Href: href, Name: c.Name(), Color: providersync.NormalizeColor(c.BackgroundColor), Writable: c.Writable(),
+			Pillar: providersync.PillarCalendar, Href: href, Name: c.Name(), Color: providersync.NormalizeColor(c.BackgroundColor), Writable: c.Writable(),
 			CTag: googleRemindersTag(c.DefaultReminders),
 		})
 		if c.Primary {
@@ -145,7 +148,7 @@ func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *prov
 	}
 	for _, collection := range snapshot {
 		remote, available := listed[collection.Href]
-		if !collection.CalendarID.Valid || !available {
+		if !collection.CalendarID.Valid || !available || collection.Pillar != string(providersync.PillarCalendar) {
 			continue
 		}
 		item := fetchGoogleCollection(ctx, deps, client, collection, remote, result.label, known[collection.ID])

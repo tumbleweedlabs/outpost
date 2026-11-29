@@ -69,6 +69,19 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodGet, syncCollectionsPath + "/{id}/unfollow"}:     {target: davCollectionIsolationTarget, allowed: 200},
 		{http.MethodPost, syncCollectionsPath + "/{id}/unfollow"}:    {target: davCollectionIsolationTarget, allowed: 204},
 		{http.MethodPost, syncCollectionsPath + "/{id}/allow-empty"}: {target: davCollectionIsolationTarget, allowed: 409},
+		{http.MethodPost, connectionsPath + "/{id}/read-only"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davIsolationTarget(t, f)
+			target.payload = map[string]bool{"read_only": true}
+			return target
+		}, allowed: 204},
+		{http.MethodPost, syncCollectionsPath + "/{id}/read-only"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davCollectionIsolationTarget(t, f)
+			target.payload = map[string]bool{"read_only": true}
+			return target
+		}, allowed: 204},
+		{http.MethodGet, connectionsPath + "/{id}/conflicts"}:        {target: davIsolationTarget, allowed: 200},
+		{http.MethodGet, "/api/v1/sync/conflicts/{id}"}:              {target: syncConflictIsolationTarget, allowed: 200},
+		{http.MethodPost, "/api/v1/sync/conflicts/{id}/keep-remote"}: {target: syncConflictIsolationTarget, allowed: 204},
 		{http.MethodPost, "/api/v1/sync/oauth/authorizations"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
 			target := davIsolationTarget(t, f)
 			// A password connection cannot switch to OAuth, so Alice gets 409.

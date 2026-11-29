@@ -854,6 +854,13 @@
     overflow-wrap: anywhere;
   }
   .calendar-event-dialog-full[open] { width: min(36rem, calc(100% - 2rem)); }
+  .sync-conflict-raw {
+    @apply overflow-auto rounded p-2 text-xs;
+    max-block-size: 16rem;
+    white-space: pre-wrap;
+    background: var(--bg-code);
+    border: 1px solid var(--border-hairline);
+  }
   .calendar-event-dialog h2 { @apply text-lg font-semibold; }
   .calendar-event-dialog:modal { overscroll-behavior: contain; }
   .calendar-event-dialog::backdrop { background: var(--overlay-scrim); overflow: hidden; overscroll-behavior: contain; }

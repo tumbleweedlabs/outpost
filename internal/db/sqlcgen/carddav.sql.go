@@ -11,7 +11,7 @@ import (
 )
 
 const getDAVAddressBook = `-- name: GetDAVAddressBook :one
-SELECT id, workspace_id, name, slug, dav_revision FROM address_books WHERE workspace_id = ? AND slug = ?
+SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only FROM address_books WHERE workspace_id = ? AND slug = ? AND sync_connection_id IS NULL
 `
 
 type GetDAVAddressBookParams struct {
@@ -28,6 +28,8 @@ func (q *Queries) GetDAVAddressBook(ctx context.Context, arg GetDAVAddressBookPa
 		&i.Name,
 		&i.Slug,
 		&i.DavRevision,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
 	)
 	return i, err
 }
@@ -180,9 +182,11 @@ func (q *Queries) ListDAVAddressBookChanges(ctx context.Context, arg ListDAVAddr
 }
 
 const listDAVAddressBooks = `-- name: ListDAVAddressBooks :many
-SELECT id, workspace_id, name, slug, dav_revision FROM address_books WHERE workspace_id = ? ORDER BY slug
+SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only FROM address_books WHERE workspace_id = ? AND sync_connection_id IS NULL ORDER BY slug
 `
 
+// Address Books mirrored from a Sync Connection stay out of native CardDAV,
+// as synced Calendars stay out of native CalDAV.
 func (q *Queries) ListDAVAddressBooks(ctx context.Context, workspaceID string) ([]AddressBook, error) {
 	rows, err := q.db.QueryContext(ctx, listDAVAddressBooks, workspaceID)
 	if err != nil {
@@ -198,6 +202,8 @@ func (q *Queries) ListDAVAddressBooks(ctx context.Context, workspaceID string) (
 			&i.Name,
 			&i.Slug,
 			&i.DavRevision,
+			&i.SyncConnectionID,
+			&i.ReadOnly,
 		); err != nil {
 			return nil, err
 		}

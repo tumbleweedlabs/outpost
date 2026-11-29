@@ -50,7 +50,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Move or delete selected Contacts
+         * Move, copy or delete selected Contacts
          * @description Applies to one source Address Book. Every Contact requires its observed ETag. The whole selection is left unchanged if any Contact fails. A problem specific to a selected Contact includes a contact_id extension.
          */
         post: operations["bulkContacts"];
@@ -2496,6 +2496,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/collections/{id}/read-only": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop or allow changes to one provider Calendar */
+        post: operations["setSyncCollectionReadOnly"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/collections/{id}/unfollow": {
         parameters: {
             query?: never;
@@ -2508,6 +2525,40 @@ export interface paths {
         put?: never;
         /** Stop mirroring a collection and remove or keep its local copy */
         post: operations["unfollowSyncCollection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/conflicts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read both versions of a Sync Conflict */
+        get: operations["getSyncConflict"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/conflicts/{id}/keep-remote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Keep the provider's copy and discard the local edit */
+        post: operations["keepRemoteSyncConflict"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2540,7 +2591,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Connect a CalDAV account and follow Calendars */
+        /** Connect a CalDAV or CardDAV account and follow Calendars and Address Books */
         post: operations["createCalDAVConnection"];
         delete?: never;
         options?: never;
@@ -2557,7 +2608,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Test a CalDAV account and list its Calendars */
+        /** Test a CalDAV or CardDAV account and list its Calendars and Address Books */
         post: operations["discoverCalDAVCalendars"];
         delete?: never;
         options?: never;
@@ -2633,6 +2684,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/connections/{id}/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List local changes a provider did not take */
+        get: operations["listSyncConflicts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/connections/{id}/disconnect": {
         parameters: {
             query?: never;
@@ -2645,6 +2713,23 @@ export interface paths {
         put?: never;
         /** Remove or detach a Sync Connection's local copies */
         post: operations["disconnectSyncConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/connections/{id}/read-only": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop or allow changes to every Calendar of a provider account */
+        post: operations["setSyncConnectionReadOnly"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2785,6 +2870,8 @@ export interface components {
             id: string;
             name: string;
             slug: string;
+            /** @description Sync Connection this Address Book is a read-only copy of. */
+            sync_connection_id?: string;
             /** @description Whether this Address Book accepts Contact mutations */
             writable: boolean;
         };
@@ -2891,15 +2978,15 @@ export interface components {
         };
         BulkContactsInputBody: {
             /** @enum {string} */
-            action: "move" | "delete";
+            action: "move" | "copy" | "delete";
             contacts: components["schemas"]["BulkContactSelection"][] | null;
-            /** @description Required for a move. Must differ from the source Address Book. */
+            /** @description Required for a move or copy. Must differ from the source Address Book. A copy gets a new identity and leaves the source unchanged, so it also works from a read-only Address Book. */
             destination_book_id?: string;
         };
         BulkContactsOutputBody: {
             /**
              * Format: int64
-             * @description Number of Contacts moved or deleted
+             * @description Number of Contacts moved, copied or deleted
              */
             count: number;
         };
@@ -2936,6 +3023,13 @@ export interface components {
             /** @description Source time zone if the start could not be converted to an instant. */
             start_zone?: string;
             summary: string;
+            /** @description Why the last upload failed. */
+            sync_detail?: string;
+            /**
+             * @description On a synced Calendar: the latest local change is waiting to upload, or its last upload failed and will be retried.
+             * @enum {string}
+             */
+            sync_state?: "pending" | "failed";
             timezone?: string;
             url?: string;
             /** @description Exclusive source wall time, empty when no timed end is projected. */
@@ -3219,8 +3313,10 @@ export interface components {
             scope: "dav";
         };
         CreateCalDAVConnectionRequest: {
+            /** @description Address Books from discovery to follow as read-only copies. Others stay available in Settings. */
+            address_books?: components["schemas"]["DiscoveredAddressBook"][] | null;
             /** @description Calendars from discovery to follow. Others stay available in Settings. */
-            calendars: components["schemas"]["DiscoveredCalendar"][] | null;
+            calendars?: components["schemas"]["DiscoveredCalendar"][] | null;
             oauth_grant_id?: string;
             password?: string;
             /** @enum {string} */
@@ -3321,6 +3417,7 @@ export interface components {
             username?: string;
         };
         DavDiscoverOutputBody: {
+            address_books: components["schemas"]["DiscoveredAddressBook"][] | null;
             calendars: components["schemas"]["DiscoveredCalendar"][] | null;
         };
         DavSetupOutputBody: {
@@ -3386,13 +3483,27 @@ export interface components {
             wall_start: string;
         };
         DisconnectCounts: {
+            /**
+             * Format: int64
+             * @description Contacts in Address Books the connection mirrors.
+             */
+            contacts: number;
             /** Format: int64 */
             events: number;
         };
         DisconnectSyncConnectionRequest: {
+            /**
+             * Format: int64
+             * @description Contacts the preview counted.
+             */
+            expected_contacts?: number;
             /** Format: int64 */
             expected_events: number;
             keep_copies?: boolean;
+        };
+        DiscoveredAddressBook: {
+            href: string;
+            name: string;
         };
         DiscoveredCalendar: {
             color?: string;
@@ -4230,6 +4341,14 @@ export interface components {
             has_more: boolean;
             /** @description Items in this page. */
             items: components["schemas"]["SharedEntry"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
+        PageSyncConflictResource: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["SyncConflictResource"][] | null;
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
@@ -5077,7 +5196,8 @@ export interface components {
             latest_seq: number;
         };
         SyncCollectionResource: {
-            /** @description False when the provider no longer lists the collection. A followed collection keeps its cached events until removed. */
+            address_book_id?: string;
+            /** @description False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed. */
             available: boolean;
             calendar_id?: string;
             /** @description Color reported by the provider as #rrggbb. */
@@ -5087,10 +5207,57 @@ export interface components {
             id: string;
             /** @description Name reported by the provider. */
             name: string;
+            /**
+             * @description Whether the collection holds events or contacts.
+             * @enum {string}
+             */
+            pillar: "calendar" | "contacts";
+            /** @description True when the User stopped Outpost from changing this Calendar. */
+            read_only: boolean;
             /** @description Whether the provider lets this account change the collection. */
             remote_writable: boolean;
             /** @enum {string} */
             state?: "error" | "empty_guard";
+            /** @description Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only. */
+            writable: boolean;
+        };
+        SyncConflictDocument: {
+            collection_id: string;
+            connection_id: string;
+            created_at: string;
+            detail?: string;
+            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. */
+            event_id: string;
+            id: string;
+            /** @description The local copy that was not sent. For a local delete, the last local copy. */
+            local_icalendar: string;
+            /**
+             * @description Whether the unsent local change saved or deleted the event.
+             * @enum {string}
+             */
+            local_op: "put" | "delete";
+            /** @enum {string} */
+            reason: "changed_remotely" | "deleted_remotely" | "rejected";
+            /** @description The provider's copy, now live in Outpost. Empty when the provider deleted it. */
+            remote_icalendar: string;
+            summary: string;
+        };
+        SyncConflictResource: {
+            collection_id: string;
+            connection_id: string;
+            created_at: string;
+            detail?: string;
+            /** @description The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. */
+            event_id: string;
+            id: string;
+            /**
+             * @description Whether the unsent local change saved or deleted the event.
+             * @enum {string}
+             */
+            local_op: "put" | "delete";
+            /** @enum {string} */
+            reason: "changed_remotely" | "deleted_remotely" | "rejected";
+            summary: string;
         };
         SyncConnectionResource: {
             account_label?: string;
@@ -5100,7 +5267,17 @@ export interface components {
             calendar_id: string;
             /** @description Remote Calendars of a provider account. */
             collections?: components["schemas"]["SyncCollectionResource"][] | null;
+            /**
+             * Format: int64
+             * @description Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts.
+             */
+            conflicts?: number;
             detail?: string;
+            /**
+             * Format: int64
+             * @description Pending changes whose last upload failed and will be retried.
+             */
+            failed_changes?: number;
             id: string;
             job_id?: string;
             job_status?: string;
@@ -5109,8 +5286,15 @@ export interface components {
             last_success_at?: string;
             name: string;
             origin: string;
+            /**
+             * Format: int64
+             * @description Local changes saved but not yet accepted by the provider.
+             */
+            pending_changes?: number;
             /** @enum {string} */
             provider?: "icloud" | "fastmail" | "generic" | "google";
+            /** @description Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars, and always for Google accounts, which are read-only. */
+            read_only?: boolean;
             /** @description Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials. */
             refreshable: boolean;
             /** @enum {string} */
@@ -5217,6 +5401,10 @@ export interface components {
             idle_poll_minutes: number;
             private_origins: string[] | null;
         };
+        SyncReadOnlyInputBody: {
+            /** @description True stops Outpost from changing the provider. Changes already saved still upload. */
+            read_only: boolean;
+        };
         TotpConfirmRequestBody: {
             /** @description 6-digit TOTP verification code generated by the authenticator app. */
             code: string;
@@ -5297,6 +5485,11 @@ export interface components {
             retention_days: number;
         };
         UnfollowSyncCollectionRequest: {
+            /**
+             * Format: int64
+             * @description Contacts the preview counted. Required when unfollowing an Address Book.
+             */
+            expected_contacts?: number;
             /** Format: int64 */
             expected_events: number;
             keep_copies?: boolean;
@@ -19342,6 +19535,129 @@ export interface operations {
             };
         };
     };
+    setSyncCollectionReadOnly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncReadOnlyInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     previewSyncCollectionUnfollow: {
         parameters: {
             query?: never;
@@ -19478,6 +19794,247 @@ export interface operations {
                 "application/json": components["schemas"]["UnfollowSyncCollectionRequest"];
             };
         };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getSyncConflict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncConflictDocument"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    keepRemoteSyncConflict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description No Content */
             204: {
@@ -20490,6 +21047,131 @@ export interface operations {
             };
         };
     };
+    listSyncConflicts: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageSyncConflictResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     previewSyncDisconnect: {
         parameters: {
             query?: never;
@@ -20624,6 +21306,129 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DisconnectSyncConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setSyncConnectionReadOnly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncReadOnlyInputBody"];
             };
         };
         responses: {

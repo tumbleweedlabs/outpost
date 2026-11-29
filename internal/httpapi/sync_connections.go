@@ -23,21 +23,25 @@ import (
 const syncConnectionsPath = "/api/v1/sync/connections"
 
 type SyncConnectionResource struct {
-	ID            string                   `json:"id"`
-	Kind          string                   `json:"kind" enum:"ical_feed,caldav,google"`
-	CalendarID    string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
-	Name          string                   `json:"name"`
-	Origin        string                   `json:"origin"`
-	Provider      string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic,google"`
-	AuthKind      string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
-	AccountLabel  string                   `json:"account_label,omitempty"`
-	State         string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
-	Detail        string                   `json:"detail,omitempty"`
-	LastSuccessAt string                   `json:"last_success_at,omitempty"`
-	JobID         string                   `json:"job_id,omitempty"`
-	JobStatus     string                   `json:"job_status,omitempty"`
-	Refreshable   bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
-	Collections   []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
+	ID             string                   `json:"id"`
+	Kind           string                   `json:"kind" enum:"ical_feed,caldav,google"`
+	CalendarID     string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
+	Name           string                   `json:"name"`
+	Origin         string                   `json:"origin"`
+	Provider       string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic,google"`
+	AuthKind       string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
+	AccountLabel   string                   `json:"account_label,omitempty"`
+	State          string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
+	Detail         string                   `json:"detail,omitempty"`
+	LastSuccessAt  string                   `json:"last_success_at,omitempty"`
+	JobID          string                   `json:"job_id,omitempty"`
+	JobStatus      string                   `json:"job_status,omitempty"`
+	Refreshable    bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
+	Collections    []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
+	ReadOnly       bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars, and always for Google accounts, which are read-only."`
+	PendingChanges int64                    `json:"pending_changes,omitempty" doc:"Local changes saved but not yet accepted by the provider."`
+	FailedChanges  int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`
+	Conflicts      int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
 }
 
 type syncFeedURL struct {
@@ -59,7 +63,8 @@ func acceptedSyncJob(jobID string) *syncJobOutput {
 }
 
 type disconnectCounts struct {
-	Events int64 `json:"events"`
+	Events   int64 `json:"events"`
+	Contacts int64 `json:"contacts" doc:"Contacts in Address Books the connection mirrors."`
 }
 
 type disconnectPreviewOutput struct {
@@ -255,6 +260,11 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 				if row.CredentialCipher == "" || row.State == stateReauthorize {
 					return nil, NewProblem(409, "reauthorization_required", "Reauthorize the connection before syncing.")
 				}
+				// Sync now also retries changes waiting out a backoff.
+				now := davNow(deps)
+				if err := q.RetryDAVPushes(ctx, sqlcgen.RetryDAVPushesParams{Now: now, ConnectionID: in.ID}); err != nil {
+					return nil, err
+				}
 				job, err := enqueueDAV(ctx, q, deps.Jobs(), workspace, in.ID)
 				if err != nil {
 					return nil, err
@@ -287,7 +297,12 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			if _, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
-			out.Body.Events, err = q.CountSyncConnectionEvents(ctx, sqlcgen.CountSyncConnectionEventsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: sql.NullString{String: in.ID, Valid: true}})
+			linked := sql.NullString{String: in.ID, Valid: true}
+			out.Body.Events, err = q.CountSyncConnectionEvents(ctx, sqlcgen.CountSyncConnectionEventsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: linked})
+			if err != nil {
+				return err
+			}
+			out.Body.Contacts, err = q.CountSyncConnectionContacts(ctx, sqlcgen.CountSyncConnectionContactsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: linked})
 			return err
 		})
 		return out, calendarError(ctx, deps, err)
@@ -298,8 +313,9 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 	huma.Register(api, disconnect, func(ctx context.Context, in *struct {
 		CalendarPath
 		Body struct {
-			ExpectedEvents int64 `json:"expected_events" minimum:"0"`
-			KeepCopies     bool  `json:"keep_copies,omitempty"`
+			ExpectedEvents   int64 `json:"expected_events" minimum:"0"`
+			ExpectedContacts int64 `json:"expected_contacts,omitempty" minimum:"0" doc:"Contacts the preview counted."`
+			KeepCopies       bool  `json:"keep_copies,omitempty"`
 		}
 	}) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -313,6 +329,22 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			}
 			if count != in.Body.ExpectedEvents {
 				return nil, NewProblem(409, "disconnect_count_changed", "The number of events changed. Review the updated count.")
+			}
+			people, err := q.CountSyncConnectionContacts(ctx, sqlcgen.CountSyncConnectionContactsParams{WorkspaceID: workspace, SyncConnectionID: linked})
+			if err != nil {
+				return nil, err
+			}
+			if people != in.Body.ExpectedContacts {
+				return nil, NewProblem(409, "disconnect_count_changed", "The number of contacts changed. Review the updated count.")
+			}
+			books, err := q.ListSyncConnectionAddressBooks(ctx, sqlcgen.ListSyncConnectionAddressBooksParams{WorkspaceID: workspace, SyncConnectionID: linked})
+			if err != nil {
+				return nil, err
+			}
+			for _, book := range books {
+				if err := disconnectSyncedAddressBook(ctx, deps, q, workspace, book.ID, in.Body.KeepCopies); err != nil {
+					return nil, err
+				}
 			}
 			calendars, err := q.ListSyncConnectionCalendars(ctx, sqlcgen.ListSyncConnectionCalendarsParams{WorkspaceID: workspace, SyncConnectionID: linked})
 			if err != nil {
@@ -334,6 +366,8 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 }
 
 func disconnectSubscriptionCalendar(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, calendarID string, keep bool) error {
+	// Removing local copies must never remove the provider's events.
+	ctx = withoutDAVPush(ctx)
 	rows, err := q.ListSubscriptionEvents(ctx, sqlcgen.ListSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: calendarID})
 	if err != nil {
 		return err

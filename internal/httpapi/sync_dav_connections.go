@@ -26,12 +26,16 @@ const defaultSyncedColor = "#4f6bed"
 // SyncCollectionResource is one remote collection of a DAV Sync Connection.
 type SyncCollectionResource struct {
 	ID             string `json:"id"`
+	Pillar         string `json:"pillar" enum:"calendar,contacts" doc:"Whether the collection holds events or contacts."`
 	Name           string `json:"name" doc:"Name reported by the provider."`
 	Color          string `json:"color,omitempty" doc:"Color reported by the provider as #rrggbb."`
 	RemoteWritable bool   `json:"remote_writable" doc:"Whether the provider lets this account change the collection."`
-	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events until removed."`
+	ReadOnly       bool   `json:"read_only" doc:"True when the User stopped Outpost from changing this Calendar."`
+	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only."`
+	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed."`
 	Followed       bool   `json:"followed"`
 	CalendarID     string `json:"calendar_id,omitempty"`
+	AddressBookID  string `json:"address_book_id,omitempty"`
 	State          string `json:"state,omitempty" enum:"error,empty_guard"`
 	Detail         string `json:"detail,omitempty"`
 }
@@ -51,10 +55,18 @@ type DiscoveredCalendar struct {
 	Writable bool   `json:"writable,omitempty"`
 }
 
+// DiscoveredAddressBook is a remote address book found by a connection test.
+// Outpost mirrors it read-only whatever the provider allows.
+type DiscoveredAddressBook struct {
+	Href string `json:"href" maxLength:"4096"`
+	Name string `json:"name" maxLength:"128"`
+}
+
 type davDiscoverOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         struct {
-		Calendars []DiscoveredCalendar `json:"calendars"`
+		Calendars    []DiscoveredCalendar    `json:"calendars"`
+		AddressBooks []DiscoveredAddressBook `json:"address_books"`
 	}
 }
 
@@ -120,7 +132,7 @@ func readDAVAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 }
 
 func registerDAVConnections(api huma.API, deps Dependencies) {
-	discover := syncOperation("discoverCalDAVCalendars", http.MethodPost, syncConnectionsPath+"/caldav/discover", "Test a CalDAV account and list its Calendars")
+	discover := syncOperation("discoverCalDAVCalendars", http.MethodPost, syncConnectionsPath+"/caldav/discover", "Test a CalDAV or CardDAV account and list its Calendars and Address Books")
 	discover.Errors = append(discover.Errors, http.StatusTooManyRequests)
 	huma.Register(api, discover, func(ctx context.Context, in *struct{ Body davAccountInput }) (*davDiscoverOutput, error) {
 		store, p, err := calendarStore(ctx, deps)
@@ -157,7 +169,10 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 		defer feedTestsInFlight.Delete(p.UserID)
 		client := providersync.NewDAVClient(policy, account.scope(), davAuthorizer(account.authKind, account.credential))
 		found, err := client.Discover(ctx, account.server)
-		if err != nil {
+		books, bookErr := client.DiscoverAddressBooks(ctx, providersync.ContactsStart(account.provider, account.server))
+		// An account, or an app password, may reach only one pillar. The
+		// test fails only when neither pillar can be listed.
+		if err != nil && bookErr != nil {
 			return nil, NewProblem(422, "caldav_discovery_failed", err.Error())
 		}
 		out := &davDiscoverOutput{CacheControl: privateCalendar}
@@ -165,21 +180,26 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 		for _, c := range found.Calendars {
 			out.Body.Calendars = append(out.Body.Calendars, DiscoveredCalendar{Href: c.Href, Name: c.Name, Color: c.Color, Writable: c.Writable})
 		}
+		out.Body.AddressBooks = make([]DiscoveredAddressBook, 0, len(books.Calendars))
+		for _, c := range books.Calendars {
+			out.Body.AddressBooks = append(out.Body.AddressBooks, DiscoveredAddressBook{Href: c.Href, Name: c.Name})
+		}
 		return out, nil
 	})
 
-	create := syncOperation("createCalDAVConnection", http.MethodPost, syncConnectionsPath+"/caldav", "Connect a CalDAV account and follow Calendars")
+	create := syncOperation("createCalDAVConnection", http.MethodPost, syncConnectionsPath+"/caldav", "Connect a CalDAV or CardDAV account and follow Calendars and Address Books")
 	create.DefaultStatus = http.StatusAccepted
 	create.Middlewares = huma.Middlewares{transactionalCreationWithOptions(deps, false, false, creationOptions{protectRequestHash: true})}
 	huma.Register(api, create, func(ctx context.Context, in *struct {
 		IdempotencyKey string `header:"Idempotency-Key" required:"false"`
 		Body           struct {
-			Provider     string               `json:"provider" enum:"icloud,fastmail,generic"`
-			ServerURL    string               `json:"server_url,omitempty" maxLength:"4096"`
-			Username     string               `json:"username,omitempty" maxLength:"320"`
-			Password     string               `json:"password,omitempty" maxLength:"1024" writeOnly:"true"`
-			OAuthGrantID string               `json:"oauth_grant_id,omitempty" maxLength:"64"`
-			Calendars    []DiscoveredCalendar `json:"calendars" maxItems:"200" doc:"Calendars from discovery to follow. Others stay available in Settings."`
+			Provider     string                  `json:"provider" enum:"icloud,fastmail,generic"`
+			ServerURL    string                  `json:"server_url,omitempty" maxLength:"4096"`
+			Username     string                  `json:"username,omitempty" maxLength:"320"`
+			Password     string                  `json:"password,omitempty" maxLength:"1024" writeOnly:"true"`
+			OAuthGrantID string                  `json:"oauth_grant_id,omitempty" maxLength:"64"`
+			Calendars    []DiscoveredCalendar    `json:"calendars,omitempty" maxItems:"200" doc:"Calendars from discovery to follow. Others stay available in Settings."`
+			AddressBooks []DiscoveredAddressBook `json:"address_books,omitempty" maxItems:"200" doc:"Address Books from discovery to follow as read-only copies. Others stay available in Settings."`
 		}
 	}) (*syncJobOutput, error) {
 		p, err := requirePrincipal(ctx)
@@ -194,7 +214,7 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		return connectProviderAccount(ctx, deps, q, p, davKind, account, in.Body.Calendars)
+		return connectProviderAccount(ctx, deps, q, p, davKind, account, in.Body.Calendars, in.Body.AddressBooks)
 	})
 
 	reauthorize := syncOperation("reauthorizeSyncConnection", http.MethodPost, syncConnectionsPath+"/{id}/reauthorize", "Replace the saved app password and resume sync")
@@ -227,17 +247,24 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 	})
 
 	registerDAVCollections(api, deps)
+	registerDAVConflicts(api, deps)
 }
 
 // connectProviderAccount stores a new provider account, follows the chosen
-// Calendars and queues the first sync.
+// Calendars and Address Books and queues the first sync.
 func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, p *authctx.Principal, kind string,
-	account davAccount, calendars []DiscoveredCalendar) (*syncJobOutput, error) {
+	account davAccount, calendars []DiscoveredCalendar, addressBooks []DiscoveredAddressBook) (*syncJobOutput, error) {
 	scope := account.scope()
 	for _, selected := range calendars {
 		href, err := url.Parse(selected.Href)
 		if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
 			return nil, NewProblem(422, "invalid_calendar_selection", "Choose Calendars from the connection test.")
+		}
+	}
+	for _, selected := range addressBooks {
+		href, err := url.Parse(selected.Href)
+		if err != nil || !href.IsAbs() || !scope.Allows(href) || strings.TrimSpace(selected.Name) == "" {
+			return nil, NewProblem(422, "invalid_address_book_selection", "Choose Address Books from the connection test.")
 		}
 	}
 	connectionID, err := id.New(id.PrefixSyncConnection)
@@ -276,10 +303,24 @@ func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		if collection.CalendarID.Valid {
+		if davFollowed(collection) {
 			continue // Listed twice.
 		}
 		if err := followDAVCollection(ctx, deps, q, collection); err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+	}
+	for _, selected := range addressBooks {
+		collection, err := upsertDAVCollection(ctx, q, p.WorkspaceID, connectionID, providersync.Collection{
+			Pillar: providersync.PillarContacts, Href: selected.Href, Name: strings.TrimSpace(selected.Name),
+		})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+		if davFollowed(collection) || !davContacts(collection) {
+			continue // Listed twice.
+		}
+		if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
 	}
@@ -314,18 +355,28 @@ func reauthorizedDAV(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 }
 
 func upsertDAVCollection(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string, c providersync.Collection) (sqlcgen.DavCollection, error) {
+	pillar := c.Pillar
+	if pillar == "" {
+		pillar = providersync.PillarCalendar
+	}
 	collectionID, err := id.New(id.PrefixSyncCollection)
 	if err != nil {
 		return sqlcgen.DavCollection{}, err
 	}
 	return q.UpsertDAVCollection(ctx, sqlcgen.UpsertDAVCollectionParams{
-		ID: collectionID, ConnectionID: connectionID, WorkspaceID: workspace, Pillar: "calendar", Href: c.Href,
+		ID: collectionID, ConnectionID: connectionID, WorkspaceID: workspace, Pillar: string(pillar), Href: c.Href,
 		RemoteName: c.Name, RemoteColor: c.Color, RemoteWritable: c.Writable,
 	})
 }
 
-// followDAVCollection creates the read-only local mirror of a collection.
+// followDAVCollection creates the local mirror of a collection. It is
+// two-way when the provider grants write access and the User has not turned
+// writing off.
 func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
+	connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
+	if err != nil {
+		return err
+	}
 	calendarID, err := id.New(id.PrefixCalendar)
 	if err != nil {
 		return err
@@ -338,7 +389,7 @@ func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 		color = defaultSyncedColor
 	}
 	cal, err := q.LinkDAVCalendar(ctx, sqlcgen.LinkDAVCalendarParams{
-		WorkspaceID: collection.WorkspaceID, ID: calendarID, Color: color,
+		WorkspaceID: collection.WorkspaceID, ID: calendarID, Color: color, ReadOnly: davReadOnly(collection, connectionReadOnly),
 		ConnectionID: sql.NullString{String: collection.ConnectionID, Valid: true},
 	})
 	if err != nil {
@@ -352,12 +403,21 @@ func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 	return recordCalendarChange(ctx, deps, q, collection.WorkspaceID, "calendar", cal.ID, "", calendarETag(cal.ID, cal.Version), wsync.OpUpsert)
 }
 
-func collectionJSON(row sqlcgen.DavCollection) SyncCollectionResource {
+func collectionJSON(row sqlcgen.DavCollection, connectionReadOnly bool) SyncCollectionResource {
 	return SyncCollectionResource{
-		ID: row.ID, Name: row.RemoteName, Color: row.RemoteColor, RemoteWritable: row.RemoteWritable,
-		Available: row.Available, Followed: row.CalendarID.Valid, CalendarID: row.CalendarID.String,
-		State: row.State, Detail: row.Detail,
+		ID: row.ID, Pillar: row.Pillar, Name: row.RemoteName, Color: row.RemoteColor, RemoteWritable: row.RemoteWritable,
+		ReadOnly: row.ReadOnly, Writable: !davReadOnly(row, connectionReadOnly),
+		Available: row.Available, Followed: davFollowed(row), CalendarID: row.CalendarID.String,
+		AddressBookID: row.AddressBookID.String, State: row.State, Detail: row.Detail,
 	}
+}
+
+// davCollectionNoun names a collection in messages for the User.
+func davCollectionNoun(row sqlcgen.DavCollection) string {
+	if davContacts(row) {
+		return "Address Book"
+	}
+	return "Calendar"
 }
 
 func registerDAVCollections(api huma.API, deps Dependencies) {
@@ -370,9 +430,15 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				return nil, err
 			}
 			if !collection.Available {
-				return nil, NewProblem(409, "collection_unavailable", "The provider no longer lists this Calendar.")
+				return nil, NewProblem(409, "collection_unavailable", "The provider no longer lists this "+davCollectionNoun(collection)+".")
 			}
-			if !collection.CalendarID.Valid {
+			switch {
+			case davFollowed(collection):
+			case davContacts(collection):
+				if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
+					return nil, err
+				}
+			default:
 				if err := followDAVCollection(ctx, deps, q, collection); err != nil {
 					return nil, err
 				}
@@ -403,6 +469,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 			if collection.CalendarID.Valid {
 				out.Body.Events, err = q.CountSubscriptionEvents(ctx, sqlcgen.CountSubscriptionEventsParams{WorkspaceID: p.WorkspaceID, CalendarID: collection.CalendarID.String})
 			}
+			if err == nil && collection.AddressBookID.Valid {
+				out.Body.Contacts, err = q.CountAddressBookContacts(ctx, sqlcgen.CountAddressBookContactsParams{WorkspaceID: p.WorkspaceID, AddressBookID: collection.AddressBookID.String})
+			}
 			return err
 		})
 		return out, calendarError(ctx, deps, err)
@@ -412,8 +481,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 	huma.Register(api, unfollow, func(ctx context.Context, in *struct {
 		CalendarPath
 		Body struct {
-			ExpectedEvents int64 `json:"expected_events" minimum:"0"`
-			KeepCopies     bool  `json:"keep_copies,omitempty"`
+			ExpectedEvents   int64 `json:"expected_events" minimum:"0"`
+			ExpectedContacts int64 `json:"expected_contacts,omitempty" minimum:"0" doc:"Contacts the preview counted. Required when unfollowing an Address Book."`
+			KeepCopies       bool  `json:"keep_copies,omitempty"`
 		}
 	}) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -429,6 +499,13 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				if count != in.Body.ExpectedEvents {
 					return nil, NewProblem(409, "disconnect_count_changed", "The number of events changed. Review the updated count.")
 				}
+				// Unsent changes and saved conflicts belong to the mirror.
+				if err := q.DeleteCollectionPushes(ctx, collection.ID); err != nil {
+					return nil, err
+				}
+				if err := q.DeleteCollectionConflicts(ctx, collection.ID); err != nil {
+					return nil, err
+				}
 				if err := q.DeleteDAVObjects(ctx, collection.ID); err != nil {
 					return nil, err
 				}
@@ -436,6 +513,21 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 					return nil, err
 				}
 				if err := disconnectSubscriptionCalendar(ctx, deps, q, workspace, collection.CalendarID.String, in.Body.KeepCopies); err != nil {
+					return nil, err
+				}
+			}
+			if collection.AddressBookID.Valid {
+				count, err := q.CountAddressBookContacts(ctx, sqlcgen.CountAddressBookContactsParams{WorkspaceID: workspace, AddressBookID: collection.AddressBookID.String})
+				if err != nil {
+					return nil, err
+				}
+				if count != in.Body.ExpectedContacts {
+					return nil, NewProblem(409, "disconnect_count_changed", "The number of contacts changed. Review the updated count.")
+				}
+				if err := q.DeleteDAVCards(ctx, collection.ID); err != nil {
+					return nil, err
+				}
+				if err := disconnectSyncedAddressBook(ctx, deps, q, workspace, collection.AddressBookID.String, in.Body.KeepCopies); err != nil {
 					return nil, err
 				}
 			}
@@ -460,7 +552,7 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				return nil, err
 			}
 			if collection.State != stateEmptyGuard {
-				return nil, NewProblem(409, "not_guarded", "This Calendar is not waiting for an empty-collection review.")
+				return nil, NewProblem(409, "not_guarded", "This "+davCollectionNoun(collection)+" is not waiting for an empty-collection review.")
 			}
 			if err := q.AllowDAVCollectionEmpty(ctx, sqlcgen.AllowDAVCollectionEmptyParams{WorkspaceID: workspace, ID: collection.ID}); err != nil {
 				return nil, err
@@ -492,9 +584,10 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
 			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
+			ReadOnly:    davAccountReadOnly(row.Kind, row.ReadOnly), PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
 		}
 		for _, collection := range collections {
-			resource.Collections = append(resource.Collections, collectionJSON(collection))
+			resource.Collections = append(resource.Collections, collectionJSON(collection, davAccountReadOnly(row.Kind, row.ReadOnly)))
 		}
 		items = append(items, resource)
 	}

@@ -189,8 +189,8 @@ func TestCalDAVConnectionLifecycleHTTP(t *testing.T) {
 		t.Fatalf("only the selected Calendar should be followed: %+v", connection.Collections)
 	}
 	cal := f.calendar(t, home.CalendarID)
-	if !cal.ReadOnly || cal.DAVExposed || cal.SyncConnectionID != connection.ID || cal.Color != "#aa3300" || cal.Name != "Home" {
-		t.Fatalf("mirror Calendar should be read-only, hidden from DAV, and linked: %+v", cal)
+	if cal.ReadOnly || cal.DAVExposed || cal.SyncConnectionID != connection.ID || cal.Color != "#aa3300" || cal.Name != "Home" {
+		t.Fatalf("mirror of a writable Calendar should be editable, hidden from DAV, and linked: %+v", cal)
 	}
 	events := subscriptionEvents(t, f.isolationFixture)
 	garden, dentist := events["Garden day"], events["Dentist visit"]
@@ -203,6 +203,9 @@ func TestCalDAVConnectionLifecycleHTTP(t *testing.T) {
 	if hit := calendarSearchHits(t, f.isolationFixture, "garden", 1)[0]; hit.ID != garden.ID {
 		t.Fatalf("search did not find the imported event: %+v", hit)
 	}
+	// With the account switched to read-only, local edits are refused.
+	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": true})
+	assertAccountStatus(t, resp, body, 204, "")
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = garden.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+garden.ID, map[string]string{"summary": "Local edit"}, f.aliceCookie, headers)
@@ -233,7 +236,7 @@ func TestCalDAVConnectionLifecycleHTTP(t *testing.T) {
 	}
 
 	// A local name is a preference; the remote color is still followed.
-	headers["If-Match"] = cal.ETag
+	headers["If-Match"] = f.calendar(t, cal.ID).ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarsPath+"/"+cal.ID, map[string]string{"name": "My home"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 	f.provider.rename("home", "Household", "#118833")

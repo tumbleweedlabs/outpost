@@ -281,6 +281,26 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	headers["If-Match"] = garden.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+garden.ID, map[string]string{"summary": "Local edit"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 403, "read_only_calendar")
+	// Two-way sync never treats Google as writable: the account cannot be
+	// switched to writable, a Calendar switch leaves it read-only, and no
+	// outbound change is queued.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": false}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 409, "read_only_provider")
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, syncCollectionsPath+"/"+personal.ID+"/read-only", map[string]bool{"read_only": false}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 204, "")
+	if connection := f.connection(t); !connection.ReadOnly || connection.PendingChanges != 0 || connection.FailedChanges != 0 || connection.Conflicts != 0 {
+		t.Fatalf("a Google account should be read-only with no outbound changes: %+v", connection)
+	}
+	if personal := f.collection(t, "Personal"); personal.Writable || !f.calendar(t, personal.CalendarID).ReadOnly {
+		t.Fatalf("a Google Calendar should never be writable: %+v", personal)
+	}
+	var pushes int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE connection_id = ?`, connection.ID).Scan(&pushes); err != nil {
+		t.Fatal(err)
+	}
+	if pushes != 0 {
+		t.Fatalf("a Google Calendar queued %d outbound changes", pushes)
+	}
 
 	// Incremental sync: a change, an addition, a deletion, and a newly
 	// cancelled occurrence, read with the saved sync token.
