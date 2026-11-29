@@ -63,7 +63,8 @@ func acceptedSyncJob(jobID string) *syncJobOutput {
 }
 
 type disconnectCounts struct {
-	Events int64 `json:"events"`
+	Events   int64 `json:"events"`
+	Contacts int64 `json:"contacts" doc:"Contacts in Address Books the connection mirrors."`
 }
 
 type disconnectPreviewOutput struct {
@@ -295,7 +296,12 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			if _, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
-			out.Body.Events, err = q.CountSyncConnectionEvents(ctx, sqlcgen.CountSyncConnectionEventsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: sql.NullString{String: in.ID, Valid: true}})
+			linked := sql.NullString{String: in.ID, Valid: true}
+			out.Body.Events, err = q.CountSyncConnectionEvents(ctx, sqlcgen.CountSyncConnectionEventsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: linked})
+			if err != nil {
+				return err
+			}
+			out.Body.Contacts, err = q.CountSyncConnectionContacts(ctx, sqlcgen.CountSyncConnectionContactsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: linked})
 			return err
 		})
 		return out, calendarError(ctx, deps, err)
@@ -306,8 +312,9 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 	huma.Register(api, disconnect, func(ctx context.Context, in *struct {
 		CalendarPath
 		Body struct {
-			ExpectedEvents int64 `json:"expected_events" minimum:"0"`
-			KeepCopies     bool  `json:"keep_copies,omitempty"`
+			ExpectedEvents   int64 `json:"expected_events" minimum:"0"`
+			ExpectedContacts int64 `json:"expected_contacts,omitempty" minimum:"0" doc:"Contacts the preview counted."`
+			KeepCopies       bool  `json:"keep_copies,omitempty"`
 		}
 	}) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -321,6 +328,22 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			}
 			if count != in.Body.ExpectedEvents {
 				return nil, NewProblem(409, "disconnect_count_changed", "The number of events changed. Review the updated count.")
+			}
+			people, err := q.CountSyncConnectionContacts(ctx, sqlcgen.CountSyncConnectionContactsParams{WorkspaceID: workspace, SyncConnectionID: linked})
+			if err != nil {
+				return nil, err
+			}
+			if people != in.Body.ExpectedContacts {
+				return nil, NewProblem(409, "disconnect_count_changed", "The number of contacts changed. Review the updated count.")
+			}
+			books, err := q.ListSyncConnectionAddressBooks(ctx, sqlcgen.ListSyncConnectionAddressBooksParams{WorkspaceID: workspace, SyncConnectionID: linked})
+			if err != nil {
+				return nil, err
+			}
+			for _, book := range books {
+				if err := disconnectSyncedAddressBook(ctx, deps, q, workspace, book.ID, in.Body.KeepCopies); err != nil {
+					return nil, err
+				}
 			}
 			calendars, err := q.ListSyncConnectionCalendars(ctx, sqlcgen.ListSyncConnectionCalendarsParams{WorkspaceID: workspace, SyncConnectionID: linked})
 			if err != nil {

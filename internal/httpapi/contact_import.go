@@ -101,7 +101,7 @@ func registerContactImport(api huma.API, deps Dependencies) {
 		var report contactImportPreview
 		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			if in.Body.AddressBookID != "" {
-				if err := checkAddressBook(ctx, q, p.WorkspaceID, in.Body.AddressBookID); err != nil {
+				if err := writableAddressBook(ctx, q, p.WorkspaceID, in.Body.AddressBookID); err != nil {
 					return err
 				}
 			}
@@ -138,7 +138,7 @@ func registerContactImport(api huma.API, deps Dependencies) {
 		bookID := in.Body.AddressBookID
 		if bookID == "" {
 			bookID = id.MustNew(id.PrefixAddressBook)
-		} else if err := checkAddressBook(ctx, q, p.WorkspaceID, bookID); err != nil {
+		} else if err := writableAddressBook(ctx, q, p.WorkspaceID, bookID); err != nil {
 			return nil, err
 		}
 		raw, err := json.Marshal(contactImportPayload{
@@ -287,7 +287,7 @@ func runContactImport(ctx context.Context, store *db.Store, deps Dependencies, r
 			}); err != nil {
 				return err
 			}
-		} else if err := checkAddressBook(ctx, q, workspace, input.AddressBookID); err != nil {
+		} else if err := writableAddressBook(ctx, q, workspace, input.AddressBookID); err != nil {
 			var p *Problem
 			if errors.As(err, &p) {
 				return errContactImportBook
