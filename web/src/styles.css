@@ -812,7 +812,7 @@
   .calendar-event-dialog-full[open] { width: min(36rem, calc(100% - 2rem)); }
   .calendar-event-dialog h2 { @apply text-lg font-semibold; }
   .calendar-event-dialog:modal { overscroll-behavior: contain; }
-  .calendar-event-dialog::backdrop { background: var(--overlay-scrim); overscroll-behavior: contain; }
+  .calendar-event-dialog::backdrop { background: var(--overlay-scrim); overflow: hidden; overscroll-behavior: contain; }
   .calendar-event-fields { @apply grid min-w-0 gap-3 text-sm; }
   .calendar-event-fields label { @apply grid min-w-0 gap-1; }
   .calendar-event-fields label.calendar-event-all-day { @apply flex items-center gap-2; }
