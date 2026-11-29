@@ -36,14 +36,27 @@ type davCredential struct {
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	TokenType    string    `json:"token_type,omitempty"`
 	Expiry       time.Time `json:"expiry,omitzero"`
+	// Scope is what the User granted, as the provider reported it.
+	Scope string `json:"scope,omitempty"`
 }
 
 func (c davCredential) token() *oauth2.Token {
 	return &oauth2.Token{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, TokenType: c.TokenType, Expiry: c.Expiry}
 }
 
-func credentialFromToken(token *oauth2.Token) davCredential {
-	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: token.Expiry}
+// credentialFromToken keeps a token response. requested is the scope Outpost
+// asked for, which a provider that omits the granted scope gave in full.
+func credentialFromToken(token *oauth2.Token, requested []string) davCredential {
+	scope, _ := token.Extra("scope").(string)
+	if strings.TrimSpace(scope) == "" {
+		scope = strings.Join(requested, " ")
+	}
+	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: token.Expiry, Scope: scope}
+}
+
+// googleGrantReadOnly reports whether a Google sign-in only lets Outpost read.
+func googleGrantReadOnly(kind string, credential davCredential) bool {
+	return kind == googleKind && !providersync.GoogleGrantWrites(credential.Scope)
 }
 
 func sealDAVCredential(ctx context.Context, deps Dependencies, userID, recordID, purpose string, credential davCredential) (string, error) {
@@ -157,9 +170,12 @@ func refreshDAVToken(ctx context.Context, deps Dependencies, policy outbound.Pol
 		}
 		return credential, errors.New("Could not reach the OAuth provider to renew access.")
 	}
-	renewed := credentialFromToken(token)
+	renewed := credentialFromToken(token, nil)
 	if renewed.RefreshToken == "" {
 		renewed.RefreshToken = credential.RefreshToken
+	}
+	if _, reported := token.Extra("scope").(string); !reported {
+		renewed.Scope = credential.Scope // A refresh keeps the granted scope.
 	}
 	return renewed, nil
 }

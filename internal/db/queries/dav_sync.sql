@@ -3,14 +3,14 @@ SELECT kind FROM sync_connections WHERE workspace_id = ? AND id = ?;
 
 -- name: CreateDAVConnection :exec
 INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind,
-    oauth_application_id, credential_cipher, calendar_home_url)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    oauth_application_id, credential_cipher, calendar_home_url, grant_read_only)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- Google Calendar accounts share the provider account tables with CalDAV.
 -- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, sc.conflict_policy,
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, d.grant_read_only, sc.conflict_policy,
     u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
@@ -21,7 +21,7 @@ WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind IN ('caldav', 'google');
 -- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
     d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
-    d.read_only, sc.conflict_policy,
+    d.read_only, d.grant_read_only, sc.conflict_policy,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
     (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
@@ -33,7 +33,8 @@ ORDER BY sc.id LIMIT sqlc.arg(page_size);
 
 -- name: UpdateDAVCredentials :exec
 UPDATE dav_connections SET credential_cipher = sqlc.arg(credential_cipher),
-    oauth_application_id = sqlc.arg(oauth_application_id), account_label = sqlc.arg(account_label)
+    oauth_application_id = sqlc.arg(oauth_application_id), account_label = sqlc.arg(account_label),
+    grant_read_only = sqlc.arg(grant_read_only)
 WHERE connection_id = sqlc.arg(connection_id)
   AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = sqlc.arg(workspace_id));
 
@@ -81,12 +82,12 @@ SELECT * FROM dav_collections WHERE workspace_id = ? AND connection_id = ? ORDER
 -- name: GetDAVCollection :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND id = ?;
 
--- The followed collection a local change to a Calendar is sent to. Google
--- accounts are read-only, so their Calendars never have one.
+-- The followed collection a local change to a Calendar is sent to. An
+-- account whose sign-in only grants reads never has one.
 -- name: GetDAVCollectionForCalendar :one
 SELECT * FROM dav_collections
 WHERE dav_collections.workspace_id = ? AND dav_collections.calendar_id = ?
-    AND NOT EXISTS (SELECT 1 FROM sync_connections sc WHERE sc.id = dav_collections.connection_id AND sc.kind = 'google');
+    AND NOT EXISTS (SELECT 1 FROM dav_connections d WHERE d.connection_id = dav_collections.connection_id AND d.grant_read_only);
 
 -- name: GetDAVCollectionForAddressBook :one
 SELECT * FROM dav_collections WHERE workspace_id = ? AND address_book_id = ?;
@@ -202,11 +203,11 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 UPDATE calendars SET read_only = sqlc.arg(read_only), version = version + 1
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
 
--- A Google account is always read-only: Outpost holds only Google's
--- read-only Calendar scope.
+-- An account is read only when the User made it so, or when a Google
+-- account only granted reading.
 -- name: GetDAVConnectionReadOnly :one
-SELECT CAST(d.read_only OR sc.kind = 'google' AS BOOLEAN) AS read_only
-FROM dav_connections d JOIN sync_connections sc ON sc.id = d.connection_id
+SELECT CAST(d.read_only OR d.grant_read_only AS BOOLEAN) AS read_only
+FROM dav_connections d
 WHERE d.connection_id = ?;
 
 -- name: GetDAVPush :one
@@ -382,3 +383,11 @@ DELETE FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?;
 
 -- name: DeleteExpiredSyncOAuthGrants :exec
 DELETE FROM sync_oauth_grants WHERE expires_at <= ?;
+
+-- name: GetCalendarAccountAddress :one
+-- The address of the provider account behind a synced Calendar, which is how
+-- the account appears among an event's attendees.
+SELECT d.account_label
+FROM dav_collections c
+JOIN dav_connections d ON d.connection_id = c.connection_id
+WHERE c.workspace_id = ? AND c.calendar_id = ?;

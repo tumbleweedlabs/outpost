@@ -229,6 +229,7 @@ type DavConnection struct {
 	CalendarHomeUrl    string         `json:"calendar_home_url"`
 	AddressbookHomeUrl string         `json:"addressbook_home_url"`
 	ReadOnly           bool           `json:"read_only"`
+	GrantReadOnly      bool           `json:"grant_read_only"`
 }
 
 type DavObject struct {

@@ -463,7 +463,7 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 				return
 			}
 		}
-		credential := credentialFromToken(token)
+		credential := credentialFromToken(token, cfg.Scopes)
 		reauthorized := false
 		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			if err := svc.AuthorizeMutation(ctx, q, p, false, false); err != nil {
@@ -496,7 +496,7 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 			if row.Kind == googleKind {
 				label = row.AccountLabel // The next sync confirms the Google account.
 			}
-			_, err = reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{String: app.ID, Valid: true}, label)
+			_, err = reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{String: app.ID, Valid: true}, label, googleGrantReadOnly(row.Kind, credential))
 			return err
 		})
 		if err != nil {

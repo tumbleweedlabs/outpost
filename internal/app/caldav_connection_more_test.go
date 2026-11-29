@@ -218,6 +218,9 @@ type oauthFixture struct {
 	refreshes int
 	access    string
 	refuse    bool
+	// scope, when set, is the granted scope the token endpoint reports, as
+	// Google does when the User grants less than was asked.
+	scope string
 }
 
 func (o *oauthFixture) handler(provider *davProvider) http.HandlerFunc {
@@ -268,9 +271,11 @@ func (o *oauthFixture) tokenHandler(path string, setBearer func(string)) http.Ha
 		o.access = fmt.Sprintf("access-%d-%d", o.codes, o.refreshes)
 		setBearer(o.access)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token": o.access, "token_type": "Bearer", "refresh_token": "refresh-token", "expires_in": 3600,
-		})
+		token := map[string]any{"access_token": o.access, "token_type": "Bearer", "refresh_token": "refresh-token", "expires_in": 3600}
+		if o.scope != "" {
+			token["scope"] = o.scope
+		}
+		_ = json.NewEncoder(w).Encode(token)
 	}
 }
 

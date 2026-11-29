@@ -10,3 +10,11 @@ DELETE FROM google_calendar_items WHERE collection_id = ? AND google_id = ?;
 
 -- name: DeleteGoogleItems :exec
 DELETE FROM google_calendar_items WHERE collection_id = ?;
+
+-- The stored pieces of one iCalendar object: a series master with its
+-- instances, which share the master's iCalUID.
+-- name: ListGoogleItemsForUID :many
+SELECT * FROM google_calendar_items WHERE collection_id = ? AND ical_uid = ? ORDER BY google_id;
+
+-- name: GetGoogleItem :one
+SELECT * FROM google_calendar_items WHERE collection_id = ? AND google_id = ?;

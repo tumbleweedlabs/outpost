@@ -218,6 +218,9 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleFixture(t)
 	f.seed()
+	// Alice lets Outpost read her calendars but not change them, as Google's
+	// consent screen allows. Writes are covered by TestGoogleCalendarWritesHTTP.
+	f.oauth.set(func(o *oauthFixture) { o.scope = providersync.GoogleReadOnlyScope })
 
 	grant := f.signIn(t, "").Get("oauth_grant")
 	discovered := f.discoverGoogle(t, grant)
@@ -231,7 +234,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 
 	connection := f.connection(t)
 	if connection.State != "ready" || connection.Provider != "google" || connection.AuthKind != "oauth" ||
-		connection.AccountLabel != googlePrimary || !connection.Refreshable || len(connection.Collections) != 2 {
+		connection.AccountLabel != googlePrimary || !connection.Refreshable || len(connection.Collections) != 2 || !connection.NeedsWriteAccess {
 		t.Fatalf("unexpected connection: %+v", connection)
 	}
 	personal, team := f.collection(t, "Personal"), f.collection(t, "Team")
@@ -281,25 +284,25 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	headers["If-Match"] = garden.ETag
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, calendarEventsPath+"/"+garden.ID, map[string]string{"summary": "Local edit"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 403, "read_only_calendar")
-	// Two-way sync never treats Google as writable: the account cannot be
-	// switched to writable, a Calendar switch leaves it read-only, and no
+	// A read-only sign-in keeps every Calendar read-only: the account cannot
+	// be switched to writable, a Calendar switch leaves it read-only, and no
 	// outbound change is queued.
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/"+connection.ID+"/read-only", map[string]bool{"read_only": false}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, 409, "read_only_provider")
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, syncCollectionsPath+"/"+personal.ID+"/read-only", map[string]bool{"read_only": false}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, 204, "")
 	if connection := f.connection(t); !connection.ReadOnly || connection.PendingChanges != 0 || connection.FailedChanges != 0 || connection.Conflicts != 0 {
-		t.Fatalf("a Google account should be read-only with no outbound changes: %+v", connection)
+		t.Fatalf("a read-only Google sign-in should allow no outbound changes: %+v", connection)
 	}
 	if personal := f.collection(t, "Personal"); personal.Writable || !f.calendar(t, personal.CalendarID).ReadOnly {
-		t.Fatalf("a Google Calendar should never be writable: %+v", personal)
+		t.Fatalf("a Google Calendar should not be writable without write access: %+v", personal)
 	}
 	var pushes int
 	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM dav_pushes WHERE connection_id = ?`, connection.ID).Scan(&pushes); err != nil {
 		t.Fatal(err)
 	}
 	if pushes != 0 {
-		t.Fatalf("a Google Calendar queued %d outbound changes", pushes)
+		t.Fatalf("a read-only Google Calendar queued %d outbound changes", pushes)
 	}
 
 	// Incremental sync: a change, an addition, a deletion, and a newly
