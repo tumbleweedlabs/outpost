@@ -25,8 +25,11 @@ Chromium scenario while iterating. Before review, verify each affected layer.
 For changes spanning layers, builds, CI or uncertain scope, run the full
 [local preflight](../../README.md#local-verification). The preflight is the
 only verification before the queue's single CI pass, so don't skimp on it —
-and remember CI builds only what you commit and push. Settle the one ticket
-review, recheck the affected behavior and commit.
+and remember CI builds only what you commit and push. Then run
+`make check-new-tests BASE=origin/master`, which reruns the tests you added or
+changed until a flaky one shows itself; a flake caught here costs minutes,
+one caught in the queue costs a parked PR. Settle the one ticket review,
+recheck the affected behavior and commit.
 
 If the ticket adds a migration, run `git fetch origin` and
 `scripts/renumber-migrations origin/master` before opening the PR (see
@@ -102,8 +105,10 @@ so a red PR never blocks the line.
   your migration number first → [Renumber a migration](#renumber-a-migration).
 - **A test failed**: reproduce it locally with the focused test. If it fails,
   fix it on the branch and push. If it passes locally, it failed twice up
-  there, so don't shrug it off as flaky: file the test fix as its own ticket,
-  then rerun with `gh run rerun <run-id> --failed`.
+  there, so don't shrug it off as flaky: look for an open
+  `Flaky test: <package>.<Test>` issue from the nightly stress run (comment on
+  it, or file the test fix as its own ticket if there is none), then rerun
+  with `gh run rerun <run-id> --failed`.
 - **No test failed** (a lost runner, a failed setup step): check the runners
   (below), then rerun the failed job. If GitHub reports an outage or billing
   block, stop publishing and tell the user. Leave the PR open.
