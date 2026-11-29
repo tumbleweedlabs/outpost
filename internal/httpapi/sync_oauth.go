@@ -32,33 +32,33 @@ const (
 	syncSettingsPage      = "/settings/sync-dav"
 )
 
-// OAuth applications are shared by every OAuth provider connector. This
-// ticket ships Fastmail and generic DAV servers; later providers add kinds.
-var oauthProviders = []string{providersync.ProviderFastmail, providersync.ProviderGeneric}
+// OAuth applications are shared by every OAuth provider connector: Fastmail
+// and generic DAV servers over CalDAV, and Google over its Calendar API.
+var oauthProviders = []string{providersync.ProviderFastmail, providersync.ProviderGeneric, providersync.ProviderGoogle}
 
 type SyncOAuthApplication struct {
 	ID               string `json:"id"`
-	Provider         string `json:"provider" enum:"fastmail,generic"`
+	Provider         string `json:"provider" enum:"fastmail,generic,google"`
 	Name             string `json:"name"`
 	AuthorizationURL string `json:"authorization_url"`
 	TokenURL         string `json:"token_url"`
 	ClientID         string `json:"client_id"`
 	ClientSecretSet  bool   `json:"client_secret_set"`
 	Scopes           string `json:"scopes" doc:"Space-separated OAuth scopes."`
-	ServerURL        string `json:"server_url" doc:"CalDAV discovery URL for accounts signed in with this application."`
+	ServerURL        string `json:"server_url" doc:"CalDAV discovery URL for accounts signed in with this application. For Google, an optional Calendar API address that replaces Google's own."`
 	RedirectURI      string `json:"redirect_uri" doc:"Callback URL to register with the provider."`
 	ETag             string `json:"etag"`
 }
 
 type syncOAuthApplicationInput struct {
-	Provider         string  `json:"provider" enum:"fastmail,generic"`
+	Provider         string  `json:"provider" enum:"fastmail,generic,google"`
 	Name             string  `json:"name" minLength:"1" maxLength:"64"`
 	AuthorizationURL string  `json:"authorization_url" minLength:"1" maxLength:"2048"`
 	TokenURL         string  `json:"token_url" minLength:"1" maxLength:"2048"`
 	ClientID         string  `json:"client_id" minLength:"1" maxLength:"512"`
 	ClientSecret     *string `json:"client_secret,omitempty" maxLength:"2048" writeOnly:"true" doc:"Omit to keep the stored secret. An empty string removes it."`
 	Scopes           string  `json:"scopes" maxLength:"1024"`
-	ServerURL        string  `json:"server_url,omitempty" maxLength:"2048" doc:"Required for generic DAV servers."`
+	ServerURL        string  `json:"server_url,omitempty" maxLength:"2048" doc:"Required for generic DAV servers. Optional for Google, where it replaces the Calendar API address."`
 }
 
 type syncOAuthApplicationOutput struct {
@@ -90,7 +90,7 @@ func oauthApplicationJSON(deps Dependencies, row sqlcgen.SyncOauthApplication) S
 
 func validOAuthApplication(in syncOAuthApplicationInput) (syncOAuthApplicationInput, error) {
 	if !slices.Contains(oauthProviders, in.Provider) {
-		return in, NewProblem(422, "invalid_provider", "Choose Fastmail or another CalDAV server.")
+		return in, NewProblem(422, "invalid_provider", "Choose Google, Fastmail, or another CalDAV server.")
 	}
 	in.Name, in.ClientID, in.Scopes = strings.TrimSpace(in.Name), strings.TrimSpace(in.ClientID), strings.Join(strings.Fields(in.Scopes), " ")
 	if in.Name == "" || in.ClientID == "" {
@@ -108,14 +108,25 @@ func validOAuthApplication(in syncOAuthApplicationInput) (syncOAuthApplicationIn
 		return in, NewProblem(422, "invalid_oauth_application", "Enter a token URL that the Instance outbound policy allows.")
 	}
 	in.TokenURL = token.String()
-	if in.Provider == providersync.ProviderGeneric || strings.TrimSpace(in.ServerURL) != "" {
+	switch {
+	case in.Provider == providersync.ProviderGoogle:
+		if strings.TrimSpace(in.ServerURL) == "" {
+			in.ServerURL = ""
+			break
+		}
+		server, err := googleAPIBase(in.ServerURL)
+		if err != nil {
+			return in, err
+		}
+		in.ServerURL = server.String()
+	case in.Provider == providersync.ProviderGeneric || strings.TrimSpace(in.ServerURL) != "":
 		server, err := davServer(providersync.ProviderGeneric, in.ServerURL)
 		if err != nil {
 			return in, err
 		}
 		in.ServerURL = server.String()
 	}
-	if in.Provider != providersync.ProviderGeneric {
+	if in.Provider != providersync.ProviderGeneric && in.Provider != providersync.ProviderGoogle {
 		in.ServerURL = ""
 	}
 	return in, nil
@@ -337,7 +348,7 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 					return struct{}{}, NewProblem(409, "reauthorize_with_password", "This connection signs in with an app password.")
 				}
 				// A token from this application must belong to the connection's server.
-				if server, err := davServer(app.Provider, app.ServerUrl); err != nil || outbound.Origin(server) != row.Origin {
+				if server, err := oauthServer(app); err != nil || outbound.Origin(server) != row.Origin {
 					return struct{}{}, NewProblem(409, "oauth_application_mismatch", "This sign-in option belongs to a different server.")
 				}
 				connection = sql.NullString{String: row.ID, Valid: true}
@@ -357,7 +368,12 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 			}); err != nil {
 				return struct{}{}, err
 			}
-			authURL = cfg.AuthCodeURL(stateText, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier))
+			options := []oauth2.AuthCodeOption{oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier)}
+			if app.Provider == providersync.ProviderGoogle {
+				// Google only returns a refresh token when the User is asked to consent.
+				options = append(options, oauth2.SetAuthURLParam("prompt", "consent"))
+			}
+			authURL = cfg.AuthCodeURL(stateText, options...)
 			return struct{}{}, nil
 		})
 		if err != nil {
@@ -470,7 +486,11 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 				return err
 			}
 			reauthorized = true
-			_, err = reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{String: app.ID, Valid: true}, app.Name)
+			label := app.Name
+			if row.Kind == googleKind {
+				label = row.AccountLabel // The next sync confirms the Google account.
+			}
+			_, err = reauthorizedDAV(ctx, deps, q, row, cipher, sql.NullString{String: app.ID, Valid: true}, label)
 			return err
 		})
 		if err != nil {

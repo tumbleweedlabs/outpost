@@ -373,14 +373,14 @@ func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCol
 }
 
 const getDAVConnection = `-- name: GetDAVConnection :one
-SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
+SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
     d.credential_cipher, d.calendar_home_url, u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
-WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav'
+WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind IN ('caldav', 'google')
 `
 
 type GetDAVConnectionParams struct {
@@ -391,6 +391,7 @@ type GetDAVConnectionParams struct {
 type GetDAVConnectionRow struct {
 	ID                 string         `json:"id"`
 	WorkspaceID        string         `json:"workspace_id"`
+	Kind               string         `json:"kind"`
 	State              string         `json:"state"`
 	Detail             string         `json:"detail"`
 	JobID              sql.NullString `json:"job_id"`
@@ -408,12 +409,14 @@ type GetDAVConnectionRow struct {
 	UserStatus         string         `json:"user_status"`
 }
 
+// Google Calendar accounts share the provider account tables with CalDAV.
 func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionParams) (GetDAVConnectionRow, error) {
 	row := q.db.QueryRowContext(ctx, getDAVConnection, arg.WorkspaceID, arg.ID)
 	var i GetDAVConnectionRow
 	err := row.Scan(
 		&i.ID,
 		&i.WorkspaceID,
+		&i.Kind,
 		&i.State,
 		&i.Detail,
 		&i.JobID,
@@ -707,12 +710,12 @@ func (q *Queries) ListDAVObjects(ctx context.Context, collectionID string) ([]Da
 }
 
 const listDueDAVConnections = `-- name: ListDueDAVConnections :many
-SELECT sc.id, sc.workspace_id, sc.last_attempt_at FROM sync_connections sc
+SELECT sc.id, sc.workspace_id, sc.kind, sc.last_attempt_at FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
-WHERE sc.kind = 'caldav' AND u.status = 'active' AND d.credential_cipher <> ''
+WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
     AND sc.last_attempt_at <= ?1
     AND coalesce(j.status, '') NOT IN ('queued', 'running')
@@ -722,6 +725,7 @@ ORDER BY sc.last_attempt_at, sc.id LIMIT 50
 type ListDueDAVConnectionsRow struct {
 	ID            string `json:"id"`
 	WorkspaceID   string `json:"workspace_id"`
+	Kind          string `json:"kind"`
 	LastAttemptAt string `json:"last_attempt_at"`
 }
 
@@ -735,7 +739,12 @@ func (q *Queries) ListDueDAVConnections(ctx context.Context, dueBefore string) (
 	items := []ListDueDAVConnectionsRow{}
 	for rows.Next() {
 		var i ListDueDAVConnectionsRow
-		if err := rows.Scan(&i.ID, &i.WorkspaceID, &i.LastAttemptAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Kind,
+			&i.LastAttemptAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -851,7 +860,7 @@ func (q *Queries) MarkDAVCollectionUnavailable(ctx context.Context, arg MarkDAVC
 const markDAVConnectionsForRecovery = `-- name: MarkDAVConnectionsForRecovery :exec
 UPDATE sync_connections SET state = 'reauthorization_required',
     detail = 'The saved credentials could not be recovered. Reauthorize the connection to resume sync.'
-WHERE kind = 'caldav' AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?1)
+WHERE kind IN ('caldav', 'google') AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?1)
 `
 
 func (q *Queries) MarkDAVConnectionsForRecovery(ctx context.Context, userID string) error {
@@ -882,6 +891,20 @@ func (q *Queries) SaveDAVCollectionCursor(ctx context.Context, arg SaveDAVCollec
 		arg.WorkspaceID,
 		arg.ID,
 	)
+	return err
+}
+
+const setDAVAccountLabel = `-- name: SetDAVAccountLabel :exec
+UPDATE dav_connections SET account_label = ? WHERE connection_id = ?
+`
+
+type SetDAVAccountLabelParams struct {
+	AccountLabel string `json:"account_label"`
+	ConnectionID string `json:"connection_id"`
+}
+
+func (q *Queries) SetDAVAccountLabel(ctx context.Context, arg SetDAVAccountLabelParams) error {
+	_, err := q.db.ExecContext(ctx, setDAVAccountLabel, arg.AccountLabel, arg.ConnectionID)
 	return err
 }
 
