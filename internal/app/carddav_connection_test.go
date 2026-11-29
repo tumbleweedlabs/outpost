@@ -61,8 +61,10 @@ func (f davConnectFixture) bookHref(slug string) string {
 type listedAddressBook struct {
 	ID               string
 	Name             string
+	Slug             string
 	Writable         bool
 	SyncConnectionID string `json:"sync_connection_id"`
+	DAVExposed       bool   `json:"dav_exposed"`
 }
 
 func listAddressBooks(t *testing.T, f davConnectFixture) map[string]listedAddressBook {
@@ -389,7 +391,8 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 
 	// Stop following with keep: the book becomes a normal writable book.
 	family := f.collection(t, "Family")
-	eve := contactsByName(t, f, family.AddressBookID)["Eve"]
+	familyBook := family.AddressBookID
+	eve := contactsByName(t, f, familyBook)["Eve"]
 	resp, body := f.post(t, syncCollectionsPath+"/"+family.ID+"/unfollow",
 		map[string]any{"expected_events": 0, "expected_contacts": 1, "keep_copies": true})
 	assertAccountStatus(t, resp, body, 204, "")
@@ -405,16 +408,25 @@ func TestCardDAVConnectionDisconnectRemovesHTTP(t *testing.T) {
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, contactsPath+"/"+eve.ID, map[string]string{"first_name": "Eve", "last_name": "Kept"}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 200, "")
 
-	// Native CardDAV clients see only local Address Books, as with Calendars.
-	// The kept Family book is local now; the followed People book is not.
-	_, raw := native.call(t, "PROPFIND", native.contacts, `<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>`,
-		map[string]string{"Depth": "1"}, 207)
-	var hrefs []string
-	for _, response := range readCardMultistatus(t, raw).Responses[1:] {
-		hrefs = append(hrefs, response.Href)
+	// Native CardDAV clients see only exposed Address Books, as with
+	// Calendars. Mirrors start hidden, and the kept Family copy keeps that
+	// setting until the User turns it on.
+	listNative := func() []string {
+		_, raw := native.call(t, "PROPFIND", native.contacts, `<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/></D:prop></D:propfind>`,
+			map[string]string{"Depth": "1"}, 207)
+		var hrefs []string
+		for _, response := range readCardMultistatus(t, raw).Responses[1:] {
+			hrefs = append(hrefs, response.Href)
+		}
+		return hrefs
 	}
-	if len(hrefs) != 2 || !slices.Contains(hrefs, native.contacts+local.Slug+"/") || !strings.HasSuffix(hrefs[0], "/family/") {
-		t.Fatalf("native CardDAV should list the local and kept books but not the mirror: %s", raw)
+	if hrefs := listNative(); !slices.Equal(hrefs, []string{native.contacts + local.Slug + "/"}) {
+		t.Fatalf("native CardDAV should list only the local book: %v", hrefs)
+	}
+	resp, body = f.post(t, addressBooksPath+"/"+familyBook+"/dav-exposure", map[string]bool{"dav_exposed": true})
+	assertAccountStatus(t, resp, body, 200, "")
+	if hrefs := listNative(); len(hrefs) != 2 || !slices.Contains(hrefs, native.contacts+local.Slug+"/") || !strings.HasSuffix(hrefs[0], "/family/") {
+		t.Fatalf("native CardDAV should list the local and exposed kept books but not the mirror: %v", hrefs)
 	}
 
 	f.disconnectAll(t, connection.ID, 0, 1, false)

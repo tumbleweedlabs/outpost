@@ -1191,8 +1191,8 @@ func (q *Queries) GetSyncOAuthGrantByState(ctx context.Context, stateHash string
 }
 
 const linkDAVAddressBook = `-- name: LinkDAVAddressBook :one
-UPDATE address_books SET sync_connection_id = ?1, read_only = ?2
-WHERE workspace_id = ?3 AND id = ?4 RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only
+UPDATE address_books SET sync_connection_id = ?1, read_only = ?2, dav_exposed = FALSE
+WHERE workspace_id = ?3 AND id = ?4 RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only, dav_exposed
 `
 
 type LinkDAVAddressBookParams struct {
@@ -1218,6 +1218,7 @@ func (q *Queries) LinkDAVAddressBook(ctx context.Context, arg LinkDAVAddressBook
 		&i.DavRevision,
 		&i.SyncConnectionID,
 		&i.ReadOnly,
+		&i.DavExposed,
 	)
 	return i, err
 }
@@ -1546,6 +1547,41 @@ func (q *Queries) ListDAVConnections(ctx context.Context, arg ListDAVConnections
 	return items, nil
 }
 
+const listDAVExposedCollectionIDs = `-- name: ListDAVExposedCollectionIDs :many
+SELECT dc.id FROM dav_collections dc
+LEFT JOIN calendars c ON c.id = dc.calendar_id AND c.workspace_id = dc.workspace_id
+LEFT JOIN address_books a ON a.id = dc.address_book_id AND a.workspace_id = dc.workspace_id
+WHERE dc.workspace_id = ? AND dc.connection_id = ? AND (c.dav_exposed OR a.dav_exposed)
+`
+
+type ListDAVExposedCollectionIDsParams struct {
+	WorkspaceID  string `json:"workspace_id"`
+	ConnectionID string `json:"connection_id"`
+}
+
+func (q *Queries) ListDAVExposedCollectionIDs(ctx context.Context, arg ListDAVExposedCollectionIDsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listDAVExposedCollectionIDs, arg.WorkspaceID, arg.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDAVObjects = `-- name: ListDAVObjects :many
 SELECT collection_id, href, etag, kind, event_id FROM dav_objects WHERE collection_id = ?
 `
@@ -1754,7 +1790,7 @@ func (q *Queries) ListSyncConflicts(ctx context.Context, arg ListSyncConflictsPa
 }
 
 const listSyncConnectionAddressBooks = `-- name: ListSyncConnectionAddressBooks :many
-SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only FROM address_books WHERE workspace_id = ? AND sync_connection_id = ? ORDER BY id
+SELECT id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only, dav_exposed FROM address_books WHERE workspace_id = ? AND sync_connection_id = ? ORDER BY id
 `
 
 type ListSyncConnectionAddressBooksParams struct {
@@ -1779,6 +1815,7 @@ func (q *Queries) ListSyncConnectionAddressBooks(ctx context.Context, arg ListSy
 			&i.DavRevision,
 			&i.SyncConnectionID,
 			&i.ReadOnly,
+			&i.DavExposed,
 		); err != nil {
 			return nil, err
 		}
@@ -2089,9 +2126,36 @@ func (q *Queries) SaveDAVCollectionCursor(ctx context.Context, arg SaveDAVCollec
 	return err
 }
 
+const setAddressBookDAVExposed = `-- name: SetAddressBookDAVExposed :one
+UPDATE address_books SET dav_exposed = ?1
+WHERE workspace_id = ?2 AND id = ?3 AND dav_exposed <> ?1 RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only, dav_exposed
+`
+
+type SetAddressBookDAVExposedParams struct {
+	DavExposed  bool   `json:"dav_exposed"`
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+func (q *Queries) SetAddressBookDAVExposed(ctx context.Context, arg SetAddressBookDAVExposedParams) (AddressBook, error) {
+	row := q.db.QueryRowContext(ctx, setAddressBookDAVExposed, arg.DavExposed, arg.WorkspaceID, arg.ID)
+	var i AddressBook
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Slug,
+		&i.DavRevision,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
+		&i.DavExposed,
+	)
+	return i, err
+}
+
 const setAddressBookReadOnly = `-- name: SetAddressBookReadOnly :one
 UPDATE address_books SET read_only = ?1
-WHERE workspace_id = ?2 AND id = ?3 AND read_only <> ?1 RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only
+WHERE workspace_id = ?2 AND id = ?3 AND read_only <> ?1 RETURNING id, workspace_id, name, slug, dav_revision, sync_connection_id, read_only, dav_exposed
 `
 
 type SetAddressBookReadOnlyParams struct {
@@ -2111,6 +2175,42 @@ func (q *Queries) SetAddressBookReadOnly(ctx context.Context, arg SetAddressBook
 		&i.DavRevision,
 		&i.SyncConnectionID,
 		&i.ReadOnly,
+		&i.DavExposed,
+	)
+	return i, err
+}
+
+const setCalendarDAVExposed = `-- name: SetCalendarDAVExposed :one
+UPDATE calendars SET dav_exposed = ?1, version = version + 1
+WHERE workspace_id = ?2 AND id = ?3 AND dav_exposed <> ?1 RETURNING id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order
+`
+
+type SetCalendarDAVExposedParams struct {
+	DavExposed  bool   `json:"dav_exposed"`
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+// Exposure decides whether native DAV clients see the collection. It is
+// separate from read_only: a hidden collection still syncs with its provider.
+func (q *Queries) SetCalendarDAVExposed(ctx context.Context, arg SetCalendarDAVExposedParams) (Calendar, error) {
+	row := q.db.QueryRowContext(ctx, setCalendarDAVExposed, arg.DavExposed, arg.WorkspaceID, arg.ID)
+	var i Calendar
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Slug,
+		&i.Name,
+		&i.Version,
+		&i.Color,
+		&i.Hidden,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
+		&i.DavExposed,
+		&i.DavRevision,
+		&i.DavColorAlpha,
+		&i.DavSymbolicColor,
+		&i.DavOrder,
 	)
 	return i, err
 }

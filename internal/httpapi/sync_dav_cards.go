@@ -85,7 +85,7 @@ func cardObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, err
 	}
-	return strings.TrimSuffix(collection.Href, "/") + "/" + davCardName(item.id, item.davName), "", false, nil
+	return strings.TrimSuffix(collection.Href, "/") + "/" + davMemberSegment(davCardName(item.id, item.davName)), "", false, nil
 }
 
 // noteCardPut records, in the transaction of a local change, that a card

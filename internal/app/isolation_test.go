@@ -79,6 +79,11 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			target.payload = map[string]bool{"read_only": true}
 			return target
 		}, allowed: 204},
+		{http.MethodPost, syncCollectionsPath + "/{id}/dav-exposure"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davCollectionIsolationTarget(t, f)
+			target.payload = map[string]bool{"dav_exposed": true}
+			return target
+		}, allowed: 204},
 		{http.MethodGet, connectionsPath + "/{id}/conflicts"}:        {target: davIsolationTarget, allowed: 200},
 		{http.MethodGet, "/api/v1/sync/conflicts/{id}"}:              {target: syncConflictIsolationTarget, allowed: 200},
 		{http.MethodPost, "/api/v1/sync/conflicts/{id}/keep-remote"}: {target: syncConflictIsolationTarget, allowed: 204},
@@ -170,8 +175,13 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 
 		{"POST", addressBooksPath + "/{id}/contacts/bulk"}: {target: bulkContactIsolationTarget, allowed: 200},
 		{"GET", addressBooksPath + "/{id}/export"}:         {target: contactIsolationTarget(false), allowed: 200},
-		{"GET", contactsPath + "/{id}/export"}:             {target: contactIsolationTarget(true), allowed: 200},
-		{"GET", contactGroupsPath + "/{id}/export"}:        {target: contactGroupIsolationTarget(true), allowed: 200},
+		{"POST", addressBooksPath + "/{id}/dav-exposure"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := contactIsolationTarget(false)(t, f)
+			target.payload = map[string]bool{"dav_exposed": false}
+			return target
+		}, allowed: 200},
+		{"GET", contactsPath + "/{id}/export"}:      {target: contactIsolationTarget(true), allowed: 200},
+		{"GET", contactGroupsPath + "/{id}/export"}: {target: contactGroupIsolationTarget(true), allowed: 200},
 
 		{"POST", contactsPath + "/import/preview"}: {target: contactImportIsolationTarget, allowed: 200},
 		{"POST", contactsPath + "/import"}:         {target: contactImportIsolationTarget, allowed: 202},

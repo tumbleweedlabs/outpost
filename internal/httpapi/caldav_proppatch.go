@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/xml"
 	"net/http"
 	"regexp"
@@ -69,6 +70,16 @@ func (d calDAVRequest) proppatch(w http.ResponseWriter, r *http.Request) error {
 			WorkspaceID: cal.WorkspaceID, ID: cal.ID,
 		}); err != nil {
 			return err
+		}
+		if cal.SyncConnectionID.Valid && (next.Name != cal.Name || next.Color != cal.Color) {
+			// As in the browser, a native client's name or color for a synced
+			// Calendar outlasts later provider changes.
+			if err := q.SetDAVCollectionPreferences(ctx, sqlcgen.SetDAVCollectionPreferencesParams{
+				WorkspaceID: cal.WorkspaceID, CalendarID: sql.NullString{String: cal.ID, Valid: true},
+				NamePreference: next.Name != cal.Name, ColorPreference: next.Color != cal.Color,
+			}); err != nil {
+				return err
+			}
 		}
 		next.DavRevision++
 		versionTag = davCollectionETag(next)
