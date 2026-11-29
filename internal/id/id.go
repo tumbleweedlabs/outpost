@@ -34,6 +34,9 @@ const (
 	PrefixShareLink      Prefix = "shr"
 	PrefixSyncConnection Prefix = "syn"
 	PrefixUpload         Prefix = "upl"
+	PrefixSyncCollection Prefix = "scl"
+	PrefixOAuthApp       Prefix = "oap"
+	PrefixOAuthGrant     Prefix = "ogr"
 )
 
 var (
@@ -63,6 +66,9 @@ var canonicalPrefixes = map[Prefix]struct{}{
 	PrefixShareLink:      {},
 	PrefixSyncConnection: {},
 	PrefixUpload:         {},
+	PrefixSyncCollection: {},
+	PrefixOAuthApp:       {},
+	PrefixOAuthGrant:     {},
 }
 
 // KnownPrefixes returns all canonical 3-letter ID prefixes.
@@ -87,6 +93,9 @@ func KnownPrefixes() []Prefix {
 		PrefixShareLink,
 		PrefixSyncConnection,
 		PrefixUpload,
+		PrefixSyncCollection,
+		PrefixOAuthApp,
+		PrefixOAuthGrant,
 	}
 }
 

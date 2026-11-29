@@ -70,6 +70,35 @@
   another returns `429 feed_test_busy`. Calendar resources expose
   `read_only`, `dav_exposed`, and the associated `sync_connection_id` when
   present.
+- Connect an iCloud, Fastmail, or other CalDAV account in **Settings → Sync &
+  DAV**. Pick a provider, follow its setup steps, and enter an app-specific
+  password, or sign in with OAuth when an Admin has configured it. Find
+  calendars before connecting and choose which to follow. Followed calendars
+  are read-only mirrors for now, with DAV exposure off. Outpost uses
+  incremental sync (RFC 6578) when the provider supports it and falls back to
+  collection tags and listings. Tasks on the provider are skipped and never
+  changed. An expired sync token triggers a full refresh that matches events
+  by UID, so event IDs stay the same. A calendar that suddenly reports no
+  events keeps its local copy until you confirm. New calendars on the
+  provider show up to follow. A calendar the provider no longer lists keeps
+  its cached events until you remove it. Renaming or recoloring a synced
+  calendar in Outpost stays an Outpost preference. When the provider rejects
+  the saved credentials, sync stops and asks you to reauthorize. Safe
+  Disconnect counts the affected events and can keep them as local Calendars.
+- Accounts poll about every 3 minutes while you have Outpost open and every 20
+  minutes otherwise. Admins can change both in Instance sync settings. Admins
+  can also add provider OAuth applications (Fastmail or another CalDAV
+  server). Their client secrets are sealed under the Instance key, and each
+  User's provider passwords and tokens under that User's key. Credentials are
+  only sent to the provider's own origin. For iCloud this includes its
+  numbered `pNN-caldav.icloud.com` servers.
+- New endpoints: `POST /api/v1/sync/connections/caldav/discover` and
+  `/caldav`, `POST /api/v1/sync/connections/{id}/reauthorize`,
+  `/api/v1/sync/collections/{id}/follow`, `/unfollow` and `/allow-empty`,
+  `/api/v1/sync/oauth-applications`, `/api/v1/sync/oauth/authorizations`, and
+  Admin `/api/v1/admin/sync/oauth-applications`. Sync Connection resources
+  add `provider`, `auth_kind`, `account_label`, and `collections`. Instance
+  sync settings add optional `active_poll_minutes` and `idle_poll_minutes`.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

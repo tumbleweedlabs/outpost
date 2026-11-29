@@ -206,7 +206,7 @@ func (q *Queries) GetCalendarSubscription(ctx context.Context, arg GetCalendarSu
 }
 
 const getSyncProviderSettings = `-- name: GetSyncProviderSettings :one
-SELECT singleton, feed_poll_minutes, private_origins_json, revision FROM sync_provider_settings WHERE singleton = 1
+SELECT singleton, feed_poll_minutes, private_origins_json, revision, active_poll_minutes, idle_poll_minutes FROM sync_provider_settings WHERE singleton = 1
 `
 
 func (q *Queries) GetSyncProviderSettings(ctx context.Context) (SyncProviderSetting, error) {
@@ -217,6 +217,8 @@ func (q *Queries) GetSyncProviderSettings(ctx context.Context) (SyncProviderSett
 		&i.FeedPollMinutes,
 		&i.PrivateOriginsJson,
 		&i.Revision,
+		&i.ActivePollMinutes,
+		&i.IdlePollMinutes,
 	)
 	return i, err
 }
@@ -372,8 +374,7 @@ type ListSyncConnectionsRow struct {
 	Refreshable   bool           `json:"refreshable"`
 }
 
-// Calendar feeds are the only Sync Connection kind so far. Provider
-// connections (#192) need their own join here instead of calendar_subscriptions.
+// Feed subscriptions. DAV connections are listed by ListDAVConnections.
 func (q *Queries) ListSyncConnections(ctx context.Context, arg ListSyncConnectionsParams) ([]ListSyncConnectionsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSyncConnections, arg.WorkspaceID, arg.AfterID, arg.PageSize)
 	if err != nil {
@@ -458,23 +459,33 @@ func (q *Queries) UpdateSubscriptionValidators(ctx context.Context, arg UpdateSu
 
 const updateSyncProviderSettings = `-- name: UpdateSyncProviderSettings :one
 UPDATE sync_provider_settings
-SET feed_poll_minutes = ?, private_origins_json = ?, revision = revision + 1
-WHERE singleton = 1 RETURNING singleton, feed_poll_minutes, private_origins_json, revision
+SET feed_poll_minutes = ?, private_origins_json = ?, active_poll_minutes = ?, idle_poll_minutes = ?,
+    revision = revision + 1
+WHERE singleton = 1 RETURNING singleton, feed_poll_minutes, private_origins_json, revision, active_poll_minutes, idle_poll_minutes
 `
 
 type UpdateSyncProviderSettingsParams struct {
 	FeedPollMinutes    int64  `json:"feed_poll_minutes"`
 	PrivateOriginsJson string `json:"private_origins_json"`
+	ActivePollMinutes  int64  `json:"active_poll_minutes"`
+	IdlePollMinutes    int64  `json:"idle_poll_minutes"`
 }
 
 func (q *Queries) UpdateSyncProviderSettings(ctx context.Context, arg UpdateSyncProviderSettingsParams) (SyncProviderSetting, error) {
-	row := q.db.QueryRowContext(ctx, updateSyncProviderSettings, arg.FeedPollMinutes, arg.PrivateOriginsJson)
+	row := q.db.QueryRowContext(ctx, updateSyncProviderSettings,
+		arg.FeedPollMinutes,
+		arg.PrivateOriginsJson,
+		arg.ActivePollMinutes,
+		arg.IdlePollMinutes,
+	)
 	var i SyncProviderSetting
 	err := row.Scan(
 		&i.Singleton,
 		&i.FeedPollMinutes,
 		&i.PrivateOriginsJson,
 		&i.Revision,
+		&i.ActivePollMinutes,
+		&i.IdlePollMinutes,
 	)
 	return i, err
 }

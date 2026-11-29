@@ -148,6 +148,7 @@ Omit `--config` if you do not use a config file. The command permanently discard
 - Users with a lost TOTP secret sign in with their existing password and re-enroll TOTP. The reset also clears pending enrollments and invalidates affected recovery codes and MFA challenges.
 - Recovery revokes App Passwords whose signing key IDs are absent from the loaded ring. Reissue these App Passwords. App Passwords signed with surviving keys still work. A readable saved creation response can still replay the original success after its App Password has been revoked.
 - If the reset removes the SQLite-stored OIDC client secret, supply it again through `OUTPOST_OIDC_CLIENT_SECRET` or `[auth.oidc].client_secret` before restarting an Instance that depends on it for sign-in. Admins with working sign-in can also re-enter it in the Admin UI. Use the offline Admin commands above if you need to regain built-in Admin access in OIDC-only mode.
+- CalDAV Sync Connections whose saved credentials became unreadable keep their mirrored Calendars and ask the User to reauthorize. The reset also removes provider OAuth client secrets sealed under a lost Instance key; Admins enter them again under **Settings → Sync & DAV**.
 - An affected idempotent creation may have completed before recovery. An exact retry returns 409 `idempotency_response_unavailable` until the original key expires. Check the existing resource before submitting a new request.
 
 The command reports counts and records a redacted audit event when it changes credentials.

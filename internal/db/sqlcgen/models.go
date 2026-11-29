@@ -174,6 +174,46 @@ type ContactsFtsEntry struct {
 	ContactID string `json:"contact_id"`
 }
 
+type DavCollection struct {
+	ID              string         `json:"id"`
+	ConnectionID    string         `json:"connection_id"`
+	WorkspaceID     string         `json:"workspace_id"`
+	Pillar          string         `json:"pillar"`
+	Href            string         `json:"href"`
+	RemoteName      string         `json:"remote_name"`
+	RemoteColor     string         `json:"remote_color"`
+	RemoteWritable  bool           `json:"remote_writable"`
+	Available       bool           `json:"available"`
+	CalendarID      sql.NullString `json:"calendar_id"`
+	SyncToken       string         `json:"sync_token"`
+	Ctag            string         `json:"ctag"`
+	State           string         `json:"state"`
+	Detail          string         `json:"detail"`
+	AllowEmpty      bool           `json:"allow_empty"`
+	NamePreference  bool           `json:"name_preference"`
+	ColorPreference bool           `json:"color_preference"`
+}
+
+type DavConnection struct {
+	ConnectionID       string         `json:"connection_id"`
+	Provider           string         `json:"provider"`
+	AccountLabel       string         `json:"account_label"`
+	ServerUrl          string         `json:"server_url"`
+	Origin             string         `json:"origin"`
+	AuthKind           string         `json:"auth_kind"`
+	OauthApplicationID sql.NullString `json:"oauth_application_id"`
+	CredentialCipher   string         `json:"credential_cipher"`
+	CalendarHomeUrl    string         `json:"calendar_home_url"`
+}
+
+type DavObject struct {
+	CollectionID string         `json:"collection_id"`
+	Href         string         `json:"href"`
+	Etag         string         `json:"etag"`
+	Kind         string         `json:"kind"`
+	EventID      sql.NullString `json:"event_id"`
+}
+
 type DavPrincipal struct {
 	UserID string `json:"user_id"`
 	Handle string `json:"handle"`
@@ -568,11 +608,37 @@ type SyncConnection struct {
 	JobID         sql.NullString `json:"job_id"`
 }
 
+type SyncOauthApplication struct {
+	ID                 string `json:"id"`
+	Provider           string `json:"provider"`
+	Name               string `json:"name"`
+	AuthorizationUrl   string `json:"authorization_url"`
+	TokenUrl           string `json:"token_url"`
+	ClientID           string `json:"client_id"`
+	ClientSecretCipher string `json:"client_secret_cipher"`
+	Scopes             string `json:"scopes"`
+	ServerUrl          string `json:"server_url"`
+	Revision           int64  `json:"revision"`
+}
+
+type SyncOauthGrant struct {
+	ID             string         `json:"id"`
+	WorkspaceID    string         `json:"workspace_id"`
+	ApplicationID  string         `json:"application_id"`
+	ConnectionID   sql.NullString `json:"connection_id"`
+	StateHash      string         `json:"state_hash"`
+	VerifierCipher string         `json:"verifier_cipher"`
+	TokenCipher    string         `json:"token_cipher"`
+	ExpiresAt      string         `json:"expires_at"`
+}
+
 type SyncProviderSetting struct {
 	Singleton          int64  `json:"singleton"`
 	FeedPollMinutes    int64  `json:"feed_poll_minutes"`
 	PrivateOriginsJson string `json:"private_origins_json"`
 	Revision           int64  `json:"revision"`
+	ActivePollMinutes  int64  `json:"active_poll_minutes"`
+	IdlePollMinutes    int64  `json:"idle_poll_minutes"`
 }
 
 type User struct {

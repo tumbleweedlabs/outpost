@@ -1,0 +1,426 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ActionError, Field, submit, useAction, value } from '../account/controls';
+import { useStepUp } from '../account/step-up';
+import { apiClient } from '../api/client';
+import { APIError, checkResponse, requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { newIdempotencyKey } from '../notes/api';
+
+type Connection = components['schemas']['SyncConnectionResource'];
+type Collection = components['schemas']['SyncCollectionResource'];
+type Discovered = components['schemas']['DiscoveredCalendar'];
+type OAuthApp = components['schemas']['SyncOAuthApplication'];
+type Provider = 'icloud' | 'fastmail' | 'generic';
+
+const discoverPath = '/api/v1/sync/connections/caldav/discover' as const;
+const connectPath = '/api/v1/sync/connections/caldav' as const;
+const oauthAppsPath = '/api/v1/admin/sync/oauth-applications' as const;
+
+const providers: { id: Provider; name: string; guide: string }[] = [
+  {
+    id: 'icloud', name: 'iCloud',
+    guide: 'Sign in at account.apple.com, open Sign-In and Security, and create an app-specific password for Outpost. ' +
+      'Use your Apple Account email as the username.',
+  },
+  {
+    id: 'fastmail', name: 'Fastmail',
+    guide: 'In Fastmail, open Settings → Privacy & Security and create an app password with calendar (CalDAV) access. ' +
+      'Use your Fastmail email address as the username.',
+  },
+  {
+    id: 'generic', name: 'Other CalDAV server',
+    guide: 'Enter the CalDAV address your provider documents, such as https://cloud.example.com/remote.php/dav/. ' +
+      'Outpost finds your calendars from there.',
+  },
+];
+
+export function providerName(provider?: string) {
+  return providers.find(({ id }) => id === provider)?.name ?? 'CalDAV';
+}
+
+/** Reads and clears the OAuth callback result from the address bar once. */
+function useOAuthReturn() {
+  const [params] = useState(() => {
+    const search = new URLSearchParams(window.location.search);
+    const result = {
+      grant: search.get('oauth_grant') ?? '', provider: (search.get('provider') ?? '') as Provider | '',
+      reauthorized: search.get('reauthorized') ?? '', error: search.get('oauth_error') ?? '',
+    };
+    if (result.grant || result.reauthorized || result.error) {
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+    }
+    return result;
+  });
+  return params;
+}
+
+const oauthMessages: Record<string, string> = {
+  denied: 'The provider sign-in was cancelled.',
+  expired: 'The provider sign-in expired. Try again.',
+  exchange: 'The provider did not accept the sign-in. Ask an Admin to check the OAuth application.',
+};
+
+export function ConnectCalendarAccount({ userID }: { userID: string }) {
+  const returned = useOAuthReturn();
+  const notice = returned.error ? (oauthMessages[returned.error] ?? 'The provider sign-in failed. Try again.') :
+    returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
+  return <>
+    <p>Follow calendars from iCloud, Fastmail, or another CalDAV server. Synced calendars are read only in Outpost for now.</p>
+    <p role="status">{notice}</p>
+    <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
+  </>;
+}
+
+function useOAuthChoices() {
+  return useQuery({
+    queryKey: ['sync-oauth-choices'],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/sync/oauth-applications', { signal })).items ?? [],
+  });
+}
+
+async function startOAuth(applicationID: string, connectionID?: string) {
+  const result = requireData(await apiClient.POST('/api/v1/sync/oauth/authorizations', {
+    body: { application_id: applicationID, connection_id: connectionID },
+  }));
+  window.location.assign(result.authorization_url);
+}
+
+function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; grant: string; grantProvider: Provider | '' }) {
+  const client = useQueryClient();
+  const choices = useOAuthChoices();
+  const [provider, setProvider] = useState<Provider>(grantProvider || 'icloud');
+  const [method, setMethod] = useState<string>(grant ? 'oauth' : 'password');
+  const [found, setFound] = useState<{ calendars: Discovered[]; account: Record<string, string> }>();
+  const [added, setAdded] = useState(false);
+  const action = useAction();
+  const retryKey = useRef<string | undefined>(undefined);
+  const guideID = useId();
+  const pickedHeading = useRef<HTMLHeadingElement>(null);
+  const guide = providers.find(({ id }) => id === provider)!;
+  const oauthChoices = (choices.data ?? []).filter((choice) => choice.provider === provider);
+
+  // Returning from a provider sign-in lists the calendars right away.
+  const discoveredGrant = useRef(false);
+  useEffect(() => {
+    if (!grant || !grantProvider || discoveredGrant.current) return;
+    discoveredGrant.current = true;
+    void action.run(() => discover({ provider: grantProvider, oauth_grant_id: grant }));
+  });
+
+  async function discover(account: Record<string, string>) {
+    const result = requireData(await apiClient.POST(discoverPath, { body: account as never }));
+    setFound({ calendars: result.calendars ?? [], account });
+    retryKey.current = undefined;
+  }
+  // Move focus to the calendar list once discovery shows it.
+  useEffect(() => { if (found) pickedHeading.current?.focus(); }, [found]);
+
+  return <>
+    <form className="account-form" method="post" action={discoverPath} aria-labelledby="connect-title"
+      onChange={() => { setFound(undefined); setAdded(false); }}
+      onSubmit={submit((data) => {
+        setAdded(false);
+        void action.run(async () => {
+          if (method !== 'password') {
+            await startOAuth(method);
+            return;
+          }
+          await discover({
+            provider, username: value(data, 'username').trim(), password: value(data, 'password'),
+            ...(provider === 'generic' ? { server_url: value(data, 'server_url').trim() } : {}),
+          });
+        });
+      })}>
+      <h4 id="connect-title">Connect an account</h4>
+      <fieldset disabled={action.pending}>
+        <legend>Provider</legend>
+        {providers.map((choice) => <label key={choice.id}>
+          <input type="radio" name="provider" value={choice.id} checked={provider === choice.id}
+            aria-describedby={guideID} onChange={() => { setProvider(choice.id); setMethod('password'); }} /> {choice.name}
+        </label>)}
+      </fieldset>
+      <p id={guideID}>{guide.guide}</p>
+      {oauthChoices.length > 0 && <fieldset disabled={action.pending}>
+        <legend>Sign-in method</legend>
+        <label><input type="radio" name="method" value="password" checked={method === 'password'}
+          onChange={() => setMethod('password')} /> App password</label>
+        {oauthChoices.map((choice) => <label key={choice.id}>
+          <input type="radio" name="method" value={choice.id} checked={method === choice.id}
+            onChange={() => setMethod(choice.id)} /> Sign in with {choice.name}
+        </label>)}
+      </fieldset>}
+      {method === 'password' && <fieldset className="account-form" disabled={action.pending}>
+        <legend className="sr-only">Account details</legend>
+        {provider === 'generic' && <Field label="Server URL" name="server_url" type="url" required maxLength={4096}
+          autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />}
+        <Field label="Username" name="username" required maxLength={320} autoComplete="off"
+          autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+        <Field label="App password" name="password" type="password" required maxLength={1024} autoComplete="off" />
+      </fieldset>}
+      <button className="primary-button" type="submit" disabled={action.pending}>
+        {method === 'password' ? 'Find calendars' : 'Continue to sign-in'}
+      </button>
+      {action.pending && <p role="status">Contacting the provider…</p>}
+      {!found && <ActionError error={action.error} />}
+      <p role="status">{added ? 'Account connected. First sync queued.' : ''}</p>
+    </form>
+    {found && <form className="account-form" method="post" action={connectPath} aria-labelledby="pick-title"
+      onSubmit={submit((data) => void action.run(async () => {
+        const chosen = data.getAll('calendar');
+        requireData(await apiClient.POST(connectPath, {
+          body: { ...found.account, calendars: found.calendars.filter(({ href }) => chosen.includes(href)) } as never,
+          params: { header: { 'Idempotency-Key': retryKey.current ??= newIdempotencyKey() } },
+        }));
+        setFound(undefined);
+        setAdded(true);
+        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      }))}>
+      <h4 id="pick-title" ref={pickedHeading} tabIndex={-1}>
+        Found {found.calendars.length} {found.calendars.length === 1 ? 'calendar' : 'calendars'}
+      </h4>
+      <fieldset disabled={action.pending}>
+        <legend>Calendars to follow</legend>
+        {found.calendars.map((calendar) => <label key={calendar.href}>
+          <input type="checkbox" name="calendar" value={calendar.href} defaultChecked /> {calendar.name}
+          {!calendar.writable && <small> · read only on the provider</small>}
+        </label>)}
+        {found.calendars.length === 0 && <p>No event calendars were found. You can still connect and follow calendars later.</p>}
+      </fieldset>
+      <p>Calendars you leave unchecked stay available here.</p>
+      <ActionError error={action.error} />
+      <div className="calendar-event-actions">
+        <button className="secondary-button" type="button" disabled={action.pending} onClick={() => setFound(undefined)}>Back</button>
+        <button className="primary-button" type="submit" disabled={action.pending}>Connect account</button>
+      </div>
+    </form>}
+  </>;
+}
+
+export function collectionStatus(collection: Collection) {
+  if (collection.state === 'empty_guard') return 'Reported empty · events kept';
+  if (collection.state === 'error') return 'Needs attention';
+  if (!collection.available) return 'No longer on the provider · cached copy kept';
+  if (collection.followed) return 'Following';
+  return 'Available';
+}
+
+/** The followed and available calendars of one account, plus reauthorization. */
+export function AccountDetails({ connection, userID }: { connection: Connection; userID: string }) {
+  const [reauthorizing, setReauthorizing] = useState(connection.state === 'reauthorization_required');
+  const [unfollow, setUnfollow] = useState<Collection>();
+  const client = useQueryClient();
+  const action = useAction();
+  const refresh = () => client.invalidateQueries({ queryKey: ['calendar', userID] });
+  const collections = connection.collections ?? [];
+  return <>
+    <ul aria-label={'Calendars in ' + connection.name}>
+      {collections.map((collection) => <li key={collection.id}>
+        <strong>{collection.name}</strong> · {collectionStatus(collection)}
+        {!collection.remote_writable && ' · read only on the provider'}
+        {collection.detail && <p>{collection.detail}</p>}
+        <div className="calendar-event-actions">
+          {!collection.followed && collection.available && <button type="button" className="secondary-button" disabled={action.pending}
+            onClick={() => void action.run(async () => {
+              requireData(await apiClient.POST('/api/v1/sync/collections/{id}/follow', { params: { path: { id: collection.id } } }));
+              await refresh();
+            })}>Follow {collection.name}</button>}
+          {collection.state === 'empty_guard' && <button type="button" className="secondary-button" disabled={action.pending}
+            onClick={() => void action.run(async () => {
+              requireData(await apiClient.POST('/api/v1/sync/collections/{id}/allow-empty', { params: { path: { id: collection.id } } }));
+              await refresh();
+            })}>Confirm empty and remove local events</button>}
+          {(collection.followed || !collection.available) && <button type="button" className="secondary-button"
+            disabled={action.pending} onClick={() => setUnfollow(collection)}>
+            {collection.available ? 'Stop following' : 'Remove'} {collection.name}
+          </button>}
+        </div>
+      </li>)}
+    </ul>
+    <ActionError error={action.error} />
+    {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
+      <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}>Reauthorize</button>}
+    {unfollow && <UnfollowDialog collection={unfollow} userID={userID} close={() => setUnfollow(undefined)} />}
+  </>;
+}
+
+function ReauthorizeForm({ connection, userID, done }: { connection: Connection; userID: string; done: () => void }) {
+  const client = useQueryClient();
+  const choices = useOAuthChoices();
+  const action = useAction();
+  const titleID = useId();
+  const oauth = connection.auth_kind === 'oauth';
+  const choice = (choices.data ?? []).find(({ provider }) => provider === connection.provider);
+  return <form className="account-form" method="post" aria-labelledby={titleID}
+    action={`/api/v1/sync/connections/${connection.id}/reauthorize`}
+    onSubmit={submit((data, form) => void action.run(async () => {
+      if (oauth) {
+        if (!choice) throw new Error('Ask an Admin to configure the provider sign-in again.');
+        await startOAuth(choice.id, connection.id);
+        return;
+      }
+      requireData(await apiClient.POST('/api/v1/sync/connections/{id}/reauthorize', {
+        params: { path: { id: connection.id } },
+        body: { username: value(data, 'username').trim(), password: value(data, 'password') },
+      }));
+      form.reset();
+      await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      done();
+    }))}>
+    <h5 id={titleID}>Reauthorize {connection.name}</h5>
+    {!oauth && <fieldset className="account-form" disabled={action.pending}>
+      <legend className="sr-only">New credentials</legend>
+      <Field label="Username" name="username" required maxLength={320} defaultValue={connection.account_label}
+        autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+      <Field label="New app password" name="password" type="password" required maxLength={1024} autoComplete="off" />
+    </fieldset>}
+    <ActionError error={action.error} />
+    <div className="calendar-event-actions">
+      <button className="secondary-button" type="button" disabled={action.pending} onClick={done}>Cancel</button>
+      <button className="primary-button" type="submit" disabled={action.pending}>{oauth ? 'Sign in again' : 'Save and sync'}</button>
+    </div>
+  </form>;
+}
+
+function UnfollowDialog({ collection, userID, close }: { collection: Collection; userID: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleID = useId();
+  const client = useQueryClient();
+  const action = useAction();
+  const path = '/api/v1/sync/collections/{id}/unfollow' as const;
+  const params = { path: { id: collection.id } };
+  const count = useQuery({
+    queryKey: ['sync-unfollow', userID, collection.id],
+    staleTime: 0,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET(path, { params, signal })),
+  });
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { element?.close(); };
+  }, []);
+  return <dialog ref={dialog} className="calendar-event-dialog" aria-labelledby={titleID}
+    onCancel={(event) => { if (action.pending) event.preventDefault(); }} onClose={close}>
+    <h2 id={titleID}>{collection.available ? 'Stop following' : 'Remove'} {collection.name}?</h2>
+    {count.isPending && <p role="status">Counting events…</p>}
+    {count.isError && <p role="alert">Could not count affected events.</p>}
+    <form className="account-form" method="post" aria-labelledby={titleID}
+      onSubmit={submit((form) => void action.run(async () => {
+        if (!count.data) return;
+        try {
+          checkResponse(await apiClient.POST(path, { params, body: {
+            expected_events: count.data.events, keep_copies: value(form, 'copies') === 'keep',
+          } }));
+        } catch (error) {
+          if (error instanceof APIError && error.code === 'disconnect_count_changed') await count.refetch();
+          throw error;
+        }
+        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        dialog.current?.close();
+      }))}>
+      {count.data && <fieldset disabled={action.pending || count.isFetching}>
+        <legend>{count.data.events} {count.data.events === 1 ? 'event' : 'events'} affected</legend>
+        <label><input type="radio" name="copies" value="remove" defaultChecked /> Remove synced copies from Outpost</label>
+        <label><input type="radio" name="copies" value="keep" /> Keep as a local Calendar</label>
+      </fieldset>}
+      <p>The provider keeps its copy either way.</p>
+      <ActionError error={action.error} />
+      <div className="calendar-event-actions">
+        <button className="secondary-button" type="button" autoFocus disabled={action.pending} onClick={() => dialog.current?.close()}>Cancel</button>
+        <button className="primary-button" type="submit" disabled={action.pending || count.isFetching || !count.data}>
+          {collection.available ? 'Stop following' : 'Remove'}
+        </button>
+      </div>
+    </form>
+  </dialog>;
+}
+
+/** Admin configuration for provider OAuth applications. */
+export function OAuthApplications({ userID }: { userID: string }) {
+  const queryKey = ['admin', 'sync-oauth', userID];
+  const apps = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET(oauthAppsPath, { signal })).items ?? [],
+  });
+  const [editing, setEditing] = useState<OAuthApp | 'new'>();
+  return <section className="settings-group" aria-labelledby="oauth-apps-title">
+    <h3 id="oauth-apps-title">Provider sign-in (OAuth)</h3>
+    <p>Optional. Register Outpost with a provider that supports OAuth for CalDAV, then enter its details here.
+      Users can then sign in instead of creating an app password.</p>
+    {apps.isError && <p role="alert">Could not load OAuth applications.</p>}
+    <ul aria-label="OAuth applications">
+      {apps.data?.map((app) => <li key={app.id}>
+        <strong>{app.name}</strong> · {providerName(app.provider)} · {app.client_secret_set ? 'Client secret saved' : 'No client secret'}
+        <button type="button" className="text-button" onClick={() => setEditing(app)}>Edit {app.name}</button>
+      </li>)}
+    </ul>
+    {editing ? <OAuthApplicationForm app={editing === 'new' ? undefined : editing} queryKey={queryKey} close={() => setEditing(undefined)} /> :
+      <button type="button" className="secondary-button" onClick={() => setEditing('new')}>Add OAuth application</button>}
+  </section>;
+}
+
+function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
+  const client = useQueryClient();
+  const action = useAction();
+  const stepUp = useStepUp();
+  const titleID = useId();
+  const [provider, setProvider] = useState(app?.provider ?? 'fastmail');
+  return <form className="account-form" method="post" action={oauthAppsPath} aria-labelledby={titleID}
+    onSubmit={submit((data) => void action.run(() => stepUp(async () => {
+      const secret = value(data, 'client_secret');
+      const body = {
+        provider, name: value(data, 'name').trim(), authorization_url: value(data, 'authorization_url').trim(),
+        token_url: value(data, 'token_url').trim(), client_id: value(data, 'client_id').trim(),
+        scopes: value(data, 'scopes').trim(), server_url: provider === 'generic' ? value(data, 'server_url').trim() : undefined,
+        client_secret: secret || undefined,
+      };
+      if (app) {
+        requireData(await apiClient.PUT('/api/v1/admin/sync/oauth-applications/{id}', {
+          params: { path: { id: app.id }, header: { 'If-Match': app.etag } }, body,
+        }));
+      } else {
+        requireData(await apiClient.POST(oauthAppsPath, { body }));
+      }
+      await client.invalidateQueries({ queryKey });
+      await client.invalidateQueries({ queryKey: ['sync-oauth-choices'] });
+      close();
+    })))}>
+    <h4 id={titleID}>{app ? 'Edit ' + app.name : 'Add OAuth application'}</h4>
+    <fieldset className="account-form" disabled={action.pending}>
+      <legend className="sr-only">OAuth application</legend>
+      {!app && <fieldset>
+        <legend>Provider</legend>
+        <label><input type="radio" name="provider" value="fastmail" checked={provider === 'fastmail'}
+          onChange={() => setProvider('fastmail')} /> Fastmail</label>
+        <label><input type="radio" name="provider" value="generic" checked={provider === 'generic'}
+          onChange={() => setProvider('generic')} /> Other CalDAV server</label>
+      </fieldset>}
+      <Field label="Name shown to Users" name="name" required maxLength={64} defaultValue={app?.name ?? (provider === 'fastmail' ? 'Fastmail' : '')} />
+      <Field label="Authorization URL" name="authorization_url" type="url" required maxLength={2048} defaultValue={app?.authorization_url}
+        autoComplete="off" autoCapitalize="none" spellCheck={false} hint="From the provider's developer documentation. Must use HTTPS." />
+      <Field label="Token URL" name="token_url" type="url" required maxLength={2048} defaultValue={app?.token_url}
+        autoComplete="off" autoCapitalize="none" spellCheck={false} />
+      <Field label="Client ID" name="client_id" required maxLength={512} defaultValue={app?.client_id}
+        autoComplete="off" autoCapitalize="none" spellCheck={false} />
+      <Field label="Client secret" name="client_secret" type="password" maxLength={2048} autoComplete="off"
+        hint={app?.client_secret_set ? 'Saved. Leave empty to keep it.' : 'Leave empty for a public client.'} />
+      <Field label="Scopes" name="scopes" maxLength={1024} defaultValue={app?.scopes}
+        autoComplete="off" autoCapitalize="none" spellCheck={false} hint="Separate scopes with spaces." />
+      {provider === 'generic' && <Field label="CalDAV server URL" name="server_url" type="url" required maxLength={2048}
+        defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false} />}
+      <p>Register this callback URL with the provider:{' '}
+        <code>{app?.redirect_uri ?? window.location.origin + '/api/v1/sync/oauth/callback'}</code></p>
+    </fieldset>
+    <ActionError error={action.error} />
+    <div className="calendar-event-actions">
+      <button className="secondary-button" type="button" disabled={action.pending} onClick={close}>Cancel</button>
+      {app && <button className="secondary-button" type="button" disabled={action.pending}
+        onClick={() => void action.run(() => stepUp(async () => {
+          checkResponse(await apiClient.DELETE('/api/v1/admin/sync/oauth-applications/{id}', { params: { path: { id: app.id } } }));
+          await client.invalidateQueries({ queryKey });
+          close();
+        }))}>Remove {app.name}</button>}
+      <button className="primary-button" type="submit" disabled={action.pending}>Save OAuth application</button>
+    </div>
+  </form>;
+}

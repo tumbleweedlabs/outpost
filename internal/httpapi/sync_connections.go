@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,17 +23,21 @@ import (
 const syncConnectionsPath = "/api/v1/sync/connections"
 
 type SyncConnectionResource struct {
-	ID            string `json:"id"`
-	Kind          string `json:"kind"`
-	CalendarID    string `json:"calendar_id"`
-	Name          string `json:"name"`
-	Origin        string `json:"origin"`
-	State         string `json:"state"`
-	Detail        string `json:"detail,omitempty"`
-	LastSuccessAt string `json:"last_success_at,omitempty"`
-	JobID         string `json:"job_id,omitempty"`
-	JobStatus     string `json:"job_status,omitempty"`
-	Refreshable   bool   `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the feed URL."`
+	ID            string                   `json:"id"`
+	Kind          string                   `json:"kind" enum:"ical_feed,caldav"`
+	CalendarID    string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
+	Name          string                   `json:"name"`
+	Origin        string                   `json:"origin"`
+	Provider      string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic"`
+	AuthKind      string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
+	AccountLabel  string                   `json:"account_label,omitempty"`
+	State         string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
+	Detail        string                   `json:"detail,omitempty"`
+	LastSuccessAt string                   `json:"last_success_at,omitempty"`
+	JobID         string                   `json:"job_id,omitempty"`
+	JobStatus     string                   `json:"job_status,omitempty"`
+	Refreshable   bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
+	Collections   []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
 }
 
 type syncFeedURL struct {
@@ -78,26 +83,37 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		rows, err := store.Queries().ListSyncConnections(ctx, sqlcgen.ListSyncConnectionsParams{
-			WorkspaceID: p.WorkspaceID, AfterID: cursor.ID, PageSize: int64(in.Limit + 1),
+		var items []SyncConnectionResource
+		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			rows, err := q.ListSyncConnections(ctx, sqlcgen.ListSyncConnectionsParams{
+				WorkspaceID: p.WorkspaceID, AfterID: cursor.ID, PageSize: int64(in.Limit + 1),
+			})
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				items = append(items, SyncConnectionResource{
+					ID: row.ID, Kind: row.Kind, CalendarID: row.CalendarID, Name: row.Name, Origin: row.Origin,
+					State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
+					JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
+				})
+			}
+			accounts, err := listDAVConnectionResources(ctx, q, p.WorkspaceID, cursor.ID, in.Limit+1)
+			items = append(items, accounts...)
+			return err
 		})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		items := make([]SyncConnectionResource, 0, len(rows))
-		for _, row := range rows {
-			items = append(items, SyncConnectionResource{
-				ID: row.ID, Kind: row.Kind, CalendarID: row.CalendarID, Name: row.Name, Origin: row.Origin,
-				State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
-				JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
-			})
-		}
+		// Both kinds share the UUIDv7 key order, so one merged page is exact.
+		slices.SortFunc(items, func(a, b SyncConnectionResource) int { return strings.Compare(a.ID, b.ID) })
 		page, err := pagination.BuildPage(items, in.Limit, func(row SyncConnectionResource) pagination.Cursor {
 			return pagination.Cursor{ID: row.ID, Timestamp: row.ID}
 		})
 		return &calendarPage[SyncConnectionResource]{CacheControl: privateCalendar, Body: page}, calendarError(ctx, deps, err)
 	})
 	registerCalendarSubscriptionSetup(api, deps)
+	registerDAVConnections(api, deps)
 	registerSyncConnectionActions(api, deps)
 }
 
@@ -226,6 +242,24 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 	run.DefaultStatus = http.StatusAccepted
 	huma.Register(api, run, func(ctx context.Context, in *CalendarPath) (*syncJobOutput, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*syncJobOutput, error) {
+			kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: in.ID})
+			if err != nil {
+				return nil, err
+			}
+			if kind == davKind {
+				row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: in.ID})
+				if err != nil {
+					return nil, err
+				}
+				if row.CredentialCipher == "" || row.State == stateReauthorize {
+					return nil, NewProblem(409, "reauthorization_required", "Reauthorize the connection before syncing.")
+				}
+				job, err := enqueueDAV(ctx, q, deps.Jobs(), workspace, in.ID)
+				if err != nil {
+					return nil, err
+				}
+				return acceptedSyncJob(job.ID), nil
+			}
 			row, err := q.GetCalendarSubscription(ctx, sqlcgen.GetCalendarSubscriptionParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
 				return nil, err
@@ -249,11 +283,10 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 		}
 		out := &disconnectPreviewOutput{CacheControl: privateCalendar}
 		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			row, err := q.GetCalendarSubscription(ctx, sqlcgen.GetCalendarSubscriptionParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
-			if err != nil {
+			if _, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
-			out.Body.Events, err = q.CountSubscriptionEvents(ctx, sqlcgen.CountSubscriptionEventsParams{WorkspaceID: p.WorkspaceID, CalendarID: row.CalendarID})
+			out.Body.Events, err = q.CountSyncConnectionEvents(ctx, sqlcgen.CountSyncConnectionEventsParams{WorkspaceID: p.WorkspaceID, SyncConnectionID: sql.NullString{String: in.ID, Valid: true}})
 			return err
 		})
 		return out, calendarError(ctx, deps, err)
@@ -269,20 +302,27 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 		}
 	}) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
-			key := sqlcgen.GetCalendarSubscriptionParams{WorkspaceID: workspace, ID: in.ID}
-			row, err := q.GetCalendarSubscription(ctx, key)
-			if err != nil {
+			if _, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: in.ID}); err != nil {
 				return nil, err
 			}
-			count, err := q.CountSubscriptionEvents(ctx, sqlcgen.CountSubscriptionEventsParams{WorkspaceID: workspace, CalendarID: row.CalendarID})
+			linked := sql.NullString{String: in.ID, Valid: true}
+			count, err := q.CountSyncConnectionEvents(ctx, sqlcgen.CountSyncConnectionEventsParams{WorkspaceID: workspace, SyncConnectionID: linked})
 			if err != nil {
 				return nil, err
 			}
 			if count != in.Body.ExpectedEvents {
 				return nil, NewProblem(409, "disconnect_count_changed", "The number of events changed. Review the updated count.")
 			}
-			if err := disconnectSubscriptionCalendar(ctx, deps, q, workspace, row.CalendarID, in.Body.KeepCopies); err != nil {
+			calendars, err := q.ListSyncConnectionCalendars(ctx, sqlcgen.ListSyncConnectionCalendarsParams{WorkspaceID: workspace, SyncConnectionID: linked})
+			if err != nil {
 				return nil, err
+			}
+			// Deleting the connection row below also ends any queued or
+			// running sync: a job re-reads it before every write.
+			for _, cal := range calendars {
+				if err := disconnectSubscriptionCalendar(ctx, deps, q, workspace, cal.ID, in.Body.KeepCopies); err != nil {
+					return nil, err
+				}
 			}
 			if err := q.DeleteSyncConnection(ctx, sqlcgen.DeleteSyncConnectionParams{WorkspaceID: workspace, ID: in.ID}); err != nil {
 				return nil, err
@@ -321,8 +361,17 @@ func disconnectSubscriptionCalendar(ctx context.Context, deps Dependencies, q *s
 }
 
 type SyncProviderSettings struct {
-	FeedPollMinutes int64    `json:"feed_poll_minutes" minimum:"5" maximum:"1440"`
-	PrivateOrigins  []string `json:"private_origins" maxItems:"50"`
+	FeedPollMinutes   int64    `json:"feed_poll_minutes" minimum:"5" maximum:"1440"`
+	ActivePollMinutes int64    `json:"active_poll_minutes" minimum:"1" maximum:"60" doc:"Provider polling interval while the User has Outpost open."`
+	IdlePollMinutes   int64    `json:"idle_poll_minutes" minimum:"5" maximum:"240" doc:"Provider polling interval while the User is away."`
+	PrivateOrigins    []string `json:"private_origins" maxItems:"50"`
+}
+
+type syncProviderSettingsInput struct {
+	FeedPollMinutes   int64    `json:"feed_poll_minutes" minimum:"5" maximum:"1440"`
+	ActivePollMinutes *int64   `json:"active_poll_minutes,omitempty" minimum:"1" maximum:"60" doc:"Omit to keep the current value."`
+	IdlePollMinutes   *int64   `json:"idle_poll_minutes,omitempty" minimum:"5" maximum:"240" doc:"Omit to keep the current value."`
+	PrivateOrigins    []string `json:"private_origins" maxItems:"50"`
 }
 
 type syncProviderSettingsOutput struct {
@@ -341,7 +390,10 @@ func syncProviderSettingsJSON(row sqlcgen.SyncProviderSetting) (*syncProviderSet
 	}
 	tag := calendarETag("sync-settings", row.Revision)
 	out := &syncProviderSettingsOutput{ETag: tag, CacheControl: privateCalendar}
-	out.Body.SyncProviderSettings = SyncProviderSettings{FeedPollMinutes: row.FeedPollMinutes, PrivateOrigins: policy.PrivateOrigins}
+	out.Body.SyncProviderSettings = SyncProviderSettings{
+		FeedPollMinutes: row.FeedPollMinutes, ActivePollMinutes: row.ActivePollMinutes, IdlePollMinutes: row.IdlePollMinutes,
+		PrivateOrigins: policy.PrivateOrigins,
+	}
 	out.Body.ETag = tag
 	return out, nil
 }
@@ -370,7 +422,7 @@ func registerSyncProviderSettings(adminAPI, adminStepUpAPI huma.API, deps Depend
 	update.Errors = append(update.Errors, http.StatusPreconditionFailed, http.StatusPreconditionRequired)
 	huma.Register(adminStepUpAPI, update, func(ctx context.Context, in *struct {
 		IfMatch string `header:"If-Match" required:"false"`
-		Body    SyncProviderSettings
+		Body    syncProviderSettingsInput
 	}) (*syncProviderSettingsOutput, error) {
 		store, p, err := calendarStore(ctx, deps)
 		if err != nil {
@@ -409,8 +461,19 @@ func registerSyncProviderSettings(adminAPI, adminStepUpAPI huma.API, deps Depend
 			if err := calendarMatch(in.IfMatch, calendarETag("sync-settings", current.Revision)); err != nil {
 				return err
 			}
+			active, idle := current.ActivePollMinutes, current.IdlePollMinutes
+			if in.Body.ActivePollMinutes != nil {
+				active = *in.Body.ActivePollMinutes
+			}
+			if in.Body.IdlePollMinutes != nil {
+				idle = *in.Body.IdlePollMinutes
+			}
+			if idle < active {
+				return NewProblem(422, "invalid_poll_interval", "The idle polling interval cannot be shorter than the active one.")
+			}
 			row, err := q.UpdateSyncProviderSettings(ctx, sqlcgen.UpdateSyncProviderSettingsParams{
 				FeedPollMinutes: in.Body.FeedPollMinutes, PrivateOriginsJson: string(encoded),
+				ActivePollMinutes: active, IdlePollMinutes: idle,
 			})
 			if err != nil {
 				return err

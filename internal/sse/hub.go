@@ -624,3 +624,11 @@ func parsePillarsQuery(raw string) ([]string, map[string]struct{}) {
 	}
 	return list, set
 }
+
+// WorkspaceConnected reports whether the Workspace has an open stream, which
+// means its User has Outpost open in a browser.
+func (h *Hub) WorkspaceConnected(workspaceID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.byWorkspace[workspaceID]) > 0
+}
