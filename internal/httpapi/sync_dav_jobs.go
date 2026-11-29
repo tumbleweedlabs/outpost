@@ -736,6 +736,9 @@ func applyFetchedCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 		if !ok {
 			skipped++
 		}
+		if err := refreshFetchedConflicts(ctx, q, collection.ID, object); err != nil {
+			return "", err
+		}
 	}
 	for _, href := range removed {
 		object := stored[href]
@@ -746,6 +749,9 @@ func applyFetchedCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 			continue
 		}
 		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: href}); err != nil {
+			return "", err
+		}
+		if err := refreshConflicts(ctx, q, collection.ID, href, "", "", ""); err != nil {
 			return "", err
 		}
 		if object.Kind != "event" || !object.EventID.Valid || attached[object.EventID.String] {
@@ -769,6 +775,16 @@ func applyFetchedCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	return state, q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
 		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.token, Ctag: item.ctag, State: state, Detail: detail,
 	})
+}
+
+// refreshFetchedConflicts shows a fetched provider copy in the open conflicts
+// of its member, linked to the event that now mirrors it.
+func refreshFetchedConflicts(ctx context.Context, q *sqlcgen.Queries, collectionID string, object providersync.Object) error {
+	mirror, err := q.GetDAVObject(ctx, sqlcgen.GetDAVObjectParams{CollectionID: collectionID, Href: object.Href})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return refreshConflicts(ctx, q, collectionID, object.Href, calendar.NormalizeRemote(object.Data), object.ETag, mirror.EventID.String)
 }
 
 // applyRemoteObject mirrors one fetched member. It returns false when the

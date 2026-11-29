@@ -900,8 +900,8 @@ func syncConflictIsolationTarget(t *testing.T, f isolationFixture) isolationTarg
 	}
 	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO sync_conflicts
 		(id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, local_op, local_ical, created_at)
-		SELECT ?, workspace_id, connection_id, id, href || 'x.ics', 'evt_x', 'Conflict', 'rejected', 'put', 'BEGIN:VCALENDAR', '2026-11-26T12:00:00.000000Z'
-		FROM dav_collections WHERE id = ?`, conflictID, connection.id); err != nil {
+		SELECT ?, workspace_id, connection_id, id, href || 'x.ics', 'evt_x', 'Conflict', 'rejected', 'put', ?, '2026-11-26T12:00:00.000000Z'
+		FROM dav_collections WHERE id = ?`, conflictID, providerEvent("conflict@provider", "Conflict", "20270401"), connection.id); err != nil {
 		t.Fatal(err)
 	}
 	return isolationTarget{id: conflictID}
