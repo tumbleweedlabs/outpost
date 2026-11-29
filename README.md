@@ -432,6 +432,42 @@ one package by hand, run
 `gh workflow run stress.yml -R tumbleweedlabs/outpost -f packages=./internal/app`.
 A run on any branch other than `master` skips the job, so it files no issues.
 
+## DAV interop
+
+The required checks test CalDAV and CardDAV against in-process fixtures only.
+`make test-interop` also tests them against real programs:
+
+- Outpost's sync client against a [Radicale](https://radicale.org) server:
+  discovery, calendar and address book properties, conditional writes,
+  incremental sync, and two-way Calendar and Contacts sync through an Outpost
+  Instance, including conflicts.
+- Outpost's own DAV server against the
+  [vdirsyncer](https://vdirsyncer.pimutils.org) client: discovery, the first
+  download, changes in both directions, and a repeat sync that changes
+  nothing. vdirsyncer does not use incremental sync (`sync-collection`) or
+  send stale `If-Match` writes, so the in-process fixtures and the release
+  checklist cover those parts of the server.
+
+It needs `python3` with `venv`. The first run installs the versions pinned in
+`scripts/interop/requirements.txt`, checked against their hashes, into
+`~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`). Later runs reuse
+them, and the tests run in a few minutes. Radicale listens on a loopback port
+and keeps its data in a temporary folder. The tests use the `interop` build
+tag, so plain `go test ./...` never builds them. `make ci-go` type-checks
+them. To change a pinned version, edit `scripts/interop/requirements.in` and
+run `scripts/interop/lock`. The lock leaves out releases from the last seven
+days.
+
+The `DAV interop` workflow (`.github/workflows/interop.yml`) runs
+`make test-interop` every night on `master`, on `v*` tags, and on a pull
+request from this repository when someone adds the `interop` label, and again
+on each push while the label stays. Add it to protocol-heavy changes. It is not
+a required check. To run it by hand on a
+branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
+
+Real calendar and contacts apps are checked by hand before a release with
+[the release checklist](docs/release-checklist.md).
+
 ## Direct TLS
 
 Set `OUTPOST_TLS_CERT_FILE` and `OUTPOST_TLS_KEY_FILE` to the PEM certificate chain and

@@ -433,7 +433,7 @@ func TestCardDAVTwoWayConflictsHTTP(t *testing.T) {
 	raced := f.conflict(t, listedConflicts[0].ID)
 	assertContains(t, raced.LocalICalendar, "FN:Ada Local", "X-PROVIDER-NOTE:keep me")
 	// The provider copy is kept as the provider sent it.
-	if !strings.Contains(raced.RemoteICalendar, "FN:Ada by phone\n") {
+	if !strings.Contains(raced.RemoteICalendar, "FN:Ada by phone\r\n") {
 		t.Fatalf("the provider copy was not kept:\n%s", raced.RemoteICalendar)
 	}
 	if ids := searchIDs(t, f.davConnectFixture, "phone"); !slices.Equal(ids, []string{ada.ID}) {
@@ -496,11 +496,11 @@ func TestCardDAVTwoWayConflictsHTTP(t *testing.T) {
 		t.Fatalf("the deleted-remotely conflict lost a version: %+v", gone)
 	}
 	if doc := f.conflict(t, byItem[back.ID].ID); !strings.Contains(doc.LocalICalendar, "FN:Carol\r\n") ||
-		!strings.Contains(doc.RemoteICalendar, "FN:Carol moved\n") {
+		!strings.Contains(doc.RemoteICalendar, "FN:Carol moved\r\n") {
 		t.Fatalf("the delete conflict lost a version: %+v", doc)
 	}
 	if doc := f.conflict(t, byItem[friends.ID].ID); !strings.Contains(doc.LocalICalendar, "FN:Pals\r\n") ||
-		!strings.Contains(doc.RemoteICalendar, "FN:Friends by phone\n") {
+		!strings.Contains(doc.RemoteICalendar, "FN:Friends by phone\r\n") {
 		t.Fatalf("the group conflict lost a version: %+v", doc)
 	}
 
