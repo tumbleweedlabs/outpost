@@ -121,6 +121,9 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 	f.provider.put("home", "garden.ics", providerEvent("garden@provider", "Garden day", "20270314"))
 	f.provider.addBook("people", "People")
 	f.provider.addBook("coworkers", "Coworkers")
+	// This account may only read its Address Books.
+	f.provider.setReadOnly("people")
+	f.provider.setReadOnly("coworkers")
 	f.provider.put("people", "ada.vcf", providerCard(adaUID, "Ada", "CATEGORIES:Friends,Chess\r\n", "X-PROVIDER-NOTE:keep me\r\n"))
 	f.provider.put("people", "bob.vcf", providerCard(bobUID, "Bob"))
 	f.provider.put("people", "climbers.vcf", providerGroup(climberUID, "Climbers", adaUID))
@@ -147,9 +150,9 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 	if len(subscriptionEvents(t, f.isolationFixture)) != 1 {
 		t.Fatal("the Calendar was not mirrored alongside the Address Book")
 	}
-	// Calendars sync both ways; an Address Book stays a read-only copy even
-	// when the provider grants write access.
-	if people.Writable || !f.collection(t, "Home").Writable {
+	// An Address Book the provider will not let this account change stays a
+	// read-only copy; the writable Calendar syncs both ways.
+	if people.Writable || people.RemoteWritable || !f.collection(t, "Home").Writable {
 		t.Fatalf("only the Calendar should upload local changes: %+v", connection.Collections)
 	}
 	bookID := people.AddressBookID

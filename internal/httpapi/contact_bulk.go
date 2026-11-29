@@ -174,6 +174,9 @@ func moveContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cur
 	if taken.Bool {
 		return NewProblem(409, "duplicate_contact_name", "The destination Address Book already contains a card at this DAV URL")
 	}
+	if err := noteContactLeaving(ctx, deps, q, current); err != nil {
+		return err
+	}
 	row, err := q.MoveContact(ctx, sqlcgen.MoveContactParams{
 		WorkspaceID: current.WorkspaceID, ID: current.ID, AddressBookID: dest,
 	})
@@ -182,5 +185,9 @@ func moveContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, cur
 	}
 	// A Workspace delta upsert moves this ID out of its previous parent.
 	// A future per-book DAV feed also needs a deletion at the source URL.
-	return recordContact(ctx, deps, q, row, wsync.OpUpsert)
+	if err := recordContact(ctx, deps, q, row, wsync.OpUpsert); err != nil {
+		return err
+	}
+	_, err = noteContactArrived(ctx, deps, q, row)
+	return err
 }

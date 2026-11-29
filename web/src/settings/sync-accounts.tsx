@@ -15,6 +15,7 @@ type Conflict = components['schemas']['SyncConflictResource'];
 type ConflictDocument = components['schemas']['SyncConflictDocument'];
 type ConflictPolicyName = components['schemas']['SetSyncConflictPolicyRequest']['conflict_policy'];
 type Calendar = components['schemas']['CalendarResource'];
+type AddressBook = components['schemas']['AddressBook'];
 type DiscoveredBook = components['schemas']['DiscoveredAddressBook'];
 type OAuthApp = components['schemas']['SyncOAuthApplication'];
 type Provider = 'icloud' | 'google' | 'fastmail' | 'generic';
@@ -85,8 +86,8 @@ export function ConnectCalendarAccount({ userID }: { userID: string }) {
     returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
   return <>
     <p>Follow calendars and address books from iCloud, Google, Fastmail, or another CalDAV or CardDAV server.
-      Changes you make to CalDAV Calendars in Outpost are sent back to the provider, unless you make the account or a Calendar read only.
-      Google Calendars and Address Books are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
+      Changes you make to Google and CalDAV Calendars and CardDAV Address Books in Outpost are sent back to the provider, unless you make
+      the account, a Calendar or an Address Book read only.</p>
     <p role="status">{notice}</p>
     <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
   </>;
@@ -289,7 +290,6 @@ export function SyncChanges({ connection, userID }: { connection: Connection; us
 }
 
 function collectionAccess(connection: Connection, collection: Collection) {
-  if (collection.pillar === 'contacts') return 'Read only';
   if (!collection.remote_writable) return 'Read only on the provider';
   if (connection.needs_write_access) return 'Read only until you reauthorize';
   if (connection.read_only) return 'Read only for this account';
@@ -344,7 +344,7 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
         <input type="checkbox" role="switch" checked={switchedOn(connection.id, !!connection.read_only)} disabled={action.pending}
           aria-describedby={connection.id + '-read-only'}
           onChange={(event) => setReadOnly('/api/v1/sync/connections/{id}/read-only', connection.id, event.currentTarget.checked)} />
-        {' '}Make every Calendar in {connection.name} read only
+        {' '}Make every Calendar and Address Book in {connection.name} read only
       </label>
       <small id={connection.id + '-read-only'}>{readOnlyCopy}</small>
     </>}
@@ -355,7 +355,7 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
         <strong>{collection.name}</strong> · {collectionStatus(collection)}
         {collection.followed && <> · {collectionAccess(connection, collection)}</>}
         {collection.detail && <p>{collection.detail}</p>}
-        {twoWay && collection.followed && collection.remote_writable && collection.pillar !== 'contacts' && <label>
+        {twoWay && collection.followed && collection.remote_writable && <label>
           <input type="checkbox" role="switch" checked={switchedOn(collection.id, collection.read_only)} disabled={action.pending || !!connection.read_only}
             onChange={(event) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, event.currentTarget.checked)} />
           {' '}Read only: {collection.name}
@@ -422,7 +422,7 @@ const policyChoices: { id: ConflictPolicyName; label: string; hint: string }[] =
   { id: 'remote_wins', label: 'Keep the provider\'s version', hint: 'Your edit is dropped without asking.' },
   {
     id: 'local_wins', label: 'Send my edit again',
-    hint: 'Outpost sends your edit over the provider\'s version. If the provider keeps changing it, or the Calendar is read only, you review it instead.',
+    hint: 'Outpost sends your edit over the provider\'s version. If the provider keeps changing it, or the Calendar or Address Book is read only, you review it instead.',
   },
 ];
 
@@ -466,7 +466,19 @@ const conflictReasons: Record<Conflict['reason'], string> = {
   rejected: 'The provider refused the change',
 };
 
-const untitled = (conflict: Conflict) => conflict.summary || 'Untitled event';
+const conflictFallbacks: Record<Conflict['kind'], string> = {
+  event: 'Untitled event',
+  contact: 'Unnamed Contact',
+  group: 'Unnamed Contact Group',
+};
+
+const conflictNouns: Record<Conflict['kind'], string> = {
+  event: 'event',
+  contact: 'Contact',
+  group: 'Contact Group',
+};
+
+const untitled = (conflict: Conflict) => conflict.summary || conflictFallbacks[conflict.kind];
 
 /**
  * Local changes the provider did not take, in one drawer. The provider's copy
@@ -524,8 +536,9 @@ function ConflictDrawer({ connection, userID, close }: { connection: Connection;
             params: { path: { id: connection.id } }, body: { through_id: last.id },
           }));
           setConfirming(false);
-          setNotice(`Kept the provider's version of ${plural(result.resolved, 'event')}.`);
-          await client.invalidateQueries({ queryKey: ['calendar', userID] });
+          const noun = items.every(({ kind }) => kind === 'event') ? 'event' : 'item';
+          setNotice(`Kept the provider's version of ${plural(result.resolved, noun)}.`);
+          await refreshSynced(client, userID);
         })}>Keep remote for all {items.length}</button>
       </div>
     </div>}
@@ -566,6 +579,24 @@ function useWritableCalendars(userID: string) {
   });
 }
 
+/** Writable Address Books that can hold a duplicated Contact. */
+function useWritableAddressBooks(userID: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['contacts', userID, 'address-books', 'writable'],
+    enabled,
+    queryFn: async ({ signal }) => {
+      let cursor: string | undefined;
+      const items: AddressBook[] = [];
+      do {
+        const page = requireData(await apiClient.GET('/api/v1/address-books', { signal, params: { query: { cursor } } }));
+        items.push(...(page.items ?? []));
+        cursor = page.next_cursor ?? undefined;
+      } while (cursor);
+      return items.filter((book) => book.writable);
+    },
+  });
+}
+
 function ConflictDetail({ conflict, userID, resolved }: { conflict: Conflict; userID: string; resolved: (notice: string) => void }) {
   const client = useQueryClient();
   const action = useAction();
@@ -576,17 +607,23 @@ function ConflictDetail({ conflict, userID, resolved }: { conflict: Conflict; us
     staleTime: 0,
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/sync/conflicts/{id}', { params, signal })),
   });
+  const event = conflict.kind === 'event';
+  const noun = conflictNouns[conflict.kind];
   const calendars = useWritableCalendars(userID);
+  const books = useWritableAddressBooks(userID, conflict.kind === 'contact');
   const [chosen, setChosen] = useState<string>();
   // One retry key per copy request, so a resent click never makes two copies.
   const [copyKey, setCopyKey] = useState(newIdempotencyKey);
   const doc = versions.data;
-  const writable = calendars.data ?? [];
-  const target = chosen ?? (writable.find(({ id }) => id === doc?.calendar_id) ?? writable[0])?.id;
+  const writable: { id: string; name: string }[] = (event ? calendars.data : books.data) ?? [];
+  const home = event ? doc?.calendar_id : doc?.address_book_id;
+  const target = chosen ?? (writable.find(({ id }) => id === home) ?? writable[0])?.id;
   const deleted = conflict.local_op === 'delete';
+  // A Contact Group cannot be copied: a second group with the same name collides.
+  const copyable = !deleted && conflict.kind !== 'group';
   const finish = async (notice: string) => {
     resolved(notice);
-    await client.invalidateQueries({ queryKey: ['calendar', userID] });
+    await refreshSynced(client, userID);
   };
   return <div className="sync-conflict-detail">
     {conflict.detail && <p>{conflict.detail}</p>}
@@ -595,23 +632,24 @@ function ConflictDetail({ conflict, userID, resolved }: { conflict: Conflict; us
     {doc && <>
       <ChangedFields conflict={doc} />
       <details>
-        <summary>Raw iCalendar</summary>
+        <summary>{event ? 'Raw iCalendar' : 'Raw vCard'}</summary>
         <h3>Provider version (showing in Outpost)</h3>
         {doc.remote_icalendar
           ? <pre className="sync-conflict-raw" tabIndex={0} aria-label="Provider version">{doc.remote_icalendar}</pre>
-          : <p>The provider deleted this event.</p>}
+          : <p>The provider deleted this {noun}.</p>}
         <h3>{deleted ? 'Your version (you deleted it)' : 'Your version (not sent)'}</h3>
         <pre className="sync-conflict-raw" tabIndex={0} aria-label="Your version">{doc.local_icalendar}</pre>
       </details>
-      {!doc.writable && <p>Outpost may not change this provider Calendar, so it cannot overwrite the provider's version.
-        Allow changes to the Calendar, or keep your edit as a separate event.</p>}
-      {!deleted && writable.length > 0 && <label className="sync-conflict-target" htmlFor={targetID}>
-        Calendar for the copy
+      {!doc.writable && <p>Outpost may not change this provider {event ? 'Calendar' : 'Address Book'}, so it cannot overwrite
+        the provider's version. Allow changes to the {event ? 'Calendar' : 'Address Book'}
+        {copyable ? <>, or keep your edit as a separate {noun}.</> : '.'}</p>}
+      {copyable && writable.length > 0 && <label className="sync-conflict-target" htmlFor={targetID}>
+        {event ? 'Calendar' : 'Address Book'} for the copy
         <select id={targetID} value={target} disabled={action.pending} onChange={(event) => {
           setChosen(event.currentTarget.value);
           setCopyKey(newIdempotencyKey());
         }}>
-          {writable.map((calendar) => <option key={calendar.id} value={calendar.id}>{calendar.name}</option>)}
+          {writable.map((choice) => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
         </select>
       </label>}
       <ActionError error={action.error} />
@@ -632,23 +670,26 @@ function ConflictDetail({ conflict, userID, resolved }: { conflict: Conflict; us
           }
           await finish(deleted ? `Deleting ${untitled(conflict)} on the provider.` : `Sending your edit of ${untitled(conflict)} to the provider.`);
         })}>Overwrite remote with my edit</button>
-        {!deleted && <button className="secondary-button" type="button" disabled={action.pending || !target}
+        {copyable && <button className="secondary-button" type="button" disabled={action.pending || !target}
           onClick={() => void action.run(async () => {
-            requireData(await apiClient.POST('/api/v1/sync/conflicts/{id}/duplicate', {
-              params: { ...params, header: { 'Idempotency-Key': copyKey } }, body: { target_id: target },
-            }));
-            await finish(`Saved your edit of ${untitled(conflict)} as a separate event.`);
+            const request = { params: { ...params, header: { 'Idempotency-Key': copyKey } }, body: { target_id: target } };
+            if (event) requireData(await apiClient.POST('/api/v1/sync/conflicts/{id}/duplicate', request));
+            else requireData(await apiClient.POST('/api/v1/sync/conflicts/{id}/duplicate-contact', request));
+            await finish(`Saved your edit of ${untitled(conflict)} as a separate ${noun}.`);
           })}>Duplicate as a separate item</button>}
       </div>
     </>}
   </div>;
 }
 
-/** The event fields that differ, side by side. */
+/** The event, Contact or Contact Group fields that differ, side by side. */
 function ChangedFields({ conflict }: { conflict: ConflictDocument }) {
   const captionID = useId();
   const changes = conflict.changes ?? [];
-  if (changes.length === 0) return <p>No event fields differ. Compare the raw iCalendar below.</p>;
+  if (changes.length === 0) {
+    return <p>{conflict.kind === 'event' ? 'No event fields differ. Compare the raw iCalendar below.'
+      : 'No Contact fields differ. Compare the raw vCard below.'}</p>;
+  }
   return <div className="sync-conflict-table" role="region" tabIndex={0} aria-labelledby={captionID}>
     <table>
       <caption id={captionID}>What changed</caption>
