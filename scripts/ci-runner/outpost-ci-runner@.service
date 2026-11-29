@@ -1,0 +1,41 @@
+# One Outpost self-hosted GitHub Actions runner; %i is 1 or 2.
+# Installed by scripts/ci-runner/install.sh.
+[Unit]
+Description=Outpost CI runner %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=outpost-ci
+Group=outpost-ci
+Slice=outpost-ci.slice
+WorkingDirectory=/var/lib/outpost-ci/runner-%i
+Environment=HOME=/var/lib/outpost-ci
+Environment=LANG=C.UTF-8
+# /tmp is RAM-backed on this host, so job temp files go to disk.
+Environment=TMPDIR=/var/lib/outpost-ci/tmp/runner-%i
+Environment=GOCACHE=/var/lib/outpost-ci/cache/go-build
+Environment=GOMODCACHE=/var/lib/outpost-ci/go/pkg/mod
+Environment=npm_config_cache=/var/lib/outpost-ci/cache/npm
+Environment=PLAYWRIGHT_BROWSERS_PATH=/var/lib/outpost-ci/cache/ms-playwright
+# GOMAXPROCS stays unset so Go uses every core.
+ExecStartPre=/usr/bin/rm -rf /var/lib/outpost-ci/tmp/runner-%i
+ExecStartPre=/usr/bin/mkdir -m 0700 /var/lib/outpost-ci/tmp/runner-%i
+ExecStart=/var/lib/outpost-ci/runner-%i/run.sh
+# Let the runner finish reporting a cancelled job before it stops.
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+Restart=always
+RestartSec=10
+# Jobs run untrusted-by-default build code: keep them out of other users'
+# homes and off the rest of the filesystem.
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/outpost-ci
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
