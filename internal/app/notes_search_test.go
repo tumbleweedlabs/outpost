@@ -1,17 +1,14 @@
 package app_test
 
 import (
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-	"testing/fstest"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -304,24 +301,14 @@ func TestNotesSearchDualWorkspaceIsolation(t *testing.T) {
 
 func TestNotesSearchUpgradeBackfillsCurrentMetadata(t *testing.T) {
 	t.Parallel()
-	for _, cutoff := range []string{"00018_", "00024_"} {
-		t.Run(cutoff, func(t *testing.T) { testNotesSearchUpgrade(t, cutoff) })
+	for _, next := range []string{"notes_search", "note_properties"} {
+		t.Run(next, func(t *testing.T) { testNotesSearchUpgrade(t, next) })
 	}
 }
 
-func testNotesSearchUpgrade(t *testing.T, cutoff string) {
+func testNotesSearchUpgrade(t *testing.T, next string) {
 	t.Helper()
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= cutoff {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
-	}
+	migrations := testutil.MigrationsBefore(t, next)
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)
