@@ -398,7 +398,13 @@ For one job, use `make ci-go` (race-enabled Go suite) or `make ci-contract`
 `make check-land-group` tests `scripts/land-group` against a throwaway
 repository and lints it with `shellcheck` when installed; CI requires it.
 `make check-renumber-migrations` does the same for `scripts/renumber-migrations`.
-`make check-ci-runner` lints the runner scripts the same way. Use
+`make check-ci-runner` lints the runner scripts the same way.
+`make check-new-tests BASE=origin/master` reruns the Go tests a branch adds or
+changes with `-race -count=5 -shuffle=on`, and its changed Chromium files with
+`--repeat-each=3`, to catch flaky tests before handoff; it prints a summary
+and does nothing when no test changed. `make test-check-new-tests` tests that
+script against throwaway repositories; `make preflight` runs it, and the
+required checks do not. Use
 `make oasdiff BASE=origin/master` for the advisory API compatibility report.
 Run one browser/build invocation per worktree at a time. Use separate
 worktrees for simultaneous runs so binaries and diagnostic files stay isolated.
@@ -416,6 +422,15 @@ repository variable is set, and on GitHub-hosted runners when it is deleted
 `scripts/ci-runner/install.sh` sets the runners up and
 `scripts/ci-runner/uninstall.sh` removes them; both need sudo and
 `GH_TOKEN="$(gh auth token)"` passed through with `sudo --preserve-env=GH_TOKEN`.
+
+Every night the `Stress` workflow (`.github/workflows/stress.yml`) runs
+`go test -race -count=3 -shuffle=on ./...` on `master` on the same
+self-hosted runners. It opens or updates one `Flaky test: <package>.<Test>`
+issue, labeled `bug` and `needs-triage`, for each test that fails, with the
+failing output and the shuffle seed. It is not a required check. To stress
+one package by hand, run
+`gh workflow run stress.yml -R tumbleweedlabs/outpost -f packages=./internal/app`.
+A run on any branch other than `master` skips the job, so it files no issues.
 
 ## Direct TLS
 
