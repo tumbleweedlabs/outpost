@@ -24,11 +24,11 @@ const syncConnectionsPath = "/api/v1/sync/connections"
 
 type SyncConnectionResource struct {
 	ID             string                   `json:"id"`
-	Kind           string                   `json:"kind" enum:"ical_feed,caldav"`
+	Kind           string                   `json:"kind" enum:"ical_feed,caldav,google"`
 	CalendarID     string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
 	Name           string                   `json:"name"`
 	Origin         string                   `json:"origin"`
-	Provider       string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic"`
+	Provider       string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic,google"`
 	AuthKind       string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
 	AccountLabel   string                   `json:"account_label,omitempty"`
 	State          string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
@@ -38,7 +38,7 @@ type SyncConnectionResource struct {
 	JobStatus      string                   `json:"job_status,omitempty"`
 	Refreshable    bool                     `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the saved feed URL or credentials."`
 	Collections    []SyncCollectionResource `json:"collections,omitempty" doc:"Remote Calendars of a provider account."`
-	ReadOnly       bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars."`
+	ReadOnly       bool                     `json:"read_only,omitempty" doc:"Provider accounts only. True when the User stopped Outpost from changing any of the account's Calendars, and always for Google accounts, which are read-only."`
 	PendingChanges int64                    `json:"pending_changes,omitempty" doc:"Local changes saved but not yet accepted by the provider."`
 	FailedChanges  int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`
 	Conflicts      int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
@@ -119,6 +119,7 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 	})
 	registerCalendarSubscriptionSetup(api, deps)
 	registerDAVConnections(api, deps)
+	registerGoogleConnections(api, deps)
 	registerSyncConnectionActions(api, deps)
 }
 
@@ -251,7 +252,7 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
-			if kind == davKind {
+			if kind == davKind || kind == googleKind {
 				row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: in.ID})
 				if err != nil {
 					return nil, err

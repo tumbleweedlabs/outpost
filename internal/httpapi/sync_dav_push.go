@@ -507,6 +507,13 @@ func davReadOnly(collection sqlcgen.DavCollection, connectionReadOnly bool) bool
 	return davContacts(collection) || connectionReadOnly || collection.ReadOnly || !collection.RemoteWritable
 }
 
+// davAccountReadOnly reports whether Outpost must not change any Calendar of a
+// provider account: the User turned writing off, or it is a Google account,
+// which Outpost reads with Google's read-only Calendar scope and never writes.
+func davAccountReadOnly(kind string, readOnly bool) bool {
+	return readOnly || kind == googleKind
+}
+
 // applyDAVAccess keeps a mirror Calendar's read-only flag in step with the
 // provider's permissions and the User's switches.
 func applyDAVAccess(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, connectionReadOnly bool) error {

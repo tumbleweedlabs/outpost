@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -13,10 +13,12 @@ type Discovered = components['schemas']['DiscoveredCalendar'];
 type Conflict = components['schemas']['SyncConflictResource'];
 type DiscoveredBook = components['schemas']['DiscoveredAddressBook'];
 type OAuthApp = components['schemas']['SyncOAuthApplication'];
-type Provider = 'icloud' | 'fastmail' | 'generic';
+type Provider = 'icloud' | 'google' | 'fastmail' | 'generic';
 
 const discoverPath = '/api/v1/sync/connections/caldav/discover' as const;
 const connectPath = '/api/v1/sync/connections/caldav' as const;
+const googleDiscoverPath = '/api/v1/sync/connections/google/discover' as const;
+const googleConnectPath = '/api/v1/sync/connections/google' as const;
 const oauthAppsPath = '/api/v1/admin/sync/oauth-applications' as const;
 
 const providers: { id: Provider; name: string; guide: string }[] = [
@@ -24,6 +26,11 @@ const providers: { id: Provider; name: string; guide: string }[] = [
     id: 'icloud', name: 'iCloud',
     guide: 'Sign in at account.apple.com, open Sign-In and Security, and create an app-specific password for Outpost. ' +
       'Use your Apple Account email as the username.',
+  },
+  {
+    id: 'google', name: 'Google',
+    guide: 'Sign in with your Google account and choose the calendars to follow. Outpost only reads them and never changes ' +
+      'anything on Google.',
   },
   {
     id: 'fastmail', name: 'Fastmail',
@@ -41,6 +48,9 @@ const providers: { id: Provider; name: string; guide: string }[] = [
 export function providerName(provider?: string) {
   return providers.find(({ id }) => id === provider)?.name ?? 'CalDAV';
 }
+
+/** Account kinds listed under Calendar accounts rather than subscriptions. */
+export const accountKinds = ['caldav', 'google'];
 
 /** Reads and clears the OAuth callback result from the address bar once. */
 function useOAuthReturn() {
@@ -62,6 +72,7 @@ const oauthMessages: Record<string, string> = {
   denied: 'The provider sign-in was cancelled.',
   expired: 'The provider sign-in expired. Try again.',
   exchange: 'The provider did not accept the sign-in. Ask an Admin to check the OAuth application.',
+  account: 'You signed in with a different Google account. Reauthorize with the account this connection follows, or connect the other account separately.',
 };
 
 export function ConnectCalendarAccount({ userID }: { userID: string }) {
@@ -69,9 +80,9 @@ export function ConnectCalendarAccount({ userID }: { userID: string }) {
   const notice = returned.error ? (oauthMessages[returned.error] ?? 'The provider sign-in failed. Try again.') :
     returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
   return <>
-    <p>Follow calendars and address books from iCloud, Fastmail, or another CalDAV or CardDAV server.
-      Changes you make to Calendars in Outpost are sent back to the provider, unless you make the account or a Calendar read only.
-      Address Books are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
+    <p>Follow calendars and address books from iCloud, Google, Fastmail, or another CalDAV or CardDAV server.
+      Changes you make to CalDAV Calendars in Outpost are sent back to the provider, unless you make the account or a Calendar read only.
+      Google Calendars and Address Books are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
     <p role="status">{notice}</p>
     <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
   </>;
@@ -95,8 +106,10 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   const client = useQueryClient();
   const choices = useOAuthChoices();
   const [provider, setProvider] = useState<Provider>(grantProvider || 'icloud');
-  const [method, setMethod] = useState<string>(grant ? 'oauth' : 'password');
-  const [found, setFound] = useState<{ calendars: Discovered[]; books: DiscoveredBook[]; account: Record<string, string> }>();
+  const [chosenMethod, setMethod] = useState<string>(grant ? 'oauth' : 'password');
+  const [found, setFound] = useState<{
+    calendars: Discovered[]; books: DiscoveredBook[]; account: Record<string, string>; google: boolean;
+  }>();
   const [added, setAdded] = useState(false);
   const action = useAction();
   const retryKey = useRef<string | undefined>(undefined);
@@ -104,18 +117,22 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   const pickedHeading = useRef<HTMLHeadingElement>(null);
   const guide = providers.find(({ id }) => id === provider)!;
   const oauthChoices = (choices.data ?? []).filter((choice) => choice.provider === provider);
+  // Google only offers sign-in, so it starts on the first Google sign-in.
+  const google = provider === 'google';
+  const method = google && chosenMethod === 'password' ? (oauthChoices[0]?.id ?? '') : chosenMethod;
 
   // Returning from a provider sign-in lists the calendars right away.
   const discoveredGrant = useRef(false);
   useEffect(() => {
     if (!grant || !grantProvider || discoveredGrant.current) return;
     discoveredGrant.current = true;
-    void action.run(() => discover({ provider: grantProvider, oauth_grant_id: grant }));
+    void action.run(() => grantProvider === 'google' ? discover({ oauth_grant_id: grant }, true) :
+      discover({ provider: grantProvider, oauth_grant_id: grant }, false));
   });
 
-  async function discover(account: Record<string, string>) {
-    const result = requireData(await apiClient.POST(discoverPath, { body: account as never }));
-    setFound({ calendars: result.calendars ?? [], books: result.address_books ?? [], account });
+  async function discover(account: Record<string, string>, google: boolean) {
+    const result = requireData(await apiClient.POST(google ? googleDiscoverPath : discoverPath, { body: account as never }));
+    setFound({ calendars: result.calendars ?? [], books: result.address_books ?? [], account, google });
     retryKey.current = undefined;
   }
   // Move focus to the calendar list once discovery shows it.
@@ -134,7 +151,7 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
           await discover({
             provider, username: value(data, 'username').trim(), password: value(data, 'password'),
             ...(provider === 'generic' ? { server_url: value(data, 'server_url').trim() } : {}),
-          });
+          }, false);
         });
       })}>
       <h4 id="connect-title">Connect an account</h4>
@@ -146,10 +163,12 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
         </label>)}
       </fieldset>
       <p id={guideID}>{guide.guide}</p>
+      {google && choices.isSuccess && oauthChoices.length === 0 &&
+        <p role="status">Google sign-in is not set up yet. Ask an Admin to add it under Provider sign-in (OAuth).</p>}
       {oauthChoices.length > 0 && <fieldset disabled={action.pending}>
         <legend>Sign-in method</legend>
-        <label><input type="radio" name="method" value="password" checked={method === 'password'}
-          onChange={() => setMethod('password')} /> App password</label>
+        {!google && <label><input type="radio" name="method" value="password" checked={method === 'password'}
+          onChange={() => setMethod('password')} /> App password</label>}
         {oauthChoices.map((choice) => <label key={choice.id}>
           <input type="radio" name="method" value={choice.id} checked={method === choice.id}
             onChange={() => setMethod(choice.id)} /> Sign in with {choice.name}
@@ -163,21 +182,22 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
           autoCapitalize="none" autoCorrect="off" spellCheck={false} />
         <Field label="App password" name="password" type="password" required maxLength={1024} autoComplete="off" />
       </fieldset>}
-      <button className="primary-button" type="submit" disabled={action.pending}>
+      <button className="primary-button" type="submit" disabled={action.pending || !method}>
         {method === 'password' ? 'Find calendars and address books' : 'Continue to sign-in'}
       </button>
       {action.pending && <p role="status">Contacting the provider…</p>}
       {!found && <ActionError error={action.error} />}
       <p role="status">{added ? 'Account connected. First sync queued.' : ''}</p>
     </form>
-    {found && <form className="account-form" method="post" action={connectPath} aria-labelledby="pick-title"
-      onSubmit={submit((data) => void action.run(async () => {
+    {found && <form className="account-form" method="post" action={found.google ? googleConnectPath : connectPath}
+      aria-labelledby="pick-title" onSubmit={submit((data) => void action.run(async () => {
         const chosen = data.getAll('calendar');
         const books = data.getAll('address_book');
-        requireData(await apiClient.POST(connectPath, {
+        requireData(await apiClient.POST(found.google ? googleConnectPath : connectPath, {
           body: {
             ...found.account, calendars: found.calendars.filter(({ href }) => chosen.includes(href)),
-            address_books: found.books.filter(({ href }) => books.includes(href)),
+            // Google accounts only have Calendars.
+            ...(found.google ? {} : { address_books: found.books.filter(({ href }) => books.includes(href)) }),
           } as never,
           params: { header: { 'Idempotency-Key': retryKey.current ??= newIdempotencyKey() } },
         }));
@@ -245,7 +265,7 @@ export function changeSummary(connection: Connection) {
 }
 
 function collectionAccess(connection: Connection, collection: Collection) {
-  if (collection.pillar === 'contacts') return 'Read only';
+  if (collection.pillar === 'contacts' || connection.kind === 'google') return 'Read only';
   if (!collection.remote_writable) return 'Read only on the provider';
   if (connection.read_only) return 'Read only for this account';
   return collection.read_only ? 'Read only' : 'Two-way sync';
@@ -280,21 +300,25 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
     { label: 'Calendars in ', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
     { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
   ].filter(({ items }) => items.length > 0);
+  // Google accounts are always read only, so they have no switches.
+  const twoWay = connection.kind === 'caldav';
   return <>
     <p role="status">{changes}</p>
-    <label>
-      <input type="checkbox" role="switch" checked={switchedOn(connection.id, !!connection.read_only)} disabled={action.pending}
-        aria-describedby={connection.id + '-read-only'}
-        onChange={(event) => setReadOnly('/api/v1/sync/connections/{id}/read-only', connection.id, event.currentTarget.checked)} />
-      {' '}Make every Calendar in {connection.name} read only
-    </label>
-    <small id={connection.id + '-read-only'}>{readOnlyCopy}</small>
+    {twoWay && <>
+      <label>
+        <input type="checkbox" role="switch" checked={switchedOn(connection.id, !!connection.read_only)} disabled={action.pending}
+          aria-describedby={connection.id + '-read-only'}
+          onChange={(event) => setReadOnly('/api/v1/sync/connections/{id}/read-only', connection.id, event.currentTarget.checked)} />
+        {' '}Make every Calendar in {connection.name} read only
+      </label>
+      <small id={connection.id + '-read-only'}>{readOnlyCopy}</small>
+    </>}
     {lists.map(({ label, items }) => <ul key={label} aria-label={label + connection.name}>
       {items.map((collection) => <li key={collection.id}>
         <strong>{collection.name}</strong> · {collectionStatus(collection)}
         {collection.followed && <> · {collectionAccess(connection, collection)}</>}
         {collection.detail && <p>{collection.detail}</p>}
-        {collection.followed && collection.remote_writable && collection.pillar !== 'contacts' && <label>
+        {twoWay && collection.followed && collection.remote_writable && collection.pillar !== 'contacts' && <label>
           <input type="checkbox" role="switch" checked={switchedOn(collection.id, collection.read_only)} disabled={action.pending || !!connection.read_only}
             onChange={(event) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, event.currentTarget.checked)} />
           {' '}Read only: {collection.name}
@@ -517,8 +541,8 @@ export function OAuthApplications({ userID }: { userID: string }) {
   const [editing, setEditing] = useState<OAuthApp | 'new'>();
   return <section className="settings-group" aria-labelledby="oauth-apps-title">
     <h3 id="oauth-apps-title">Provider sign-in (OAuth)</h3>
-    <p>Optional. Register Outpost with a provider that supports OAuth for CalDAV, then enter its details here.
-      Users can then sign in instead of creating an app password.</p>
+    <p>Register Outpost with Google, or with a CalDAV provider that supports OAuth, then enter its details here.
+      Users can then sign in instead of creating an app password. Google accounts can only connect this way.</p>
     {apps.isError && <p role="alert">Could not load OAuth applications.</p>}
     <ul aria-label="OAuth applications">
       {apps.data?.map((app) => <li key={app.id}>
@@ -531,19 +555,28 @@ export function OAuthApplications({ userID }: { userID: string }) {
   </section>;
 }
 
+// Google publishes fixed sign-in endpoints, so a new Google application only
+// needs the client ID and secret from Google Cloud.
+const googleDefaults = {
+  name: 'Google', authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
+  token_url: 'https://oauth2.googleapis.com/token', scopes: 'https://www.googleapis.com/auth/calendar.readonly',
+};
+
 function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
   const client = useQueryClient();
   const action = useAction();
   const stepUp = useStepUp();
   const titleID = useId();
   const [provider, setProvider] = useState(app?.provider ?? 'fastmail');
+  const defaults: Partial<typeof googleDefaults> = app ?? (provider === 'google' ? googleDefaults : { name: provider === 'fastmail' ? 'Fastmail' : '' });
   return <form className="account-form" method="post" action={oauthAppsPath} aria-labelledby={titleID}
     onSubmit={submit((data) => void action.run(() => stepUp(async () => {
       const secret = value(data, 'client_secret');
       const body = {
         provider, name: value(data, 'name').trim(), authorization_url: value(data, 'authorization_url').trim(),
         token_url: value(data, 'token_url').trim(), client_id: value(data, 'client_id').trim(),
-        scopes: value(data, 'scopes').trim(), server_url: provider === 'generic' ? value(data, 'server_url').trim() : undefined,
+        scopes: value(data, 'scopes').trim(),
+        server_url: provider === 'generic' || provider === 'google' ? value(data, 'server_url').trim() : undefined,
         client_secret: secret || undefined,
       };
       if (app) {
@@ -562,24 +595,34 @@ function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryK
       <legend className="sr-only">OAuth application</legend>
       {!app && <fieldset>
         <legend>Provider</legend>
+        <label><input type="radio" name="provider" value="google" checked={provider === 'google'}
+          onChange={() => setProvider('google')} /> Google</label>
         <label><input type="radio" name="provider" value="fastmail" checked={provider === 'fastmail'}
           onChange={() => setProvider('fastmail')} /> Fastmail</label>
         <label><input type="radio" name="provider" value="generic" checked={provider === 'generic'}
           onChange={() => setProvider('generic')} /> Other CalDAV server</label>
       </fieldset>}
-      <Field label="Name shown to Users" name="name" required maxLength={64} defaultValue={app?.name ?? (provider === 'fastmail' ? 'Fastmail' : '')} />
-      <Field label="Authorization URL" name="authorization_url" type="url" required maxLength={2048} defaultValue={app?.authorization_url}
+      {/* Switching provider on a new application refills its defaults. */}
+      <Fragment key={app ? app.id : provider}>
+      {provider === 'google' && <p>In Google Cloud, enable the Google Calendar API, then create an OAuth client of type
+        Web application and add the callback URL below. Paste its client ID and secret here.</p>}
+      <Field label="Name shown to Users" name="name" required maxLength={64} defaultValue={defaults.name} />
+      <Field label="Authorization URL" name="authorization_url" type="url" required maxLength={2048} defaultValue={defaults.authorization_url}
         autoComplete="off" autoCapitalize="none" spellCheck={false} hint="From the provider's developer documentation. Must use HTTPS." />
-      <Field label="Token URL" name="token_url" type="url" required maxLength={2048} defaultValue={app?.token_url}
+      <Field label="Token URL" name="token_url" type="url" required maxLength={2048} defaultValue={defaults.token_url}
         autoComplete="off" autoCapitalize="none" spellCheck={false} />
       <Field label="Client ID" name="client_id" required maxLength={512} defaultValue={app?.client_id}
         autoComplete="off" autoCapitalize="none" spellCheck={false} />
       <Field label="Client secret" name="client_secret" type="password" maxLength={2048} autoComplete="off"
         hint={app?.client_secret_set ? 'Saved. Leave empty to keep it.' : 'Leave empty for a public client.'} />
-      <Field label="Scopes" name="scopes" maxLength={1024} defaultValue={app?.scopes}
+      <Field label="Scopes" name="scopes" maxLength={1024} defaultValue={defaults.scopes}
         autoComplete="off" autoCapitalize="none" spellCheck={false} hint="Separate scopes with spaces." />
       {provider === 'generic' && <Field label="CalDAV server URL" name="server_url" type="url" required maxLength={2048}
         defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false} />}
+      {provider === 'google' && <Field label="Calendar API address" name="server_url" type="url" maxLength={2048}
+        defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false}
+        hint="Leave empty to use Google. Only change this to point Outpost at a test server." />}
+      </Fragment>
       <p>Register this callback URL with the provider:{' '}
         <code>{app?.redirect_uri ?? window.location.origin + '/api/v1/sync/oauth/callback'}</code></p>
     </fieldset>
