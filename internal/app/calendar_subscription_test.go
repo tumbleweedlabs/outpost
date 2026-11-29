@@ -323,6 +323,30 @@ func TestCalendarSubscriptionLifecycleHTTP(t *testing.T) {
 	if allow := davResp.Header.Get("Allow"); strings.Contains(allow, "PUT") || strings.Contains(allow, "DELETE") {
 		t.Fatalf("read-only event advertises writes: %q", allow)
 	}
+	// The collection stays read-only for events, but a native client can
+	// recolor it like the browser can, and it syncs like any other collection.
+	collection := "/dav/" + dav.Username + "/calendars/" + cal.Slug + "/"
+	davResp, davRaw = davRequest(t, f.ti, "PROPFIND", collection,
+		`<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-privilege-set/></D:prop></D:propfind>`,
+		dav.Username, credential.Password, map[string]string{"Depth": "0"})
+	assertDAVStatus(t, davResp, davRaw, 207)
+	if !strings.Contains(davRaw, "<write-properties") || strings.Contains(davRaw, "<bind") || strings.Contains(davRaw, "<write-content") {
+		t.Fatalf("read-only subscription advertises the wrong privileges: %s", davRaw)
+	}
+	davResp, davRaw = davRequest(t, f.ti, "PROPPATCH", collection,
+		`<D:propertyupdate xmlns:D="DAV:" xmlns:A="http://apple.com/ns/ical/"><D:set><D:prop><A:calendar-color>#113355FF</A:calendar-color></D:prop></D:set></D:propertyupdate>`,
+		dav.Username, credential.Password, nil)
+	assertDAVStatus(t, davResp, davRaw, 207)
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, calPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, 200, "")
+	if got := decodeIsolation[httpapi.CalendarResource](t, raw); got.Color != "#113355" || !got.ReadOnly {
+		t.Fatalf("native recolor did not reach the subscription Calendar: %+v", got)
+	}
+	davResp, davRaw = davRequest(t, f.ti, "REPORT", collection, syncDAVReport("", ""), dav.Username, credential.Password, nil)
+	assertDAVStatus(t, davResp, davRaw, 207)
+	if synced := readDAVMultistatus(t, davRaw); len(synced.Responses) != len(subscriptionEvents(t, f)) || synced.Token == "" {
+		t.Fatalf("subscription sync did not list its events: %s", davRaw)
+	}
 
 	setResponse("", oldTag, true)
 	doneFeedJob(t, f, syncFeedNow(t, f, connection.ID), "succeeded")

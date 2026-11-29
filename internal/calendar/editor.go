@@ -230,15 +230,18 @@ func attendeeEmail(value string) (string, bool) {
 		return "", false
 	}
 	address, err := url.PathUnescape(value[len("mailto:"):])
-	return address, err == nil && validAttendee(address)
+	return address, err == nil && ValidAttendee(address)
 }
 
-func validAttendee(value string) bool {
+// ValidAttendee reports whether value is a bare email address that can be
+// written as an ATTENDEE mailto URI.
+func ValidAttendee(value string) bool {
 	address, err := mail.ParseAddress(value)
 	return err == nil && address.Address == value && !strings.ContainsAny(value, "\r\n,;")
 }
 
-func attendeeKey(address string) string {
+// AttendeeKey identifies the same attendee address across domain case.
+func AttendeeKey(address string) string {
 	// The domain is case-insensitive. The mailbox local part may be distinct.
 	at := strings.LastIndexByte(address, '@') + 1
 	return address[:at] + strings.ToLower(address[at:])
@@ -248,20 +251,20 @@ func editAttendees(event ical.Event, addresses []string) (contentEdit, error) {
 	existing := make(map[string]bool)
 	for _, prop := range event.Props.Values(ical.PropAttendee) {
 		if address, ok := attendeeEmail(prop.Value); ok {
-			existing[attendeeKey(address)] = true
+			existing[AttendeeKey(address)] = true
 		}
 	}
 	wanted := make(map[string]bool)
 	edit := contentEdit{keep: func(value string) bool {
 		address, ok := attendeeEmail(value)
-		return !ok || wanted[attendeeKey(address)]
+		return !ok || wanted[AttendeeKey(address)]
 	}}
 	for _, address := range addresses {
 		address = strings.TrimSpace(address)
-		if !validAttendee(address) {
+		if !ValidAttendee(address) {
 			return contentEdit{}, errors.New("enter valid attendee email addresses")
 		}
-		key := attendeeKey(address)
+		key := AttendeeKey(address)
 		if !wanted[key] && !existing[key] {
 			uri := url.URL{Scheme: "mailto", Opaque: strings.ReplaceAll(url.PathEscape(address), "%40", "@")}
 			edit.lines = append(edit.lines, "ATTENDEE:"+uri.String())

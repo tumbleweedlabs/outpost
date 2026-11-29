@@ -714,6 +714,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/calendar/events/{id}/occurrence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a specific event occurrence */
+        get: operations["getCalendarOccurrence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/calendar/imports": {
         parameters: {
             query?: never;
@@ -774,6 +791,23 @@ export interface paths {
         };
         /** List due Calendar reminders */
         get: operations["listCalendarReminders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/calendar/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search events in the authenticated Workspace */
+        get: operations["searchCalendar"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2303,8 +2337,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search Drive, Notes and Contacts in the authenticated Workspace
-         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
+         * Search Drive, Notes, Calendar and Contacts in the authenticated Workspace
+         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
          */
         get: operations["searchWorkspace"];
         put?: never;
@@ -2803,10 +2837,36 @@ export interface components {
             hidden: boolean;
             id: string;
             name: string;
+            /**
+             * Format: int64
+             * @description Display order shared with native Calendar clients. Lower values appear first.
+             */
+            order: number;
             /** @description Whether this Calendar rejects local event mutations. */
             read_only: boolean;
             slug: string;
             sync_connection_id?: string;
+        };
+        CalendarSearchHit: {
+            calendar: string;
+            calendar_id: string;
+            id: string;
+            /** @description Original instance start, even when an exception moved to a different date. */
+            recurrence_id?: string;
+            snippet?: components["schemas"]["HighlightedText"];
+            /** @description Start of the matched occurrence or series. */
+            start: string;
+            summary_highlight: components["schemas"]["HighlightedText"];
+        };
+        CalendarSearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description An imported series could not be expanded fully while filtering this page. */
+            incomplete: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["CalendarSearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
         };
         CapabilityOutputBody: {
             drive: components["schemas"]["DriveStruct"];
@@ -2893,6 +2953,8 @@ export interface components {
         ContactSearchHit: {
             address_book: string;
             address_book_id: string;
+            /** @description The Contact's usable email addresses in card order, without duplicates. */
+            emails: string[];
             id: string;
             name_highlight: components["schemas"]["HighlightedText"];
             snippet?: components["schemas"]["HighlightedText"];
@@ -5010,6 +5072,8 @@ export interface components {
             write: boolean;
         };
         WorkspaceSearchResults: {
+            /** @description Calendar series and exception matches in relevance order. */
+            calendar: components["schemas"]["CalendarSearchHit"][];
             /** @description Contact matches in relevance order. */
             contacts: components["schemas"]["ContactSearchHit"][];
             /** @description Drive matches in relevance order, with duplicates of returned Notes removed. */
@@ -8719,6 +8783,133 @@ export interface operations {
             };
         };
     };
+    getCalendarOccurrence: {
+        parameters: {
+            query: {
+                /** @description Original occurrence identity from search, reminders or the occurrence list. */
+                recurrence_id: string;
+                /** @description Day of the actual occurrence start (YYYY-MM-DD), in the event's or the viewer's time zone. A moved exception uses its new day. */
+                date: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarEventResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     commitCalendarImport: {
         parameters: {
             query?: never;
@@ -9124,6 +9315,139 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageCalendarReminderResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchCalendar: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                /** @description Search event summaries, locations, attendees and descriptions. Supports prefixes, quoted phrases and exclusions. */
+                q?: string;
+                /** @description Restrict results to this Calendar. */
+                calendar_id?: string;
+                /** @description First date of an optional Calendar range (YYYY-MM-DD). Requires end. */
+                start?: string;
+                /** @description Exclusive end date (YYYY-MM-DD), at most 93 days after start. Requires start. */
+                end?: string;
+                /** @description IANA time zone in which range dates are interpreted. */
+                timezone?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarSearchResults"];
                 };
             };
             /** @description Bad Request */
@@ -10550,6 +10874,8 @@ export interface operations {
                 address_book_id?: string;
                 /** @description Restrict results to members of this Contact Group. */
                 group_id?: string;
+                /** @description Restrict results to Contacts with at least one EMAIL property, such as for attendee suggestions. A hit's emails list only usable addresses, so it can be empty when every stored address is invalid. */
+                has_email?: boolean;
             };
             header?: never;
             path?: never;
@@ -17692,7 +18018,7 @@ export interface operations {
     searchWorkspace: {
         parameters: {
             query?: {
-                /** @description Search query using each pillar's terms and filters. Start with drive:, notes:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
+                /** @description Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
                 q?: string;
                 /** @description Maximum number of results per pillar. */
                 limit?: number;
