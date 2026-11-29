@@ -23,6 +23,11 @@
   occurrences and carries applicable exceptions into the new series.
   Occurrences in the spring-forward gap use the pre-transition UTC offset and
   count toward the series limit, as clarified by RFC 5545 erratum 4271.
+- Calendar previews iCalendar files before importing, with destination UID
+  matches and warnings for malformed entries. Import into an existing Calendar
+  or create one inline, and choose whether to skip, update, or copy matches.
+  Imports run as background jobs. Download individual events, series, or
+  whole Calendars with recurrence exceptions, alarms, and custom data intact.
 - `/api/v1/calendars` includes `color` and `hidden`. The ETag-protected Calendar
   PATCH accepts either setting alongside an optional rename. Calendar events
   include an exclusive `end` and optional unresolved `end_zone`. The existing
