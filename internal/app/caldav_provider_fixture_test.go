@@ -1,0 +1,365 @@
+package app_test
+
+import (
+	"encoding/xml"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// davProvider is an in-process CalDAV provider. It implements discovery,
+// sync-collection with expiring tokens, CTag/PROPFIND listing and multiget,
+// and records every request so tests can prove Outpost only reads.
+type davProvider struct {
+	mu          sync.Mutex
+	username    string
+	password    string
+	bearer      string
+	noSync      bool
+	epoch       int
+	revision    int
+	collections map[string]*davProviderCollection
+	requests    []davProviderRequest
+	// oauth serves /oauth/ on the same host when set.
+	oauth http.HandlerFunc
+	// home and rootRedirect, when set, point discovery at another origin.
+	home, rootRedirect string
+}
+
+type davProviderRequest struct {
+	Method, Path, Authorization, Host string
+}
+
+type davProviderCollection struct {
+	name, color string
+	components  []string
+	readOnly    bool
+	objects     map[string]davProviderObject
+	changes     map[string]int // member name -> revision of its latest change
+}
+
+type davProviderObject struct {
+	etag, data string
+}
+
+func newDAVProvider(username, password string) *davProvider {
+	return &davProvider{username: username, password: password, epoch: 1, collections: make(map[string]*davProviderCollection)}
+}
+
+const davProviderHome = "/calendars/alice/"
+
+func (p *davProvider) addCollection(slug, name, color string, components ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(components) == 0 {
+		components = []string{"VEVENT"}
+	}
+	p.collections[slug] = &davProviderCollection{name: name, color: color, components: components,
+		objects: make(map[string]davProviderObject), changes: make(map[string]int)}
+}
+
+func (p *davProvider) removeCollection(slug string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.collections, slug)
+}
+
+func (p *davProvider) rename(slug, name, color string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.collections[slug].name, p.collections[slug].color = name, color
+}
+
+func (p *davProvider) put(slug, member, data string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.revision++
+	c := p.collections[slug]
+	c.objects[member] = davProviderObject{etag: fmt.Sprintf(`"%s-%d"`, member, p.revision), data: data}
+	c.changes[member] = p.revision
+}
+
+func (p *davProvider) remove(slug, member string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.revision++
+	c := p.collections[slug]
+	delete(c.objects, member)
+	c.changes[member] = p.revision
+}
+
+func (p *davProvider) expireTokens() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.epoch++
+}
+
+func (p *davProvider) setPassword(password string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.password = password
+}
+
+func (p *davProvider) setBearer(token string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bearer = token
+}
+
+func (p *davProvider) setNoSync() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noSync = true
+}
+
+func (p *davProvider) setOAuth(handler http.HandlerFunc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.oauth = handler
+}
+
+func (p *davProvider) setForeignDiscovery(home, rootRedirect string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.home, p.rootRedirect = home, rootRedirect
+}
+
+func (p *davProvider) seen() []davProviderRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]davProviderRequest(nil), p.requests...)
+}
+
+func (p *davProvider) authorized(req *http.Request) bool {
+	if p.bearer != "" && req.Header.Get("Authorization") == "Bearer "+p.bearer {
+		return true
+	}
+	user, password, ok := req.BasicAuth()
+	return ok && p.password != "" && user == p.username && password == p.password
+}
+
+func (p *davProvider) token(c *davProviderCollection) string {
+	return fmt.Sprintf("https://provider.example.test/sync/%d/%d", p.epoch, p.revision)
+}
+
+func (p *davProvider) ctag(c *davProviderCollection) string {
+	latest := 0
+	for _, rev := range c.changes {
+		latest = max(latest, rev)
+	}
+	return fmt.Sprintf("ctag-%d-%s-%s", latest, c.name, c.color)
+}
+
+func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	p.mu.Lock()
+	oauth := p.oauth
+	p.mu.Unlock()
+	if strings.HasPrefix(req.URL.Path, "/oauth/") && oauth != nil {
+		oauth(w, req)
+		return
+	}
+	body, _ := io.ReadAll(req.Body)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, davProviderRequest{Method: req.Method, Path: req.URL.Path, Authorization: req.Header.Get("Authorization"), Host: req.Host})
+	if req.URL.Path == "/.well-known/caldav" {
+		http.Redirect(w, req, "/dav/", http.StatusMovedPermanently)
+		return
+	}
+	if !p.authorized(req) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="fixture"`)
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if req.Method != "PROPFIND" && req.Method != "REPORT" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	path := req.URL.Path
+	switch {
+	case path == "/" && p.rootRedirect != "":
+		http.Redirect(w, req, p.rootRedirect, http.StatusTemporaryRedirect)
+	case path == "/" || path == "/dav/":
+		p.multistatus(w, "", response(path, `<D:current-user-principal><D:href>/principals/alice/</D:href></D:current-user-principal>`))
+	case path == "/principals/alice/":
+		home := davProviderHome
+		if p.home != "" {
+			home = p.home
+		}
+		p.multistatus(w, "", response(path, `<C:calendar-home-set><D:href>`+html.EscapeString(home)+`</D:href></C:calendar-home-set>`))
+	case path == davProviderHome:
+		responses := []string{response(path, `<D:resourcetype><D:collection/></D:resourcetype>`)}
+		if req.Header.Get("Depth") == "1" {
+			slugs := make([]string, 0, len(p.collections))
+			for slug := range p.collections {
+				slugs = append(slugs, slug)
+			}
+			sort.Strings(slugs)
+			for _, slug := range slugs {
+				responses = append(responses, p.collectionResponse(slug))
+			}
+		}
+		p.multistatus(w, "", responses...)
+	case strings.HasPrefix(path, davProviderHome):
+		slug, member, _ := strings.Cut(strings.TrimPrefix(path, davProviderHome), "/")
+		c := p.collections[slug]
+		if c == nil || member != "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if req.Method == "PROPFIND" {
+			p.propfindCollection(w, req, slug, c)
+			return
+		}
+		p.report(w, string(body), slug, c)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func response(href, props string) string {
+	return `<D:response><D:href>` + html.EscapeString(href) + `</D:href><D:propstat><D:prop>` + props +
+		`</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`
+}
+
+func (p *davProvider) multistatus(w http.ResponseWriter, token string, responses ...string) {
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.WriteHeader(http.StatusMultiStatus)
+	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" `+
+		`xmlns:A="http://apple.com/ns/ical/" xmlns:CS="http://calendarserver.org/ns/">`+strings.Join(responses, ""))
+	if token != "" {
+		_, _ = io.WriteString(w, `<D:sync-token>`+html.EscapeString(token)+`</D:sync-token>`)
+	}
+	_, _ = io.WriteString(w, `</D:multistatus>`)
+}
+
+func (p *davProvider) collectionResponse(slug string) string {
+	c := p.collections[slug]
+	var comps strings.Builder
+	for _, comp := range c.components {
+		comps.WriteString(`<C:comp name="` + comp + `"/>`)
+	}
+	privileges := `<D:privilege><D:read/></D:privilege>`
+	if !c.readOnly {
+		privileges += `<D:privilege><D:write/></D:privilege>`
+	}
+	reports := `<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>`
+	if !p.noSync {
+		reports += `<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>`
+	}
+	props := `<D:resourcetype><D:collection/><C:calendar/></D:resourcetype><D:displayname>` + html.EscapeString(c.name) + `</D:displayname>` +
+		`<A:calendar-color>` + c.color + `FF</A:calendar-color><CS:getctag>` + p.ctag(c) + `</CS:getctag>` +
+		`<C:supported-calendar-component-set>` + comps.String() + `</C:supported-calendar-component-set>` +
+		`<D:current-user-privilege-set>` + privileges + `</D:current-user-privilege-set>` +
+		`<D:supported-report-set>` + reports + `</D:supported-report-set>`
+	return response(davProviderHome+slug+"/", props)
+}
+
+func (p *davProvider) propfindCollection(w http.ResponseWriter, req *http.Request, slug string, c *davProviderCollection) {
+	responses := []string{p.collectionResponse(slug)}
+	if req.Header.Get("Depth") == "1" {
+		for _, member := range sortedMembers(c) {
+			responses = append(responses, response(davProviderHome+slug+"/"+member, `<D:resourcetype/><D:getetag>`+
+				html.EscapeString(c.objects[member].etag)+`</D:getetag>`))
+		}
+	}
+	p.multistatus(w, "", responses...)
+}
+
+func sortedMembers(c *davProviderCollection) []string {
+	members := make([]string, 0, len(c.objects))
+	for member := range c.objects {
+		members = append(members, member)
+	}
+	sort.Strings(members)
+	return members
+}
+
+type davProviderReport struct {
+	XMLName   xml.Name
+	SyncToken string   `xml:"DAV: sync-token"`
+	Hrefs     []string `xml:"DAV: href"`
+}
+
+func (p *davProvider) report(w http.ResponseWriter, body, slug string, c *davProviderCollection) {
+	var report davProviderReport
+	if err := xml.Unmarshal([]byte(body), &report); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	base := davProviderHome + slug + "/"
+	switch report.XMLName.Local {
+	case "sync-collection":
+		if p.noSync {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		since := 0
+		if report.SyncToken != "" {
+			parts := strings.Split(strings.TrimPrefix(report.SyncToken, "https://provider.example.test/sync/"), "/")
+			epoch, _ := strconv.Atoi(parts[0])
+			if len(parts) != 2 || epoch != p.epoch {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `<?xml version="1.0"?><D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>`)
+				return
+			}
+			since, _ = strconv.Atoi(parts[1])
+		}
+		var responses []string
+		members := make([]string, 0, len(c.changes))
+		for member := range c.changes {
+			members = append(members, member)
+		}
+		sort.Strings(members)
+		for _, member := range members {
+			if c.changes[member] <= since {
+				continue
+			}
+			object, live := c.objects[member]
+			switch {
+			case live:
+				responses = append(responses, response(base+member, `<D:getetag>`+html.EscapeString(object.etag)+`</D:getetag>`))
+			case since > 0:
+				responses = append(responses, `<D:response><D:href>`+base+member+`</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`)
+			}
+		}
+		p.multistatus(w, p.token(c), responses...)
+	case "calendar-multiget":
+		var responses []string
+		for _, href := range report.Hrefs {
+			u, err := url.Parse(href)
+			if err != nil {
+				continue
+			}
+			member := strings.TrimPrefix(u.Path, base)
+			object, ok := c.objects[member]
+			if !ok {
+				responses = append(responses, `<D:response><D:href>`+html.EscapeString(href)+`</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`)
+				continue
+			}
+			responses = append(responses, response(base+member, `<D:getetag>`+html.EscapeString(object.etag)+`</D:getetag>`+
+				`<C:calendar-data>`+html.EscapeString(object.data)+`</C:calendar-data>`))
+		}
+		p.multistatus(w, "", responses...)
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func providerEvent(uid, summary, date string) string {
+	return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Provider//EN\r\nBEGIN:VEVENT\r\nUID:" + uid +
+		"\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:" + date + "\r\nSUMMARY:" + summary +
+		"\r\nX-PROVIDER-NOTE:keep me\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+}
+
+func providerTask(uid, summary string) string {
+	return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Provider//EN\r\nBEGIN:VTODO\r\nUID:" + uid +
+		"\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:" + summary + "\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+}

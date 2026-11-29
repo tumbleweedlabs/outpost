@@ -1,0 +1,143 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+
+	"golang.org/x/oauth2"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/providersync"
+)
+
+const (
+	davKind                   = "caldav"
+	davCredentialPurpose      = "dav_connection_credentials"
+	oauthGrantTokenPurpose    = "sync_oauth_grant_token"
+	oauthGrantVerifierPurpose = "sync_oauth_grant_verifier"
+	oauthClientSecretPurpose  = "sync_oauth_client_secret"
+	authBasic                 = "basic"
+	authOAuth                 = "oauth"
+	stateReauthorize          = "reauthorization_required"
+)
+
+// davCredential is the sealed secret of one DAV Sync Connection. It never
+// leaves the server.
+type davCredential struct {
+	Username     string    `json:"username,omitempty"`
+	Password     string    `json:"password,omitempty"`
+	AccessToken  string    `json:"access_token,omitempty"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
+	TokenType    string    `json:"token_type,omitempty"`
+	Expiry       time.Time `json:"expiry,omitzero"`
+}
+
+func (c davCredential) token() *oauth2.Token {
+	return &oauth2.Token{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, TokenType: c.TokenType, Expiry: c.Expiry}
+}
+
+func credentialFromToken(token *oauth2.Token) davCredential {
+	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: token.Expiry}
+}
+
+func sealDAVCredential(ctx context.Context, deps Dependencies, userID, recordID, purpose string, credential davCredential) (string, error) {
+	data, err := json.Marshal(credential)
+	if err != nil {
+		return "", err
+	}
+	defer clear(data)
+	return deps.Crypto().EncryptWithExistingUserDEK(ctx, userID, recordID, purpose, data)
+}
+
+func openDAVCredential(ctx context.Context, deps Dependencies, userID, recordID, purpose, cipher string) (davCredential, error) {
+	var credential davCredential
+	if cipher == "" {
+		return credential, errors.New("no credentials")
+	}
+	data, err := deps.Crypto().DecryptForUser(ctx, userID, recordID, purpose, cipher)
+	if err != nil {
+		return credential, err
+	}
+	defer clear(data)
+	return credential, json.Unmarshal(data, &credential)
+}
+
+// davServer resolves the discovery URL for a provider.
+func davServer(provider, raw string) (*url.URL, error) {
+	if preset, ok := providersync.Presets[provider]; ok {
+		raw = preset.ServerURL
+	} else if provider != providersync.ProviderGeneric {
+		return nil, NewProblem(422, "invalid_provider", "Choose iCloud, Fastmail, or another CalDAV server.")
+	}
+	server, err := outbound.URL(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, NewProblem(422, "invalid_server_url", err.Error())
+	}
+	return server, nil
+}
+
+func oauthConfig(ctx context.Context, deps Dependencies, app sqlcgen.SyncOauthApplication) (*oauth2.Config, error) {
+	cfg := &oauth2.Config{
+		ClientID: app.ClientID,
+		Endpoint: oauth2.Endpoint{AuthURL: app.AuthorizationUrl, TokenURL: app.TokenUrl},
+		Scopes:   strings.Fields(app.Scopes),
+	}
+	if deps.Config != nil {
+		if current := deps.Config(); current != nil {
+			cfg.RedirectURL = current.PublicURL + syncOAuthCallbackPath
+		}
+	}
+	if app.ClientSecretCipher != "" {
+		secret, err := deps.Crypto().DecryptForInstance(ctx, app.ID, oauthClientSecretPurpose, app.ClientSecretCipher)
+		if err != nil {
+			return nil, errors.New("The OAuth application secret could not be read. Ask an Admin to enter it again.")
+		}
+		cfg.ClientSecret = string(secret)
+		clear(secret)
+	}
+	return cfg, nil
+}
+
+// oauthContext routes token requests through the Instance outbound policy.
+func oauthContext(ctx context.Context, policy outbound.Policy) context.Context {
+	return context.WithValue(ctx, oauth2.HTTPClient, policy.Client())
+}
+
+// refreshDAVToken renews an expired or rejected access token. It returns
+// providersync.ErrUnauthorized when the provider refuses the refresh token.
+func refreshDAVToken(ctx context.Context, deps Dependencies, policy outbound.Policy, app sqlcgen.SyncOauthApplication, credential davCredential) (davCredential, error) {
+	if credential.RefreshToken == "" {
+		return credential, providersync.ErrUnauthorized
+	}
+	cfg, err := oauthConfig(ctx, deps, app)
+	if err != nil {
+		return credential, err
+	}
+	expired := credential.token()
+	expired.Expiry = time.Unix(1, 0)
+	token, err := cfg.TokenSource(oauthContext(ctx, policy), expired).Token()
+	if err != nil {
+		var retrieve *oauth2.RetrieveError
+		if errors.As(err, &retrieve) {
+			return credential, providersync.ErrUnauthorized
+		}
+		return credential, errors.New("Could not reach the OAuth provider to renew access.")
+	}
+	renewed := credentialFromToken(token)
+	if renewed.RefreshToken == "" {
+		renewed.RefreshToken = credential.RefreshToken
+	}
+	return renewed, nil
+}
+
+func davAuthorizer(kind string, credential davCredential) providersync.Authorizer {
+	if kind == authOAuth {
+		return providersync.BearerToken(credential.AccessToken)
+	}
+	return providersync.BasicAuth{Username: credential.Username, Password: credential.Password}
+}
