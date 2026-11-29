@@ -13,10 +13,17 @@ import (
 )
 
 // RejectedError means the provider refused a change, for example because the
-// account may not write to the Calendar or Address Book. Retrying the same change cannot help.
-type RejectedError struct{ Status int }
+// account may not write to the Calendar or Address Book. Retrying the same
+// change cannot help.
+type RejectedError struct {
+	Status  int
+	Message string // the provider's own explanation, when it gave one
+}
 
 func (e RejectedError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
 	if e.Status == http.StatusForbidden {
 		return "The provider does not allow this account to make this change."
 	}
@@ -28,6 +35,9 @@ func (e RejectedError) Error() string {
 type TemporaryError struct{ Status int }
 
 func (e TemporaryError) Error() string {
+	if e.Status == 0 {
+		return "Could not reach the provider to send the change. Outpost will try again."
+	}
 	return fmt.Sprintf("The provider could not take the change right now (HTTP %d). Outpost will try again.", e.Status)
 }
 

@@ -290,7 +290,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [shellAction, pending, eventForm, calendarForm, importOpen, searching, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, overlay !== null, shortcuts);
 
-  async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' = 'editor') {
+  async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' | 'response' = 'editor') {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
