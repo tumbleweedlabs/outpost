@@ -890,6 +890,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "read_only": {
+            "description": "Whether this Calendar rejects local event mutations.",
+            "type": "boolean"
+          },
           "slug": {
             "type": "string"
           }
@@ -900,6 +904,7 @@
           "slug",
           "color",
           "hidden",
+          "read_only",
           "order",
           "etag"
         ],

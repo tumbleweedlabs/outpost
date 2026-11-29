@@ -2701,6 +2701,8 @@ export interface components {
              * @description Display order shared with native Calendar clients. Lower values appear first.
              */
             order: number;
+            /** @description Whether this Calendar rejects local event mutations. */
+            read_only: boolean;
             slug: string;
         };
         CapabilityOutputBody: {
