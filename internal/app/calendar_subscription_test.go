@@ -8,17 +8,16 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -571,29 +570,8 @@ func TestCalendarSubscriptionOutboundPolicyHTTP(t *testing.T) {
 // writable and visible to DAV clients.
 func TestCalendarSubscriptionUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	oldVersion := ""
-	found := false
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		name := entry.Name()
-		if strings.HasSuffix(name, "_calendar_subscriptions.sql") {
-			found = true
-			break
-		}
-		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[name] = &fstest.MapFile{Data: data}
-		version, _, _ := strings.Cut(name, "_")
-		oldVersion = strings.TrimLeft(version, "0")
-	}
-	if !found || oldVersion == "" {
-		t.Fatal("could not identify the schema before Calendar subscriptions")
-	}
+	previous := testutil.MigrationsBefore(t, "calendar_subscriptions")
+	oldVersion := strconv.FormatInt(testutil.MigrationVersionBefore(t, "calendar_subscriptions"), 10)
 
 	dir := t.TempDir()
 	old := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))

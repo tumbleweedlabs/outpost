@@ -1,16 +1,14 @@
 package app_test
 
 import (
-	"io/fs"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -246,17 +244,7 @@ func contactIsolationTarget(card bool) func(*testing.T, isolationFixture) isolat
 }
 
 func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00025_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	migrations := testutil.MigrationsBefore(t, "local_contacts")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "contacts-upgrade@example.test", "contacts-upgrade", isolationPassword)
@@ -281,9 +269,10 @@ func TestLocalContactsUpgradePreservesWorkspace(t *testing.T) {
 	if got.ID != eventID || got.CalendarID != calendarID || got.ICalendar != gardenEvent || got.Start != "2027-03-14" {
 		t.Fatal("existing Calendar event changed across Contacts migration")
 	}
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v24-*.db"))
+	version := testutil.MigrationVersionBefore(t, "local_contacts")
+	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version 24 pre-migration backup, got %v (%v)", backups, err)
+		t.Fatalf("expected one version %d pre-migration backup, got %v (%v)", version, backups, err)
 	}
 	resp, body = doJSONReq(t, upgraded, "POST", addressBooksPath, map[string]string{"name": "New after upgrade"}, cookie, sameOriginHeaders(upgraded))
 	assertAccountStatus(t, resp, body, 201, "")
