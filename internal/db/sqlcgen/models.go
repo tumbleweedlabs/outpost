@@ -219,20 +219,21 @@ type DavCollection struct {
 }
 
 type DavConnection struct {
-	ConnectionID       string         `json:"connection_id"`
-	Provider           string         `json:"provider"`
-	AccountLabel       string         `json:"account_label"`
-	ServerUrl          string         `json:"server_url"`
-	Origin             string         `json:"origin"`
-	AuthKind           string         `json:"auth_kind"`
-	OauthApplicationID sql.NullString `json:"oauth_application_id"`
-	CredentialCipher   string         `json:"credential_cipher"`
-	CalendarHomeUrl    string         `json:"calendar_home_url"`
-	AddressbookHomeUrl string         `json:"addressbook_home_url"`
-	ReadOnly           bool           `json:"read_only"`
-	WebhookSeq         int64          `json:"webhook_seq"`
-	WebhookSyncedSeq   int64          `json:"webhook_synced_seq"`
-	GrantReadOnly      bool           `json:"grant_read_only"`
+	ConnectionID         string         `json:"connection_id"`
+	Provider             string         `json:"provider"`
+	AccountLabel         string         `json:"account_label"`
+	ServerUrl            string         `json:"server_url"`
+	Origin               string         `json:"origin"`
+	AuthKind             string         `json:"auth_kind"`
+	OauthApplicationID   sql.NullString `json:"oauth_application_id"`
+	CredentialCipher     string         `json:"credential_cipher"`
+	CalendarHomeUrl      string         `json:"calendar_home_url"`
+	AddressbookHomeUrl   string         `json:"addressbook_home_url"`
+	ReadOnly             bool           `json:"read_only"`
+	WebhookSeq           int64          `json:"webhook_seq"`
+	WebhookSyncedSeq     int64          `json:"webhook_synced_seq"`
+	GrantReadOnly        bool           `json:"grant_read_only"`
+	ContactsScopeMissing bool           `json:"contacts_scope_missing"`
 }
 
 type DavObject struct {
@@ -389,6 +390,12 @@ type GoogleCalendarItem struct {
 	CollectionID string `json:"collection_id"`
 	GoogleID     string `json:"google_id"`
 	IcalUid      string `json:"ical_uid"`
+	Data         string `json:"data"`
+}
+
+type GoogleContact struct {
+	CollectionID string `json:"collection_id"`
+	ResourceName string `json:"resource_name"`
 	Data         string `json:"data"`
 }
 

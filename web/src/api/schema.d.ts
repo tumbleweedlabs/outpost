@@ -2770,7 +2770,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Connect a Google account and follow Calendars */
+        /** Connect a Google account and follow Calendars and Contacts */
         post: operations["createGoogleConnection"];
         delete?: never;
         options?: never;
@@ -3538,6 +3538,8 @@ export interface components {
             name: string;
         };
         CreateGoogleConnectionRequest: {
+            /** @description The Google Contacts Address Book from discovery, to follow it. */
+            address_books?: components["schemas"]["DiscoveredAddressBook"][] | null;
             /** @description Calendars from discovery to follow. Others stay available in Settings. */
             calendars: components["schemas"]["DiscoveredCalendar"][] | null;
             /** @description Completed Google sign-in from the shared OAuth flow. */
@@ -3598,6 +3600,13 @@ export interface components {
         DavDiscoverOutputBody: {
             address_books: components["schemas"]["DiscoveredAddressBook"][] | null;
             calendars: components["schemas"]["DiscoveredCalendar"][] | null;
+            /**
+             * @description Google accounts only. sign_in_again: the account did not allow Outpost to see its contacts. admin_required: the Google sign-in option does not ask for contacts, so an Admin must add the Contacts scope first. unavailable: Google Contacts could not be reached; contacts_detail says why.
+             * @enum {string}
+             */
+            contacts_access?: "available" | "sign_in_again" | "admin_required" | "unavailable";
+            /** @description Google accounts only: why Google Contacts could not be reached. */
+            contacts_detail?: string;
         };
         DavExposureBody: {
             /** @description True lets native CalDAV and CardDAV clients find and use the collection. False removes it from discovery and refuses direct requests. */
@@ -5527,6 +5536,11 @@ export interface components {
              * @description Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts.
              */
             conflicts?: number;
+            /**
+             * @description Google accounts only. available: Outpost can read the account's contacts. sign_in_again: the account did not allow Outpost to see its contacts; sign in again with startSyncOAuth and connection_id to add them. admin_required: the Google sign-in option does not ask for contacts; an Admin must add the Contacts scope to it first.
+             * @enum {string}
+             */
+            contacts_access?: "available" | "sign_in_again" | "admin_required";
             detail?: string;
             /**
              * Format: int64
