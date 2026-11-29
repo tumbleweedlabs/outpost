@@ -4,16 +4,13 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -342,17 +339,7 @@ func TestContactImportDiscardsSourceAfterPermanentFailure(t *testing.T) {
 }
 
 func TestContactImportUpgradePreservesGroups(t *testing.T) {
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00031_" {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
-	}
+	migrations := testutil.MigrationsBefore(t, "preserve_imported_group_names")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "import-upgrade@example.test", "import-upgrade", isolationPassword)

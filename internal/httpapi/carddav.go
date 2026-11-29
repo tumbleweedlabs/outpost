@@ -124,10 +124,16 @@ func (o davAddressObject) name() string {
 
 // The DAV ETag is the browser ETag, so both identify the same card version.
 func (o davAddressObject) etag() string {
-	if o.isGroup() {
-		return contactGroupETag(o.group.ID, o.group.Version)
+	return davAddressObjectETag(o.id(), o.version())
+}
+
+// davAddressObjectETag matches the browser ETag of the Contact or Contact
+// Group the ID names, so listings and GET agree without loading the card.
+func davAddressObjectETag(objectID string, version int64) string {
+	if strings.HasPrefix(objectID, string(id.PrefixContactGroup)+"_") {
+		return contactGroupETag(objectID, version)
 	}
-	return contactVersionETag(o.contact.ID, o.contact.Version)
+	return contactVersionETag(objectID, version)
 }
 
 func davCardName(objectID string, name sql.NullString) string {

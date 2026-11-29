@@ -3,14 +3,12 @@ package app_test
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -223,17 +221,7 @@ func TestContactSearchWorkspaceIsolation(t *testing.T) {
 }
 
 func TestContactSearchBackfillAndBatch(t *testing.T) {
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00032_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	migrations := testutil.MigrationsBefore(t, "contacts_search")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "search-upgrade@example.test", "search-upgrade", isolationPassword)

@@ -5,6 +5,9 @@
 - Tickets land through a queue with one CI pass per PR. Arm auto-merge and
   the queue updates the branch, runs the required checks, and merges
   (ADR-0024).
+- A ticket's migration takes the next free number when its branch is updated.
+  `scripts/renumber-migrations origin/master` renames a colliding migration,
+  and CI fails a branch with a duplicate or skipped number (ADR-0025).
 
 - Unnamed Share Links follow the current item name. Expired and revoked links
   appear in a read-only Archive with dates.

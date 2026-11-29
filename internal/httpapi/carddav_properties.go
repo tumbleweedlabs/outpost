@@ -137,7 +137,7 @@ func (d cardDAVRequest) cardProperties(objectID string, version, byteLength int6
 	return []dav.Element{
 		dav.Property("resourcetype"),
 		dav.Property("current-user-principal", dav.TextProperty("href", davPrincipalPath(d.handle))),
-		dav.TextProperty("getetag", contactVersionETag(objectID, version)),
+		dav.TextProperty("getetag", davAddressObjectETag(objectID, version)),
 		dav.TextProperty("getcontenttype", cardContentType),
 		dav.TextProperty("getcontentlength", strconv.FormatInt(byteLength, 10)),
 	}

@@ -128,12 +128,19 @@ func readDAVCard(w http.ResponseWriter, r *http.Request) (contacts.ImportEntry, 
 	if err != nil {
 		return entry, cardDAVError(http.StatusForbidden, "valid-address-data")
 	}
-	if entry.Group {
-		if _, err := validateGroupName(entry.Name); err != nil {
-			return entry, cardDAVError(http.StatusForbidden, "valid-address-data")
-		}
-	}
 	return entry, nil
+}
+
+// davGroupCard projects a group card and trims its name as the browser does.
+func davGroupCard(card string) (contacts.GroupCard, error) {
+	projected, err := contacts.ParseGroupCard(card)
+	if err == nil {
+		projected.Name, err = validateGroupName(projected.Name)
+	}
+	if err != nil {
+		return projected, cardDAVError(http.StatusForbidden, "valid-address-data")
+	}
+	return projected, nil
 }
 
 func (d cardDAVRequest) uidConflict(ctx context.Context, q *sqlcgen.Queries, book sqlcgen.AddressBook, uid string) error {
@@ -155,9 +162,9 @@ func (d cardDAVRequest) createCard(ctx context.Context, q *sqlcgen.Queries, book
 		return "", err
 	}
 	if entry.Group {
-		projected, err := contacts.ParseGroupCard(entry.Card)
+		projected, err := davGroupCard(entry.Card)
 		if err != nil {
-			return "", cardDAVError(http.StatusForbidden, "valid-address-data")
+			return "", err
 		}
 		groupID, err := id.New(id.PrefixContactGroup)
 		if err != nil {
@@ -194,9 +201,9 @@ func (d cardDAVRequest) replaceCard(ctx context.Context, q *sqlcgen.Queries, cur
 	if err != nil {
 		return "", err
 	}
-	after, err := contacts.ParseGroupCard(entry.Card)
+	after, err := davGroupCard(entry.Card)
 	if err != nil {
-		return "", cardDAVError(http.StatusForbidden, "valid-address-data")
+		return "", err
 	}
 	row, err := persistContactGroupUpdate(ctx, d.deps, q, current.group, after.Name, entry.Card,
 		memberDifference(after.MemberUIDs, before.MemberUIDs), memberDifference(before.MemberUIDs, after.MemberUIDs))

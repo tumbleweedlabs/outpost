@@ -1,18 +1,15 @@
 package app_test
 
 import (
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -63,17 +60,7 @@ func TestNotesTreeReportsCaseEquivalentCollision(t *testing.T) {
 
 func TestNotesTreeUpgradePreservesOutsideFiles(t *testing.T) {
 	t.Parallel()
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00022_" {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
-	}
+	migrations := testutil.MigrationsBefore(t, "notes_tree")
 	f := newIsolationFixture(t, testutil.WithMigrationsFS(migrations))
 	root := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Notes")
 
