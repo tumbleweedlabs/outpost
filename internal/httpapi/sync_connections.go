@@ -45,6 +45,7 @@ type SyncConnectionResource struct {
 	Conflicts      int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
 	Webhooks       string                   `json:"webhooks,omitempty" enum:"off,pending,active,failed" doc:"Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues)."`
 	WebhooksDetail string                   `json:"webhooks_detail,omitempty" doc:"Why Google refused to notify Outpost, when webhooks failed."`
+	ConflictPolicy string                   `json:"conflict_policy,omitempty" enum:"review,remote_wins,local_wins" doc:"Provider accounts only. How a version collision is settled: review keeps the provider copy and saves the local edit as a Sync Conflict, remote_wins keeps the provider copy without saving the edit, and local_wins sends the edit again against the provider's new version. A change the provider refuses is always kept for review."`
 }
 
 type syncFeedURL struct {
