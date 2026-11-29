@@ -8,9 +8,11 @@ export function selectionLabel(count: number) {
   return count === 1 ? '1 Contact' : `${count} Contacts`;
 }
 
-export function BulkContactDialog({ action, count, destinations, moreBooks, close, confirm }: {
+export function BulkContactDialog({ action, count, synced, destinations, moreBooks, close, confirm }: {
   action: BulkAction;
   count: number;
+  /** The source Address Book syncs with a provider, which a move or delete also changes. */
+  synced?: boolean;
   destinations: AddressBook[];
   moreBooks?: { load: () => void; pending: boolean };
   close: () => void;
@@ -37,7 +39,9 @@ export function BulkContactDialog({ action, count, destinations, moreBooks, clos
       <p id={descriptionID}>{action === 'copy'
         ? 'Each copy is a new, editable Contact with the same details. Group memberships are not copied.'
         : move ? 'Moving removes the selected Contacts from their Groups in this Address Book.'
-          : 'The selected Contacts and their Group memberships will be permanently deleted.'}</p>
+          : 'The selected Contacts and their Group memberships will be permanently deleted.'}
+        {synced && action !== 'copy' && ' They will also be deleted from the provider account this Address Book syncs with.'}
+        {move && destination?.sync_connection_id && ` They will be added to the provider account ${destination.name} syncs with.`}</p>
       <form aria-labelledby={headingID} onSubmit={(event) => {
         event.preventDefault();
         if (move && !destination) return;

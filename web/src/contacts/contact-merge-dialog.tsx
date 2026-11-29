@@ -6,9 +6,11 @@ import type { components } from '../api/schema';
 
 export type MergeChoice = components['schemas']['MergeContactSelection'] & { name: string };
 
-export function ContactMergeDialog({ choices, userID, close, confirm }: {
+export function ContactMergeDialog({ choices, userID, synced, close, confirm }: {
   choices: MergeChoice[];
   userID: string;
+  /** The Address Book syncs with a provider, which also loses the removed Contacts. */
+  synced?: boolean;
   close: (selectionChanged: boolean) => void;
   confirm: (survivorID: string) => void;
 }) {
@@ -47,7 +49,8 @@ export function ContactMergeDialog({ choices, userID, close, confirm }: {
     <dialog ref={dialog} className="contact-merge-dialog" aria-labelledby={headingID}
       aria-describedby={descriptionID} onClose={() => close(stale)}>
       <h1 id={headingID}>Merge Contacts</h1>
-      <p id={descriptionID}>Details and Group memberships will be combined. The other {choices.length === 2 ? 'Contact' : choices.length - 1 + ' Contacts'} will be permanently removed.</p>
+      <p id={descriptionID}>Details and Group memberships will be combined. The other {choices.length === 2 ? 'Contact' : choices.length - 1 + ' Contacts'} will be permanently removed.
+        {synced && ' The provider account this Address Book syncs with will get the same change.'}</p>
       <form onSubmit={(event) => {
         event.preventDefault();
         if (!selected || stale || !preview.isSuccess) return;

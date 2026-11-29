@@ -109,6 +109,25 @@ func groupEndIndex(lines []string) int {
 	return end
 }
 
+// groupMemberKind follows the group's own marker: an Apple
+// X-ADDRESSBOOKSERVER-KIND group lists X-ADDRESSBOOKSERVER-MEMBER lines and a
+// KIND:group card lists MEMBER lines, whatever its VERSION says. A card with
+// neither marker falls back to its version.
+func groupMemberKind(lines []string) string {
+	for _, line := range lines {
+		switch _, _, kind, _ := property(line); kind {
+		case appleGroupKind:
+			return appleMember
+		case "KIND":
+			return "MEMBER"
+		}
+	}
+	if cardVersion(lines) == "3.0" {
+		return appleMember
+	}
+	return "MEMBER"
+}
+
 // EditGroupCard rewrites only a renamed FN and affected MEMBER lines. Keep
 // the original representation, parameters, folding and unrelated extensions.
 // The caller supplies a previously validated group card and normalized UIDs.
@@ -123,11 +142,8 @@ func EditGroupCard(card string, name *string, add, remove []string) string {
 	if strings.HasSuffix(lines[0], "\r\n") {
 		ending = "\r\n"
 	}
-	memberKind := "MEMBER"
 	renameFN, renameN := name, name
-	if cardVersion(lines) == "3.0" {
-		memberKind = appleMember
-	}
+	memberKind := groupMemberKind(lines)
 	endIndex := groupEndIndex(lines)
 	rewrite := func(line, head, value string) string {
 		if strings.HasSuffix(line, "\r\n") {
