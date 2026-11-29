@@ -7560,6 +7560,20 @@
               "reauthorization_required"
             ],
             "type": "string"
+          },
+          "webhooks": {
+            "description": "Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues).",
+            "enum": [
+              "off",
+              "pending",
+              "active",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "webhooks_detail": {
+            "description": "Why Google refused to notify Outpost, when webhooks failed.",
+            "type": "string"
           }
         },
         "required": [
@@ -7811,6 +7825,10 @@
             "minimum": 5,
             "type": "integer"
           },
+          "google_webhooks": {
+            "description": "Omit to keep the current value. Turning webhooks on needs a public HTTPS OUTPOST_PUBLIC_URL.",
+            "type": "boolean"
+          },
           "idle_poll_minutes": {
             "description": "Omit to keep the current value.",
             "format": "int64",
@@ -7854,6 +7872,25 @@
             "minimum": 5,
             "type": "integer"
           },
+          "google_webhook_url": {
+            "description": "The address Google sends notifications to.",
+            "readOnly": true,
+            "type": "string"
+          },
+          "google_webhooks": {
+            "description": "Whether Google Calendar accounts ask Google to notify Outpost of changes. Polling continues either way.",
+            "type": "boolean"
+          },
+          "google_webhooks_available": {
+            "description": "Whether Google can reach this Instance. Webhooks need a public HTTPS OUTPOST_PUBLIC_URL.",
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "google_webhooks_unavailable_reason": {
+            "description": "Why webhooks cannot be turned on, when they cannot.",
+            "readOnly": true,
+            "type": "string"
+          },
           "idle_poll_minutes": {
             "description": "Provider polling interval while the User is away.",
             "format": "int64",
@@ -7877,7 +7914,9 @@
           "feed_poll_minutes",
           "active_poll_minutes",
           "idle_poll_minutes",
-          "private_origins"
+          "private_origins",
+          "google_webhooks",
+          "google_webhooks_available"
         ],
         "type": "object"
       },
