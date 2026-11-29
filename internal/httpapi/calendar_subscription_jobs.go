@@ -50,6 +50,9 @@ func RegisterCalendarSubscriptionJobs(manager *jobs.Manager, deps Dependencies) 
 	}); err != nil {
 		return err
 	}
+	if err := registerDAVJobs(manager, deps); err != nil {
+		return err
+	}
 	return manager.SchedulePeriodic(jobs.PeriodicSpec{
 		Kind: pollFeedsJob, Pool: jobs.PoolMaintenance, Interval: time.Minute,
 		DedupeKey: "periodic:" + pollFeedsJob, MaxAttempts: 1,

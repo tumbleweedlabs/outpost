@@ -1,0 +1,184 @@
+-- name: GetSyncConnectionKind :one
+SELECT kind FROM sync_connections WHERE workspace_id = ? AND id = ?;
+
+-- name: CreateDAVConnection :exec
+INSERT INTO dav_connections (connection_id, provider, account_label, server_url, origin, auth_kind,
+    oauth_application_id, credential_cipher, calendar_home_url)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetDAVConnection :one
+SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
+    d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
+    d.credential_cipher, d.calendar_home_url, u.id AS user_id, u.status AS user_status
+FROM sync_connections sc
+JOIN dav_connections d ON d.connection_id = sc.id
+JOIN workspaces w ON w.id = sc.workspace_id
+JOIN users u ON u.id = w.user_id
+WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav';
+
+-- name: ListDAVConnections :many
+SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
+    d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable
+FROM sync_connections sc
+JOIN dav_connections d ON d.connection_id = sc.id
+LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
+WHERE sc.workspace_id = sqlc.arg(workspace_id) AND sc.id > sqlc.arg(after_id)
+ORDER BY sc.id LIMIT sqlc.arg(page_size);
+
+-- name: UpdateDAVCredentials :exec
+UPDATE dav_connections SET credential_cipher = sqlc.arg(credential_cipher),
+    oauth_application_id = sqlc.arg(oauth_application_id), account_label = sqlc.arg(account_label)
+WHERE connection_id = sqlc.arg(connection_id)
+  AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = sqlc.arg(workspace_id));
+
+-- name: SetDAVCalendarHome :exec
+UPDATE dav_connections SET calendar_home_url = ? WHERE connection_id = ?;
+
+-- name: SetSyncConnectionState :exec
+UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?;
+
+-- Polling skips connections that wait for the User to reauthorize them.
+-- name: ListDueDAVConnections :many
+SELECT sc.id, sc.workspace_id, sc.last_attempt_at FROM sync_connections sc
+JOIN dav_connections d ON d.connection_id = sc.id
+JOIN workspaces w ON w.id = sc.workspace_id
+JOIN users u ON u.id = w.user_id
+LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
+WHERE sc.kind = 'caldav' AND u.status = 'active' AND d.credential_cipher <> ''
+    AND sc.state <> 'reauthorization_required'
+    AND sc.last_attempt_at <= sqlc.arg(due_before)
+    AND coalesce(j.status, '') NOT IN ('queued', 'running')
+ORDER BY sc.last_attempt_at, sc.id LIMIT 50;
+
+-- name: UpsertDAVCollection :one
+INSERT INTO dav_collections (id, connection_id, workspace_id, pillar, href, remote_name, remote_color, remote_writable)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (connection_id, href) DO UPDATE SET
+    remote_name = excluded.remote_name, remote_color = excluded.remote_color,
+    remote_writable = excluded.remote_writable, available = TRUE
+RETURNING *;
+
+-- name: ListDAVCollections :many
+SELECT * FROM dav_collections WHERE workspace_id = ? AND connection_id = ? ORDER BY remote_name, id;
+
+-- name: GetDAVCollection :one
+SELECT * FROM dav_collections WHERE workspace_id = ? AND id = ?;
+
+-- name: GetDAVCollectionForCalendar :one
+SELECT * FROM dav_collections WHERE workspace_id = ? AND calendar_id = ?;
+
+-- name: MarkDAVCollectionUnavailable :exec
+UPDATE dav_collections SET available = FALSE WHERE workspace_id = ? AND id = ?;
+
+-- name: FollowDAVCollection :one
+UPDATE dav_collections SET calendar_id = sqlc.arg(calendar_id), sync_token = '', ctag = '', state = '', detail = '',
+    name_preference = FALSE, color_preference = FALSE, allow_empty = FALSE
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
+-- name: UnfollowDAVCollection :exec
+UPDATE dav_collections SET calendar_id = NULL, sync_token = '', ctag = '', state = '', detail = '', allow_empty = FALSE
+WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteDAVCollection :exec
+DELETE FROM dav_collections WHERE workspace_id = ? AND id = ?;
+
+-- name: SaveDAVCollectionCursor :exec
+UPDATE dav_collections SET sync_token = ?, ctag = ?, state = ?, detail = ?, allow_empty = FALSE
+WHERE workspace_id = ? AND id = ?;
+
+-- name: SetDAVCollectionState :exec
+UPDATE dav_collections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?;
+
+-- name: AllowDAVCollectionEmpty :exec
+UPDATE dav_collections SET allow_empty = TRUE WHERE workspace_id = ? AND id = ?;
+
+-- name: SetDAVCollectionPreferences :exec
+UPDATE dav_collections SET name_preference = name_preference OR sqlc.arg(name_preference),
+    color_preference = color_preference OR sqlc.arg(color_preference)
+WHERE workspace_id = sqlc.arg(workspace_id) AND calendar_id = sqlc.arg(calendar_id);
+
+-- name: SetSyncedCalendarDisplay :one
+UPDATE calendars SET name = sqlc.arg(name), color = sqlc.arg(color), version = version + 1
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
+-- name: LinkDAVCalendar :one
+UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = TRUE, dav_exposed = FALSE,
+    color = sqlc.arg(color)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
+
+-- name: ListDAVObjects :many
+SELECT * FROM dav_objects WHERE collection_id = ?;
+
+-- name: UpsertDAVObject :exec
+INSERT INTO dav_objects (collection_id, href, etag, kind, event_id) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (collection_id, href) DO UPDATE SET etag = excluded.etag, kind = excluded.kind, event_id = excluded.event_id;
+
+-- name: DeleteDAVObject :exec
+DELETE FROM dav_objects WHERE collection_id = ? AND href = ?;
+
+-- name: DeleteDAVObjects :exec
+DELETE FROM dav_objects WHERE collection_id = ?;
+
+-- name: CountSyncConnectionEvents :one
+SELECT count(*) FROM calendar_events e
+JOIN calendars c ON c.id = e.calendar_id AND c.workspace_id = e.workspace_id
+WHERE c.workspace_id = ? AND c.sync_connection_id = ?;
+
+-- name: ListSyncConnectionCalendars :many
+SELECT * FROM calendars WHERE workspace_id = ? AND sync_connection_id = ? ORDER BY id;
+
+-- name: ClearUnreadableDAVCredentials :exec
+UPDATE dav_connections SET credential_cipher = ''
+WHERE connection_id IN (
+    SELECT sc.id FROM sync_connections sc JOIN workspaces w ON w.id = sc.workspace_id
+    WHERE w.user_id = sqlc.arg(user_id)
+);
+
+-- name: MarkDAVConnectionsForRecovery :exec
+UPDATE sync_connections SET state = 'reauthorization_required',
+    detail = 'The saved credentials could not be recovered. Reauthorize the connection to resume sync.'
+WHERE kind = 'caldav' AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
+
+-- name: DeleteUserSyncOAuthGrants :exec
+DELETE FROM sync_oauth_grants WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
+
+-- name: CreateSyncOAuthApplication :one
+INSERT INTO sync_oauth_applications (id, provider, name, authorization_url, token_url, client_id,
+    client_secret_cipher, scopes, server_url)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+
+-- name: UpdateSyncOAuthApplication :one
+UPDATE sync_oauth_applications SET name = ?, authorization_url = ?, token_url = ?, client_id = ?,
+    client_secret_cipher = ?, scopes = ?, server_url = ?, revision = revision + 1
+WHERE id = ? RETURNING *;
+
+-- name: ListSyncOAuthApplications :many
+SELECT * FROM sync_oauth_applications ORDER BY name, id;
+
+-- name: GetSyncOAuthApplication :one
+SELECT * FROM sync_oauth_applications WHERE id = ?;
+
+-- name: DeleteSyncOAuthApplication :exec
+DELETE FROM sync_oauth_applications WHERE id = ?;
+
+-- name: ClearSyncOAuthClientSecrets :execrows
+UPDATE sync_oauth_applications SET client_secret_cipher = '' WHERE client_secret_cipher <> '';
+
+-- name: CreateSyncOAuthGrant :exec
+INSERT INTO sync_oauth_grants (id, workspace_id, application_id, connection_id, state_hash, verifier_cipher, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetSyncOAuthGrantByState :one
+SELECT * FROM sync_oauth_grants WHERE state_hash = ?;
+
+-- name: GetSyncOAuthGrant :one
+SELECT * FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?;
+
+-- name: CompleteSyncOAuthGrant :exec
+UPDATE sync_oauth_grants SET token_cipher = ?, state_hash = 'used:' || id WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteSyncOAuthGrant :exec
+DELETE FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteExpiredSyncOAuthGrants :exec
+DELETE FROM sync_oauth_grants WHERE expires_at <= ?;
