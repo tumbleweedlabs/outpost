@@ -79,6 +79,19 @@
   destination Group that already references a moved Contact's UID gains that
   Contact as a member. A rejection for an individual Contact includes its ID.
 
+- Import vCard 3.0 and 4.0 files into Contacts. Preview UID collisions and
+  malformed entries, choose or create an Address Book, then skip, update, or
+  duplicate existing cards. Import reports reading, saving, and completion.
+  A new Address Book and its imported cards are saved together. Cards retain
+  custom fields, embedded photos, and separate group cards. Download an
+  Address Book, Contact Group with its members, selected Contacts, or a single
+  Contact.
+- Use `POST /api/v1/contacts/import/preview` and
+  `POST /api/v1/contacts/import` to preview and queue an import. The latter
+  returns a job URL. Use `GET .../{id}/export` on Address Books, Contact
+  Groups, and Contacts, or `POST /api/v1/contacts/export` with
+  `contact_ids` for selections. All exports return a `text/vcard` attachment.
+
 ## v0.1.0-alpha
 
 The first Outpost dogfood release includes the Phase 0 account and Instance

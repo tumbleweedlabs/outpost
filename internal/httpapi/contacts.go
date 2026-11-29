@@ -169,15 +169,11 @@ func registerContacts(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, err
 		}
-		fields, _ := contacts.Project(card)
-		row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
-			ID: contactID, WorkspaceID: p.WorkspaceID, AddressBookID: in.ID, Uid: uid,
-			FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
-		})
+		row, err := insertContactCard(ctx, deps, q, p.WorkspaceID, in.ID, contactID, uid, card)
 		if err != nil {
 			return nil, err
 		}
-		return contactResponse(row), recordContact(ctx, deps, q, row, wsync.OpUpsert)
+		return contactResponse(row), nil
 	})
 	huma.Register(api, contactsOperation("getContact", "GET", cardsPath, "Get a Contact"), func(ctx context.Context, in *ContactIDInput) (*contactOutput, error) {
 		p, store, err := contactsStore(ctx, deps)
@@ -350,18 +346,8 @@ func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput
 		if err != nil {
 			return err
 		}
-		if card == current.Card {
-			row = current
-			return nil
-		}
-		fields, _ := contacts.Project(card)
-		row, err = q.UpdateContact(ctx, sqlcgen.UpdateContactParams{
-			WorkspaceID: p.WorkspaceID, ID: in.ID, FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
-		})
-		if err != nil {
-			return err
-		}
-		return recordContact(ctx, deps, q, row, wsync.OpUpsert)
+		row, err = replaceContactCard(ctx, deps, q, current, card)
+		return err
 	})
 	return row, err
 }
@@ -388,6 +374,34 @@ func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 		return err
 	}
 	return recordContact(ctx, deps, q, row, wsync.OpDelete)
+}
+
+// Both authored edits and portable-data ingestion go through these writers.
+func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, card string) (sqlcgen.Contact, error) {
+	fields, _ := contacts.Project(card)
+	row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
+		ID: contactID, WorkspaceID: workspace, AddressBookID: bookID, Uid: uid,
+		FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
+	})
+	if err != nil {
+		return row, err
+	}
+	return row, recordContact(ctx, deps, q, row, wsync.OpUpsert)
+}
+
+func replaceContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.Contact, card string) (sqlcgen.Contact, error) {
+	if card == current.Card {
+		return current, nil
+	}
+	fields, _ := contacts.Project(card)
+	row, err := q.UpdateContact(ctx, sqlcgen.UpdateContactParams{
+		WorkspaceID: current.WorkspaceID, ID: current.ID, FirstName: fields.FirstName,
+		LastName: fields.LastName, Organization: fields.Organization, Card: card,
+	})
+	if err != nil {
+		return row, err
+	}
+	return row, recordContact(ctx, deps, q, row, wsync.OpUpsert)
 }
 
 func recordContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact, op wsync.Op) error {
@@ -480,7 +494,11 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				items = append(items, contactListSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
+				item, err := contactListSummary(ctx, q, p.WorkspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion)
+				if err != nil {
+					return err
+				}
+				items = append(items, item)
 			}
 		} else {
 			rows, err := q.ListContactsFirstName(ctx, sqlcgen.ListContactsFirstNameParams{
@@ -490,7 +508,11 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 				return err
 			}
 			for _, r := range rows {
-				items = append(items, contactListSummary(r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion))
+				item, err := contactListSummary(ctx, q, p.WorkspaceID, r.ID, r.Version, r.FirstName, r.LastName, r.Organization, r.CardHeader, r.PhotoVersion)
+				if err != nil {
+					return err
+				}
+				items = append(items, item)
 			}
 		}
 		return nil
@@ -515,9 +537,19 @@ func listContacts(ctx context.Context, deps Dependencies, in *listContactsInput)
 	return &contactPageOutput{Body: page}, err
 }
 
-func contactListSummary(id string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64) ContactSummary {
-	return ContactSummary{ID: id, ETag: contactVersionETag(id, version), PhotoURL: contactPhotoURL(id, photoVersion), Fields: contacts.Fields{
+func contactListSummary(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string, version int64, firstName, lastName, organization, cardHeader string, photoVersion int64) (ContactSummary, error) {
+	name := contacts.FormattedName(cardHeader)
+	// A portable vCard can put an embedded PHOTO before FN. Only load the
+	// rest of a card when its header was truncated before the name.
+	if name == "" && len(cardHeader) == 20480 {
+		row, err := getContact(ctx, q, workspace, contactID)
+		if err != nil {
+			return ContactSummary{}, err
+		}
+		name = contacts.FormattedName(row.Card)
+	}
+	return ContactSummary{ID: contactID, ETag: contactVersionETag(contactID, version), PhotoURL: contactPhotoURL(contactID, photoVersion), Fields: contacts.Fields{
 		FirstName: firstName, LastName: lastName, Organization: organization,
-		DisplayName: contacts.FormattedName(cardHeader),
-	}}
+		DisplayName: name,
+	}}, nil
 }

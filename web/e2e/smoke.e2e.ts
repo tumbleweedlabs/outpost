@@ -3709,3 +3709,56 @@ test('authors and changes a recurring Calendar series from a later occurrence', 
   await confirm.getByRole('button', { name: 'Delete series', exact: true }).click();
   await expect(occurrence).toHaveCount(0);
 });
+
+test('previews and imports vCards into a new Address Book and exports Contacts', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Import vCard' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Import vCard' });
+  await dialog.getByLabel('New Address Book name').fill('Imported Friends');
+  const card = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nUID:ada\r\nitem1.EMAIL:ada@example.test\r\nitem1.X-ABLABEL:Personal\r\nEND:VCARD\r\n';
+  const group = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Friends\r\nUID:friends\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:ada\r\nEND:VCARD\r\n';
+  await dialog.getByLabel('vCard file').setInputFiles({
+    name: 'contacts.vcf',
+    mimeType: 'text/vcard',
+    buffer: Buffer.from(group + card + 'BEGIN:VCARD\nVERSION:5.0\nEND:VCARD\n'),
+  });
+  await dialog.getByRole('button', { name: 'Preview import' }).click();
+  await expect(dialog.getByText('1 Contact · 1 Group · 1 malformed · 0 UID collisions')).toBeVisible();
+  await expect(dialog.getByText('Expected a single VERSION of 3.0 or 4.0.')).toBeVisible();
+  await expect(dialog.getByLabel('Duplicate policy')).toHaveValue('skip');
+  await dialog.getByRole('button', { name: 'Import cards' }).click();
+  await expect(dialog.getByText('2 created · 0 updated · 0 skipped · 1 malformed')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Imported Friends' })).toHaveAttribute('aria-current', 'true');
+  await page.getByRole('button', { name: 'Ada Lovelace' }).click();
+  await expect(page.getByText('Email · Personal')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove from Friends' })).toBeVisible();
+
+  async function download(action: () => Promise<void>, filename: string) {
+    const [file] = await Promise.all([page.waitForEvent('download'), action()]);
+    expect(file.suggestedFilename()).toBe(filename);
+    const stream = await file.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+    expect(Buffer.concat(chunks).toString()).toBe(card);
+  }
+  await download(() => page.getByRole('link', { name: 'Export Contact', exact: true }).click(), 'contact.vcf');
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await download(() => page.getByRole('button', { name: 'Export selected Contacts' }).click(), 'contacts.vcf');
+
+  await page.getByRole('button', { name: 'Import vCard' }).click();
+  await expect(dialog.getByLabel('Import into Address Book').locator('option:checked')).toHaveText('Imported Friends');
+  await dialog.getByLabel('vCard file').setInputFiles({
+    name: 'contacts.vcf', mimeType: 'text/vcard', buffer: Buffer.from(group + card),
+  });
+  await dialog.getByRole('button', { name: 'Preview import' }).click();
+  await expect(dialog.getByText('1 Contact · 1 Group · 0 malformed · 2 UID collisions')).toBeVisible();
+  await dialog.getByLabel('Duplicate policy').selectOption('duplicate');
+  await dialog.getByRole('button', { name: 'Import cards' }).click();
+  await expect(dialog.getByText('2 created · 0 updated · 0 skipped · 0 malformed')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ada Lovelace', exact: true })).toHaveCount(2);
+});

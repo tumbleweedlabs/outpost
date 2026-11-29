@@ -9,6 +9,7 @@ import { pillars } from '../shell/pillars';
 import { ContactGroupChips, ContactGroupSidebar, GroupAssignment, groupSelectionLimit, refreshContactGroups } from './contact-groups';
 import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
+import { ContactImport, ExportSelectedContacts } from './contact-transfer';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -269,9 +270,15 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
         </p>
         <div className="contacts-panes" data-detail={!!(contactID || mode)}>
           <section className="contacts-list" aria-label="Contact list">
+            <ContactImport userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook} disabled={busy}
+              loadBooks={books.hasNextPage ? () => void books.fetchNextPage() : undefined}
+              imported={(id) => selectGroup('', id)} />
             {activeBook && <>
               <div className="contacts-list-actions">
                 <button type="button" disabled={busy} onClick={() => { select(''); setMode('new'); }}>New Contact</button>
+                {groupID
+                  ? <a className="contact-transfer-link" href={`/api/v1/contact-groups/${groupID}/export`}>Export Group</a>
+                  : <a className="contact-transfer-link" href={`/api/v1/address-books/${activeBook}/export`}>Export Address Book</a>}
                 <label htmlFor="contact-sort">Sort by</label>
                 <select id="contact-sort" value={sort} disabled={busy} onChange={(e) => setSort(e.target.value === 'last' ? 'last' : 'first')}>
                   <option value="first">First name</option><option value="last">Last name</option>
@@ -292,6 +299,7 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
                       <button type="button" disabled={busy}
                         onClick={() => { bulk.reset(); setBulkAction('delete'); }}>Delete selected Contacts</button>
                     </>}
+                    {selectedIDs.length > 0 && <ExportSelectedContacts ids={selectedIDs} disabled={busy} />}
                     <button type="button" disabled={busy} onClick={() => {
                       bulk.reset();
                       setSelection([]);
@@ -355,6 +363,7 @@ export function ContactsPage({ userID, contactID, onSelectContact }: {
                 ) : <>
                   <button type="button" disabled={busy} onClick={() => { save.reset(); setMode('edit'); }}>Edit Contact</button>
                   <RawVCard key={card.id} userID={userID} contactID={card.id} />
+                  <a className="contact-transfer-link" href={`/api/v1/contacts/${card.id}/export`}>Export Contact</a>
                   <button type="button" disabled={busy} onClick={() => { remove.reset(); setDeleteETag(detail.data!.etag); setMode('delete'); }}>Delete Contact</button>
                 </>}
               </>
