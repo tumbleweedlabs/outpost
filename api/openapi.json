@@ -3639,6 +3639,7 @@
             "type": "integer"
           },
           "path": {
+            "description": "Normalized tag path without a leading hash.",
             "type": "string"
           }
         },
