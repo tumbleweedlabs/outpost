@@ -4,7 +4,9 @@ ALTER TABLE sync_provider_settings ADD COLUMN google_webhooks BOOLEAN NOT NULL D
     CHECK (google_webhooks IN (0, 1));
 
 -- A notification channel Google holds open for one followed Calendar, or the
--- last attempt to open one that failed. Only a hash of the channel token is
+-- last attempt to open one that failed. A channel is stored as opening before
+-- Outpost asks Google for it, because Google's first notification can arrive
+-- before its reply; the reply then makes it active or failed. Only a hash of the channel token is
 -- stored: the token itself goes to Google, which sends it back with every
 -- notification. A channel outlives an unfollowed Calendar until the next sync
 -- stops it, so it is keyed by href rather than by collection.
@@ -13,7 +15,7 @@ CREATE TABLE google_calendar_channels (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     connection_id TEXT NOT NULL REFERENCES sync_connections(id) ON DELETE CASCADE,
     calendar_href TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('active', 'failed')),
+    state TEXT NOT NULL CHECK (state IN ('opening', 'active', 'failed')),
     token_hash TEXT NOT NULL DEFAULT '',
     resource_id TEXT NOT NULL DEFAULT '',
     address TEXT NOT NULL DEFAULT '',

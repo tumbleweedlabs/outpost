@@ -251,6 +251,35 @@ func (q *Queries) ListSyncableGoogleConnections(ctx context.Context) ([]ListSync
 	return items, nil
 }
 
+const setGoogleChannelResult = `-- name: SetGoogleChannelResult :exec
+UPDATE google_calendar_channels SET state = ?, resource_id = ?, expires_at = ?, retry_at = ?, detail = ?
+WHERE connection_id = ? AND id = ? AND state = 'opening'
+`
+
+type SetGoogleChannelResultParams struct {
+	State        string `json:"state"`
+	ResourceID   string `json:"resource_id"`
+	ExpiresAt    string `json:"expires_at"`
+	RetryAt      string `json:"retry_at"`
+	Detail       string `json:"detail"`
+	ConnectionID string `json:"connection_id"`
+	ID           string `json:"id"`
+}
+
+// Google's answer to an opening channel.
+func (q *Queries) SetGoogleChannelResult(ctx context.Context, arg SetGoogleChannelResultParams) error {
+	_, err := q.db.ExecContext(ctx, setGoogleChannelResult,
+		arg.State,
+		arg.ResourceID,
+		arg.ExpiresAt,
+		arg.RetryAt,
+		arg.Detail,
+		arg.ConnectionID,
+		arg.ID,
+	)
+	return err
+}
+
 const setGoogleWebhookSynced = `-- name: SetGoogleWebhookSynced :exec
 UPDATE dav_connections SET webhook_synced_seq = ? WHERE connection_id = ?
 `

@@ -22,6 +22,11 @@ INSERT INTO google_calendar_channels (id, workspace_id, connection_id, calendar_
     address, expires_at, retry_at, detail)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Google's answer to an opening channel.
+-- name: SetGoogleChannelResult :exec
+UPDATE google_calendar_channels SET state = ?, resource_id = ?, expires_at = ?, retry_at = ?, detail = ?
+WHERE connection_id = ? AND id = ? AND state = 'opening';
+
 -- name: DeleteGoogleChannel :exec
 DELETE FROM google_calendar_channels WHERE connection_id = ? AND id = ?;
 

@@ -163,7 +163,6 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 	// Local changes go out first, so the fetch below sees the provider
 	// versions they produced and any remaining collision is a real one.
 	var fetched davFetch
-	var channels googleChannelPlan
 	session, fetchErr := openDAVSession(ctx, deps, settings, current)
 	// Google accounts are read-only: Outpost holds only Google's read-only
 	// Calendar scope, so no Calendar change is ever sent to Google. The only
@@ -183,7 +182,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 				if err != nil {
 					return err
 				}
-				channels = planGoogleChannels(ctx, deps, client, settings, current, fetched)
+				syncGoogleChannels(ctx, deps, client, settings, current, fetched)
 				return nil
 			})
 		} else {
@@ -239,9 +238,6 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		default:
 			calendars, books, err := applyDAVFetch(ctx, deps, q, fresh, fetched)
 			if err != nil {
-				return err
-			}
-			if err := applyGoogleChannelPlan(ctx, q, connectionID, channels); err != nil {
 				return err
 			}
 			attempt.LastSuccessAt = now

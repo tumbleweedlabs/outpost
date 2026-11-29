@@ -119,12 +119,6 @@ func registerGoogleWebhooks(root chi.Router, deps Dependencies) {
 	})
 	root.Post(googleWebhookPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		ip := ClientInfoFromContext(r.Context()).IP
-		if ok, retry := limiter.Check(ip); !ok {
-			w.Header().Set("Retry-After", strconv.Itoa(int(retry/time.Second)))
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
 		if deps.Store == nil || deps.Store() == nil || deps.Jobs == nil || deps.Jobs() == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -132,6 +126,15 @@ func registerGoogleWebhooks(root chi.Router, deps Dependencies) {
 		err := acceptGoogleNotification(r.Context(), deps, r.Header)
 		switch {
 		case errors.Is(err, errUnknownGoogleChannel):
+			// Only misses count, and only after the check: a sender that
+			// also forwards many stale channels (Google itself, or every
+			// request behind one proxy) still reaches its live ones.
+			ip := ClientInfoFromContext(r.Context()).IP
+			if ok, retry := limiter.Check(ip); !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(int(retry/time.Second)))
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			limiter.RecordFailure(ip)
 			w.WriteHeader(http.StatusNotFound)
 		case err != nil:
@@ -167,8 +170,11 @@ func acceptGoogleNotification(ctx context.Context, deps Dependencies, header htt
 			return channel, err
 		}
 		tokenOK := subtle.ConstantTimeCompare([]byte(googleTokenHash(token)), []byte(channel.TokenHash)) == 1
-		resourceOK := subtle.ConstantTimeCompare([]byte(resourceID), []byte(channel.ResourceID)) == 1
-		if channel.State != "active" || !tokenOK || !resourceOK || channel.ExpiresAt <= now {
+		// An opening channel has no resource ID until Google's reply is
+		// stored; its token, which only Google holds, still has to match.
+		resourceOK := channel.State == "opening" || subtle.ConstantTimeCompare([]byte(resourceID), []byte(channel.ResourceID)) == 1
+		live := channel.State == "active" || channel.State == "opening"
+		if !live || channel.TokenHash == "" || !tokenOK || !resourceOK || channel.ExpiresAt <= now {
 			return channel, errUnknownGoogleChannel
 		}
 		return channel, nil
@@ -216,25 +222,22 @@ func acceptGoogleNotification(ctx context.Context, deps Dependencies, header htt
 	})
 }
 
-// googleChannelPlan is the change to an account's stored channels after the
-// network calls a sync made.
-type googleChannelPlan struct {
-	add    []sqlcgen.InsertGoogleChannelParams
-	remove []string
-}
-
-// planGoogleChannels opens, renews and closes the account's notification
+// syncGoogleChannels opens, renews and closes the account's notification
 // channels so each followed Calendar has one exactly while webhooks are on.
-// fetched lists the Calendars the sync just read. Every failure is recorded
-// and left to polling: nothing here fails the sync.
-func planGoogleChannels(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
-	settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow, fetched davFetch) googleChannelPlan {
-	var plan googleChannelPlan
-	existing, err := deps.Store().Queries().ListGoogleChannels(ctx, sqlcgen.ListGoogleChannelsParams{
+// fetched lists the Calendars the sync just read. Each change is stored as
+// soon as Google answers it, not with the rest of the sync: Google notifies a
+// new channel before it replies, and a sync that fails later must not forget
+// the channels it opened or stopped. Every failure is recorded and left to
+// polling: nothing here fails the sync.
+func syncGoogleChannels(ctx context.Context, deps Dependencies, client *providersync.GoogleClient,
+	settings sqlcgen.SyncProviderSetting, row sqlcgen.GetDAVConnectionRow, fetched davFetch) {
+	store := deps.Store()
+	existing, err := store.Queries().ListGoogleChannels(ctx, sqlcgen.ListGoogleChannelsParams{
 		WorkspaceID: row.WorkspaceID, ConnectionID: row.ID,
 	})
 	if err != nil {
-		return plan
+		logGoogleChannelError(deps, row.ID, err)
+		return
 	}
 	address, on := googleWebhooksOn(deps, settings)
 	wanted := make(map[string]bool)
@@ -245,11 +248,16 @@ func planGoogleChannels(ctx context.Context, deps Dependencies, client *provider
 	}
 	now := deps.Clock.Now().UTC()
 	stamp := func(t time.Time) string { return t.UTC().Format(db.TimestampFormat) }
+	// drop stops a channel and forgets it. A channel left opening by an
+	// earlier sync has no resource ID to stop it with; it expires on its own.
 	drop := func(channel sqlcgen.GoogleCalendarChannel) {
 		if channel.State == "active" && channel.ExpiresAt > stamp(now) {
 			_ = client.Stop(ctx, channel.ID, channel.ResourceID) // Best effort: an unknown channel expires on its own.
 		}
-		plan.remove = append(plan.remove, channel.ID)
+		err := store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			return q.DeleteGoogleChannel(ctx, sqlcgen.DeleteGoogleChannelParams{ConnectionID: row.ID, ID: channel.ID})
+		})
+		logGoogleChannelError(deps, row.ID, err)
 	}
 	// stillOpen channels keep notifying until a replacement exists.
 	stillOpen := func(channel sqlcgen.GoogleCalendarChannel) bool {
@@ -290,10 +298,10 @@ func planGoogleChannels(ctx context.Context, deps Dependencies, client *provider
 			// Google refused recently: wait out the retry delay.
 			keep = func(channel sqlcgen.GoogleCalendarChannel) bool { return channel.ID == waiting || stillOpen(channel) }
 		default:
-			opened := openGoogleChannel(ctx, client, row, href, address, now)
-			plan.add = append(plan.add, opened)
+			// The replacement opens before the channel it replaces stops.
+			opened, active := openGoogleChannel(ctx, deps, client, row, href, address, now)
 			keep = func(channel sqlcgen.GoogleCalendarChannel) bool {
-				return opened.State != "active" && stillOpen(channel)
+				return channel.ID == opened || (!active && stillOpen(channel))
 			}
 		}
 		for _, channel := range byHref[href] {
@@ -302,55 +310,110 @@ func planGoogleChannels(ctx context.Context, deps Dependencies, client *provider
 			}
 		}
 	}
-	return plan
 }
 
-// openGoogleChannel asks Google for a channel and returns the row to store,
-// which records the refusal when Google says no.
-func openGoogleChannel(ctx context.Context, client *providersync.GoogleClient, row sqlcgen.GetDAVConnectionRow,
-	href, address string, now time.Time) sqlcgen.InsertGoogleChannelParams {
+// openGoogleChannel asks Google for a channel, storing it first as opening
+// and then as active, or as failed with Google's reason. It returns the
+// stored channel's ID and whether Google opened it.
+func openGoogleChannel(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, row sqlcgen.GetDAVConnectionRow,
+	href, address string, now time.Time) (string, bool) {
+	store := deps.Store()
 	stamp := func(t time.Time) string { return t.UTC().Format(db.TimestampFormat) }
-	out := sqlcgen.InsertGoogleChannelParams{
+	insert := func(channel sqlcgen.InsertGoogleChannelParams) error {
+		return store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error { return q.InsertGoogleChannel(ctx, channel) })
+	}
+	channel := sqlcgen.InsertGoogleChannelParams{
 		WorkspaceID: row.WorkspaceID, ConnectionID: row.ID, CalendarHref: href, Address: address,
-		State: "failed", RetryAt: stamp(now.Add(googleChannelRetry)),
 	}
 	channelID, err := randomGoogleValue()
-	if err != nil {
-		out.ID, out.Detail = strconv.FormatInt(now.UnixNano(), 36), "Could not create a webhook channel."
-		return out
-	}
-	out.ID = channelID
-	token, err := randomGoogleValue()
+	var token string
 	if err == nil {
-		var channel providersync.GoogleChannel
-		channel, err = client.Watch(ctx, href, providersync.GoogleWatchRequest{ID: channelID, Address: address, Token: token, TTL: googleChannelTTL})
-		if err == nil {
-			expires := channel.Expires
-			if expires.IsZero() || expires.After(now.Add(googleChannelTTL)) {
-				expires = now.Add(googleChannelTTL)
-			}
-			out.State, out.RetryAt = "active", ""
-			out.TokenHash, out.ResourceID, out.ExpiresAt = googleTokenHash(token), channel.ResourceID, stamp(expires)
-			return out
-		}
+		token, err = randomGoogleValue()
 	}
-	out.Detail = err.Error()
-	return out
+	if err != nil {
+		channel.ID = strconv.FormatInt(now.UnixNano(), 36)
+		channel.State, channel.RetryAt, channel.Detail = "failed", stamp(now.Add(googleChannelRetry)), "Could not create a webhook channel."
+		logGoogleChannelError(deps, row.ID, insert(channel))
+		return channel.ID, false
+	}
+	channel.ID, channel.State, channel.TokenHash = channelID, "opening", googleTokenHash(token)
+	channel.ExpiresAt = stamp(now.Add(googleChannelTTL))
+	if err := insert(channel); err != nil {
+		// The account is gone or the database is unavailable: ask nothing of Google.
+		logGoogleChannelError(deps, row.ID, err)
+		return "", false
+	}
+	result := sqlcgen.SetGoogleChannelResultParams{ConnectionID: row.ID, ID: channelID, State: "active"}
+	opened, err := client.Watch(ctx, href, providersync.GoogleWatchRequest{ID: channelID, Address: address, Token: token, TTL: googleChannelTTL})
+	if err == nil {
+		expires := opened.Expires
+		if expires.IsZero() || expires.After(now.Add(googleChannelTTL)) {
+			expires = now.Add(googleChannelTTL)
+		}
+		result.ResourceID, result.ExpiresAt = opened.ResourceID, stamp(expires)
+	} else {
+		result.State, result.RetryAt, result.Detail = "failed", stamp(now.Add(googleChannelRetry)), err.Error()
+	}
+	logGoogleChannelError(deps, row.ID, store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.SetGoogleChannelResult(ctx, result)
+	}))
+	return channelID, result.State == "active"
 }
 
-// applyGoogleChannelPlan stores the channels a sync opened and forgets those
-// it closed. The caller has checked that the sync still owns the account.
-func applyGoogleChannelPlan(ctx context.Context, q *sqlcgen.Queries, connectionID string, plan googleChannelPlan) error {
-	for _, channelID := range plan.remove {
-		if err := q.DeleteGoogleChannel(ctx, sqlcgen.DeleteGoogleChannelParams{ConnectionID: connectionID, ID: channelID}); err != nil {
-			return err
+func logGoogleChannelError(deps Dependencies, connectionID string, err error) {
+	if err != nil && deps.Logger != nil {
+		deps.Logger.Warn("google webhook channel update failed", "connection_id", connectionID, "error", err)
+	}
+}
+
+// stopGoogleChannelsOnDisconnect asks Google to stop the account's open
+// channels once the disconnect that deletes them commits. It is best effort:
+// Google ends a channel it is not told about when the channel expires, and
+// until then its notifications match nothing.
+func stopGoogleChannelsOnDisconnect(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, connectionID string) error {
+	row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: connectionID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || row.Kind != googleKind {
+		return err
+	}
+	channels, err := q.ListGoogleChannels(ctx, sqlcgen.ListGoogleChannelsParams{WorkspaceID: workspace, ConnectionID: connectionID})
+	if err != nil {
+		return err
+	}
+	now := davNow(deps)
+	var open []sqlcgen.GoogleCalendarChannel
+	for _, channel := range channels {
+		if channel.State == "active" && channel.ResourceID != "" && channel.ExpiresAt > now {
+			open = append(open, channel)
 		}
 	}
-	for _, channel := range plan.add {
-		if err := q.InsertGoogleChannel(ctx, channel); err != nil {
-			return err
-		}
+	if len(open) == 0 {
+		return nil
 	}
+	settings, err := q.GetSyncProviderSettings(ctx)
+	if err != nil {
+		return err
+	}
+	db.AfterCommit(ctx, func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		session, err := openDAVSession(ctx, deps, settings, row)
+		if err != nil {
+			logGoogleChannelError(deps, connectionID, err)
+			return
+		}
+		logGoogleChannelError(deps, connectionID, session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
+			var first error
+			for _, channel := range open {
+				if err := client.Stop(ctx, channel.ID, channel.ResourceID); err != nil && first == nil {
+					first = err
+				}
+			}
+			return first
+		}))
+	})
 	return nil
 }
 

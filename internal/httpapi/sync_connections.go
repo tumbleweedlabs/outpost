@@ -366,6 +366,9 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 					return nil, err
 				}
 			}
+			if err := stopGoogleChannelsOnDisconnect(ctx, deps, q, workspace, in.ID); err != nil {
+				return nil, err
+			}
 			if err := q.DeleteSyncConnection(ctx, sqlcgen.DeleteSyncConnectionParams{WorkspaceID: workspace, ID: in.ID}); err != nil {
 				return nil, err
 			}
