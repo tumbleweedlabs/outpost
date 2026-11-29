@@ -57,21 +57,38 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	discovered := authenticatedIDOperations(t)
 	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
-		{http.MethodPost, connectionsPath + "/{id}/refresh"}:      {target: subscriptionIsolationTarget, allowed: 202},
-		{http.MethodGet, connectionsPath + "/{id}/disconnect"}:    {target: subscriptionIsolationTarget, allowed: 200},
-		{http.MethodPost, connectionsPath + "/{id}/disconnect"}:   {target: subscriptionIsolationTarget, allowed: 204},
-		{http.MethodPost, calendarImportsPath + "/preview"}:       {target: calendarImportIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarImportsPath}:                    {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
-		{http.MethodGet, calendarsPath + "/{id}/export"}:          {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodGet, calendarEventsPath + "/{id}/export"}:     {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodGet, calendarsPath + "/{id}"}:                 {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarsPath + "/{id}"}:               {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath}:                     {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodGet, calendarEventsPath + "/{id}"}:            {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarEventsPath + "/{id}"}:          {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
-		{http.MethodGet, calendarSearchPath}:                      {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
+		{http.MethodPost, connectionsPath + "/{id}/refresh"}:    {target: subscriptionIsolationTarget, allowed: 202},
+		{http.MethodGet, connectionsPath + "/{id}/disconnect"}:  {target: subscriptionIsolationTarget, allowed: 200},
+		{http.MethodPost, connectionsPath + "/{id}/disconnect"}: {target: subscriptionIsolationTarget, allowed: 204},
+		{http.MethodPost, connectionsPath + "/{id}/reauthorize"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davIsolationTarget(t, f)
+			target.payload = map[string]string{"username": "alice@provider.test", "password": "replacement"}
+			return target
+		}, allowed: 202},
+		{http.MethodPost, syncCollectionsPath + "/{id}/follow"}:      {target: davCollectionIsolationTarget, allowed: 202},
+		{http.MethodGet, syncCollectionsPath + "/{id}/unfollow"}:     {target: davCollectionIsolationTarget, allowed: 200},
+		{http.MethodPost, syncCollectionsPath + "/{id}/unfollow"}:    {target: davCollectionIsolationTarget, allowed: 204},
+		{http.MethodPost, syncCollectionsPath + "/{id}/allow-empty"}: {target: davCollectionIsolationTarget, allowed: 409},
+		{http.MethodPost, "/api/v1/sync/oauth/authorizations"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davIsolationTarget(t, f)
+			// A password connection cannot switch to OAuth, so Alice gets 409.
+			target.payload = map[string]string{"application_id": oauthAppIsolationTarget(t, f).id, "connection_id": target.id}
+			return target
+		}, allowed: 409},
+		{http.MethodPut, "/api/v1/admin/sync/oauth-applications/{id}"}:    {target: oauthAppIsolationTarget, adminOnly: true, allowed: 200},
+		{http.MethodDelete, "/api/v1/admin/sync/oauth-applications/{id}"}: {target: oauthAppIsolationTarget, adminOnly: true, allowed: 204},
+		{http.MethodPost, calendarImportsPath + "/preview"}:               {target: calendarImportIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarImportsPath}:                            {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
+		{http.MethodGet, calendarsPath + "/{id}/export"}:                  {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodGet, calendarEventsPath + "/{id}/export"}:             {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodGet, calendarsPath + "/{id}"}:                         {target: calendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarsPath + "/{id}"}:                       {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath}:                             {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodGet, calendarEventsPath + "/{id}"}:                    {target: calendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPatch, calendarEventsPath + "/{id}"}:                  {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
+		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}:         {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
+		{http.MethodDelete, calendarEventsPath + "/{id}"}:                 {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
+		{http.MethodGet, calendarSearchPath}:                              {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
 		{http.MethodGet, calendarEventsPath + "/{id}/occurrence"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				cal := createCalendarHTTP(t, f)
@@ -698,6 +715,50 @@ func subscriptionIsolationTarget(t *testing.T, f isolationFixture) isolationTarg
 	return isolationTarget{}
 }
 
+// davIsolationTarget connects Alice to a CalDAV account. Its first sync fails
+// because the fixture network resolves nothing, which leaves the rows intact.
+func davIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/caldav", map[string]any{
+		"provider": "generic", "server_url": "https://dav.example.test/", "username": "alice@provider.test", "password": "secret",
+		"calendars": []map[string]string{{"href": "https://dav.example.test/calendars/home/", "name": "Home"}},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	job := jobOf(t, resp, body)
+	awaitSyncJob(t, f, job, "failed")
+	for _, connection := range listConnections(t, f, f.aliceCookie) {
+		if connection.JobID == job {
+			return isolationTarget{id: connection.ID, payload: map[string]int{"expected_events": 0}}
+		}
+	}
+	t.Fatal("CalDAV connection not listed")
+	return isolationTarget{}
+}
+
+func davCollectionIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	connection := davIsolationTarget(t, f)
+	for _, candidate := range listConnections(t, f, f.aliceCookie) {
+		if candidate.ID == connection.id && len(candidate.Collections) == 1 {
+			return isolationTarget{id: candidate.Collections[0].ID, payload: map[string]int{"expected_events": 0}}
+		}
+	}
+	t.Fatal("CalDAV collection not listed")
+	return isolationTarget{}
+}
+
+func oauthAppIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	app := map[string]any{
+		"provider": "fastmail", "name": "Fastmail", "authorization_url": "https://login.example.test/authorize",
+		"token_url": "https://login.example.test/token", "client_id": "outpost", "scopes": "caldav",
+	}
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/admin/sync/oauth-applications", app, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 201, "")
+	created := decodeIsolation[httpapi.SyncOAuthApplication](t, body)
+	return isolationTarget{id: created.ID, payload: app, headers: map[string]string{"If-Match": created.ETag}}
+}
+
 func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", "run", "../../cmd/outpost", "openapi", "dump")
@@ -750,7 +811,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			}
 			bodyRef := strings.TrimPrefix(op.RequestBody.Content["application/json"].Schema.Ref, "#/components/schemas/")
 			bodyProps := spec.Components.Schemas[bodyRef].Properties
-			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids"} {
+			for _, key := range []string{"item_ids", "calendar_id", "item_id", "address_book_id", "contact_ids", "connection_id"} {
 				if _, ok := bodyProps[key]; ok {
 					hasResourceID = true
 				}
