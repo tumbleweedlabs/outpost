@@ -11,6 +11,7 @@ import { ContactAvatar, ContactPhotoEditor } from './contact-photo';
 import { BulkContactDialog, selectionLabel, type AddressBook, type BulkAction } from './contact-bulk-dialog';
 import { ContactImport, ExportSelectedContacts } from './contact-transfer';
 import { ContactSearch } from './search';
+import { ContactMergeDialog, type MergeChoice } from './contact-merge-dialog';
 import './contacts.css';
 
 type Card = components['schemas']['ContactOutputBody'];
@@ -78,6 +79,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const [groupID, setGroupID] = useState('');
   const [selection, setSelection] = useState<SelectedContact[]>([]);
   const [bulkAction, setBulkAction] = useState<BulkAction>();
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [assignmentGroupID, setAssignmentGroupID] = useState('');
   const [sort, setSort] = useState<'first' | 'last'>('first');
   const [deleteETag, setDeleteETag] = useState('');
@@ -127,6 +129,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   }
   function selectGroup(id: string, book = activeBook) {
     bulk.reset();
+    merge.reset();
     setGroupID(id);
     setSelection([]);
     setAssignmentGroupID('');
@@ -218,7 +221,35 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
       ]);
     },
   });
-  const busy = save.isPending || remove.isPending || bulk.isPending || createBook.isPending;
+  const merge = useMutation({
+    mutationFn: async (survivorID: string) => {
+      const result = await apiClient.POST('/api/v1/address-books/{id}/contacts/merge', {
+        params: { path: { id: activeBook } },
+        body: { survivor_id: survivorID, confirmed: true, contacts: selection.map(({ id, if_match }) => ({ id, if_match })) },
+      });
+      return { card: requireData(result), etag: result.response.headers.get('ETag') ?? '' };
+    },
+    onSuccess: async (result) => {
+      for (const id of selectedIDs) {
+        if (id !== result.card.id) cache.removeQueries({ queryKey: [...root, 'card', id] });
+        cache.removeQueries({ queryKey: [...root, 'vcard', id] });
+        cache.removeQueries({ queryKey: [...root, 'merge-preview', id] });
+      }
+      cache.setQueryData([...root, 'card', result.card.id], result);
+      select(result.card.id);
+      setSelection([]);
+      setAssignmentGroupID('');
+      await refreshContactGroups(cache, groupScope);
+    },
+    onError: async (failure) => {
+      if (isStale(failure) || (failure instanceof APIError && failure.status === 404)) {
+        setSelection([]);
+      }
+      await refreshContactGroups(cache, groupScope);
+      if (contactID) await detail.refetch();
+    },
+  });
+  const busy = save.isPending || remove.isPending || bulk.isPending || merge.isPending || createBook.isPending;
   const rows = list.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   const changed = isStale(save.error) || isStale(remove.error);
   const error = createBook.error || books.error || list.error || detail.error || (changed ? null : save.error || remove.error);
@@ -278,6 +309,19 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             ? `Moved ${selectionLabel(bulk.data.count)} to ${bulk.variables.destination.name}.`
             : `Deleted ${selectionLabel(bulk.data.count)}.`)}
         </p>
+        {merge.error && <p role="alert">{isStale(merge.error)
+          ? 'A selected Contact changed. Select the current Contacts and try again.'
+          : merge.error.message}</p>}
+        {merge.data && <p role="status">Merged into {displayName(merge.data.card)}.</p>}
+        {mergeOpen && <ContactMergeDialog choices={selection} userID={userID}
+          close={(selectionChanged) => {
+            setMergeOpen(false);
+            if (selectionChanged) {
+              setSelection([]);
+              void list.refetch();
+            }
+          }}
+          confirm={(id) => merge.mutate(id)} />}
         <div className="contacts-panes" data-detail={!!(contactID || mode)}>
           <section className="contacts-list" aria-label="Contact list">
             <ContactImport userID={userID} books={addressBooks.filter(({ writable }) => writable)} activeBook={activeBook} disabled={busy}
@@ -312,9 +356,14 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                       <button type="button" disabled={busy}
                         onClick={() => { bulk.reset(); setBulkAction('delete'); }}>Delete selected Contacts</button>
                     </>}
+                    {selection.length >= 2 && writableSource && (
+                      <button type="button" disabled={busy || !!mode}
+                        onClick={() => { bulk.reset(); merge.reset(); setMergeOpen(true); }}>Merge selected Contacts</button>
+                    )}
                     {selectedIDs.length > 0 && <ExportSelectedContacts ids={selectedIDs} disabled={busy} />}
                     <button type="button" disabled={busy} onClick={() => {
                       bulk.reset();
+                      merge.reset();
                       setSelection([]);
                       setAssignmentGroupID('');
                     }}>Clear selection</button>
@@ -324,9 +373,10 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 </div>
               )}
               {list.isSuccess && rows.length === 0 && <p>{groupID ? 'No Contacts in this Group' : 'No contacts in this Address Book'}</p>}
-              <ContactList key={activeBook + sort + groupID} rows={rows} selected={contactID} disabled={busy}
+              <ContactList key={activeBook + sort + groupID} rows={rows} selected={contactID} disabled={busy || list.isRefetching}
                 selection={selectedIDs} onToggle={(row) => {
                   bulk.reset();
+                  merge.reset();
                   setSelection((current) => current.some(({ id }) => id === row.id)
                     ? current.filter(({ id }) => id !== row.id)
                     : current.length < groupSelectionLimit
