@@ -4,6 +4,9 @@
 repo=tumbleweedlabs/outpost
 ci_user=outpost-ci
 ci_home=/var/lib/outpost-ci
+# Root-only download area. Root never writes by path inside directories the
+# runner user owns, where a job could plant a symlink.
+download_dir=/var/cache/outpost-ci-runner
 runner_count=2
 runner_label=outpost
 # Pinned actions/runner release. The SHA-256 comes from the release notes'
@@ -31,13 +34,14 @@ require_root_and_token() {
 }
 
 # github METHOD PATH: calls the REST API with GH_TOKEN, prints the JSON body.
+# The token goes to curl through a file descriptor: argv is world-readable.
 github() {
     local method=$1 path=$2
     curl --fail-with-body --silent --show-error --location \
         --request "$method" \
         --header "Accept: application/vnd.github+json" \
         --header "X-GitHub-Api-Version: 2022-11-28" \
-        --header "Authorization: Bearer $GH_TOKEN" \
+        --header @<(printf 'Authorization: Bearer %s\n' "$GH_TOKEN") \
         "https://api.github.com/$path"
 }
 
@@ -62,6 +66,8 @@ as_ci() {
     (cd "$ci_home" && runuser -u "$ci_user" -- env -i \
         HOME="$ci_home" \
         USER="$ci_user" \
+        XDG_CACHE_HOME="$ci_home/cache" \
+        XDG_CONFIG_HOME="$ci_home/config" \
         LANG=C.UTF-8 \
         PATH=/usr/local/sbin:/usr/local/bin:/usr/bin \
         TMPDIR="$ci_home/tmp/install" \

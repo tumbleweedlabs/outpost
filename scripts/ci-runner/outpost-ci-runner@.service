@@ -9,10 +9,12 @@ After=network-online.target
 Type=simple
 User=outpost-ci
 Group=outpost-ci
-Slice=outpost-ci.slice
+Slice=outpostci.slice
 WorkingDirectory=/var/lib/outpost-ci/runner-%i
 Environment=HOME=/var/lib/outpost-ci
 Environment=LANG=C.UTF-8
+Environment=XDG_CACHE_HOME=/var/lib/outpost-ci/cache
+Environment=XDG_CONFIG_HOME=/var/lib/outpost-ci/config
 # /tmp is RAM-backed on this host, so job temp files go to disk.
 Environment=TMPDIR=/var/lib/outpost-ci/tmp/runner-%i
 Environment=GOCACHE=/var/lib/outpost-ci/cache/go-build
@@ -22,17 +24,19 @@ Environment=PLAYWRIGHT_BROWSERS_PATH=/var/lib/outpost-ci/cache/ms-playwright
 # GOMAXPROCS stays unset so Go uses every core.
 ExecStartPre=/usr/bin/rm -rf /var/lib/outpost-ci/tmp/runner-%i
 ExecStartPre=/usr/bin/mkdir -m 0700 /var/lib/outpost-ci/tmp/runner-%i
-ExecStart=/var/lib/outpost-ci/runner-%i/run.sh
-# Let the runner finish reporting a cancelled job before it stops.
+# The upstream service wrapper: it turns SIGTERM into SIGINT for the runner,
+# which then finishes reporting a cancelled job and exits.
+ExecStart=/var/lib/outpost-ci/runner-%i/bin/runsvc.sh
 KillMode=process
 KillSignal=SIGTERM
 TimeoutStopSec=5min
 Restart=always
 RestartSec=10
-# Jobs run untrusted-by-default build code: keep them out of other users'
-# homes and off the rest of the filesystem.
+# Jobs run whatever code a PR contains: keep them out of other users' homes
+# and processes, and off the rest of the filesystem.
 NoNewPrivileges=yes
 ProtectHome=yes
+ProtectProc=invisible
 ProtectSystem=strict
 ReadWritePaths=/var/lib/outpost-ci
 PrivateTmp=yes
