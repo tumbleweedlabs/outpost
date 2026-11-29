@@ -660,6 +660,13 @@ func (c *DAVClient) Sync(ctx context.Context, href, token string) (Changes, erro
 	return Changes{}, errors.New("The CalDAV provider returned too many incremental pages.")
 }
 
+// crlf restores the CRLF line breaks iCalendar and vCard require. Servers
+// such as Radicale send them unescaped inside the XML reply, and an XML
+// parser turns every line break in text into a bare LF.
+func crlf(data string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\n", "\r\n")
+}
+
 // Multiget fetches the named objects of one calendar or address book.
 func (c *DAVClient) Multiget(ctx context.Context, pillar Pillar, href string, hrefs []string) ([]Object, error) {
 	target, err := url.Parse(href)
@@ -710,7 +717,7 @@ func (c *DAVClient) Multiget(ctx context.Context, pillar Pillar, href string, hr
 			if data == nil {
 				continue // Removed between listing and fetch; the next sync sees it.
 			}
-			result = append(result, Object{Href: u.String(), ETag: p.ETag, Data: *data})
+			result = append(result, Object{Href: u.String(), ETag: p.ETag, Data: crlf(*data)})
 		}
 	}
 	return result, nil

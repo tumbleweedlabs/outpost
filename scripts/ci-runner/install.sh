@@ -71,10 +71,13 @@ install_tools() {
         pacman -S --needed --noconfirm shellcheck
     fi
     local tool
-    for tool in git make gcc tar node npm; do
+    for tool in git make gcc tar node npm flock; do
         PATH=/usr/local/sbin:/usr/local/bin:/usr/bin command -v "$tool" >/dev/null ||
             die "$tool is missing from the system PATH; install it, then rerun"
     done
+    # The DAV interop workflow builds its Radicale environment with venv.
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/bin python3 -c 'import venv' 2>/dev/null ||
+        die "python3 with the venv module is missing from the system PATH; install it, then rerun"
 }
 
 download_runner() {
