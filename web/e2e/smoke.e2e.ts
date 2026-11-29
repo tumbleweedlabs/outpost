@@ -3610,6 +3610,67 @@ test('coalesces Contact changes and refreshes Birthdays during the initial read'
   }
 });
 
+test('moves and deletes selected Contacts with conditional writes', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const source = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  await post(context, origin, '/address-books', { name: 'Work' });
+  const cards = '/address-books/' + source.id + '/contacts';
+  const ada = await post<{ id: string; etag: string }>(context, origin, cards, { first_name: 'Ada' });
+  await post(context, origin, cards, { first_name: 'Lin' });
+
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Personal', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Ada' }).check();
+  await page.getByRole('checkbox', { name: 'Select Lin' }).check();
+  await expect(page.getByRole('status').filter({ hasText: '2 selected' })).toBeVisible();
+  await page.getByRole('button', { name: 'Move selected Contacts', exact: true }).click();
+  const move = page.getByRole('dialog', { name: 'Move 2 Contacts' });
+  const destination = move.getByLabel('Destination Address Book');
+  await expect(destination.locator('option')).toHaveText(['Choose an Address Book', 'Work']);
+  await expect(move.getByRole('button', { name: 'Move Contacts', exact: true })).toBeDisabled();
+  await destination.selectOption({ label: 'Work' });
+  await move.getByRole('button', { name: 'Move Contacts', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Moved 2 Contacts to Work.' })).toBeVisible();
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Work', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Ada' }).check();
+  await page.getByRole('checkbox', { name: 'Select Lin' }).check();
+  const deleteSelection = page.getByRole('button', { name: 'Delete selected Contacts', exact: true });
+  await deleteSelection.click();
+  const confirm = page.getByRole('dialog', { name: 'Delete 2 Contacts?' });
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(confirm).toHaveCount(0);
+  await expect(deleteSelection).toBeFocused();
+
+  const contactURL = origin + '/api/v1/contacts/' + ada.id;
+  const latest = await context.request.get(contactURL);
+  await expect(latest).toBeOK();
+  expect(latest.headers().etag).not.toBe(ada.etag);
+  await expect(await context.request.patch(contactURL, {
+    headers: { Origin: origin, 'If-Match': latest.headers().etag! }, data: { first_name: 'Ada Updated' },
+  })).toBeOK();
+  await deleteSelection.click();
+  await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Ada: The Contact has changed' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Select Lin' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Select Ada Updated' })).toBeChecked();
+
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await page.getByRole('checkbox', { name: 'Select Lin' }).check();
+  await page.getByRole('checkbox', { name: 'Select Ada Updated' }).check();
+  await page.getByRole('button', { name: 'Ada Updated', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByLabel('First name').fill('Ada Lovelace');
+  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Select Ada Lovelace' })).toBeChecked();
+  await deleteSelection.click();
+  await confirm.getByRole('button', { name: 'Delete Contacts', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Deleted 2 Contacts.' })).toBeVisible();
+  await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
+});
+
 test('authors and changes a recurring Calendar series from a later occurrence', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   await post(context, origin, '/calendars', { name: 'Personal' });

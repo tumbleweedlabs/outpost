@@ -409,15 +409,25 @@ func updateGroupMembers(ctx context.Context, q *sqlcgen.Queries, groupID string,
 	return nil
 }
 
-func removeContactFromGroups(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, contact sqlcgen.Contact) error {
-	groups, err := q.GroupsContainingContact(ctx, sqlcgen.GroupsContainingContactParams{
-		WorkspaceID: contact.WorkspaceID, AddressBookID: contact.AddressBookID, MemberUid: contact.Uid,
+func removeContactsFromGroups(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, book string, uids []string) error {
+	memberships, err := q.GroupMembershipsForContacts(ctx, sqlcgen.GroupMembershipsForContactsParams{
+		WorkspaceID: workspace, AddressBookID: book, MemberUids: uids,
 	})
 	if err != nil {
 		return err
 	}
-	for _, group := range groups {
-		if _, err := updateContactGroup(ctx, deps, q, group, nil, nil, []string{contact.Uid}); err != nil {
+	for len(memberships) > 0 {
+		groupID := memberships[0].GroupID
+		var remove []string
+		for len(memberships) > 0 && memberships[0].GroupID == groupID {
+			remove = append(remove, memberships[0].MemberUid)
+			memberships = memberships[1:]
+		}
+		group, err := getContactGroup(ctx, q, workspace, groupID)
+		if err != nil {
+			return err
+		}
+		if _, err := updateContactGroup(ctx, deps, q, group, nil, nil, remove); err != nil {
 			return err
 		}
 	}
