@@ -56,6 +56,16 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await page.keyboard.press('Escape');
 
   await open.click();
+  await expect(dialog.getByLabel('iCalendar file')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(open).toBeFocused();
+  await open.click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(open).toBeFocused();
+
+  await open.click();
   await dialog.getByLabel('iCalendar file').setInputFiles(file);
   await dialog.getByLabel('Destination calendar').selectOption({ label: 'Workshops' });
   await dialog.getByRole('button', { name: 'Preview import' }).click();
@@ -64,6 +74,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await importEvents.click();
   await expect(dialog.getByText(/0 imported, 0 updated, 1 skipped/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(open).toBeFocused();
   await expect(imported).toHaveCount(2);
 
   await open.click();
@@ -75,6 +86,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await importEvents.click();
   await expect(dialog.getByText(/0 imported, 1 updated, 0 skipped/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(open).toBeFocused();
   await expect(imported).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Updated workshop', exact: true })).toHaveCount(2);
 
@@ -85,6 +97,7 @@ test('previews a Calendar import, resolves matching UIDs and downloads raw iCale
   await importEvents.click();
   await expect(dialog.getByText(/1 imported, 0 updated, 0 skipped/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(open).toBeFocused();
   await expect(imported).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'Updated workshop', exact: true })).toHaveCount(2);
 });
