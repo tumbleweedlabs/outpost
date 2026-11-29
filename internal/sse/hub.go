@@ -54,7 +54,7 @@ type JobUpdatedEvent struct {
 type SyncStatusEvent struct {
 	Pillar       string `json:"pillar" doc:"Pillar reporting sync status."`
 	ConnectionID string `json:"connection_id,omitempty" doc:"Optional Mail Account or Sync Connection ID."`
-	State        string `json:"state" doc:"Sync status state (syncing, idle, auth_error, error)."`
+	State        string `json:"state" doc:"Sync status state (syncing, idle, ready, empty_guard, auth_error, error). Calendar subscriptions report ready, empty_guard or error when a refresh finishes."`
 	Detail       string `json:"detail,omitempty" doc:"Optional short human-readable status message."`
 }
 
