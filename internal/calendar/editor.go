@@ -23,25 +23,28 @@ type Fields struct {
 	Description  *string         `json:"description,omitempty"`
 	Availability *string         `json:"availability,omitempty" enum:"busy,free"`
 	Recurrence   *RecurrenceRule `json:"recurrence,omitempty" doc:"Replace the recurrence schedule, including additional dates and exceptions. Omit to keep the existing pattern."`
+	AlarmOffsets []AlarmOffset   `json:"alarm_offsets,omitempty" doc:"Replace editable start-relative display alarms. Omit to preserve all alarms. An empty array removes editable alarms only. Series edits preserve alarms on detached occurrences."`
 	Attendees    []string        `json:"attendees,omitempty" doc:"Attendee email addresses. An empty list removes email attendees."`
 }
 
 func (f Fields) empty() bool {
 	return f.Summary == nil && f.Start == nil && f.End == nil && f.Timezone == nil &&
-		f.Location == nil && f.URL == nil && f.Description == nil && f.Availability == nil && f.Attendees == nil && f.Recurrence == nil
+		f.Location == nil && f.URL == nil && f.Description == nil && f.Availability == nil && f.Attendees == nil && f.Recurrence == nil && f.AlarmOffsets == nil
 }
 
 // Details exposes the editable fields without replacing the Agenda projections.
 type Details struct {
-	WallStart    string   `json:"wall_start"`
-	WallEnd      string   `json:"wall_end,omitempty" doc:"Exclusive source wall time, empty when no timed end is projected."`
-	Timezone     string   `json:"timezone,omitempty"`
-	EndTimezone  string   `json:"end_timezone,omitempty"`
-	Location     string   `json:"location,omitempty"`
-	URL          string   `json:"url,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	Availability string   `json:"availability" enum:"busy,free"`
-	Attendees    []string `json:"attendees"`
+	WallStart    string        `json:"wall_start"`
+	WallEnd      string        `json:"wall_end,omitempty" doc:"Exclusive source wall time, empty when no timed end is projected."`
+	Timezone     string        `json:"timezone,omitempty"`
+	EndTimezone  string        `json:"end_timezone,omitempty"`
+	Location     string        `json:"location,omitempty"`
+	URL          string        `json:"url,omitempty"`
+	Description  string        `json:"description,omitempty"`
+	Availability string        `json:"availability" enum:"busy,free"`
+	Attendees    []string      `json:"attendees"`
+	AlarmOffsets []AlarmOffset `json:"alarm_offsets"`
+	OtherAlarms  int           `json:"other_alarms" doc:"Number of native alarms whose offsets the editor does not change."`
 }
 
 func propertyZone(prop *ical.Prop) string {
@@ -69,6 +72,7 @@ func eventDetails(event ical.Event) Details {
 	d := Details{
 		Location: location, Description: description, Availability: "busy", Attendees: []string{},
 	}
+	d.AlarmOffsets, d.OtherAlarms = projectAlarmOffsets(event)
 	if prop := event.Props.Get(ical.PropURL); prop != nil {
 		d.URL = prop.Value
 	}
@@ -185,6 +189,16 @@ func patch(event ical.Event, current Payload, fields Fields, raw string) (Payloa
 	if err != nil {
 		return Payload{}, err
 	}
+	if fields.AlarmOffsets != nil {
+		editedRaw, err := editAlarmOffsets(edited.Raw, master, fields.AlarmOffsets)
+		if err != nil {
+			return Payload{}, err
+		}
+		cal, master, edited, err = decode(editedRaw)
+		if err != nil {
+			return Payload{}, err
+		}
+	}
 	timingChanged := fields.Start != nil || fields.Timezone != nil
 	rule := fields.Recurrence
 	if rule == nil && current.Recurring && timingChanged {
@@ -260,6 +274,10 @@ func editAttendees(event ical.Event, addresses []string) (contentEdit, error) {
 // applyContentEdits splices only changed top-level VEVENT properties. All
 // other physical lines, including folds, parameters and nested alarms, survive.
 func applyContentEdits(event ical.Event, raw string, edits map[string]contentEdit) string {
+	return applyEventContentEdits(event, raw, edits, true)
+}
+
+func applyEventContentEdits(event ical.Event, raw string, edits map[string]contentEdit, masterOnly bool) string {
 	remaining := make(map[string][]string, len(edits))
 	names := make([]string, 0, len(edits))
 	for name, edit := range edits {
@@ -267,7 +285,7 @@ func applyContentEdits(event ical.Event, raw string, edits map[string]contentEdi
 		remaining[name] = edit.lines
 	}
 	slices.Sort(names)
-	return rewriteEventLines(raw, true, func(out *strings.Builder, line, name string, delimiter int) bool {
+	return rewriteEventLines(raw, masterOnly, func(out *strings.Builder, line, name string, delimiter int) bool {
 		if name == "BEGIN" || name == "END" {
 			// New properties must precede any nested components, such as VALARM.
 			for _, field := range names {

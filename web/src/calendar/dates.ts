@@ -2,7 +2,7 @@ import type { components } from '../api/schema';
 
 export const calendarViews = ['day', 'week', 'month', 'agenda'] as const;
 export type CalendarView = typeof calendarViews[number];
-export type CalendarSearch = { date?: string; view?: CalendarView };
+export type CalendarSearch = { date?: string; view?: CalendarView; event?: string; occurrence?: string };
 export type CalendarResource = components['schemas']['CalendarResource'];
 export type CalendarEvent = components['schemas']['CalendarEventResource'];
 export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
@@ -28,10 +28,12 @@ function civilKey(date: Date) {
   return date.toISOString().slice(0, 10);
 }
 
-export function validateCalendarSearch({ date, view }: Record<string, unknown>): CalendarSearch {
+export function validateCalendarSearch({ date, view, event, occurrence }: Record<string, unknown>): CalendarSearch {
   return {
     ...(typeof date === 'string' && datePattern.test(date) &&
       civilKey(civilDate(date)) === date && { date }),
+    ...(typeof event === 'string' && event.length <= 64 && { event }),
+    ...(typeof occurrence === 'string' && occurrence.length <= 35 && { occurrence }),
     ...(typeof view === 'string' && calendarViews.includes(view as CalendarView) && { view: view as CalendarView }),
   };
 }
