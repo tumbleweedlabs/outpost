@@ -180,7 +180,7 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 }
 
 const listContactsFirstName = `-- name: ListContactsFirstName :many
-SELECT id, first_name, last_name, organization,
+SELECT id, version, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -205,6 +205,7 @@ type ListContactsFirstNameParams struct {
 
 type ListContactsFirstNameRow struct {
 	ID           string `json:"id"`
+	Version      int64  `json:"version"`
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
@@ -232,6 +233,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 		var i ListContactsFirstNameRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Version,
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
@@ -252,7 +254,7 @@ func (q *Queries) ListContactsFirstName(ctx context.Context, arg ListContactsFir
 }
 
 const listContactsLastName = `-- name: ListContactsLastName :many
-SELECT id, first_name, last_name, organization,
+SELECT id, version, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -277,6 +279,7 @@ type ListContactsLastNameParams struct {
 
 type ListContactsLastNameRow struct {
 	ID           string `json:"id"`
+	Version      int64  `json:"version"`
 	FirstName    string `json:"first_name"`
 	LastName     string `json:"last_name"`
 	Organization string `json:"organization"`
@@ -303,6 +306,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 		var i ListContactsLastNameRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Version,
 			&i.FirstName,
 			&i.LastName,
 			&i.Organization,
@@ -320,6 +324,34 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 		return nil, err
 	}
 	return items, nil
+}
+
+const moveContact = `-- name: MoveContact :one
+UPDATE contacts SET address_book_id = ?, version = version + 1
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid
+`
+
+type MoveContactParams struct {
+	AddressBookID string `json:"address_book_id"`
+	WorkspaceID   string `json:"workspace_id"`
+	ID            string `json:"id"`
+}
+
+func (q *Queries) MoveContact(ctx context.Context, arg MoveContactParams) (Contact, error) {
+	row := q.db.QueryRowContext(ctx, moveContact, arg.AddressBookID, arg.WorkspaceID, arg.ID)
+	var i Contact
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.AddressBookID,
+		&i.FirstName,
+		&i.LastName,
+		&i.Organization,
+		&i.Card,
+		&i.Version,
+		&i.Uid,
+	)
+	return i, err
 }
 
 const updateContact = `-- name: UpdateContact :one

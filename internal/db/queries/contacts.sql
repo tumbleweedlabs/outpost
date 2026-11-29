@@ -17,7 +17,7 @@ SELECT * FROM contacts WHERE workspace_id = ? AND id = ?;
 
 -- List the leading bytes containing FN and the version of an embedded photo.
 -- name: ListContactsFirstName :many
-SELECT id, first_name, last_name, organization,
+SELECT id, version, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -30,7 +30,7 @@ AND (coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLA
 ORDER BY coalesce(nullif(first_name, ''), nullif(last_name, ''), organization) COLLATE NOCASE, coalesce(nullif(last_name, ''), nullif(first_name, ''), organization) COLLATE NOCASE, id LIMIT sqlc.arg(page_limit);
 
 -- name: ListContactsLastName :many
-SELECT id, first_name, last_name, organization,
+SELECT id, version, first_name, last_name, organization,
 CAST(substr(CAST(card AS BLOB), 1, 20480) AS TEXT) AS card_header,
 CASE WHEN card NOT GLOB '*[Pp][Hh][Oo][Tt][Oo]*' THEN 0
      WHEN outpost_contact_has_embedded_photo(card) THEN version ELSE 0 END AS photo_version
@@ -48,3 +48,7 @@ WHERE workspace_id = ? AND id = ? RETURNING *;
 
 -- name: DeleteContact :exec
 DELETE FROM contacts WHERE workspace_id = ? AND id = ?;
+
+-- name: MoveContact :one
+UPDATE contacts SET address_book_id = ?, version = version + 1
+WHERE workspace_id = ? AND id = ? RETURNING *;

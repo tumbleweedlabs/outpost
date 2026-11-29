@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 )
 
 func TestFileExtensionAndMediaClassification(t *testing.T) {
@@ -49,13 +51,13 @@ func TestParseSearchQueryOperatorsAndSafety(t *testing.T) {
 	parsed := parseSearchQuery(SearchOptions{
 		Query: `"annual budget" café -draft -"old copy" type:pdf -type:archive ext:.txt -ext:log folder:"Files/Q1 Reports" -folder:Archive in:trash include:hidden is:starred`,
 	})
-	if len(parsed.positiveTerms) != 2 || !parsed.positiveTerms[0].phrase || !slices.Equal(parsed.positiveTerms[0].tokens, []string{"annual", "budget"}) {
+	if len(parsed.positiveTerms) != 2 || !parsed.positiveTerms[0].Phrase || !slices.Equal(parsed.positiveTerms[0].Tokens, []string{"annual", "budget"}) {
 		t.Fatalf("unexpected positive terms: %+v", parsed.positiveTerms)
 	}
-	if parsed.positiveTerms[1].phrase || !slices.Equal(parsed.positiveTerms[1].tokens, []string{"café"}) {
+	if parsed.positiveTerms[1].Phrase || !slices.Equal(parsed.positiveTerms[1].Tokens, []string{"café"}) {
 		t.Fatalf("unexpected second positive term: %+v", parsed.positiveTerms[1])
 	}
-	if len(parsed.excludedTerms) != 2 || parsed.excludedTerms[0].phrase || !parsed.excludedTerms[1].phrase {
+	if len(parsed.excludedTerms) != 2 || parsed.excludedTerms[0].Phrase || !parsed.excludedTerms[1].Phrase {
 		t.Fatalf("unexpected excluded terms: %+v", parsed.excludedTerms)
 	}
 	if !slices.Equal(parsed.includeTypes, []string{"pdf"}) || !slices.Equal(parsed.excludeTypes, []string{"archive"}) {
@@ -71,7 +73,7 @@ func TestParseSearchQueryOperatorsAndSafety(t *testing.T) {
 		t.Fatalf("unexpected flags: inTrash=%v includeHidden=%v onlyStarred=%v", parsed.inTrash, parsed.includeHidden, parsed.onlyStarred)
 	}
 
-	wsToken := workspaceSearchToken("wsp_01900000000070008000000000000001")
+	wsToken := fts.WorkspaceToken("wsp_01900000000070008000000000000001")
 	if strings.ContainsAny(wsToken, "_-: \"*()") {
 		t.Fatalf("workspace token must be a single indivisible alphanumeric token, got %q", wsToken)
 	}
@@ -104,8 +106,8 @@ func TestExtractHighlightsUnicodeAndSafety(t *testing.T) {
 
 	// Accented + emoji + HTML characters use Unicode code point offsets and remain plain text.
 	canonical := "📁 Café <img src=x>.pdf"
-	marked := "📁 " + highlightStartSentinel + "Café" + highlightEndSentinel + " <" + highlightStartSentinel + "img" + highlightEndSentinel + " src=x>.pdf"
-	hl := extractHighlights(marked, canonical)
+	marked := "📁 " + fts.HighlightStart + "Café" + fts.HighlightEnd + " <" + fts.HighlightStart + "img" + fts.HighlightEnd + " src=x>.pdf"
+	hl := fts.Highlights(marked, canonical)
 	if hl.Text != canonical {
 		t.Fatalf("hl.Text = %q, want %q", hl.Text, canonical)
 	}
@@ -119,7 +121,7 @@ func TestExtractHighlightsUnicodeAndSafety(t *testing.T) {
 	}
 
 	// Malformed/unterminated sentinel falls back cleanly to canonical plain text with no spans.
-	broken := extractHighlights("foo"+highlightStartSentinel+"bar", "foobar")
+	broken := fts.Highlights("foo"+fts.HighlightStart+"bar", "foobar")
 	if broken.Text != "foobar" || len(broken.Spans) != 0 {
 		t.Fatalf("broken fallback = %+v", broken)
 	}

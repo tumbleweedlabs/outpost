@@ -12,6 +12,8 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -38,16 +40,22 @@ func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
 	}
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	_, cookie := setupAdminHTTP(t, old, "birthdays-upgrade@example.test", "birthdays-upgrade", isolationPassword)
+	user, cookie := setupAdminHTTP(t, old, "birthdays-upgrade@example.test", "birthdays-upgrade", isolationPassword)
 	headers := sameOriginHeaders(old)
 	resp, body := doJSONReq(t, old, http.MethodPost, addressBooksPath, map[string]string{"name": "Family"}, cookie, headers)
 	assertAccountStatus(t, resp, body, 201, "")
 	book := decodeIsolation[struct{ ID string }](t, body)
-	resp, body = doJSONReq(t, old, http.MethodPost, addressBooksPath+"/"+book.ID+"/contacts", map[string]any{
-		"first_name": "Ada", "details": []contacts.Detail{{Kind: "BDAY", Line: -1, Value: "--0314"}},
-	}, cookie, headers)
-	assertAccountStatus(t, resp, body, 201, "")
-	contact := decodeIsolation[struct{ ID string }](t, body)
+	// Seed schema 29 directly: current Contact writers also maintain the
+	// search index, which this older schema does not have yet.
+	contactID := id.MustNew(id.PrefixContact)
+	uid := "urn:uuid:" + strings.TrimPrefix(contactID, "cnt_")
+	contact, err := old.DB.WriteQueries().CreateContact(t.Context(), sqlcgen.CreateContactParams{
+		ID: contactID, WorkspaceID: user.WorkspaceID, AddressBookID: book.ID, FirstName: "Ada", Uid: uid,
+		Card: "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Ada\r\nN:;Ada;;;\r\nBDAY:--0314\r\nEND:VCARD\r\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	resp, body = doJSONReq(t, old, http.MethodGet, contactsPath+"/"+contact.ID+"/vcard", nil, cookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	original := decodeIsolation[struct{ VCard string }](t, body).VCard

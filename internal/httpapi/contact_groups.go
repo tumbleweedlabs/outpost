@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -90,17 +92,14 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 		if err := ensureAvailableAddressObjectUID(ctx, q, p.WorkspaceID, in.ID, projected.UID); err != nil {
 			return nil, err
 		}
-		row, err := q.CreateContactGroup(ctx, sqlcgen.CreateContactGroupParams{
-			ID: groupID, WorkspaceID: p.WorkspaceID, AddressBookID: in.ID,
-			Uid: projected.UID, Name: projected.Name, Card: card,
-		})
-		if err != nil {
-			return nil, groupWriteError(err)
-		}
-		if err := updateGroupMembers(ctx, q, row.ID, projected.MemberUIDs, nil); err != nil {
+		if err := ensureGroupNameAvailable(ctx, q, p.WorkspaceID, in.ID, "", projected.Name); err != nil {
 			return nil, err
 		}
-		return groupResponse(row), recordContactGroup(ctx, deps, q, row, wsync.OpUpsert)
+		row, err := insertContactGroupCard(ctx, deps, q, p.WorkspaceID, in.ID, groupID, card, projected)
+		if err != nil {
+			return nil, err
+		}
+		return groupResponse(row), nil
 	})
 	huma.Register(api, contactsOperation("listContactGroups", "GET", bookGroups, "List Contact Groups in an Address Book"), func(ctx context.Context, in *listContactGroupsInput) (*groupPageOutput, error) {
 		p, store, err := contactsStore(ctx, deps)
@@ -161,6 +160,30 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 		_, err := mutateContactGroup(ctx, deps, *in, nil)
 		return nil, err
 	})
+}
+
+func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, groupID, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
+	row, err := q.CreateContactGroup(ctx, sqlcgen.CreateContactGroupParams{
+		ID: groupID, WorkspaceID: workspace, AddressBookID: bookID,
+		Uid: projected.UID, Name: projected.Name, Card: card,
+	})
+	if err != nil {
+		return row, groupWriteError(err)
+	}
+	if err := updateGroupMembers(ctx, q, row.ID, projected.MemberUIDs, nil); err != nil {
+		return row, err
+	}
+	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, projected.MemberUIDs)
+}
+
+func ensureGroupNameAvailable(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, groupID, name string) error {
+	used, err := q.IsGroupNameInUse(ctx, sqlcgen.IsGroupNameInUseParams{
+		WorkspaceID: workspace, AddressBookID: bookID, ID: groupID, Name: name,
+	})
+	if err == nil && used {
+		return groupWriteError(sql.ErrNoRows)
+	}
+	return err
 }
 
 func validateGroupName(raw string) (string, error) {
@@ -225,7 +248,11 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 			if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
 				return err
 			}
-			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete)
+			projected, err := contacts.ParseGroupCard(current.Card)
+			if err != nil {
+				return err
+			}
+			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete, projected.MemberUIDs)
 		}
 		row, err = editContactGroup(ctx, deps, q, current, *edit)
 		return err
@@ -233,7 +260,10 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 	return row, err
 }
 
-func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op) error {
+func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op, affectedUIDs []string) error {
+	if err := db.RefreshContactSearchGroups(ctx, q, row.WorkspaceID, row.AddressBookID, affectedUIDs); err != nil {
+		return err
+	}
 	in := wsync.AppendInput{WorkspaceID: row.WorkspaceID, ResourceType: "contact_group", ResourceID: row.ID, ParentID: row.AddressBookID, Op: op}
 	if op == wsync.OpUpsert {
 		in.ETag = contactGroupETag(row.ID, row.Version)
@@ -327,6 +357,9 @@ func editContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 		}
 		edit.Name = nil
 		if name != current.Name {
+			if err := ensureGroupNameAvailable(ctx, q, current.WorkspaceID, current.AddressBookID, current.ID, name); err != nil {
+				return current, err
+			}
 			edit.Name = &name
 		}
 	}
@@ -380,11 +413,16 @@ func updateContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	if len(card) > maxGroupCardBytes {
 		return current, NewProblem(422, "contact_group_too_large", "The group vCard exceeds 1 MiB")
 	}
+	nextName := current.Name
 	if name != nil {
-		current.Name = *name
+		nextName = *name
 	}
+	return persistContactGroupUpdate(ctx, deps, q, current, nextName, card, add, remove)
+}
+
+func persistContactGroupUpdate(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.ContactGroup, name, card string, add, remove []string) (sqlcgen.ContactGroup, error) {
 	row, err := q.UpdateContactGroup(ctx, sqlcgen.UpdateContactGroupParams{
-		WorkspaceID: current.WorkspaceID, ID: current.ID, Name: current.Name, Card: card,
+		WorkspaceID: current.WorkspaceID, ID: current.ID, Name: name, Card: card,
 	})
 	if err != nil {
 		return row, groupWriteError(err)
@@ -392,7 +430,15 @@ func updateContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 	if err := updateGroupMembers(ctx, q, row.ID, add, remove); err != nil {
 		return row, err
 	}
-	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert)
+	affected := slices.Concat(add, remove)
+	if name != current.Name {
+		projected, err := contacts.ParseGroupCard(row.Card)
+		if err != nil {
+			return row, err
+		}
+		affected = slices.Concat(projected.MemberUIDs, remove)
+	}
+	return row, recordContactGroup(ctx, deps, q, row, wsync.OpUpsert, affected)
 }
 
 func updateGroupMembers(ctx context.Context, q *sqlcgen.Queries, groupID string, add, remove []string) error {
@@ -409,15 +455,25 @@ func updateGroupMembers(ctx context.Context, q *sqlcgen.Queries, groupID string,
 	return nil
 }
 
-func removeContactFromGroups(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, contact sqlcgen.Contact) error {
-	groups, err := q.GroupsContainingContact(ctx, sqlcgen.GroupsContainingContactParams{
-		WorkspaceID: contact.WorkspaceID, AddressBookID: contact.AddressBookID, MemberUid: contact.Uid,
+func removeContactsFromGroups(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, book string, uids []string) error {
+	memberships, err := q.GroupMembershipsForContacts(ctx, sqlcgen.GroupMembershipsForContactsParams{
+		WorkspaceID: workspace, AddressBookID: book, MemberUids: uids,
 	})
 	if err != nil {
 		return err
 	}
-	for _, group := range groups {
-		if _, err := updateContactGroup(ctx, deps, q, group, nil, nil, []string{contact.Uid}); err != nil {
+	for len(memberships) > 0 {
+		groupID := memberships[0].GroupID
+		var remove []string
+		for len(memberships) > 0 && memberships[0].GroupID == groupID {
+			remove = append(remove, memberships[0].MemberUid)
+			memberships = memberships[1:]
+		}
+		group, err := getContactGroup(ctx, q, workspace, groupID)
+		if err != nil {
+			return err
+		}
+		if _, err := updateContactGroup(ctx, deps, q, group, nil, nil, remove); err != nil {
 			return err
 		}
 	}
