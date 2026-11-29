@@ -5,8 +5,8 @@ the landing queue
 ([ADR-0024](../adr/0024-specs-land-as-one-pr-through-the-landing-queue.md)).
 Pushing to a spec branch runs no CI, and neither does opening a PR: the queue
 dispatches the one required `go` + `contract` pass when the PR reaches the
-front, freshly updated from `master`. The `Protect master` ruleset requires
-those two checks on a branch that is up to date with `master`, forbids
+front, freshly updated from `master`. The `Protect master` ruleset requires a PR
+with those two checks on a branch that is up to date with `master`, forbids
 force-pushes and deletion, and lets the repository admin role bypass it for
 [docs pushed straight to `master`](#straight-to-master). GitHub's native
 merge queue is unavailable for this private repository; `advance-queue.yml`
@@ -91,8 +91,11 @@ If the push is rejected, another ticket landed on the spec branch first: run
 the same four steps again. The spec branch only moves forward, so never
 force-push it.
 
-**Under an orchestrator**, the worker commits on its ticket branch, merges
-`origin/<spec branch>` in as above, and reports back without pushing. The
+**Under an orchestrator**, the worker requests and settles its own critic
+review, commits on its ticket branch, merges `origin/<spec branch>` in as
+above, and reports back without pushing. The orchestrator's brief to each
+worker says so, because a subagent starts no delegate unless its task tells
+it to. The
 orchestrator merges the ticket branch into its checkout of the spec branch
 with `git -c rerere.enabled=false merge --no-ff feat/<ticket>-<slug>`, pushes,
 and checks the two copies match before it starts another worker:
@@ -140,6 +143,8 @@ Open it when the spec's tickets are on the branch, or earlier when the user
 asks to land what is there.
 
 1. [Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
+   Under `/implement-spec`, its `/code-review` of the whole spec branch runs
+   now, and its findings are fixed before the next step.
 2. Run the full [local preflight](../../README.md#local-verification) and
    `make check-new-tests BASE=origin/master`. The preflight is the only
    verification of the whole spec before the queue's single CI pass, so don't
@@ -192,9 +197,10 @@ critic review. Commit it on a branch cut from `origin/master` and push with
 `git push origin HEAD:master`. If the push is rejected because `master` moved,
 fetch, merge `origin/master` and push again.
 
-The push skips the required checks because the ruleset lets the repository
-admin role bypass them, and agents push as the user. If GitHub rejects the
-push with "required status checks are expected", that bypass is missing.
+The push gets past the ruleset because the repository admin role may bypass
+it, and agents push as the user; GitHub prints "Bypassed rule violations" and
+accepts it. If GitHub rejects the push with "Repository rule violations",
+that bypass is missing.
 Stop and tell the user, who owns the repository settings. Leave the ruleset
 alone and open no PR unless they ask for one.
 
