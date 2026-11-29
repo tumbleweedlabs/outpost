@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/calendar"
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -24,6 +25,16 @@ const (
 	maxPushesPerRun = 500
 	pushBaseBackoff = 30 * time.Second
 	pushMaxBackoff  = time.Hour
+)
+
+// Conflict policies of a connection.
+const (
+	policyReview     = "review"
+	policyRemoteWins = "remote_wins"
+	policyLocalWins  = "local_wins"
+	// maxOverrides bounds how often local_wins resends one change before the
+	// collision is kept for review.
+	maxOverrides = 3
 )
 
 // Sync Conflict reasons.
@@ -293,27 +304,32 @@ func recordUploaded(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	var live bool
+	// itemID is the local item that mirrors the uploaded copy, if any.
+	var itemID string
 	switch {
 	case sent.ItemKind != itemEvent && sent.ItemKind != "":
-		live, err = recordCardUploaded(ctx, q, collection, sent, etag)
+		itemID, err = recordCardUploaded(ctx, q, collection, sent, etag)
 	case sent.Op == pushDelete:
 		err = q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href})
 	default:
-		live, err = recordEventUploaded(ctx, q, collection, sent, etag)
+		itemID, err = recordEventUploaded(ctx, q, collection, sent, etag)
 	}
 	if err != nil {
 		return err
 	}
+	remoteRaw := sent.Ical
 	if sent.Op == pushDelete {
-		etag = ""
+		etag, remoteRaw = "", ""
+	}
+	if err := refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, etag, itemID); err != nil {
+		return err
 	}
 	switch {
 	case pending && fresh.Revision == sent.Revision:
 		return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href})
 	case pending:
 		return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: etag, CollectionID: collection.ID, Href: sent.Href})
-	case sent.Op == pushPut && !live:
+	case sent.Op == pushPut && itemID == "":
 		// The item was removed locally while it was being created on the
 		// provider: remove the new provider copy too.
 		return savePush(ctx, deps, q, collection, sqlcgen.UpsertDAVPushParams{
@@ -324,27 +340,42 @@ func recordUploaded(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 }
 
 // recordEventUploaded stores the provider version of an uploaded event. It
-// reports whether the event still lives in the Calendar.
-func recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (bool, error) {
+// returns the event when it still lives in the Calendar.
+func recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (string, error) {
 	eventID := sql.NullString{}
 	if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
 		eventID = sql.NullString{String: event.ID, Valid: true}
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+		return "", err
 	}
-	return eventID.Valid, q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+	return eventID.String, q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
 		CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID,
 	})
 }
 
 // keepRemote settles a change the provider did not take: the provider copy
 // becomes the live local copy and the local edit is saved as a Sync Conflict.
+// A connection's conflict policy can settle a version collision without a
+// conflict instead; a change the provider refused is always kept for review.
 func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
 	remote *providersync.Object, reason, detail string) error {
-	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
-		return keepRemoteCard(ctx, deps, q, collection, sent, remote, reason, detail)
-	}
 	ctx = withoutDAVPush(ctx)
+	review := true
+	if reason != conflictRejected {
+		policy, err := q.GetSyncConflictPolicy(ctx, collection.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if policy == policyLocalWins {
+			if resent, err := keepLocal(ctx, deps, q, collection, sent, remote); resent || err != nil {
+				return err
+			}
+		}
+		review = policy != policyRemoteWins
+	}
+	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
+		return keepRemoteCard(ctx, deps, q, collection, sent, remote, reason, detail, review)
+	}
 	calendarID := collection.CalendarID.String
 	event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
 	switch {
@@ -411,8 +442,11 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 			return err
 		}
 	}
-	if sent.Op == pushDelete && remote == nil {
-		return nil // Both sides agree the event is gone.
+	if err := refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, remoteETag, event.ID); err != nil {
+		return err
+	}
+	if !review || (sent.Op == pushDelete && remote == nil) {
+		return nil // Remote wins silently, or both sides agree the event is gone.
 	}
 	conflictID, err := id.New(id.PrefixSyncConflict)
 	if err != nil {
@@ -426,6 +460,70 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
 		Href: sent.Href, ItemKind: itemEvent, EventID: event.ID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
 		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, CreatedAt: davNow(deps),
+	})
+}
+
+// keepLocal is the local_wins policy: it sends the unsent change again against
+// the provider's new version, and the provider's If-Match check still guards
+// that write. It reports false, so the collision is kept for review, when
+// Outpost may no longer change the Calendar or Address Book, when the provider
+// copy is not an item Outpost can show, or when the provider kept changing it.
+func keepLocal(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
+	remote *providersync.Object) (bool, error) {
+	connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
+	if err != nil || davReadOnly(collection, connectionReadOnly) {
+		return false, err
+	}
+	card := sent.ItemKind != itemEvent && sent.ItemKind != ""
+	remoteRaw, etag := "", ""
+	if remote != nil {
+		remoteRaw, etag = calendar.NormalizeRemote(remote.Data), remote.ETag
+		if card {
+			remoteRaw = remote.Data
+			if entry, err := contacts.InspectDAV(remoteRaw); err != nil || entry.Group != (sent.ItemKind == itemGroup) {
+				return false, nil
+			}
+		} else if _, isEvent, err := calendar.InspectRemote(remoteRaw); !isEvent || err != nil {
+			return false, nil
+		}
+	}
+	overrides, err := q.OverrideDAVPush(ctx, sqlcgen.OverrideDAVPushParams{
+		BaseEtag: etag, Now: davNow(deps), CollectionID: collection.ID, Href: sent.Href,
+	})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && overrides > maxOverrides) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	itemID := ""
+	switch {
+	case card && remote == nil:
+		err = q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: collection.ID, Href: sent.Href})
+	case card:
+		// The mirror takes the provider's version, so the resent change
+		// matches it, and stays linked to the local card.
+		mirror := sent
+		mirror.Op = pushPut
+		itemID, err = recordCardUploaded(ctx, q, collection, mirror, etag)
+	case remote == nil:
+		err = q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href})
+	default:
+		mirror := sent
+		mirror.Op = pushPut
+		itemID, err = recordEventUploaded(ctx, q, collection, mirror, etag)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, refreshConflicts(ctx, q, collection.ID, sent.Href, remoteRaw, etag, itemID)
+}
+
+// refreshConflicts shows the provider's current copy in the open conflicts
+// of one member. remoteRaw is empty when the provider deleted it.
+func refreshConflicts(ctx context.Context, q *sqlcgen.Queries, collectionID, href, remoteRaw, etag, eventID string) error {
+	return q.RefreshSyncConflicts(ctx, sqlcgen.RefreshSyncConflictsParams{
+		RemoteIcal: remoteRaw, RemoteEtag: etag, EventID: eventID, CollectionID: collectionID, Href: href,
 	})
 }
 

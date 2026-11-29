@@ -170,6 +170,9 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 		if !ok {
 			skipped++
 		}
+		if err := refreshFetchedCardConflicts(ctx, q, collection.ID, object); err != nil {
+			return "", err
+		}
 	}
 	for _, href := range removed {
 		card := stored[href]
@@ -180,6 +183,9 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 			continue
 		}
 		if err := q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: collection.ID, Href: href}); err != nil {
+			return "", err
+		}
+		if err := refreshConflicts(ctx, q, collection.ID, href, "", "", ""); err != nil {
 			return "", err
 		}
 		local := davCardLocalID(card)
@@ -197,6 +203,17 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 	return state, q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
 		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.token, Ctag: item.ctag, State: state, Detail: detail,
 	})
+}
+
+// refreshFetchedCardConflicts shows a fetched provider card in the open
+// conflicts of its member, linked to the Contact or Contact Group that now
+// mirrors it.
+func refreshFetchedCardConflicts(ctx context.Context, q *sqlcgen.Queries, collectionID string, object providersync.Object) error {
+	mirror, err := q.GetDAVCard(ctx, sqlcgen.GetDAVCardParams{CollectionID: collectionID, Href: object.Href})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return refreshConflicts(ctx, q, collectionID, object.Href, object.Data, object.ETag, davCardLocalID(mirror))
 }
 
 // removeSyncedCard deletes a mirrored Contact or Contact Group. Group cards
