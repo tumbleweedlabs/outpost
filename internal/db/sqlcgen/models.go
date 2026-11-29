@@ -366,6 +366,13 @@ type EncryptionKey struct {
 	UpdatedAt  string `json:"updated_at"`
 }
 
+type GoogleCalendarItem struct {
+	CollectionID string `json:"collection_id"`
+	GoogleID     string `json:"google_id"`
+	IcalUid      string `json:"ical_uid"`
+	Data         string `json:"data"`
+}
+
 type IdempotencyKey struct {
 	WorkspaceID         string `json:"workspace_id"`
 	Method              string `json:"method"`

@@ -23,16 +23,21 @@ import (
 
 const davJob = "sync.caldav"
 
+// googleJob syncs a Google Calendar account through the same runner.
+const googleJob = "sync.google"
+
 // oauthRenewMargin renews an access token shortly before it expires.
 const oauthRenewMargin = time.Minute
 const pollDAVJob = "maintenance.poll_dav_connections"
 
 // registerDAVJobs adds the CalDAV sync job and its adaptive poller.
 func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
-	if err := manager.Register(davJob, jobs.PoolIO, func(ctx context.Context, rc jobs.RunContext) error {
-		return runDAVJob(ctx, deps, rc)
-	}); err != nil {
-		return err
+	for _, kind := range []string{davJob, googleJob} {
+		if err := manager.Register(kind, jobs.PoolIO, func(ctx context.Context, rc jobs.RunContext) error {
+			return runDAVJob(ctx, deps, rc)
+		}); err != nil {
+			return err
+		}
 	}
 	if err := manager.Register(pollDAVJob, jobs.PoolMaintenance, func(ctx context.Context, _ jobs.RunContext) error {
 		return deps.Store().WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -79,8 +84,16 @@ func enqueueDAV(ctx context.Context, q *sqlcgen.Queries, manager *jobs.Manager, 
 	if err != nil {
 		return jobs.Job{}, err
 	}
+	connectionKind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: connectionID})
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	kind := davJob
+	if connectionKind == googleKind {
+		kind = googleJob
+	}
 	job, err := manager.EnqueueTx(ctx, q, jobs.EnqueueInput{
-		Kind: davJob, WorkspaceID: workspace, Payload: payload, DedupeKey: davJob + ":" + connectionID, MaxAttempts: 1,
+		Kind: kind, WorkspaceID: workspace, Payload: payload, DedupeKey: kind + ":" + connectionID, MaxAttempts: 1,
 	})
 	if err != nil {
 		return jobs.Job{}, err
@@ -101,6 +114,7 @@ type fetchedCollection struct {
 	token      string
 	ctag       string
 	unchanged  bool
+	google     *googleItemUpdate // Google pieces to store once the result applies
 }
 
 type davFetch struct {
@@ -111,6 +125,7 @@ type davFetch struct {
 	listed      map[providersync.Pillar]bool
 	bookHome    string
 	collections []fetchedCollection
+	label       string // account name the provider reported
 }
 
 func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error {
@@ -139,7 +154,9 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 	// versions they produced and any remaining collision is a real one.
 	var fetched davFetch
 	session, fetchErr := openDAVSession(ctx, deps, settings, current)
-	if fetchErr == nil {
+	// Google accounts are read-only: Outpost holds only Google's read-only
+	// Calendar scope, so nothing is ever sent to Google.
+	if fetchErr == nil && current.Kind != googleKind {
 		fetchErr = pushDAV(ctx, deps, job, session)
 	}
 	if fetchErr == nil {
@@ -147,11 +164,19 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		if err != nil {
 			return err
 		}
-		fetchErr = session.do(ctx, func(client *providersync.DAVClient) error {
-			var err error
-			fetched, err = fetchDAVCollections(ctx, client, current, session.server, snapshot, known)
-			return err
-		})
+		if current.Kind == googleKind {
+			fetchErr = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
+				var err error
+				fetched, err = fetchGoogleCollections(ctx, deps, client, snapshot, known)
+				return err
+			})
+		} else {
+			fetchErr = session.do(ctx, func(client *providersync.DAVClient) error {
+				var err error
+				fetched, err = fetchDAVCollections(ctx, client, current, session.server, snapshot, known)
+				return err
+			})
+		}
 	}
 	if errors.Is(fetchErr, jobs.ErrLeaseLost) {
 		return fetchErr
@@ -407,15 +432,25 @@ func (s *davSession) renew(ctx context.Context) error {
 // do runs provider requests, renewing an OAuth access token the provider
 // revoked before its expiry once.
 func (s *davSession) do(ctx context.Context, fn func(*providersync.DAVClient) error) error {
-	client := func() *providersync.DAVClient {
-		return providersync.NewDAVClient(s.policy, providersync.ScopeFor(s.row.Provider, s.server), davAuthorizer(s.row.AuthKind, s.credential))
-	}
-	err := fn(client())
+	return s.retry(ctx, func() error {
+		return fn(providersync.NewDAVClient(s.policy, providersync.ScopeFor(s.row.Provider, s.server), davAuthorizer(s.row.AuthKind, s.credential)))
+	})
+}
+
+// doGoogle runs Google Calendar API requests like do.
+func (s *davSession) doGoogle(ctx context.Context, fn func(*providersync.GoogleClient) error) error {
+	return s.retry(ctx, func() error {
+		return fn(providersync.NewGoogleClient(s.policy, s.server, davAuthorizer(s.row.AuthKind, s.credential)))
+	})
+}
+
+func (s *davSession) retry(ctx context.Context, attempt func() error) error {
+	err := attempt()
 	if errors.Is(err, providersync.ErrUnauthorized) && s.row.AuthKind == authOAuth && !s.renewed {
 		if err := s.renew(ctx); err != nil {
 			return err
 		}
-		err = fn(client())
+		err = attempt()
 	}
 	return err
 }
@@ -553,6 +588,11 @@ func fetchCollection(ctx context.Context, client *providersync.DAVClient, collec
 func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, fetched davFetch) (int, int, error) {
 	// Provider changes are mirrored, never sent back.
 	ctx = withoutDAVPush(ctx)
+	if fetched.label != "" && fetched.label != row.AccountLabel {
+		if err := q.SetDAVAccountLabel(ctx, sqlcgen.SetDAVAccountLabelParams{AccountLabel: fetched.label, ConnectionID: row.ID}); err != nil {
+			return 0, 0, err
+		}
+	}
 	if fetched.home != "" && fetched.home != row.CalendarHomeUrl {
 		if err := q.SetDAVCalendarHome(ctx, sqlcgen.SetDAVCalendarHomeParams{CalendarHomeUrl: fetched.home, ConnectionID: row.ID}); err != nil {
 			return 0, 0, err
@@ -579,7 +619,7 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		if err := applyRemoteAddressBookName(ctx, deps, q, collection); err != nil {
 			return 0, 0, err
 		}
-		if err := applyDAVAccess(ctx, deps, q, collection, row.ReadOnly); err != nil {
+		if err := applyDAVAccess(ctx, deps, q, collection, davAccountReadOnly(row.Kind, row.ReadOnly)); err != nil {
 			return 0, 0, err
 		}
 	}
@@ -771,6 +811,11 @@ func applyFetchedCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	state, detail := "", ""
 	if skipped > 0 {
 		state, detail = "error", fmt.Sprintf("%d %s could not be read and %s skipped.", skipped, plural(skipped, "event", "events"), plural(skipped, "was", "were"))
+	}
+	if item.google != nil {
+		if err := applyGoogleItems(ctx, q, collection.ID, *item.google); err != nil {
+			return "", err
+		}
 	}
 	return state, q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
 		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.token, Ctag: item.ctag, State: state, Detail: detail,
