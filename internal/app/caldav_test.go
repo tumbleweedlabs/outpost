@@ -641,7 +641,7 @@ func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
 
 	dir := t.TempDir()
 	old := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	cal := createCalendarHTTP(t, old)
+	const calendarID = "cal_01ab7736-a7a2-7000-8000-000000000002"
 	credential, _ := old.createAppPassword(t, old.aliceCookie, "Existing app password", "")
 	dbPath := old.ti.DB.DBPath()
 	if err := old.ti.Instance.Close(); err != nil {
@@ -656,10 +656,17 @@ func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = legacyDB.ExecContext(t.Context(), `
+		INSERT INTO calendars (id, workspace_id, slug, name)
+		VALUES (?, ?, 'personal', 'Personal')`, calendarID, old.alice.WorkspaceID)
+	if err != nil {
+		_ = legacyDB.Close()
+		t.Fatal(err)
+	}
+	_, err = legacyDB.ExecContext(t.Context(), `
 		INSERT INTO calendar_events
 		  (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
 		VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 1, 0)`,
-		eventID, old.alice.WorkspaceID, cal.ID, gardenEvent)
+		eventID, old.alice.WorkspaceID, calendarID, gardenEvent)
 	closeErr := legacyDB.Close()
 	if err != nil || closeErr != nil {
 		t.Fatalf("could not seed legacy Calendar event: %v (%v)", err, closeErr)
@@ -670,7 +677,7 @@ func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
 	if !strings.HasPrefix(setup.Username, "alice-") || setup == readDAVSetup(t, live, old.bobCookie) {
 		t.Fatalf("upgrade did not assign distinct handles: %+v", setup)
 	}
-	href := "/dav/" + setup.Username + "/calendars/" + cal.Slug + "/" + eventID + ".ics"
+	href := "/dav/" + setup.Username + "/calendars/personal/" + eventID + ".ics"
 	resp, raw := davRequest(t, live, http.MethodGet, href, "", setup.Username, credential.Password, nil)
 	assertDAVStatus(t, resp, raw, 200)
 	if raw != gardenEvent {
