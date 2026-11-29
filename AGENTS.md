@@ -14,9 +14,10 @@ Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agent
 
 ### Branch, worktree & PR workflow
 
+- **Repair before you build.** Before starting a new ticket, look for open PRs labeled `parked` or `needs-integration` and finish those first — they are closer to done than anything you would start.
 - **Start only unblocked tickets.** A ticket is ready when every ticket it depends on is merged into `master`. Work on any number of unblocked tickets in parallel, each on its own fresh branch.
 - **One ticket per isolated worktree & PR**: Implement each ticket in its own isolated git worktree on a dedicated branch (`feat/<issue>-<slug>`) branched from `origin/master`. Do not stack multiple tickets onto a shared long-lived branch in the main checkout.
-- **Ship your own ticket end to end.** After local verification and the one review, push the branch and open a single-ticket PR referencing only `Closes #<issue>` (plus `Part of #<parent>` when applicable—never `Closes` on umbrella specs or unfinished sibling tickets). Merge it with a merge commit once the required `go` and `contract` checks pass on a branch that is up to date with `master`. Follow [the landing procedure](docs/agents/landing.md) for updating the branch, failed checks and auto-merge.
+- **Ship your own ticket end to end.** After local verification and the one review, push the branch and open a single-ticket PR referencing only `Closes #<issue>` (plus `Part of #<parent>` when applicable—never `Closes` on umbrella specs or unfinished sibling tickets). Arm auto-merge and kick the landing queue; it updates the branch from `master`, runs the one `go` + `contract` pass, and merges with a merge commit. Act again only on a `parked` or `needs-integration` label. Follow [the landing procedure](docs/agents/landing.md).
 - **Umbrella specs**: Once a spec issue is decomposed into leaf tickets, remove `ready-for-agent` from the parent spec so only actionable leaf tickets carry it.
 
 ### Ticket review (one Opus 5.5 pass)
