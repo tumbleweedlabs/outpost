@@ -125,6 +125,12 @@ func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now st
 		}
 		n = 1
 	}
+	if err := q.ClearUnreadableSubscriptionURLs(ctx, userID); err != nil {
+		return 0, 0, err
+	}
+	if err := q.MarkSubscriptionsForRecovery(ctx, userID); err != nil {
+		return 0, 0, err
+	}
 	clearedShares, err := q.ClearUserShareLinkTokenCiphertext(ctx, userID)
 	if err != nil {
 		return 0, 0, err
