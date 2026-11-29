@@ -22,14 +22,15 @@ type syncConflictsResolved struct {
 
 // registerConflictResolutions adds the actions that settle Sync Conflicts
 // beyond keeping one provider copy: overwriting the provider with the local
-// edit, keeping the edit as a separate event, keeping every provider copy,
-// and the per-connection policy for later collisions.
+// edit, keeping the edit as a separate event or Contact, keeping every
+// provider copy, and the per-connection policy for later collisions.
 func registerConflictResolutions(api huma.API, deps Dependencies) {
+	registerCardConflictResolutions(api, deps)
 	overwrite := syncOperation("overwriteRemoteSyncConflict", http.MethodPost, syncConflictsPath+"/{id}/overwrite", "Send the local edit to the provider in place of its copy")
 	overwrite.Description = "Makes the local edit live again and sends it to the provider against the provider copy the conflict shows. " +
-		"If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar, " +
-		"when a later sync brought a newer provider copy, or when another change to the event is still waiting to be sent. " +
-		"If the provider changes the event again before the upload lands, a new Sync Conflict keeps the edit."
+		"If-Match must carry the conflict's ETag. The request is refused when Outpost may no longer change the provider Calendar or Address Book, " +
+		"when a later sync brought a newer provider copy, or when another change to the item is still waiting to be sent. " +
+		"If the provider changes the item again before the upload lands, a new Sync Conflict keeps the edit."
 	overwrite.DefaultStatus = http.StatusNoContent
 	huma.Register(api, overwrite, func(ctx context.Context, in *CalendarConditional) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -52,6 +53,7 @@ func registerConflictResolutions(api huma.API, deps Dependencies) {
 
 	duplicate := syncOperation("duplicateSyncConflict", http.MethodPost, syncConflictsPath+"/{id}/duplicate", "Keep the local edit as a separate event")
 	duplicate.Description = "Creates a new event with a new UID from the local edit and resolves the conflict. The provider copy stays as it is. " +
+		"For a Contact conflict, use duplicateContactSyncConflict. " +
 		"The new event goes to the conflict's own Calendar unless target_id names another writable Calendar; on a provider Calendar it is uploaded like any new event."
 	duplicate.DefaultStatus = http.StatusCreated
 	duplicate.Middlewares = huma.Middlewares{transactionalCreation(deps, false, false)}
@@ -70,6 +72,9 @@ func registerConflictResolutions(api huma.API, deps Dependencies) {
 		row, err := q.GetSyncConflict(ctx, sqlcgen.GetSyncConflictParams{WorkspaceID: p.WorkspaceID, ID: in.ID})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
+		}
+		if row.ItemKind != itemEvent {
+			return nil, NewProblem(409, "wrong_conflict_kind", "This conflict is about a "+itemNoun(row.ItemKind)+". Use duplicateContactSyncConflict to keep a Contact's edit as a separate Contact.")
 		}
 		if row.LocalOp != pushPut {
 			return nil, NewProblem(409, "nothing_to_duplicate", "The local change deleted this event, so there is no edit to copy.")
@@ -170,6 +175,9 @@ func overwriteRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 	collection, err := q.GetDAVCollection(ctx, sqlcgen.GetDAVCollectionParams{WorkspaceID: row.WorkspaceID, ID: row.CollectionID})
 	if err != nil {
 		return err
+	}
+	if row.ItemKind != itemEvent {
+		return overwriteRemoteCard(ctx, deps, q, row, collection)
 	}
 	connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
 	if err != nil {

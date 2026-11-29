@@ -28,7 +28,7 @@ type addressBook struct {
 	Name             string `json:"name"`
 	Slug             string `json:"slug"`
 	Writable         bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
-	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book is a read-only copy of."`
+	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book mirrors. It is writable when writable is true."`
 }
 type bookOutput struct{ Body addressBook }
 type bookInput struct {
@@ -277,7 +277,8 @@ func getAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID s
 }
 
 // writableAddressBook checks that an Address Book exists and accepts the
-// User's changes. A read-only copy from a Sync Connection changes only when
+// User's changes. A synced Address Book is read-only when the provider does
+// not allow changes or the User turned them off; it then changes only when
 // the provider's copy does.
 func writableAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) error {
 	row, err := getAddressBook(ctx, q, workspace, bookID)
@@ -288,7 +289,7 @@ func writableAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, boo
 }
 
 func errReadOnlyAddressBook() error {
-	return NewProblem(403, "read_only_address_book", "This Address Book is a read-only copy from a Sync Connection. Copy Contacts to another Address Book to change them.")
+	return NewProblem(403, "read_only_address_book", "This Address Book is read-only: the provider does not allow changes, or changes are turned off in Settings. Copy Contacts to another Address Book to change them.")
 }
 
 func getContact(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string) (sqlcgen.Contact, error) {
@@ -395,6 +396,9 @@ func deleteContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 }
 
 func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.Contact) error {
+	if err := noteCardDelete(ctx, deps, q, contactCard(row)); err != nil {
+		return err
+	}
 	if err := q.DeleteContact(ctx, sqlcgen.DeleteContactParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
 	}
@@ -402,8 +406,14 @@ func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 }
 
 // Both authored edits and portable-data ingestion go through these writers.
-// An empty davName gives the card its default DAV member name, <id>.vcf.
+// An empty davName gives the card its default DAV member name, <id>.vcf. A
+// card added to a synced Address Book takes that book's vCard version and is
+// queued for upload.
 func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, davName, card string) (sqlcgen.Contact, error) {
+	card, err := nativeContactCard(ctx, q, workspace, bookID, card)
+	if err != nil {
+		return sqlcgen.Contact{}, err
+	}
 	fields, _ := contacts.Project(card)
 	row, err := q.CreateContact(ctx, sqlcgen.CreateContactParams{
 		ID: contactID, WorkspaceID: workspace, AddressBookID: bookID, Uid: uid,
@@ -411,6 +421,9 @@ func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 		FirstName: fields.FirstName, LastName: fields.LastName, Organization: fields.Organization, Card: card,
 	})
 	if err != nil {
+		return row, err
+	}
+	if err := noteCardPut(ctx, deps, q, contactCard(row)); err != nil {
 		return row, err
 	}
 	return row, recordContact(ctx, deps, q, row, wsync.OpUpsert)
@@ -426,6 +439,9 @@ func replaceContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queri
 		LastName: fields.LastName, Organization: fields.Organization, Card: card,
 	})
 	if err != nil {
+		return row, err
+	}
+	if err := noteCardPut(ctx, deps, q, contactCard(row)); err != nil {
 		return row, err
 	}
 	return row, recordContact(ctx, deps, q, row, wsync.OpUpsert)
