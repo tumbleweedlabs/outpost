@@ -280,6 +280,8 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerCalendar(authedAPI, deps)
 	registerContacts(authedAPI, deps)
 	registerContactGroups(authedAPI, deps)
+	registerContactImport(authedAPI, deps)
+	registerContactExport(authedAPI, deps)
 	registerWorkspaceSearch(authedAPI, deps)
 	registerDriveUpload(root, api, deps)
 	registerDriveTUS(root, api, deps)
