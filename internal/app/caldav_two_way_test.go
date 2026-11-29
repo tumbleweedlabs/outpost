@@ -802,11 +802,14 @@ func TestCalDAVTwoWayChangeDuringFetchHTTP(t *testing.T) {
 	var once sync.Once
 	letGo := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(letGo) // A failed check must not leave the provider waiting.
+	var hold sync.Once
 	f.provider.onRead(func(method, _ string) {
 		if method == "REPORT" {
-			f.provider.onRead(nil)
-			close(entered)
-			<-release
+			hold.Do(func() {
+				f.provider.onRead(nil)
+				close(entered)
+				<-release
+			})
 		}
 	})
 	garden.ETag = f.edit(t, garden, map[string]string{"summary": "Garden first"}).ETag

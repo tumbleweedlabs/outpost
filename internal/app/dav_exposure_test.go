@@ -302,7 +302,7 @@ func TestDAVExposureConnectedCollectionsHTTP(t *testing.T) {
 	// collection, the account switch, the provider, and the credential.
 	assertNoNativeWrites := func(t *testing.T, path, member, card, why string) {
 		t.Helper()
-		resp, _ := native.call(t, http.MethodOptions, path, "", nil, 204)
+		resp, _ := native.call(t, http.MethodOptions, path+member, "", nil, 204)
 		if strings.Contains(resp.Header.Get("Allow"), "PUT") {
 			t.Fatalf("%s: OPTIONS still offers writes: %s", why, resp.Header.Get("Allow"))
 		}
