@@ -4047,11 +4047,18 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
   await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(disconnect).toBeFocused();
+  await disconnect.click();
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(disconnect).toBeFocused();
 
   await disconnect.click();
   await confirmation.getByRole('radio', { name: 'Keep as a local Calendar' }).check();
   await confirmation.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await expect(saved).toHaveCount(0);
+  // The invoker is gone, so focus lands on the list heading with an announcement.
+  await expect(page.getByRole('heading', { name: 'Calendar subscriptions' })).toBeFocused();
+  await expect(page.getByRole('status').filter({ hasText: 'Disconnected Published schedule. Kept 1 event as a local Calendar.' })).toBeVisible();
   await page.goto('/calendar?view=agenda&date=2027-03-14');
   const response = await context.request.get(origin + '/api/v1/calendar/events/' + event.id);
   await expect(response).toBeOK();

@@ -67,6 +67,8 @@ export function SyncNowButton({ connection, userID }: { connection: Connection; 
 export function SyncDAVSettings({ userID, admin }: { userID: string; admin: boolean }) {
   const connections = useSyncConnections(userID);
   const [disconnect, setDisconnect] = useState<Connection>();
+  const [notice, setNotice] = useState('');
+  const listHeading = useRef<HTMLHeadingElement>(null);
   const dav = useQuery({
     queryKey: ['dav-setup', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/dav', { signal })),
@@ -74,7 +76,8 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
   return <>
     <section className="settings-group" aria-labelledby="sync-title">
       <h2 id="sync-title">Sync &amp; DAV</h2>
-      <h3 id="subscriptions-title">Calendar subscriptions</h3>
+      <h3 id="subscriptions-title" ref={listHeading} tabIndex={-1}>Calendar subscriptions</h3>
+      <p role="status">{notice}</p>
       <SubscribeForm userID={userID} />
       {connections.isPending && <p role="status">Loading connections…</p>}
       {connections.isError && <p role="alert">Could not load Sync Connections.</p>}
@@ -105,7 +108,13 @@ export function SyncDAVSettings({ userID, admin }: { userID: string; admin: bool
       <Link to="/settings/security">Manage App Passwords in Security</Link>
     </section>
     {admin && <SyncProviderDefaults userID={userID} />}
-    {disconnect && <DisconnectDialog userID={userID} connection={disconnect} close={() => setDisconnect(undefined)} />}
+    {disconnect && <DisconnectDialog userID={userID} connection={disconnect} close={() => setDisconnect(undefined)}
+      disconnected={(message) => {
+        // The Disconnect button that opened the dialog no longer exists, so
+        // the browser cannot return focus to it.
+        setNotice(message);
+        listHeading.current?.focus();
+      }} />}
   </>;
 }
 
@@ -175,7 +184,9 @@ function SubscribeForm({ userID }: { userID: string }) {
   </form>;
 }
 
-function DisconnectDialog({ connection, userID, close }: { connection: Connection; userID: string; close: () => void }) {
+function DisconnectDialog({ connection, userID, close, disconnected }: {
+  connection: Connection; userID: string; close: () => void; disconnected: (message: string) => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleID = useId();
   const client = useQueryClient();
@@ -199,9 +210,11 @@ function DisconnectDialog({ connection, userID, close }: { connection: Connectio
     <form className="account-form" method="post" aria-labelledby={titleID} action={disconnectPath.replace('{id}', connection.id)}
       onSubmit={submit((form) => void action.run(async () => {
         if (!count.data) return;
+        const events = count.data.events;
+        const keep = value(form, 'copies') === 'keep';
         try {
           checkResponse(await apiClient.POST(disconnectPath, { params, body: {
-            expected_events: count.data.events, keep_copies: value(form, 'copies') === 'keep',
+            expected_events: events, keep_copies: keep,
           } }));
         } catch (error) {
           if (error instanceof APIError && error.code === 'disconnect_count_changed') await count.refetch();
@@ -209,6 +222,9 @@ function DisconnectDialog({ connection, userID, close }: { connection: Connectio
         }
         await client.invalidateQueries({ queryKey: ['calendar', userID] });
         dialog.current?.close();
+        const noun = events === 1 ? 'event' : 'events';
+        disconnected(`Disconnected ${connection.name}. ` +
+          (keep ? `Kept ${events} ${noun} as a local Calendar.` : `Removed ${events} synced ${noun}.`));
       }))}>
       {count.data && <fieldset disabled={action.pending || count.isFetching}>
         <legend>{count.data.events} {count.data.events === 1 ? 'event' : 'events'} affected</legend>
