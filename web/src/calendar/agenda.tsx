@@ -14,9 +14,11 @@ import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import {
   addDays, birthdaysCalendar, calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
-  type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView,
+  type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog } from './event-dialog';
+import { changeEventTiming, getCalendarEvent } from './event-mutation';
+import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
@@ -24,6 +26,11 @@ import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 type Page<T> = { items: T[] | null; next_cursor: string | null };
 const viewNames = { day: 'Day', week: 'Week', month: 'Month', agenda: 'Agenda' };
 const narrowQuery = '(width < 768px)';
+type EventForm = { selection: Event | 'new'; createTime?: GridCreateTime; timeChange?: GridTimeChange };
+
+function eventFormKey({ selection, timeChange }: EventForm) {
+  return selection === 'new' ? 'new' : JSON.stringify([selection.id, selection.recurrence_id, timeChange]);
+}
 
 function subscribeToWidth(notify: () => void) {
   const media = window.matchMedia(narrowQuery);
@@ -133,10 +140,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
-  const [localEvent, setEventForm] = useState<Event | 'new'>();
+  const [localEvent, setEventForm] = useState<EventForm>();
   const linkedEvent = search.event && events.data?.items.find((item) =>
     item.id === search.event && item.recurrence_id === search.occurrence);
-  const eventForm = search.event ? linkedEvent || undefined : localEvent;
+  const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent } : undefined, [linkedEvent]);
+  const eventForm = search.event ? linkedForm : localEvent;
   const [importOpen, setImportOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -176,10 +184,10 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }
   }, [search.event, search.occurrence]);
 
-  const openEvent = useCallback((event: Event | 'new') => {
+  const openEvent = useCallback((selection: Event | 'new', timing?: { createTime?: GridCreateTime; timeChange?: GridTimeChange }) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     retry.current = undefined;
-    setEventForm(event);
+    setEventForm({ selection, ...timing });
     setCalendarForm(undefined);
     if (search.event) onNavigate({ view: search.view, date: search.date });
     setError('');
@@ -204,7 +212,8 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     restoreCalendarFocus();
   }
 
-  const canCreate = !!calendars.data?.length;
+  const writableCalendars = useMemo(() => calendars.data?.filter((calendar) => !calendar.read_only) ?? [], [calendars.data]);
+  const canCreate = writableCalendars.length > 0;
   const goToDate = useCallback((next: string) => onNavigate({ view: search.view, date: next }), [onNavigate, search.view]);
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const onShortcut = useCallback((action: ShortcutActionId) => {
@@ -227,7 +236,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, overlay !== null, shortcuts);
 
-  async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' = 'editor') {
+  async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' = 'editor') {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
@@ -314,6 +323,17 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   function eventSaved(saved: components['schemas']['CalendarEventDocument']) {
     const day = clock.project(saved.start).slice(0, 10);
     if (!days.includes(day)) savedDay.current = day;
+  }
+
+  function changeGridTime({ event }: ScheduledEvent, timeChange: GridTimeChange) {
+    if (busy.current || eventForm || !calendars.data?.some((calendar) => calendar.id === event.calendar_id && !calendar.read_only)) return;
+    if (event.recurring) {
+      openEvent(event, { timeChange });
+      return;
+    }
+    void save(async () => {
+      await changeEventTiming(event, await getCalendarEvent(event.id), timeChange, clock.zone);
+    }, 'grid');
   }
 
   const scheduled = useMemo(() => scheduleEvents(
@@ -435,15 +455,16 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
             </fieldset>
           </form>
         )}
-        <CalendarImportDialog open={importOpen} userID={userID} calendars={calendars.data ?? []}
+        <CalendarImportDialog open={importOpen} userID={userID} calendars={writableCalendars}
           onClose={() => setImportOpen(false)} retryKey={retryKey} />
-        {eventForm && <EventDialog key={eventForm === 'new' ? 'new' : JSON.stringify([eventForm.id, eventForm.recurrence_id])} selection={eventForm} userID={userID} calendars={calendars.data ?? []}
+        {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
           onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
         {calendars.isSuccess && events.isSuccess && (
           view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />
-            : <TimeGrid {...schedule} {...{ now, onDay }} />
+            : <TimeGrid {...schedule} {...{ now, onDay, canCreate }}
+              onCreate={(createTime) => openEvent('new', { createTime })} onChange={changeGridTime} />
         )}
       </section>
     </PillarLayout>
