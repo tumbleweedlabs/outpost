@@ -58,6 +58,22 @@ work from either side.
 Rerun the checks the update affects, push, and let CI run again. An update is
 integration-only and keeps the ticket's one review.
 
+## Checks that never start
+
+Required CI runs on self-hosted runners on the development machine while the
+`CI_RUNS_ON` repository variable is set
+([ADR-0023](../adr/0023-required-ci-runs-on-a-self-hosted-runner.md)). If
+`go` or `contract` stays queued, check the runners with
+`gh api repos/tumbleweedlabs/outpost/actions/runners --jq '.runners[] | "\(.name) \(.status)"'`.
+When they are offline, either ask the user to bring them back with
+`sudo systemctl start outpost-ci-runner@{1,2}` (it needs their sudo password),
+or move CI to hosted runners with
+`gh variable delete CI_RUNS_ON -R tumbleweedlabs/outpost`. A queued job keeps
+the runner it was queued for, so after deleting the variable cancel the run
+(`gh run cancel <run-id>`) and rerun it (`gh run rerun <run-id>`). Tell the
+user the variable is deleted so they can restore it when the runners are back.
+Don't wait on jobs that can't start.
+
 ## Failed checks
 
 - **A test failed**: reproduce it locally with the focused test. If it fails,
