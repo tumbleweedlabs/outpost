@@ -275,11 +275,26 @@ func ExpandOccurrences(ctx context.Context, raw string, window OccurrenceWindow)
 	return expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window, nil)
 }
 
+// NextOccurrence finds the first instance from the day before from through
+// the following year that shows the given search source's text. It lets a
+// series search hit open a current occurrence rather than the series start.
+func NextOccurrence(ctx context.Context, raw string, from time.Time, source string) (Occurrence, bool, error) {
+	day := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+	window := OccurrenceWindow{Start: day, End: day.AddDate(1, 0, 1), fromInstant: day, toInstant: day.AddDate(1, 0, 1)}
+	expansion, err := ExpandOccurrences(ctx, raw, window)
+	for _, occurrence := range expansion.Occurrences {
+		if occurrence.SearchSource == source {
+			return occurrence, true, err
+		}
+	}
+	return Occurrence{}, false, err
+}
+
 // FindOccurrence uses the Agenda's rules but keeps only the requested
 // instance, so a dense series cannot crowd it out of the result. The date is
-// the day of the occurrence's actual start, which differs from the recurrence
-// ID when an exception moved it; either the source or the viewer's calendar
-// day works, because the adjoining days are searched too.
+// the day the occurrence actually starts, which differs from the recurrence
+// ID's day when an exception moved it. That day may be taken in the event's
+// or the viewer's time zone, because the adjoining days are searched too.
 func FindOccurrence(ctx context.Context, raw string, date time.Time, recurrenceID string) (Occurrence, bool, error) {
 	cal, master, payload, err := decode(raw)
 	if err != nil || !payload.Recurring || recurrenceID == "" {
@@ -376,6 +391,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 		}) && complete
 	}
 
+	sources := searchSources(master, overrides)
 	found := make(map[string]Occurrence)
 	add := func(at occurrenceDate, end occurrenceDate) bool {
 		key := at.key()
@@ -391,7 +407,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 				return true
 			}
 			event = rule.event
-			source = rule.id.key()
+			source = sources[rule.id.key()]
 			at = rule.clock.resolve(at.wall.Add(rule.shift))
 			end = rule.duration.apply(at, rule.clock)
 		}
@@ -416,7 +432,7 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 					break
 				}
 				item := projectOccurrence(override.event, override.start, end, key)
-				item.SearchSource = key
+				item.SearchSource = sources[key]
 				found[key] = item
 			}
 		}

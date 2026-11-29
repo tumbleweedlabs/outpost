@@ -393,3 +393,40 @@ func TestCalendarOccurrenceLookupAcceptsViewerDay(t *testing.T) {
 	lookup(series.ID, "2027-03-11T23:30:00Z", "2027-03-11", 404) // cancelled
 	lookup(single.ID, "2027-03-14", "2027-03-14", 404)
 }
+
+func TestCalendarSearchSeriesOpensNextOccurrenceAndIgnoresMovedCopies(t *testing.T) {
+	t.Parallel()
+	// The harness clock starts on 2026-11-26.
+	f := newIsolationFixture(t)
+	cal := createCalendarHTTP(t, f)
+	const standup = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Outpost Test//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20250106\r\n" +
+		"RRULE:FREQ=WEEKLY\r\nSUMMARY:Standup\r\nLOCATION:Loft\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID;VALUE=DATE:20261130\r\n" +
+		"DTSTART;VALUE=DATE:20261201\r\nSUMMARY:Standup\r\nLOCATION:Loft\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID;VALUE=DATE:20261207\r\n" +
+		"DTSTART;VALUE=DATE:20261208\r\nSUMMARY:Standup\r\nLOCATION:Loft\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID;VALUE=DATE:20261214\r\n" +
+		"DTSTART;VALUE=DATE:20261214\r\nSUMMARY:Standup\r\nLOCATION:Rooftop\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": standup}, "")
+
+	// Instances that only moved share the series row; a changed location does not.
+	hits := calendarSearchHits(t, f, "standup", 2)
+	if hits[0].ID != event.ID || hits[1].ID != event.ID {
+		t.Fatalf("unexpected hits: %+v", hits)
+	}
+	if got := calendarSearchHits(t, f, "loft", 1)[0]; got.RecurrenceID != "2026-11-30" || got.Start != "2026-12-01" {
+		t.Fatalf("a series hit should open its next occurrence, here the moved one: %+v", got)
+	}
+	if got := calendarSearchHits(t, f, "rooftop", 1)[0]; got.RecurrenceID != "2026-12-14" {
+		t.Fatalf("changed exception: %+v", got)
+	}
+	page := searchCalendarHTTP(t, f, url.Values{"q": {"loft"}, "start": {"2026-12-08"}, "end": {"2026-12-09"}})
+	if len(page.Items) != 1 || page.Items[0].RecurrenceID != "2026-12-07" || page.Items[0].Start != "2026-12-08" {
+		t.Fatalf("a date filter should still find a moved copy through the series row: %+v", page)
+	}
+	page = searchCalendarHTTP(t, f, url.Values{"q": {"loft"}, "start": {"2026-12-14"}, "end": {"2026-12-15"}})
+	if len(page.Items) != 0 {
+		t.Fatalf("the changed exception no longer shows the series location: %+v", page)
+	}
+}
