@@ -92,9 +92,10 @@ func (d cardDAVRequest) cardDAVProperties(ctx context.Context, q *sqlcgen.Querie
 
 func (d cardDAVRequest) addressBookProperties(req dav.PropertyRequest, book sqlcgen.AddressBook) dav.Response {
 	privileges := dav.Property("current-user-privilege-set", dav.Property("privilege", dav.Property("read")))
-	if d.caller.canWrite {
+	if d.caller.canWrite && !book.ReadOnly {
 		// Address Book properties are managed in the browser, so DAV clients
-		// can write cards but not collection properties.
+		// can write cards but not collection properties. A read-only mirror
+		// offers neither.
 		for _, name := range []string{"bind", "unbind", "write-content"} {
 			privileges.Children = append(privileges.Children, dav.Property("privilege", dav.Property(name)))
 		}

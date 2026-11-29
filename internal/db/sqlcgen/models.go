@@ -23,6 +23,7 @@ type AddressBook struct {
 	DavRevision      int64          `json:"dav_revision"`
 	SyncConnectionID sql.NullString `json:"sync_connection_id"`
 	ReadOnly         bool           `json:"read_only"`
+	DavExposed       bool           `json:"dav_exposed"`
 }
 
 type AddressBookDavChange struct {

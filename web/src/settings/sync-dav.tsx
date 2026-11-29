@@ -136,7 +136,8 @@ type DAVSetup = components['schemas']['DavSetupOutputBody'];
 
 function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup }) {
   const books = useQuery({
-    queryKey: ['dav-setup', userID, 'address-books'],
+    // Under the Contacts key so a change to a book's DAV switch refreshes it.
+    queryKey: ['contacts', userID, 'dav-setup-books'],
     queryFn: async ({ signal }) => {
       let cursor: string | undefined;
       const items: components['schemas']['AddressBook'][] = [];
@@ -156,11 +157,12 @@ function DAVSetupDetails({ userID, setup }: { userID: string; setup: DAVSetup })
     <CopyValue label="Username" value={setup.username} />
     <details>
       <summary>Collection URLs for clients that ask for one</summary>
-      <p>These URLs stay the same when you rename a collection or change your profile.</p>
+      <p>These URLs stay the same when you rename a collection or change your profile. Calendars and Address Books from
+        a connected account appear once you show them to DAV clients above.</p>
       <CopyValue label="Calendars URL" value={setup.calendar_home_url} />
       <CopyValue label="Address Books URL" value={setup.contacts_home_url} />
       {books.isError && <p role="alert">Could not load Address Books.</p>}
-      {books.data?.map((book) => (
+      {books.data?.filter(({ dav_exposed }) => dav_exposed).map((book) => (
         <CopyValue key={book.id} label={'Address Book URL for ' + book.name}
           value={setup.contacts_home_url + encodeURIComponent(book.slug) + '/'} />
       ))}
