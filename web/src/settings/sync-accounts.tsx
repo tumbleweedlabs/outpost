@@ -34,8 +34,9 @@ const providers: { id: Provider; name: string; guide: string }[] = [
   },
   {
     id: 'google', name: 'Google',
-    guide: 'Sign in with your Google account and choose the calendars to follow. Edits, invitations and your answers to ' +
-      'them go back to Google, and Google emails the guests as usual.',
+    guide: 'Sign in with your Google account and choose the calendars and contacts to follow. Calendar edits, ' +
+      'invitations and your answers to them go back to Google, and Google emails the guests as usual. Contacts are ' +
+      'read only.',
   },
   {
     id: 'fastmail', name: 'Fastmail',
@@ -114,6 +115,7 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   const [chosenMethod, setMethod] = useState<string>(grant ? 'oauth' : 'password');
   const [found, setFound] = useState<{
     calendars: Discovered[]; books: DiscoveredBook[]; account: Record<string, string>; google: boolean;
+    contactsAccess?: ContactsAccess; contactsDetail?: string;
   }>();
   const [added, setAdded] = useState(false);
   const action = useAction();
@@ -137,7 +139,10 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
 
   async function discover(account: Record<string, string>, google: boolean) {
     const result = requireData(await apiClient.POST(google ? googleDiscoverPath : discoverPath, { body: account as never }));
-    setFound({ calendars: result.calendars ?? [], books: result.address_books ?? [], account, google });
+    setFound({
+      calendars: result.calendars ?? [], books: result.address_books ?? [], account, google,
+      contactsAccess: result.contacts_access, contactsDetail: result.contacts_detail,
+    });
     retryKey.current = undefined;
   }
   // Move focus to the calendar list once discovery shows it.
@@ -201,8 +206,7 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
         requireData(await apiClient.POST(found.google ? googleConnectPath : connectPath, {
           body: {
             ...found.account, calendars: found.calendars.filter(({ href }) => chosen.includes(href)),
-            // Google accounts only have Calendars.
-            ...(found.google ? {} : { address_books: found.books.filter(({ href }) => books.includes(href)) }),
+            address_books: found.books.filter(({ href }) => books.includes(href)),
           } as never,
           params: { header: { 'Idempotency-Key': retryKey.current ??= newIdempotencyKey() } },
         }));
@@ -227,6 +231,8 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
           <input type="checkbox" name="address_book" value={book.href} defaultChecked /> {book.name}
         </label>)}
       </fieldset>}
+      {found.google && found.contactsAccess && found.contactsAccess !== 'available' &&
+        <p role="status">{discoveredContactsHint(found.contactsAccess, found.contactsDetail)}</p>}
       <p>Collections you leave unchecked stay available here.</p>
       <ActionError error={action.error} />
       <div className="calendar-event-actions">
@@ -235,6 +241,30 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
       </div>
     </form>}
   </>;
+}
+
+type ContactsAccess = 'available' | 'sign_in_again' | 'admin_required' | 'unavailable';
+
+/** Why a Google sign-in did not offer its contacts, and how to add them. */
+function discoveredContactsHint(access: ContactsAccess, detail?: string) {
+  switch (access) {
+    case 'sign_in_again': return 'Google did not let Outpost see your contacts. To add them, go Back, sign in again and ' +
+      'allow Outpost to see your contacts. You can also connect now and add contacts later with Reauthorize.';
+    case 'admin_required': return 'Outpost\'s Google sign-in does not ask for contacts yet, so only Calendars are listed. ' +
+      'Ask an Admin to add the Contacts scope. After you connect, use Reauthorize on this account to add your contacts.';
+    default: return `Google Contacts could not be reached, so only Calendars are listed. ${detail ?? ''}`.trim();
+  }
+}
+
+/** How to add the contacts of a connected Google account, when they are missing. */
+function connectionContactsHint(access: Connection['contacts_access']) {
+  switch (access) {
+    case 'sign_in_again': return 'Google is not letting Outpost see this account\'s contacts. Choose Reauthorize, sign in, ' +
+      'and allow Outpost to see your contacts.';
+    case 'admin_required': return 'To follow this account\'s contacts too, an Admin must first add the Contacts scope to the ' +
+      'Google sign-in option under Provider sign-in (OAuth). Then choose Reauthorize.';
+    default: return '';
+  }
 }
 
 function plural(n: number, noun: string, many = noun + 's') {
@@ -344,8 +374,10 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
   // A Google account signed in with read-only access has no switches until
   // it is reauthorized.
   const twoWay = connection.kind === 'caldav' || (connection.kind === 'google' && !connection.needs_write_access);
+  const contactsHint = connectionContactsHint(connection.contacts_access);
   return <>
     <p role="status"><SyncChanges {...{ connection, userID }} /></p>
+    {contactsHint && <p>{contactsHint}</p>}
     {twoWay && <>
       <ConflictPolicy {...{ connection, userID }} />
       <label>
@@ -377,7 +409,7 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
           {' '}Show {collection.name} to DAV clients
         </label>}
         <div className="calendar-event-actions">
-          {!collection.followed && collection.available && <button type="button" className="secondary-button" disabled={action.pending}
+          {!collection.followed && collection.available && (collection.pillar !== 'contacts' || !contactsHint) && <button type="button" className="secondary-button" disabled={action.pending}
             onClick={() => void action.run(async () => {
               requireData(await apiClient.POST('/api/v1/sync/collections/{id}/follow', { params: { path: { id: collection.id } } }));
               await refresh();
@@ -846,7 +878,8 @@ export function OAuthApplications({ userID }: { userID: string }) {
 // needs the client ID and secret from Google Cloud.
 const googleDefaults = {
   name: 'Google', authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
-  token_url: 'https://oauth2.googleapis.com/token', scopes: 'https://www.googleapis.com/auth/calendar',
+  token_url: 'https://oauth2.googleapis.com/token',
+  scopes: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly',
 };
 
 function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
@@ -891,8 +924,8 @@ function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryK
       </fieldset>}
       {/* Switching provider on a new application refills its defaults. */}
       <Fragment key={app ? app.id : provider}>
-      {provider === 'google' && <p>In Google Cloud, enable the Google Calendar API, then create an OAuth client of type
-        Web application and add the callback URL below. Paste its client ID and secret here.</p>}
+      {provider === 'google' && <p>In Google Cloud, enable the Google Calendar API and the People API, then create an OAuth
+        client of type Web application and add the callback URL below. Paste its client ID and secret here.</p>}
       <Field label="Name shown to Users" name="name" required maxLength={64} defaultValue={defaults.name} />
       <Field label="Authorization URL" name="authorization_url" type="url" required maxLength={2048} defaultValue={defaults.authorization_url}
         autoComplete="off" autoCapitalize="none" spellCheck={false} hint="From the provider's developer documentation. Must use HTTPS." />
@@ -903,7 +936,9 @@ function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryK
       <Field label="Client secret" name="client_secret" type="password" maxLength={2048} autoComplete="off"
         hint={app?.client_secret_set ? 'Saved. Leave empty to keep it.' : 'Leave empty for a public client.'} />
       <Field label="Scopes" name="scopes" maxLength={1024} defaultValue={defaults.scopes}
-        autoComplete="off" autoCapitalize="none" spellCheck={false} hint="Separate scopes with spaces." />
+        autoComplete="off" autoCapitalize="none" spellCheck={false}
+        hint={provider === 'google' ? 'Separate scopes with spaces. Keep contacts.readonly to offer Google Contacts. ' +
+          'Users who connected before it was added choose Reauthorize to add their contacts.' : 'Separate scopes with spaces.'} />
       {provider === 'generic' && <Field label="CalDAV server URL" name="server_url" type="url" required maxLength={2048}
         defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false} />}
       {provider === 'google' && <Field label="Calendar API address" name="server_url" type="url" maxLength={2048}

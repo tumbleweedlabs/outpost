@@ -866,7 +866,7 @@ func (q *Queries) GetDAVCollectionForCalendar(ctx context.Context, arg GetDAVCol
 const getDAVConnection = `-- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, d.grant_read_only, sc.conflict_policy,
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, d.grant_read_only, d.contacts_scope_missing, sc.conflict_policy,
     u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
@@ -881,28 +881,29 @@ type GetDAVConnectionParams struct {
 }
 
 type GetDAVConnectionRow struct {
-	ID                 string         `json:"id"`
-	WorkspaceID        string         `json:"workspace_id"`
-	Kind               string         `json:"kind"`
-	State              string         `json:"state"`
-	Detail             string         `json:"detail"`
-	JobID              sql.NullString `json:"job_id"`
-	LastSuccessAt      string         `json:"last_success_at"`
-	LastAttemptAt      string         `json:"last_attempt_at"`
-	Provider           string         `json:"provider"`
-	AccountLabel       string         `json:"account_label"`
-	ServerUrl          string         `json:"server_url"`
-	Origin             string         `json:"origin"`
-	AuthKind           string         `json:"auth_kind"`
-	OauthApplicationID sql.NullString `json:"oauth_application_id"`
-	CredentialCipher   string         `json:"credential_cipher"`
-	CalendarHomeUrl    string         `json:"calendar_home_url"`
-	AddressbookHomeUrl string         `json:"addressbook_home_url"`
-	ReadOnly           bool           `json:"read_only"`
-	GrantReadOnly      bool           `json:"grant_read_only"`
-	ConflictPolicy     string         `json:"conflict_policy"`
-	UserID             string         `json:"user_id"`
-	UserStatus         string         `json:"user_status"`
+	ID                   string         `json:"id"`
+	WorkspaceID          string         `json:"workspace_id"`
+	Kind                 string         `json:"kind"`
+	State                string         `json:"state"`
+	Detail               string         `json:"detail"`
+	JobID                sql.NullString `json:"job_id"`
+	LastSuccessAt        string         `json:"last_success_at"`
+	LastAttemptAt        string         `json:"last_attempt_at"`
+	Provider             string         `json:"provider"`
+	AccountLabel         string         `json:"account_label"`
+	ServerUrl            string         `json:"server_url"`
+	Origin               string         `json:"origin"`
+	AuthKind             string         `json:"auth_kind"`
+	OauthApplicationID   sql.NullString `json:"oauth_application_id"`
+	CredentialCipher     string         `json:"credential_cipher"`
+	CalendarHomeUrl      string         `json:"calendar_home_url"`
+	AddressbookHomeUrl   string         `json:"addressbook_home_url"`
+	ReadOnly             bool           `json:"read_only"`
+	GrantReadOnly        bool           `json:"grant_read_only"`
+	ContactsScopeMissing bool           `json:"contacts_scope_missing"`
+	ConflictPolicy       string         `json:"conflict_policy"`
+	UserID               string         `json:"user_id"`
+	UserStatus           string         `json:"user_status"`
 }
 
 // Google Calendar accounts share the provider account tables with CalDAV.
@@ -929,6 +930,7 @@ func (q *Queries) GetDAVConnection(ctx context.Context, arg GetDAVConnectionPara
 		&i.AddressbookHomeUrl,
 		&i.ReadOnly,
 		&i.GrantReadOnly,
+		&i.ContactsScopeMissing,
 		&i.ConflictPolicy,
 		&i.UserID,
 		&i.UserStatus,
@@ -1460,13 +1462,14 @@ func (q *Queries) ListDAVCollections(ctx context.Context, arg ListDAVCollections
 const listDAVConnections = `-- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
     d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
-    d.read_only, d.grant_read_only, sc.conflict_policy,
+    d.read_only, d.grant_read_only, d.contacts_scope_missing, sc.conflict_policy, CAST(COALESCE(a.scopes, '') AS TEXT) AS oauth_scopes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
     (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
+LEFT JOIN sync_oauth_applications a ON a.id = d.oauth_application_id
 WHERE sc.workspace_id = ?1 AND sc.id > ?2
 ORDER BY sc.id LIMIT ?3
 `
@@ -1478,24 +1481,26 @@ type ListDAVConnectionsParams struct {
 }
 
 type ListDAVConnectionsRow struct {
-	ID             string         `json:"id"`
-	Kind           string         `json:"kind"`
-	State          string         `json:"state"`
-	Detail         string         `json:"detail"`
-	LastSuccessAt  string         `json:"last_success_at"`
-	JobID          sql.NullString `json:"job_id"`
-	JobStatus      sql.NullString `json:"job_status"`
-	Provider       string         `json:"provider"`
-	AccountLabel   string         `json:"account_label"`
-	Origin         string         `json:"origin"`
-	AuthKind       string         `json:"auth_kind"`
-	Refreshable    bool           `json:"refreshable"`
-	ReadOnly       bool           `json:"read_only"`
-	GrantReadOnly  bool           `json:"grant_read_only"`
-	ConflictPolicy string         `json:"conflict_policy"`
-	PendingChanges int64          `json:"pending_changes"`
-	FailedChanges  int64          `json:"failed_changes"`
-	Conflicts      int64          `json:"conflicts"`
+	ID                   string         `json:"id"`
+	Kind                 string         `json:"kind"`
+	State                string         `json:"state"`
+	Detail               string         `json:"detail"`
+	LastSuccessAt        string         `json:"last_success_at"`
+	JobID                sql.NullString `json:"job_id"`
+	JobStatus            sql.NullString `json:"job_status"`
+	Provider             string         `json:"provider"`
+	AccountLabel         string         `json:"account_label"`
+	Origin               string         `json:"origin"`
+	AuthKind             string         `json:"auth_kind"`
+	Refreshable          bool           `json:"refreshable"`
+	ReadOnly             bool           `json:"read_only"`
+	GrantReadOnly        bool           `json:"grant_read_only"`
+	ContactsScopeMissing bool           `json:"contacts_scope_missing"`
+	ConflictPolicy       string         `json:"conflict_policy"`
+	OauthScopes          string         `json:"oauth_scopes"`
+	PendingChanges       int64          `json:"pending_changes"`
+	FailedChanges        int64          `json:"failed_changes"`
+	Conflicts            int64          `json:"conflicts"`
 }
 
 func (q *Queries) ListDAVConnections(ctx context.Context, arg ListDAVConnectionsParams) ([]ListDAVConnectionsRow, error) {
@@ -1522,7 +1527,9 @@ func (q *Queries) ListDAVConnections(ctx context.Context, arg ListDAVConnections
 			&i.Refreshable,
 			&i.ReadOnly,
 			&i.GrantReadOnly,
+			&i.ContactsScopeMissing,
 			&i.ConflictPolicy,
+			&i.OauthScopes,
 			&i.PendingChanges,
 			&i.FailedChanges,
 			&i.Conflicts,

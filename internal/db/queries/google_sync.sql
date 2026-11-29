@@ -61,3 +61,19 @@ JOIN users u ON u.id = w.user_id
 WHERE sc.kind = 'google' AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
 ORDER BY sc.id;
+
+-- name: ListGoogleContacts :many
+SELECT * FROM google_contacts WHERE collection_id = ? ORDER BY resource_name;
+
+-- name: UpsertGoogleContact :exec
+INSERT INTO google_contacts (collection_id, resource_name, data) VALUES (?, ?, ?)
+ON CONFLICT (collection_id, resource_name) DO UPDATE SET data = excluded.data;
+
+-- name: DeleteGoogleContact :exec
+DELETE FROM google_contacts WHERE collection_id = ? AND resource_name = ?;
+
+-- name: DeleteGoogleContacts :exec
+DELETE FROM google_contacts WHERE collection_id = ?;
+
+-- name: SetDAVContactsScopeMissing :exec
+UPDATE dav_connections SET contacts_scope_missing = ? WHERE connection_id = ?;

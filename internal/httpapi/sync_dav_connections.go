@@ -69,6 +69,9 @@ type davDiscoverOutput struct {
 	Body         struct {
 		Calendars    []DiscoveredCalendar    `json:"calendars"`
 		AddressBooks []DiscoveredAddressBook `json:"address_books"`
+		// Google only: whether the sign-in lets Outpost read contacts.
+		ContactsAccess string `json:"contacts_access,omitempty" enum:"available,sign_in_again,admin_required,unavailable" doc:"Google accounts only. sign_in_again: the account did not allow Outpost to see its contacts. admin_required: the Google sign-in option does not ask for contacts, so an Admin must add the Contacts scope first. unavailable: Google Contacts could not be reached; contacts_detail says why."`
+		ContactsDetail string `json:"contacts_detail,omitempty" doc:"Google accounts only: why Google Contacts could not be reached."`
 	}
 }
 
@@ -293,6 +296,14 @@ func connectProviderAccount(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	if err != nil {
 		return nil, calendarError(ctx, deps, err)
 	}
+	if kind == googleKind && (account.app == nil || !googleAppAsksForContacts(account.app.Scopes)) {
+		// The sign-in never asked for Contacts. The first sync confirms the
+		// grant once it does.
+		err := q.SetDAVContactsScopeMissing(ctx, sqlcgen.SetDAVContactsScopeMissingParams{ContactsScopeMissing: true, ConnectionID: connectionID})
+		if err != nil {
+			return nil, calendarError(ctx, deps, err)
+		}
+	}
 	if account.grantID != "" {
 		if err := q.DeleteSyncOAuthGrant(ctx, sqlcgen.DeleteSyncOAuthGrantParams{WorkspaceID: p.WorkspaceID, ID: account.grantID}); err != nil {
 			return nil, calendarError(ctx, deps, err)
@@ -454,6 +465,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 			switch {
 			case davFollowed(collection):
 			case davContacts(collection):
+				if err := requireGoogleContactsAccess(ctx, q, workspace, collection.ConnectionID); err != nil {
+					return nil, err
+				}
 				if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
 					return nil, err
 				}
@@ -552,6 +566,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				if err := q.DeleteDAVCards(ctx, collection.ID); err != nil {
 					return nil, err
 				}
+				if err := q.DeleteGoogleContacts(ctx, collection.ID); err != nil {
+					return nil, err
+				}
 				if err := disconnectSyncedAddressBook(ctx, deps, q, workspace, collection.AddressBookID.String, in.Body.KeepCopies); err != nil {
 					return nil, err
 				}
@@ -612,6 +629,7 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
 			ReadOnly:    davAccountReadOnly(row.ReadOnly, row.GrantReadOnly), NeedsWriteAccess: row.GrantReadOnly, PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
+			ContactsAccess: googleConnectionContactsAccess(row.Kind, row.OauthScopes, row.ContactsScopeMissing),
 			ConflictPolicy: row.ConflictPolicy,
 		}
 		exposed, err := q.ListDAVExposedCollectionIDs(ctx, sqlcgen.ListDAVExposedCollectionIDsParams{WorkspaceID: workspace, ConnectionID: row.ID})

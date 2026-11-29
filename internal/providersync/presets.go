@@ -46,6 +46,9 @@ func ContactsStart(provider string, server *url.URL) *url.URL {
 
 // ScopeFor returns where the credentials for a connection may be sent.
 func ScopeFor(provider string, server *url.URL) Scope {
+	if provider == ProviderGoogle {
+		return GoogleScope(server)
+	}
 	scope := Scope{Origin: outbound.Origin(server)}
 	if preset, ok := Presets[provider]; ok {
 		scope.Hosts = preset.hosts

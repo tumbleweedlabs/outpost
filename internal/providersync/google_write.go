@@ -146,7 +146,7 @@ func (c *GoogleClient) DeleteEvent(ctx context.Context, calendarHref, eventID, e
 // Google no longer has it.
 func (c *GoogleClient) Event(ctx context.Context, calendarHref, eventID string) (*GoogleEvent, error) {
 	var event GoogleEvent
-	err := c.get(ctx, c.eventHref(calendarHref, eventID), nil, &event)
+	err := c.get(ctx, googleCalendarService, c.eventHref(calendarHref, eventID), nil, &event)
 	if errors.Is(err, ErrGoogleNotFound) || errors.Is(err, ErrInvalidSyncToken) {
 		return nil, nil
 	}
@@ -170,7 +170,7 @@ func (c *GoogleClient) EventsByUID(ctx context.Context, calendarHref, uid string
 			Items         []GoogleEvent `json:"items"`
 			NextPageToken string        `json:"nextPageToken"`
 		}
-		if err := c.get(ctx, calendarHref+"/events", query, &body); err != nil {
+		if err := c.get(ctx, googleCalendarService, calendarHref+"/events", query, &body); err != nil {
 			return nil, err
 		}
 		for _, item := range body.Items {
@@ -201,7 +201,7 @@ func (c *GoogleClient) Instance(ctx context.Context, calendarHref, seriesID stri
 	var body struct {
 		Items []GoogleEvent `json:"items"`
 	}
-	if err := c.get(ctx, c.eventHref(calendarHref, seriesID)+"/instances", query, &body); err != nil {
+	if err := c.get(ctx, googleCalendarService, c.eventHref(calendarHref, seriesID)+"/instances", query, &body); err != nil {
 		if errors.Is(err, ErrGoogleNotFound) {
 			return nil, ErrPrecondition // The series is gone.
 		}
