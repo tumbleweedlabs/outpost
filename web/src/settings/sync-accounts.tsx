@@ -301,7 +301,8 @@ function webhookCopy(connection: Connection) {
   switch (connection.webhooks) {
     case 'active': return 'Instant updates are on: Google tells Outpost when these Calendars change.';
     case 'pending': return 'Instant updates start with the next sync.';
-    default: return 'Instant updates are not working, so Outpost checks on its regular schedule. ' + (connection.webhooks_detail ?? '');
+    default: return ['Instant updates are not working, so Outpost checks on its regular schedule.', connection.webhooks_detail]
+      .filter(Boolean).join(' ');
   }
 }
 

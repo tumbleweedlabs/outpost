@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,6 +78,43 @@ func (f googleFixture) assertNotified(t *testing.T, header http.Header, status i
 	if resp := f.notify(t, header, ""); resp.StatusCode != status {
 		t.Fatalf("notification answered %d, want %d", resp.StatusCode, status)
 	}
+}
+
+// watchReplies records what Outpost answered to notifications the fake sent
+// while events.watch was still replying.
+type watchReplies struct {
+	mu    sync.Mutex
+	codes []int
+}
+
+func (r *watchReplies) all() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.codes)
+}
+
+// notifyOnWatch makes the fake send states for every channel it opens before
+// it replies to events.watch, as Google does with its first message.
+func (f googleFixture) notifyOnWatch(states ...string) *watchReplies {
+	replies := &watchReplies{}
+	f.google.setOnWatch(func(channel googleFakeChannel) {
+		for number, state := range states {
+			code := -1 // The request failed; the test reports it.
+			if req, err := http.NewRequest(http.MethodPost, f.ti.URL+googleWebhookPath, nil); err == nil {
+				for key, values := range googleNotification(channel, state, number) {
+					req.Header[key] = values
+				}
+				if resp, err := f.ti.Client.Do(req); err == nil {
+					_ = resp.Body.Close()
+					code = resp.StatusCode
+				}
+			}
+			replies.mu.Lock()
+			replies.codes = append(replies.codes, code)
+			replies.mu.Unlock()
+		}
+	})
+	return replies
 }
 
 func (f googleFixture) storedChannels(t *testing.T) int {
@@ -172,12 +210,17 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	}
 
 	// Turning them on resyncs the account, which opens one channel per
-	// followed Calendar at the public address.
+	// followed Calendar at the public address. Google confirms each channel
+	// before it replies, and Outpost already knows the channel by then.
+	handshakes := f.notifyOnWatch("sync")
 	job := f.connectionJob(t, connection.ID)
 	resp, body := f.setWebhooks(t, true)
 	assertAccountStatus(t, resp, body, 200, "")
 	job = f.waitJobChange(t, connection.ID, job)
 	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	if got := handshakes.all(); !slices.Equal(got, []int{http.StatusOK, http.StatusOK}) {
+		t.Fatalf("Google's first messages answered %v, want two 200s", got)
+	}
 	open := f.google.openChannels("")
 	if len(open) != 2 || len(f.google.openChannels(googlePrimary)) != 1 || len(f.google.openChannels(googleTeam)) != 1 {
 		t.Fatalf("expected a channel for each followed Calendar: %+v", open)
@@ -254,11 +297,18 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	}
 
 	// A sync within a day of expiry opens replacement channels before it
-	// stops the old ones, and only the new ones are accepted afterwards.
+	// stops the old ones, and only the new ones are accepted afterwards. A
+	// change Google reports on a new channel before the sync stores its reply
+	// still counts: the account stays due and the poller syncs it again.
 	old := f.google.openChannels("")
+	early := f.notifyOnWatch("sync", "exists")
 	f.pollAfter(t, 6*time.Hour+time.Minute)
 	job = f.waitJobChange(t, connection.ID, job)
 	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	f.google.setOnWatch(nil)
+	if got := early.all(); !slices.Equal(got, []int{http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK}) {
+		t.Fatalf("notifications during renewal answered %v, want four 200s", got)
+	}
 	renewed := f.google.openChannels("")
 	if len(renewed) != 2 || slices.ContainsFunc(renewed, func(c googleFakeChannel) bool { return slices.Contains(channelIDs(old), c.ID) }) {
 		t.Fatalf("channels were not renewed: %+v -> %+v", old, renewed)
@@ -271,8 +321,16 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	if f.storedChannels(t) != 2 {
 		t.Fatalf("stored %d channels after renewal, want 2", f.storedChannels(t))
 	}
+	before = len(f.eventsRequests(googlePrimary))
+	f.pollAfter(t, time.Minute)
+	job = f.waitJobChange(t, connection.ID, job)
+	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
+	f.assertIncremental(t, googlePrimary, before)
+	f.ti.Clock.Advance(31 * time.Second)
 	f.assertNotified(t, googleNotification(old[0], "exists", 10), http.StatusNotFound)
 	f.assertNotified(t, googleNotification(f.google.openChannels(googlePrimary)[0], "exists", 1), http.StatusOK)
+	job = f.waitJobChange(t, connection.ID, job)
+	awaitSyncJob(t, f.isolationFixture, job, "succeeded")
 
 	// When Google refuses a renewal, the open channels keep working until
 	// they expire, and then the account shows why and keeps polling.
@@ -342,8 +400,8 @@ func TestGoogleCalendarWebhooksHTTP(t *testing.T) {
 	f.assertReadOnlyGoogle(t)
 }
 
-// TestGoogleCalendarWebhookDisconnectHTTP checks a disconnected account's
-// channels stop counting at once.
+// TestGoogleCalendarWebhookDisconnectHTTP checks disconnecting an account
+// stops its channels at Google and forgets them.
 func TestGoogleCalendarWebhookDisconnectHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleWebhookFixture(t)
@@ -355,28 +413,45 @@ func TestGoogleCalendarWebhookDisconnectHTTP(t *testing.T) {
 	assertAccountStatus(t, resp, body, 200, "")
 	awaitSyncJob(t, f.isolationFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
 	channel := f.google.openChannels(googlePrimary)[0]
+	if len(f.google.openChannels("")) != 2 {
+		t.Fatalf("expected two open channels: %+v", f.google.openChannels(""))
+	}
 
 	f.disconnect(t, connection.ID, 5)
 	if f.storedChannels(t) != 0 {
 		t.Fatal("disconnecting kept the account's channels")
+	}
+	if open := f.google.openChannels(""); len(open) != 0 {
+		t.Fatalf("disconnecting left channels open at Google: %+v", open)
 	}
 	f.ti.Clock.Advance(31 * time.Second)
 	f.assertNotified(t, googleNotification(channel, "exists", 1), http.StatusNotFound)
 }
 
 // TestGoogleCalendarWebhookRateLimitHTTP checks a sender of unmatched
-// notifications is refused for a while.
+// notifications is refused for a while, while its notifications for open
+// channels still arrive: Google sends both from the same addresses.
 func TestGoogleCalendarWebhookRateLimitHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleWebhookFixture(t)
+	f.seed()
+	f.connectGoogle(t, nil)
+	connection := f.connection(t)
+	job := f.connectionJob(t, connection.ID)
+	resp, body := f.setWebhooks(t, true)
+	assertAccountStatus(t, resp, body, 200, "")
+	awaitSyncJob(t, f.isolationFixture, f.waitJobChange(t, connection.ID, job), "succeeded")
+	live := f.google.openChannels(googlePrimary)[0]
+
 	forged := googleNotification(googleFakeChannel{ID: "made-up", Token: "t", ResourceID: "r"}, "exists", 1)
 	for range 30 {
 		f.assertNotified(t, forged, http.StatusNotFound)
 	}
-	resp := f.notify(t, forged, "")
+	resp = f.notify(t, forged, "")
 	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("the 31st unmatched notification answered %d", resp.StatusCode)
 	}
+	f.assertNotified(t, googleNotification(live, "sync", 1), http.StatusOK)
 	f.ti.Clock.Advance(10*time.Minute + time.Second)
 	f.assertNotified(t, forged, http.StatusNotFound)
 }

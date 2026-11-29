@@ -41,6 +41,10 @@ type googleProvider struct {
 	refuseWatch string
 	// lifetime caps how long a channel stays open, as Google may.
 	lifetime time.Duration
+	// onWatch, when set, runs once events.watch has opened a channel and
+	// before it replies, as Google sends its first notification before the
+	// reply arrives. It must not call back into the fake.
+	onWatch func(googleFakeChannel)
 }
 
 // googleFakeChannel is a notification channel the fake opened.
@@ -386,6 +390,9 @@ func (p *googleProvider) push(w http.ResponseWriter, req *http.Request, rest str
 		Expires: p.now().Add(ttl),
 	}
 	p.channels = append(p.channels, channel)
+	if p.onWatch != nil {
+		p.onWatch(*channel)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"kind": "api#channel", "id": channel.ID, "resourceId": channel.ResourceID,
@@ -427,6 +434,12 @@ func (p *googleProvider) setNow(now func() time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.now = now
+}
+
+func (p *googleProvider) setOnWatch(fn func(googleFakeChannel)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onWatch = fn
 }
 
 func (p *googleProvider) setLifetime(d time.Duration) {
