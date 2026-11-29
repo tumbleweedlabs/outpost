@@ -3463,14 +3463,14 @@ test('reloads a stale Contact before saving or deleting it', async ({ page, cont
   await expect(page.getByText('No contacts in this Address Book')).toBeVisible();
 });
 
-test('CalDAV settings provide copyable credentials for live discovery', async ({ page, context, origin }) => {
+test('DAV settings provide copyable credentials for live discovery', async ({ page, context, origin }) => {
   await post(context, origin, '/auth/setup', admin);
   const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Calendar client' });
 
   await page.goto('/settings/security');
   const settings = page.getByRole('region', { name: 'App Passwords' });
-  const urlField = settings.getByRole('textbox', { name: 'CalDAV server URL' });
-  const usernameField = settings.getByRole('textbox', { name: 'CalDAV username' });
+  const urlField = settings.getByRole('textbox', { name: 'DAV server URL' });
+  const usernameField = settings.getByRole('textbox', { name: 'DAV username' });
   await expect(urlField).toHaveValue(/^http:\/\/127\.0\.0\.1\/dav\/admin-[a-f0-9]{12}\/$/);
   const serverURL = new URL(await urlField.inputValue());
   const username = await usernameField.inputValue();
