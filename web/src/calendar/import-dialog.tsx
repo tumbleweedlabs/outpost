@@ -48,6 +48,7 @@ export function CalendarImportDialog({ open, userID, calendars, onClose, retryKe
   const finished = job.data?.status === 'succeeded' || job.data?.status === 'failed' || job.data?.status === 'cancelled';
   const progress = job.data?.progress as Progress | undefined;
   const destination = target ?? calendars[0]?.id ?? newCalendar;
+  const synced = !!calendars.find(({ id }) => id === destination)?.sync_connection_id;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -191,6 +192,7 @@ export function CalendarImportDialog({ open, userID, calendars, onClose, retryKe
             </select>
           </label>
           {policy === 'duplicate' && <small>Matching events get new UIDs. New events keep their original UIDs.</small>}
+          {synced && <small>This Calendar syncs with a provider account. Imported and updated events are sent there too.</small>}
         </>}
         <div className="calendar-event-actions">
           <button type="button" className="secondary-button" onClick={close} disabled={pending}>Cancel</button>
