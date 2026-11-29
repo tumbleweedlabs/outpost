@@ -2362,6 +2362,8 @@ export interface components {
             hidden: boolean;
             id: string;
             name: string;
+            /** @description Whether events in this Calendar are read-only. Omitted for writable Calendars. */
+            read_only?: boolean;
             slug: string;
         };
         CapabilityOutputBody: {
