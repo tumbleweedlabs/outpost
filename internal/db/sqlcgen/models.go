@@ -231,6 +231,7 @@ type DavConnection struct {
 	ReadOnly           bool           `json:"read_only"`
 	WebhookSeq         int64          `json:"webhook_seq"`
 	WebhookSyncedSeq   int64          `json:"webhook_synced_seq"`
+	GrantReadOnly      bool           `json:"grant_read_only"`
 }
 
 type DavObject struct {

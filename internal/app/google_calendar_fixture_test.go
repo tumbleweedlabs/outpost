@@ -1,8 +1,11 @@
 package app_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,12 +20,15 @@ import (
 const googleAPIPath = "/calendar/v3/"
 
 // googleProvider is an in-process double of the Google Calendar API v3 parts
-// Outpost reads: the calendar list and events.list with paging, sync tokens
+// Outpost uses: the calendar list and events.list with paging, sync tokens
 // that expire, tombstones for deleted events, and recurring series reported as
-// a master plus exception events. It records every request so tests can prove
-// Outpost only reads, and can hold an events request to test fencing. It also
-// opens and stops push notification channels (events.watch, channels.stop),
-// so tests can send the notifications Google would.
+// a master plus exception events; the writes: calendars.insert and events
+// insert, patch and delete with etag preconditions, events.get, the iCalUID
+// filter and instances lookup; and push notification channels (events.watch,
+// channels.stop), so tests can send the notifications Google would. It records
+// every request with its body so tests can check what Outpost sent, can fail
+// the next writes with a scripted Google error, and can hold an events request
+// to test fencing.
 type googleProvider struct {
 	mu        sync.Mutex
 	bearer    string
@@ -31,6 +37,8 @@ type googleProvider struct {
 	calendars []*googleFakeCalendar
 	requests  []googleRequest
 	oauth     http.HandlerFunc
+	failures  []googleFailure
+	created   int // numbers inserted events and calendars
 	// hold, when set, blocks the next events request until it is closed and
 	// signals arrived once the request is waiting.
 	hold, arrived chan struct{}
@@ -55,12 +63,22 @@ type googleFakeChannel struct {
 }
 
 type googleRequest struct {
-	Method, Path, Query, Authorization, Host string
+	Method, Path, Query, Authorization, Host, IfMatch string
+	Body                                              map[string]any
+}
+
+// googleFailure is a scripted Google error for the next write.
+type googleFailure struct {
+	status          int
+	reason, message string
 }
 
 type googleFakeCalendar struct {
 	entry  map[string]any
 	events map[string]*googleFakeEvent
+	// virtual holds occurrences of a series the instances lookup reported
+	// that Google has not stored as exceptions yet.
+	virtual map[string]map[string]any
 }
 
 type googleFakeEvent struct {
@@ -94,7 +112,11 @@ func (p *googleProvider) addCalendar(entry map[string]any) {
 		c.entry = entry
 		return
 	}
-	p.calendars = append(p.calendars, &googleFakeCalendar{entry: entry, events: make(map[string]*googleFakeEvent)})
+	p.calendars = append(p.calendars, newGoogleFakeCalendar(entry))
+}
+
+func newGoogleFakeCalendar(entry map[string]any) *googleFakeCalendar {
+	return &googleFakeCalendar{entry: entry, events: make(map[string]*googleFakeEvent), virtual: make(map[string]map[string]any)}
 }
 
 func (p *googleProvider) updateCalendar(id string, fields map[string]any) {
@@ -118,7 +140,31 @@ func (p *googleProvider) put(calendarID string, event map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.version++
+	event["etag"] = fmt.Sprintf(`"%d"`, p.version)
 	p.calendar(calendarID).events[event["id"].(string)] = &googleFakeEvent{body: event, version: p.version}
+}
+
+// get returns a copy of an event resource as Google stores it.
+func (p *googleProvider) get(calendarID, eventID string) map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	event := p.calendar(calendarID).events[eventID]
+	if event == nil {
+		return nil
+	}
+	return event.resource(eventID)
+}
+
+// fail makes the next writes fail with these Google errors, in order.
+func (p *googleProvider) fail(failures ...googleFailure) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failures = append(p.failures, failures...)
+}
+
+// writes returns the requests that asked Google to change something.
+func (p *googleProvider) writes() []googleRequest {
+	return slices.DeleteFunc(p.seen(), func(r googleRequest) bool { return r.Method == http.MethodGet })
 }
 
 // remove deletes an event, leaving the tombstone incremental listings report.
@@ -178,9 +224,19 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		oauth(w, req)
 		return
 	}
+	var body map[string]any
+	if req.Body != nil {
+		data, _ := io.ReadAll(req.Body)
+		if len(data) > 0 && json.Unmarshal(data, &body) != nil {
+			googleError(w, http.StatusBadRequest, "Invalid JSON")
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(data))
+	}
 	p.mu.Lock()
 	p.requests = append(p.requests, googleRequest{
 		Method: req.Method, Path: req.URL.EscapedPath(), Query: req.URL.RawQuery, Authorization: req.Header.Get("Authorization"), Host: req.Host,
+		IfMatch: req.Header.Get("If-Match"), Body: body,
 	})
 	if p.bearer == "" || req.Header.Get("Authorization") != "Bearer "+p.bearer {
 		p.mu.Unlock()
@@ -193,39 +249,56 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		googleError(w, http.StatusNotFound, "Not Found")
 		return
 	}
-	if req.Method == http.MethodPost {
+	if req.Method == http.MethodPost && (rest == "channels/stop" || strings.HasSuffix(rest, "/events/watch")) {
 		defer p.mu.Unlock()
 		p.push(w, req, rest)
 		return
 	}
-	if req.Method != http.MethodGet {
+	if req.Method != http.MethodGet && len(p.failures) > 0 {
+		failure := p.failures[0]
+		p.failures = p.failures[1:]
 		p.mu.Unlock()
-		googleError(w, http.StatusMethodNotAllowed, "Only reads are expected")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(failure.status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+			"code": failure.status, "message": failure.message, "errors": []map[string]any{{"reason": failure.reason}},
+		}})
 		return
 	}
-	if rest == "users/me/calendarList" {
+	switch {
+	case rest == "users/me/calendarList" && req.Method == http.MethodGet:
 		defer p.mu.Unlock()
 		p.calendarList(w, req)
 		return
+	case rest == "calendars" && req.Method == http.MethodPost:
+		defer p.mu.Unlock()
+		p.insertCalendar(w, body)
+		return
 	}
 	escaped, ok := strings.CutPrefix(rest, "calendars/")
-	escaped, ok2 := strings.CutSuffix(escaped, "/events")
-	id, err := url.PathUnescape(escaped)
-	if !ok || !ok2 || err != nil || strings.Contains(escaped, "/") {
+	parts := strings.Split(escaped, "/")
+	var id string
+	var err error
+	if ok {
+		id, err = url.PathUnescape(parts[0])
+	}
+	if !ok || err != nil || len(parts) < 2 || len(parts) > 4 || parts[1] != "events" {
 		p.mu.Unlock()
 		googleError(w, http.StatusNotFound, "Not Found")
 		return
 	}
-	if hold := p.hold; hold != nil {
-		p.hold = nil
-		close(p.arrived)
-		p.mu.Unlock()
-		select {
-		case <-hold:
-		case <-req.Context().Done():
-			return
+	if len(parts) == 2 && req.Method == http.MethodGet {
+		if hold := p.hold; hold != nil {
+			p.hold = nil
+			close(p.arrived)
+			p.mu.Unlock()
+			select {
+			case <-hold:
+			case <-req.Context().Done():
+				return
+			}
+			p.mu.Lock()
 		}
-		p.mu.Lock()
 	}
 	defer p.mu.Unlock()
 	c := p.calendar(id)
@@ -233,7 +306,45 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		googleError(w, http.StatusNotFound, "Not Found")
 		return
 	}
-	p.events(w, req, c)
+	if len(parts) == 2 {
+		switch req.Method {
+		case http.MethodGet:
+			p.events(w, req, c)
+		case http.MethodPost:
+			p.insertEvent(w, req, c, body)
+		default:
+			googleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		}
+		return
+	}
+	eventID, err := url.PathUnescape(parts[2])
+	if err != nil {
+		googleError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if len(parts) == 4 {
+		if parts[3] != "instances" || req.Method != http.MethodGet {
+			googleError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		p.instances(w, req, c, eventID)
+		return
+	}
+	switch req.Method {
+	case http.MethodGet:
+		event := p.lookup(c, eventID)
+		if event == nil {
+			googleError(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		writeGoogleJSON(w, event.resource(eventID))
+	case http.MethodPatch:
+		p.patchEvent(w, req, c, eventID, body)
+	case http.MethodDelete:
+		p.deleteEvent(w, req, c, eventID)
+	default:
+		googleError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	}
 }
 
 func googleError(w http.ResponseWriter, status int, message string) {
@@ -289,6 +400,27 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 	}
 	slices.Sort(ids)
 	var listed []map[string]any
+	if uid := query.Get("iCalUID"); uid != "" {
+		// The iCalUID filter lists a series with its exceptions, deleted
+		// ones too when asked.
+		for _, id := range ids {
+			event := c.events[id]
+			owner := event.body["iCalUID"]
+			if series := c.events[fmt.Sprint(event.body["recurringEventId"])]; owner == nil && series != nil {
+				owner = series.body["iCalUID"]
+			}
+			if owner == uid && (!event.deleted || query.Get("showDeleted") == "true") {
+				listed = append(listed, event.resource(id))
+			}
+		}
+		items, next := page(listed, query.Get("pageToken"))
+		body := map[string]any{"kind": "calendar#events", "items": items}
+		if next != "" {
+			body["nextPageToken"] = next
+		}
+		writeGoogleJSON(w, body)
+		return
+	}
 	for _, id := range ids {
 		event := c.events[id]
 		switch {
@@ -312,6 +444,221 @@ func (p *googleProvider) events(w http.ResponseWriter, req *http.Request, c *goo
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeGoogleJSON(w http.ResponseWriter, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// resource is the event as events.get returns it; a deleted event keeps its
+// identity and reads as cancelled.
+func (e *googleFakeEvent) resource(id string) map[string]any {
+	body := maps.Clone(e.body)
+	if e.deleted {
+		body["status"] = "cancelled"
+	}
+	body["id"] = id
+	return body
+}
+
+func (p *googleProvider) lookup(c *googleFakeCalendar, id string) *googleFakeEvent {
+	if event := c.events[id]; event != nil {
+		return event
+	}
+	if body := c.virtual[id]; body != nil {
+		return &googleFakeEvent{body: body}
+	}
+	return nil
+}
+
+// store saves a changed event under a new version and etag.
+func (p *googleProvider) store(c *googleFakeCalendar, id string, body map[string]any, deleted bool) *googleFakeEvent {
+	p.version++
+	body["id"], body["etag"], body["kind"] = id, fmt.Sprintf(`"%d"`, p.version), "calendar#event"
+	event := &googleFakeEvent{body: body, version: p.version, deleted: deleted}
+	c.events[id] = event
+	delete(c.virtual, id)
+	return event
+}
+
+// precondition answers 412 when If-Match names another version.
+func precondition(w http.ResponseWriter, req *http.Request, event *googleFakeEvent) bool {
+	if match := req.Header.Get("If-Match"); match != "" && match != event.body["etag"] {
+		googleError(w, http.StatusPreconditionFailed, "Precondition Failed")
+		return false
+	}
+	return true
+}
+
+// account is the address of the primary calendar's owner.
+func (p *googleProvider) account() string {
+	for _, c := range p.calendars {
+		if c.entry["primary"] == true {
+			return c.entry["id"].(string)
+		}
+	}
+	return ""
+}
+
+// attendees marks the account's own entry and fills in the response status
+// Google gives a new attendee.
+func (p *googleProvider) attendees(body map[string]any) {
+	list, _ := body["attendees"].([]any)
+	for _, item := range list {
+		attendee, _ := item.(map[string]any)
+		if attendee == nil {
+			continue
+		}
+		if _, ok := attendee["responseStatus"]; !ok {
+			attendee["responseStatus"] = "needsAction"
+		}
+		if attendee["email"] == p.account() {
+			attendee["self"] = true
+		}
+	}
+}
+
+func (p *googleProvider) insertEvent(w http.ResponseWriter, req *http.Request, c *googleFakeCalendar, body map[string]any) {
+	uid, _ := body["iCalUID"].(string)
+	for _, event := range c.events {
+		// Like Google, a deleted event keeps its iCalUID.
+		if uid != "" && event.body["iCalUID"] == uid {
+			googleError(w, http.StatusConflict, "The requested identifier already exists.")
+			return
+		}
+	}
+	p.created++
+	id := fmt.Sprintf("created%d", p.created)
+	if uid == "" {
+		body["iCalUID"] = id + "@google.com"
+	}
+	body["status"] = "confirmed"
+	body["organizer"] = map[string]any{"email": p.account(), "self": true}
+	p.attendees(body)
+	writeGoogleJSON(w, p.store(c, id, body, false).resource(id))
+}
+
+func (p *googleProvider) patchEvent(w http.ResponseWriter, req *http.Request, c *googleFakeCalendar, id string, patch map[string]any) {
+	event := p.lookup(c, id)
+	// Google restores a deleted event patched back to confirmed.
+	if event == nil || (event.deleted && patch["status"] != "confirmed") {
+		googleError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	if !precondition(w, req, event) {
+		return
+	}
+	body := maps.Clone(event.body)
+	for key, value := range patch {
+		if value == nil {
+			delete(body, key)
+			continue
+		}
+		body[key] = value
+	}
+	p.attendees(body)
+	writeGoogleJSON(w, p.store(c, id, body, false).resource(id))
+}
+
+func (p *googleProvider) deleteEvent(w http.ResponseWriter, req *http.Request, c *googleFakeCalendar, id string) {
+	event := p.lookup(c, id)
+	if event == nil || event.deleted || event.body["status"] == "cancelled" {
+		googleError(w, http.StatusGone, "Resource has been deleted")
+		return
+	}
+	if !precondition(w, req, event) {
+		return
+	}
+	if series, _ := event.body["recurringEventId"].(string); series != "" {
+		// Cancelling one occurrence leaves it as a cancelled exception.
+		p.store(c, id, map[string]any{
+			"status": "cancelled", "recurringEventId": series, "originalStartTime": event.body["originalStartTime"], "iCalUID": event.body["iCalUID"],
+		}, false)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	p.version++
+	for other, e := range c.events {
+		if other == id || e.body["recurringEventId"] == id {
+			e.deleted, e.version = true, p.version
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// instances finds the occurrence of a series that originally started at
+// originalStart: a stored exception, or one Google would make from the series.
+func (p *googleProvider) instances(w http.ResponseWriter, req *http.Request, c *googleFakeCalendar, seriesID string) {
+	series := c.events[seriesID]
+	if series == nil || series.deleted {
+		googleError(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	original := req.URL.Query().Get("originalStart")
+	items := []map[string]any{}
+	for id, event := range c.events {
+		start, _ := event.body["originalStartTime"].(map[string]any)
+		if event.body["recurringEventId"] == seriesID && start != nil && (start["dateTime"] == original || start["date"] == original) {
+			items = append(items, event.resource(id))
+		}
+	}
+	if len(items) == 0 {
+		if instance := virtualInstance(seriesID, series.body, original); instance != nil {
+			c.virtual[instance["id"].(string)] = instance
+			items = append(items, maps.Clone(instance))
+		}
+	}
+	writeGoogleJSON(w, map[string]any{"kind": "calendar#events", "items": items})
+}
+
+// virtualInstance builds the occurrence of a timed or all-day series that
+// starts at original, as Google reports an unchanged occurrence.
+func virtualInstance(seriesID string, series map[string]any, original string) map[string]any {
+	start, _ := series["start"].(map[string]any)
+	end, _ := series["end"].(map[string]any)
+	if start == nil || end == nil {
+		return nil
+	}
+	instance := maps.Clone(series)
+	delete(instance, "recurrence")
+	instance["recurringEventId"] = seriesID
+	if date, ok := start["date"].(string); ok {
+		first, err1 := time.Parse(time.DateOnly, date)
+		last, err2 := time.Parse(time.DateOnly, end["date"].(string))
+		at, err3 := time.Parse(time.DateOnly, original)
+		if err1 != nil || err2 != nil || err3 != nil {
+			return nil
+		}
+		instance["id"] = seriesID + "_" + at.Format("20060102")
+		instance["originalStartTime"] = map[string]any{"date": original}
+		instance["start"] = map[string]any{"date": original}
+		instance["end"] = map[string]any{"date": at.Add(last.Sub(first)).Format(time.DateOnly)}
+		return instance
+	}
+	first, err1 := time.Parse(time.RFC3339, start["dateTime"].(string))
+	last, err2 := time.Parse(time.RFC3339, end["dateTime"].(string))
+	at, err3 := time.Parse(time.RFC3339, original)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return nil
+	}
+	zone := start["timeZone"]
+	instance["id"] = seriesID + "_" + at.UTC().Format("20060102T150405Z")
+	instance["originalStartTime"] = map[string]any{"dateTime": original, "timeZone": zone}
+	instance["start"] = map[string]any{"dateTime": original, "timeZone": zone}
+	instance["end"] = map[string]any{"dateTime": at.Add(last.Sub(first)).Format(time.RFC3339), "timeZone": zone}
+	return instance
+}
+
+func (p *googleProvider) insertCalendar(w http.ResponseWriter, body map[string]any) {
+	p.created++
+	p.version++
+	entry := map[string]any{
+		"kind": "calendar#calendarListEntry", "id": fmt.Sprintf("created%d@group.calendar.google.com", p.created),
+		"summary": body["summary"], "accessRole": "owner", "backgroundColor": "#9a9cff",
+	}
+	p.calendars = append(p.calendars, newGoogleFakeCalendar(entry))
+	writeGoogleJSON(w, map[string]any{"kind": "calendar#calendar", "id": entry["id"], "summary": entry["summary"]})
 }
 
 // googleEvent builds a one-hour event resource. start is an RFC 3339 time
