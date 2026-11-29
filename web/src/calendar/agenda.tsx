@@ -113,8 +113,11 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const days = useMemo(() => visibleDays(date, view, weekStart), [date, view, weekStart]);
   const calendars = useQuery({
     queryKey: ['calendar', userID, 'calendars'],
-    queryFn: ({ signal }) => loadPages<Calendar>(async (after) =>
-      requireData(await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } }))),
+    queryFn: async ({ signal }) => {
+      const items = await loadPages<Calendar>(async (after) =>
+        requireData(await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } })));
+      return items.sort((a, b) => a.order - b.order);
+    },
   });
   const subscriptions = useSyncConnections(userID);
   const rangeStart = days[0]!;

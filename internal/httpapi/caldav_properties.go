@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/dav"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -32,6 +33,17 @@ func (d calDAVRequest) propfind(w http.ResponseWriter, r *http.Request) error {
 	}
 	var responses []dav.Response
 	if err := d.store.ReadTx(r.Context(), func(ctx context.Context, q *sqlcgen.Queries) error {
+		var cal sqlcgen.Calendar
+		if len(r.Header.Values("If")) != 0 && d.target.kind >= davCalendarResource {
+			var err error
+			cal, err = d.calendar(ctx, q)
+			if err != nil {
+				return err
+			}
+		}
+		if err := d.checkReadDAVIf(r, q, cal); err != nil {
+			return err
+		}
 		var err error
 		responses, err = d.davProperties(ctx, q, req, depth == "1")
 		return err
@@ -122,30 +134,62 @@ func (d calDAVRequest) calendarProperties(req dav.PropertyRequest, cal sqlcgen.C
 		{Name: xml.Name{Local: "version"}, Value: "2.0"},
 	}
 	privileges := dav.Property("current-user-privilege-set", dav.Property("privilege", dav.Property("read")))
-	if d.caller.canWrite && !cal.ReadOnly {
-		for _, name := range []string{"bind", "unbind", "write-content"} {
+	if d.caller.canWrite {
+		names := []string{"bind", "unbind", "write-content", "write-properties"}
+		// A subscription keeps its events read-only, but like the browser a
+		// client can still rename, recolor, or reorder the collection.
+		if cal.ReadOnly {
+			names = names[3:]
+		}
+		for _, name := range names {
 			privileges.Children = append(privileges.Children, dav.Property("privilege", dav.Property(name)))
 		}
 	}
 	maxSize := calDAVProperty("max-resource-size")
 	maxSize.Text = strconv.Itoa(maxDAVEventBytes)
-	return req.Response(davCalendarPath(d.handle, cal.Slug), []dav.Element{
+	reports := dav.Property("supported-report-set")
+	for _, report := range []dav.Element{dav.Property("sync-collection"), calDAVProperty("calendar-query"), calDAVProperty("calendar-multiget")} {
+		reports.Children = append(reports.Children, dav.Property("supported-report", dav.Property("report", report)))
+	}
+	color := collectionProperty(appleCalendarNamespace, "calendar-color", strings.ToUpper(cal.Color)+cal.DavColorAlpha)
+	if cal.DavSymbolicColor != "" {
+		color.Attrs = []xml.Attr{{Name: xml.Name{Local: "symbolic-color"}, Value: cal.DavSymbolicColor}}
+	}
+	props := []dav.Element{
 		dav.Property("resourcetype", dav.Property("collection"), calDAVProperty("calendar")),
 		dav.TextProperty("displayname", cal.Name),
 		dav.Property("current-user-principal", dav.TextProperty("href", davPrincipalPath(d.handle))),
 		privileges,
+		reports,
+		dav.TextProperty("getetag", davCollectionETag(cal)),
+		collectionProperty(calendarServerNamespace, "getctag", davSyncToken(cal.ID, cal.DavRevision)),
+		color,
+		collectionProperty(appleCalendarNamespace, "calendar-order", strconv.FormatInt(cal.DavOrder, 10)),
 		calDAVProperty("supported-calendar-component-set", component),
 		calDAVProperty("supported-calendar-data", data),
 		maxSize,
-	})
+	}
+	token := dav.TextProperty("sync-token", davSyncToken(cal.ID, cal.DavRevision))
+	if !req.AllProperties() || req.Includes(token.XMLName) {
+		props = append(props, token)
+	}
+	return req.Response(davCalendarPath(d.handle, cal.Slug), props)
 }
 
 func (d calDAVRequest) eventProperties(req dav.PropertyRequest, href, id string, version, byteLength int64) dav.Response {
-	return req.Response(href, []dav.Element{
+	return req.Response(href, d.eventDAVProperties(id, version, byteLength))
+}
+
+func (d calDAVRequest) eventDAVProperties(id string, version, byteLength int64) []dav.Element {
+	return []dav.Element{
 		dav.Property("resourcetype"),
 		dav.Property("current-user-principal", dav.TextProperty("href", davPrincipalPath(d.handle))),
 		dav.TextProperty("getetag", calendarETag(id, version)),
 		dav.TextProperty("getcontenttype", "text/calendar; charset=utf-8"),
 		dav.TextProperty("getcontentlength", strconv.FormatInt(byteLength, 10)),
-	})
+	}
+}
+
+func davCollectionETag(cal sqlcgen.Calendar) string {
+	return calendarETag(cal.ID+"-dav", cal.DavRevision)
 }
