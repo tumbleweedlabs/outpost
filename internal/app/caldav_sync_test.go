@@ -74,7 +74,12 @@ type davFixtureClient struct {
 
 func newDAVFixtureClient(t *testing.T, f isolationFixture, access string) davFixtureClient {
 	t.Helper()
-	setup := readDAVSetup(t, f.ti, f.aliceCookie)
+	return newDAVFixtureClientFor(t, f, f.aliceCookie, access)
+}
+
+func newDAVFixtureClientFor(t *testing.T, f isolationFixture, cookie *http.Cookie, access string) davFixtureClient {
+	t.Helper()
+	setup := readDAVSetup(t, f.ti, cookie)
 	principal, err := url.Parse(setup.ServerURL)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +88,7 @@ func newDAVFixtureClient(t *testing.T, f isolationFixture, access string) davFix
 	if access != "" {
 		fields["access"] = access
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, appPasswordPath, fields, f.aliceCookie, sameOriginHeaders(f.ti))
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, appPasswordPath, fields, cookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusCreated, "")
 	credential := decodeIsolation[auth.CreatedAppPassword](t, body)
 	return davFixtureClient{f.ti, setup.Username, credential.Password, principal.Path + "calendars/"}
@@ -596,5 +601,54 @@ func TestCalDAVSyncForwardUpgradeHTTP(t *testing.T) {
 	backups, err := filepath.Glob(filepath.Join(client.ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v"+version+"-*.db"))
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected one version %s migration backup, got %v (%v)", version, backups, err)
+	}
+}
+
+func TestCalDAVSyncIsolationHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	alice := newDAVFixtureClientFor(t, f, f.aliceCookie, "")
+	bob := newDAVFixtureClientFor(t, f, f.bobCookie, "")
+	aliceCal := createCalendarHTTP(t, f)
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, calendarsPath, map[string]any{"name": "Personal"}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, 201, "")
+	bobCal := decodeIsolation[httpapi.CalendarResource](t, body)
+	if aliceCal.Slug != bobCal.Slug {
+		t.Fatalf("expected matching slugs, got %q and %q", aliceCal.Slug, bobCal.Slug)
+	}
+	alicePath, bobPath := alice.home+aliceCal.Slug+"/", bob.home+bobCal.Slug+"/"
+	member := alicePath + "private.ics"
+	alice.call(t, http.MethodPut, member, gardenEvent, map[string]string{"If-None-Match": "*"}, 201)
+	// Bob's collection reaches the same revision, so only the collection
+	// identity in the token can tell the two apart.
+	bob.call(t, http.MethodPut, bobPath+"own.ics", gardenEvent, map[string]string{"If-None-Match": "*"}, 201)
+	aliceToken := alice.sync(t, alicePath, "", "").Token
+	bobToken := bob.sync(t, bobPath, "", "").Token
+	if aliceToken == bobToken {
+		t.Fatalf("two Workspaces share a sync token: %s", aliceToken)
+	}
+
+	// Another user's collection is invisible to every report.
+	bob.call(t, "REPORT", alicePath, syncDAVReport("", ""), nil, 404)
+	bob.call(t, "REPORT", alicePath, syncDAVReport(aliceToken, ""), nil, 404)
+	query := `<C:calendar-query` + davFixtureNS + `>` + davReportProps +
+		`<C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>`
+	bob.call(t, "REPORT", alicePath, query, map[string]string{"Depth": "1"}, 404)
+
+	// A multiget in Bob's collection naming Alice's object reveals nothing.
+	_, raw := bob.call(t, "REPORT", bobPath, `<C:calendar-multiget`+davFixtureNS+`>`+davReportProps+
+		`<D:href>`+member+`</D:href></C:calendar-multiget>`, map[string]string{"Depth": "1"}, 207)
+	got := readDAVMultistatus(t, raw)
+	if len(got.Responses) != 1 || got.Responses[0].Status != "HTTP/1.1 404 Not Found" || strings.Contains(raw, "BEGIN:VCALENDAR") {
+		t.Fatalf("multiget leaked another Workspace's event: %s", raw)
+	}
+
+	// Alice's token never continues a sync of Bob's same-slug collection.
+	_, raw = bob.call(t, "REPORT", bobPath, syncDAVReport(aliceToken, ""), nil, 403)
+	if !strings.Contains(raw, `<valid-sync-token xmlns="DAV:">`) {
+		t.Fatalf("foreign sync token was not rejected as invalid: %s", raw)
+	}
+	if changes := bob.sync(t, bobPath, bobToken, ""); len(changes.Responses) != 0 {
+		t.Fatalf("Alice's write appeared in Bob's changes: %+v", changes)
 	}
 }
