@@ -9,7 +9,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- name: GetDAVConnection :one
 SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
-    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, u.id AS user_id, u.status AS user_status
+    d.credential_cipher, d.calendar_home_url, d.addressbook_home_url, d.read_only, sc.conflict_policy,
+    u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -19,7 +20,7 @@ WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav';
 -- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
     d.provider, d.account_label, d.origin, d.auth_kind, CAST(d.credential_cipher <> '' AS BOOLEAN) AS refreshable,
-    d.read_only,
+    d.read_only, sc.conflict_policy,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id) AS pending_changes,
     (SELECT count(*) FROM dav_pushes p WHERE p.connection_id = sc.id AND p.error <> '') AS failed_changes,
     (SELECT count(*) FROM sync_conflicts c WHERE c.connection_id = sc.id) AS conflicts
@@ -211,7 +212,7 @@ INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, event_
 VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(event_id),
     sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary), sqlc.arg(now), sqlc.arg(now))
 ON CONFLICT (collection_id, href) DO UPDATE SET event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
-    summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, error = '',
+    summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
 -- name: NextDuePush :one
@@ -261,6 +262,37 @@ SELECT * FROM sync_conflicts WHERE workspace_id = ? AND id = ?;
 
 -- name: DeleteSyncConflict :exec
 DELETE FROM sync_conflicts WHERE workspace_id = ? AND id = ?;
+
+-- name: DeleteSyncConflictsThrough :execrows
+DELETE FROM sync_conflicts WHERE workspace_id = sqlc.arg(workspace_id) AND connection_id = sqlc.arg(connection_id)
+    AND id <= sqlc.arg(through_id);
+
+-- A later sync changed the provider copy behind open conflicts. Their
+-- comparison shows the provider's current copy, and their version grows so a
+-- resolution made against the older copy is refused.
+-- name: RefreshSyncConflicts :exec
+UPDATE sync_conflicts SET remote_ical = sqlc.arg(remote_ical), remote_etag = sqlc.arg(remote_etag),
+    event_id = sqlc.arg(event_id), version = version + 1,
+    reason = CASE
+        WHEN reason = 'changed_remotely' AND sqlc.arg(remote_etag) = '' THEN 'deleted_remotely'
+        WHEN reason = 'deleted_remotely' AND sqlc.arg(remote_etag) <> '' THEN 'changed_remotely'
+        ELSE reason END
+WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href)
+    AND (remote_etag <> sqlc.arg(remote_etag) OR remote_ical <> sqlc.arg(remote_ical) OR event_id <> sqlc.arg(event_id));
+
+-- name: GetSyncConflictPolicy :one
+SELECT conflict_policy FROM sync_connections WHERE id = ?;
+
+-- name: SetSyncConflictPolicy :execrows
+UPDATE sync_connections SET conflict_policy = sqlc.arg(conflict_policy)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- local_wins sends the unsent change again against the provider's new
+-- version, at once.
+-- name: OverrideDAVPush :one
+UPDATE dav_pushes SET base_etag = sqlc.arg(base_etag), overrides = overrides + 1, attempts = 0, error = '',
+    next_attempt_at = sqlc.arg(now)
+WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(href) RETURNING overrides;
 
 -- name: DeleteCollectionConflicts :exec
 DELETE FROM sync_conflicts WHERE collection_id = ?;

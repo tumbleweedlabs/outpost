@@ -82,6 +82,29 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodGet, connectionsPath + "/{id}/conflicts"}:        {target: davIsolationTarget, allowed: 200},
 		{http.MethodGet, "/api/v1/sync/conflicts/{id}"}:              {target: syncConflictIsolationTarget, allowed: 200},
 		{http.MethodPost, "/api/v1/sync/conflicts/{id}/keep-remote"}: {target: syncConflictIsolationTarget, allowed: 204},
+		{http.MethodPost, "/api/v1/sync/conflicts/{id}/overwrite"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := syncConflictIsolationTarget(t, f)
+			target.headers = map[string]string{"If-Match": fmt.Sprintf("%q", target.id+"-1")}
+			return target
+		}, allowed: 403},
+		{http.MethodPost, "/api/v1/sync/conflicts/{id}/duplicate"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := syncConflictIsolationTarget(t, f)
+			target.payload = map[string]string{"target_id": createCalendarHTTP(t, f).ID}
+			return target
+		}, allowed: 201},
+		{http.MethodPost, connectionsPath + "/{id}/conflicts/keep-remote"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			conflict := syncConflictIsolationTarget(t, f)
+			var connection string
+			if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT connection_id FROM sync_conflicts WHERE id = ?`, conflict.id).Scan(&connection); err != nil {
+				t.Fatal(err)
+			}
+			return isolationTarget{id: connection, payload: map[string]string{"through_id": conflict.id}}
+		}, allowed: 200},
+		{http.MethodPost, connectionsPath + "/{id}/conflict-policy"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
+			target := davIsolationTarget(t, f)
+			target.payload = map[string]string{"conflict_policy": "remote_wins"}
+			return target
+		}, allowed: 204},
 		{http.MethodPost, "/api/v1/sync/oauth/authorizations"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
 			target := davIsolationTarget(t, f)
 			// A password connection cannot switch to OAuth, so Alice gets 409.

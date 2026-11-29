@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
@@ -11,6 +12,9 @@ type Connection = components['schemas']['SyncConnectionResource'];
 type Collection = components['schemas']['SyncCollectionResource'];
 type Discovered = components['schemas']['DiscoveredCalendar'];
 type Conflict = components['schemas']['SyncConflictResource'];
+type ConflictDocument = components['schemas']['SyncConflictDocument'];
+type ConflictPolicyName = components['schemas']['SetSyncConflictPolicyRequest']['conflict_policy'];
+type Calendar = components['schemas']['CalendarResource'];
 type DiscoveredBook = components['schemas']['DiscoveredAddressBook'];
 type OAuthApp = components['schemas']['SyncOAuthApplication'];
 type Provider = 'icloud' | 'fastmail' | 'generic';
@@ -233,15 +237,35 @@ export function collectionStatus(collection: Collection) {
   return 'Available';
 }
 
-/** Local changes still on their way to the provider, or that it did not take. */
-export function changeSummary(connection: Connection) {
+/** Local changes still on their way to the provider. */
+function pendingSummary(connection: Connection) {
   const pending = connection.pending_changes ?? 0;
   const failed = connection.failed_changes ?? 0;
+  return pending > 0 ? plural(pending, 'change', 'changes') + ' waiting to send' + (failed > 0 ? ` (${failed} retrying)` : '') : '';
+}
+
+/** Whether the account has unsent local changes or conflicts to show. */
+export function hasSyncChanges(connection: Connection) {
+  return (connection.pending_changes ?? 0) > 0 || (connection.conflicts ?? 0) > 0;
+}
+
+/**
+ * The live change count of an account. The conflict count is a button that
+ * opens the conflict drawer.
+ */
+export function SyncChanges({ connection, userID }: { connection: Connection; userID: string }) {
+  const [open, setOpen] = useState(false);
+  const pending = pendingSummary(connection);
   const conflicts = connection.conflicts ?? 0;
-  return [
-    pending > 0 && plural(pending, 'change', 'changes') + ' waiting to send' + (failed > 0 ? ` (${failed} retrying)` : ''),
-    conflicts > 0 && plural(conflicts, 'conflict', 'conflicts') + ' to review',
-  ].filter(Boolean).join(' · ');
+  return <>
+    {pending}
+    {pending && conflicts > 0 && ' · '}
+    {conflicts > 0 && <button type="button" className="text-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      {plural(conflicts, 'conflict')} to review
+    </button>}
+    {/* A dialog may not sit inside the paragraph that holds this count. */}
+    {open && createPortal(<ConflictDrawer {...{ connection, userID }} close={() => setOpen(false)} />, document.body)}
+  </>;
 }
 
 function collectionAccess(connection: Connection, collection: Collection) {
@@ -261,7 +285,6 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
   const action = useAction();
   const refresh = () => refreshSynced(client, userID);
   const collections = connection.collections ?? [];
-  const changes = changeSummary(connection);
   // Shows the requested value until the refreshed account arrives.
   const [requested, setRequested] = useState<{ id: string; readOnly: boolean }>();
   const switchedOn = (id: string, readOnly: boolean) => requested?.id === id ? requested.readOnly : readOnly;
@@ -281,7 +304,8 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
     { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
   ].filter(({ items }) => items.length > 0);
   return <>
-    <p role="status">{changes}</p>
+    <p role="status"><SyncChanges {...{ connection, userID }} /></p>
+    <ConflictPolicy {...{ connection, userID }} />
     <label>
       <input type="checkbox" role="switch" checked={switchedOn(connection.id, !!connection.read_only)} disabled={action.pending}
         aria-describedby={connection.id + '-read-only'}
@@ -318,11 +342,53 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
       </li>)}
     </ul>)}
     <ActionError error={action.error} />
-    {(connection.conflicts ?? 0) > 0 && <ConflictList {...{ connection, userID }} />}
     {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
       <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}>Reauthorize</button>}
     {unfollow && <UnfollowDialog collection={unfollow} userID={userID} close={() => setUnfollow(undefined)} />}
   </>;
+}
+
+const policyChoices: { id: ConflictPolicyName; label: string; hint: string }[] = [
+  { id: 'review', label: 'Ask me to review it', hint: 'The provider\'s version shows, and your edit waits in the conflict list.' },
+  { id: 'remote_wins', label: 'Keep the provider\'s version', hint: 'Your edit is dropped without asking.' },
+  {
+    id: 'local_wins', label: 'Send my edit again',
+    hint: 'Outpost sends your edit over the provider\'s version. If the provider keeps changing it, or the Calendar is read only, you review it instead.',
+  },
+];
+
+/** What Outpost does when a local edit and a provider change collide. */
+function ConflictPolicy({ connection, userID }: { connection: Connection; userID: string }) {
+  const client = useQueryClient();
+  const action = useAction();
+  const [requested, setRequested] = useState<ConflictPolicyName>();
+  const current = requested ?? connection.conflict_policy ?? 'review';
+  const choose = (policy: ConflictPolicyName) => {
+    setRequested(policy);
+    void action.run(async () => {
+      try {
+        checkResponse(await apiClient.POST('/api/v1/sync/connections/{id}/conflict-policy', {
+          params: { path: { id: connection.id } }, body: { conflict_policy: policy },
+        }));
+        await refreshSynced(client, userID);
+      } finally {
+        setRequested(undefined);
+      }
+    });
+  };
+  return <fieldset className="sync-conflict-policy" disabled={action.pending}>
+    <legend>When your edit and a provider change collide in {connection.name}</legend>
+    {policyChoices.map((choice) => <div key={choice.id}>
+      <label>
+        <input type="radio" name={connection.id + '-conflict-policy'} value={choice.id} checked={current === choice.id}
+          aria-describedby={connection.id + '-policy-' + choice.id} onChange={() => choose(choice.id)} />
+        {' '}{choice.label}
+      </label>
+      <small id={connection.id + '-policy-' + choice.id}>{choice.hint}</small>
+    </div>)}
+    <p>Changing this leaves conflicts already listed as they are. Edits the provider refuses outright are always listed.</p>
+    <ActionError error={action.error} />
+  </fieldset>;
 }
 
 const conflictReasons: Record<Conflict['reason'], string> = {
@@ -331,11 +397,22 @@ const conflictReasons: Record<Conflict['reason'], string> = {
   rejected: 'The provider refused the change',
 };
 
-/** Local changes the provider did not take. The provider's copy is already live. */
-function ConflictList({ connection, userID }: { connection: Connection; userID: string }) {
-  const [open, setOpen] = useState<Conflict>();
+const untitled = (conflict: Conflict) => conflict.summary || 'Untitled event';
+
+/**
+ * Local changes the provider did not take, in one drawer. The provider's copy
+ * is already live; each edit waits here until the User picks a side.
+ */
+function ConflictDrawer({ connection, userID, close }: { connection: Connection; userID: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleID = useId();
+  const confirmID = useId();
+  const client = useQueryClient();
+  const bulk = useAction();
+  const [confirming, setConfirming] = useState(false);
+  const [notice, setNotice] = useState('');
   const conflicts = useQuery({
-    // Under the Calendar key, so a sync or Keep remote refreshes the list.
+    // Under the Calendar key, so a sync or a resolution refreshes the list.
     queryKey: ['calendar', userID, 'sync-conflicts', connection.id, connection.conflicts],
     queryFn: async ({ signal }) => {
       let after: string | undefined;
@@ -350,66 +427,174 @@ function ConflictList({ connection, userID }: { connection: Connection; userID: 
       return items;
     },
   });
-  const titleID = useId();
-  return <section aria-labelledby={titleID}>
-    <h5 id={titleID}>Conflicts</h5>
-    <p>The provider's version is showing in Outpost. Your edit is saved here so you can compare.</p>
-    {conflicts.isError && <p role="alert">Could not load conflicts.</p>}
-    <ul aria-label={'Conflicts in ' + connection.name}>
-      {conflicts.data?.map((conflict) => <li key={conflict.id}>
-        <strong>{conflict.summary || 'Untitled event'}</strong> · {conflictReasons[conflict.reason]}
-        {conflict.detail && <> · {conflict.detail}</>}
-        {' '}<button type="button" className="secondary-button" onClick={() => setOpen(conflict)}>
-          Compare versions of {conflict.summary || 'Untitled event'}
-        </button>
-      </li>)}
-    </ul>
-    {open && <ConflictDialog conflict={open} userID={userID} close={() => setOpen(undefined)} />}
-  </section>;
-}
-
-function ConflictDialog({ conflict, userID, close }: { conflict: Conflict; userID: string; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const titleID = useId();
-  const client = useQueryClient();
-  const action = useAction();
-  const params = { path: { id: conflict.id } };
-  const versions = useQuery({
-    queryKey: ['sync-conflict', userID, conflict.id],
-    staleTime: 0,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/sync/conflicts/{id}', { params, signal })),
-  });
   useEffect(() => {
     const element = dialog.current;
     element?.showModal();
     return () => { element?.close(); };
   }, []);
-  const local = conflict.local_op === 'delete' ? 'Your version (you deleted it)' : 'Your version (not sent)';
-  return <dialog ref={dialog} className="calendar-event-dialog calendar-event-dialog-full" aria-labelledby={titleID}
-    onCancel={(event) => { if (action.pending) event.preventDefault(); }} onClose={close}>
-    <h2 id={titleID}>{conflict.summary || 'Untitled event'}</h2>
-    <p>{conflictReasons[conflict.reason]}{conflict.detail && <>: {conflict.detail}</>}</p>
-    {versions.isPending && <p role="status">Loading both versions…</p>}
-    {versions.isError && <p role="alert">Could not load the versions.</p>}
-    {versions.data && <>
-      <h3>Provider version (showing in Outpost)</h3>
-      {versions.data.remote_icalendar
-        ? <pre className="sync-conflict-raw" tabIndex={0} aria-label="Provider version">{versions.data.remote_icalendar}</pre>
-        : <p>The provider deleted this event.</p>}
-      <h3>{local}</h3>
-      <pre className="sync-conflict-raw" tabIndex={0} aria-label="Your version">{versions.data.local_icalendar}</pre>
-    </>}
-    <p>Keep remote discards your version. The provider's version stays as it is.</p>
-    <ActionError error={action.error} />
+  const items = conflicts.data ?? [];
+  const last = items.at(-1);
+  return <dialog ref={dialog} className="calendar-event-dialog sync-conflict-drawer" aria-labelledby={titleID}
+    onCancel={(event) => { if (bulk.pending) event.preventDefault(); }} onClose={close}>
+    <h2 id={titleID}>Conflicts in {connection.name}</h2>
+    <p>The provider's version is showing in Outpost. Your edit is saved here until you choose what to keep.</p>
+    <p role="status">{notice}</p>
+    {conflicts.isPending && <p role="status">Loading conflicts…</p>}
+    {conflicts.isError && <p role="alert">Could not load conflicts.</p>}
+    {conflicts.isSuccess && items.length === 0 && <p>Nothing left to review.</p>}
+    {items.length > 0 && <div className="sync-conflict-list">
+      {items.map((conflict) => <ConflictItem key={conflict.id} {...{ conflict, userID }} resolved={setNotice} />)}
+    </div>}
+    {confirming && last && <div className="sync-conflict-confirm" role="group" aria-labelledby={confirmID}>
+      <p id={confirmID}>Discard your {plural(items.length, 'edit')} and keep the provider's version of each?
+        Conflicts that arrive after this list loaded stay.</p>
+      <div className="calendar-event-actions">
+        <button className="secondary-button" type="button" disabled={bulk.pending} onClick={() => setConfirming(false)}>Cancel</button>
+        <button className="primary-button" type="button" disabled={bulk.pending} onClick={() => void bulk.run(async () => {
+          const result = requireData(await apiClient.POST('/api/v1/sync/connections/{id}/conflicts/keep-remote', {
+            params: { path: { id: connection.id } }, body: { through_id: last.id },
+          }));
+          setConfirming(false);
+          setNotice(`Kept the provider's version of ${plural(result.resolved, 'event')}.`);
+          await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        })}>Keep remote for all {items.length}</button>
+      </div>
+    </div>}
+    <ActionError error={bulk.error} />
     <div className="calendar-event-actions">
-      <button className="secondary-button" type="button" autoFocus disabled={action.pending} onClick={() => dialog.current?.close()}>Close</button>
-      <button className="primary-button" type="button" disabled={action.pending} onClick={() => void action.run(async () => {
-        checkResponse(await apiClient.POST('/api/v1/sync/conflicts/{id}/keep-remote', { params }));
-        await client.invalidateQueries({ queryKey: ['calendar', userID] });
-        dialog.current?.close();
-      })}>Keep remote</button>
+      <button className="secondary-button" type="button" autoFocus disabled={bulk.pending} onClick={() => dialog.current?.close()}>Close</button>
+      {items.length > 1 && !confirming && <button className="secondary-button" type="button" onClick={() => setConfirming(true)}>
+        Keep remote for all
+      </button>}
     </div>
   </dialog>;
+}
+
+function ConflictItem({ conflict, userID, resolved }: { conflict: Conflict; userID: string; resolved: (notice: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  return <details className="sync-conflict" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary><strong>{untitled(conflict)}</strong> · {conflictReasons[conflict.reason]}</summary>
+    {expanded && <ConflictDetail {...{ conflict, userID, resolved }} />}
+  </details>;
+}
+
+/** Writable Calendars that can hold a duplicated edit. */
+function useWritableCalendars(userID: string) {
+  return useQuery({
+    // The agenda reads the same list under this key.
+    queryKey: ['calendar', userID, 'calendars'],
+    queryFn: async ({ signal }) => {
+      let after: string | undefined;
+      const items: Calendar[] = [];
+      do {
+        const page = requireData(await apiClient.GET('/api/v1/calendars', { signal, params: { query: { after } } }));
+        items.push(...(page.items ?? []));
+        after = page.next_cursor ?? undefined;
+      } while (after);
+      return items.sort((a, b) => a.order - b.order);
+    },
+    select: (calendars) => calendars.filter((calendar) => !calendar.read_only),
+  });
+}
+
+function ConflictDetail({ conflict, userID, resolved }: { conflict: Conflict; userID: string; resolved: (notice: string) => void }) {
+  const client = useQueryClient();
+  const action = useAction();
+  const targetID = useId();
+  const params = { path: { id: conflict.id } };
+  const versions = useQuery({
+    queryKey: ['calendar', userID, 'sync-conflict', conflict.id],
+    staleTime: 0,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/sync/conflicts/{id}', { params, signal })),
+  });
+  const calendars = useWritableCalendars(userID);
+  const [chosen, setChosen] = useState<string>();
+  // One retry key per copy request, so a resent click never makes two copies.
+  const [copyKey, setCopyKey] = useState(newIdempotencyKey);
+  const doc = versions.data;
+  const writable = calendars.data ?? [];
+  const target = chosen ?? (writable.find(({ id }) => id === doc?.calendar_id) ?? writable[0])?.id;
+  const deleted = conflict.local_op === 'delete';
+  const finish = async (notice: string) => {
+    resolved(notice);
+    await client.invalidateQueries({ queryKey: ['calendar', userID] });
+  };
+  return <div className="sync-conflict-detail">
+    {conflict.detail && <p>{conflict.detail}</p>}
+    {versions.isPending && <p role="status">Loading both versions…</p>}
+    {versions.isError && <p role="alert">Could not load the versions.</p>}
+    {doc && <>
+      <ChangedFields conflict={doc} />
+      <details>
+        <summary>Raw iCalendar</summary>
+        <h3>Provider version (showing in Outpost)</h3>
+        {doc.remote_icalendar
+          ? <pre className="sync-conflict-raw" tabIndex={0} aria-label="Provider version">{doc.remote_icalendar}</pre>
+          : <p>The provider deleted this event.</p>}
+        <h3>{deleted ? 'Your version (you deleted it)' : 'Your version (not sent)'}</h3>
+        <pre className="sync-conflict-raw" tabIndex={0} aria-label="Your version">{doc.local_icalendar}</pre>
+      </details>
+      {!doc.writable && <p>Outpost may not change this provider Calendar, so it cannot overwrite the provider's version.
+        Allow changes to the Calendar, or keep your edit as a separate event.</p>}
+      {!deleted && writable.length > 0 && <label className="sync-conflict-target" htmlFor={targetID}>
+        Calendar for the copy
+        <select id={targetID} value={target} disabled={action.pending} onChange={(event) => {
+          setChosen(event.currentTarget.value);
+          setCopyKey(newIdempotencyKey());
+        }}>
+          {writable.map((calendar) => <option key={calendar.id} value={calendar.id}>{calendar.name}</option>)}
+        </select>
+      </label>}
+      <ActionError error={action.error} />
+      <div className="calendar-event-actions">
+        <button className="secondary-button" type="button" disabled={action.pending} onClick={() => void action.run(async () => {
+          checkResponse(await apiClient.POST('/api/v1/sync/conflicts/{id}/keep-remote', { params }));
+          await finish(`Kept the provider's version of ${untitled(conflict)}.`);
+        })}>Keep remote</button>
+        <button className="secondary-button" type="button" disabled={action.pending || !doc.writable} onClick={() => void action.run(async () => {
+          try {
+            checkResponse(await apiClient.POST('/api/v1/sync/conflicts/{id}/overwrite', {
+              params: { ...params, header: { 'If-Match': doc.etag } },
+            }));
+          } catch (error) {
+            // A newer provider copy arrived: show it before trying again.
+            if (error instanceof APIError && error.status === 412) await versions.refetch();
+            throw error;
+          }
+          await finish(deleted ? `Deleting ${untitled(conflict)} on the provider.` : `Sending your edit of ${untitled(conflict)} to the provider.`);
+        })}>Overwrite remote with my edit</button>
+        {!deleted && <button className="secondary-button" type="button" disabled={action.pending || !target}
+          onClick={() => void action.run(async () => {
+            requireData(await apiClient.POST('/api/v1/sync/conflicts/{id}/duplicate', {
+              params: { ...params, header: { 'Idempotency-Key': copyKey } }, body: { target_id: target },
+            }));
+            await finish(`Saved your edit of ${untitled(conflict)} as a separate event.`);
+          })}>Duplicate as a separate item</button>}
+      </div>
+    </>}
+  </div>;
+}
+
+/** The event fields that differ, side by side. */
+function ChangedFields({ conflict }: { conflict: ConflictDocument }) {
+  const captionID = useId();
+  const changes = conflict.changes ?? [];
+  if (changes.length === 0) return <p>No event fields differ. Compare the raw iCalendar below.</p>;
+  return <div className="sync-conflict-table" role="region" tabIndex={0} aria-labelledby={captionID}>
+    <table>
+      <caption id={captionID}>What changed</caption>
+      <thead>
+        <tr><th scope="col">Field</th><th scope="col">Provider (showing)</th><th scope="col">Yours (not sent)</th></tr>
+      </thead>
+      <tbody>
+        {changes.map((change) => <tr key={change.field}>
+          <th scope="row">{change.label}</th>
+          <td>{change.remote || <span className="sync-conflict-empty">{conflict.remote_icalendar ? 'Not set' : 'Deleted'}</span>}</td>
+          <td>{change.local || <span className="sync-conflict-empty">{conflict.local_op === 'delete' ? 'Deleted' : 'Not set'}</span>}</td>
+        </tr>)}
+      </tbody>
+    </table>
+  </div>;
 }
 
 function ReauthorizeForm({ connection, userID, done }: { connection: Connection; userID: string; done: () => void }) {
