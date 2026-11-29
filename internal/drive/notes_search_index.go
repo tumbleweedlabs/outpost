@@ -8,6 +8,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/notemeta"
 )
 
@@ -77,7 +78,7 @@ func writeNoteSearchTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, ite
 	}
 	columns := "rowid, ws_token, item_id, title, name, headings, tags, aliases, rel_path, body_text"
 	values := "?, ?, item_id, title, substr(name, 1, length(name) - 3), ?, ?, ?, rel_path, ?"
-	args := []any{rowID, workspaceSearchToken(workspaceID), strings.Join(headings, " "), strings.Join(projection.Tags, " "),
+	args := []any{rowID, fts.WorkspaceToken(workspaceID), strings.Join(headings, " "), strings.Join(projection.Tags, " "),
 		strings.Join(projection.Aliases, " "), projection.body}
 	if propertiesEnabled {
 		properties, err := writeNoteSearchProperties(ctx, q, rowID, projection.properties, changed)

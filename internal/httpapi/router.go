@@ -279,6 +279,7 @@ func NewRouter(deps Dependencies) (*Router, error) {
 	registerNotes(authedAPI, deps)
 	registerCalendar(authedAPI, deps)
 	registerContacts(authedAPI, deps)
+	registerContactSearch(authedAPI, deps)
 	registerContactGroups(authedAPI, deps)
 	registerContactImport(authedAPI, deps)
 	registerContactExport(authedAPI, deps)

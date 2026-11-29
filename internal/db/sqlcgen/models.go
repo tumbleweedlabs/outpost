@@ -101,6 +101,38 @@ type ContactGroupMember struct {
 	MemberUid string `json:"member_uid"`
 }
 
+type ContactSearchGroupName struct {
+	ContactID string      `json:"contact_id"`
+	Names     interface{} `json:"names"`
+}
+
+type ContactSearchSource struct {
+	FtsRowid    int64       `json:"fts_rowid"`
+	WorkspaceID string      `json:"workspace_id"`
+	WsToken     interface{} `json:"ws_token"`
+	ContactID   string      `json:"contact_id"`
+	Fields      interface{} `json:"fields"`
+	Groups      interface{} `json:"groups"`
+}
+
+type ContactsFt struct {
+	WsToken     string `json:"ws_token"`
+	ContactID   string `json:"contact_id"`
+	DisplayName string `json:"display_name"`
+	Aliases     string `json:"aliases"`
+	Emails      string `json:"emails"`
+	Phones      string `json:"phones"`
+	OrgTitle    string `json:"org_title"`
+	Groups      string `json:"groups"`
+	Categories  string `json:"categories"`
+	Notes       string `json:"notes"`
+}
+
+type ContactsFtsEntry struct {
+	FtsRowid  int64  `json:"fts_rowid"`
+	ContactID string `json:"contact_id"`
+}
+
 type DavPrincipal struct {
 	UserID string `json:"user_id"`
 	Handle string `json:"handle"`

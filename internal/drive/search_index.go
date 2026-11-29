@@ -3,7 +3,6 @@ package drive
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 )
 
@@ -34,13 +34,6 @@ func detectDriveSearchTables(ctx context.Context, store *db.Store) bool {
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('drive_fts', 'drive_fts_entries', 'drive_search_state')`,
 	).Scan(&count)
 	return err == nil && count == 3
-}
-
-// workspaceSearchToken encodes workspaceID into an indivisible lowercase ASCII
-// token for FTS5's unicode61 tokenizer, guaranteeing a 1:1 mapping with zero
-// punctuation splits or syntax injection surface.
-func workspaceSearchToken(workspaceID string) string {
-	return "ws" + hex.EncodeToString([]byte(workspaceID))
 }
 
 func pathClassification(relPath, kind string) string {
@@ -137,7 +130,7 @@ func (s *Service) syncDriveFTSItemTx(ctx context.Context, q *sqlcgen.Queries, wo
 	if _, err := q.DB().ExecContext(ctx,
 		`INSERT INTO drive_fts (rowid, ws_token, item_id, name, rel_path, extension, media_category, body_text)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		rowID, workspaceSearchToken(workspaceID), itemID, name, relPath, ext, mediaTokens, nextBody,
+		rowID, fts.WorkspaceToken(workspaceID), itemID, name, relPath, ext, mediaTokens, nextBody,
 	); err != nil {
 		return fmt.Errorf("drive search: insert FTS row: %w", err)
 	}
@@ -213,7 +206,7 @@ func (s *Service) syncDriveFTSBatchTx(ctx context.Context, q *sqlcgen.Queries, w
 		return fmt.Errorf("drive search: close FTS entry rowids: %w", err)
 	}
 
-	wsToken := workspaceSearchToken(workspaceID)
+	wsToken := fts.WorkspaceToken(workspaceID)
 	var ftsSQL strings.Builder
 	ftsSQL.WriteString("INSERT INTO drive_fts (rowid, ws_token, item_id, name, rel_path, extension, media_category, body_text) VALUES ")
 	ftsArgs := make([]any, 0, len(newItems)*8)
@@ -277,7 +270,7 @@ func (s *Service) DeleteWorkspaceSearchIndexTx(ctx context.Context, q *sqlcgen.Q
 	); err != nil {
 		return fmt.Errorf("drive search: delete workspace FTS rows by entry: %w", err)
 	}
-	wsMatch := "ws_token : " + workspaceSearchToken(workspaceID)
+	wsMatch := "ws_token : " + fts.WorkspaceToken(workspaceID)
 	if _, err := q.DB().ExecContext(ctx,
 		"DELETE FROM drive_fts WHERE rowid IN (SELECT rowid FROM drive_fts WHERE drive_fts MATCH ?)",
 		wsMatch,
@@ -484,7 +477,7 @@ func (s *Service) RebuildSearchIndex(ctx context.Context, workspaceID string) er
 				return fmt.Errorf("drive search rebuild: delete orphan entry: %w", err)
 			}
 		}
-		wsMatch := "ws_token : " + workspaceSearchToken(workspaceID)
+		wsMatch := "ws_token : " + fts.WorkspaceToken(workspaceID)
 		if _, err := q.DB().ExecContext(ctx,
 			`DELETE FROM drive_fts WHERE rowid IN (
 				SELECT drive_fts.rowid FROM drive_fts

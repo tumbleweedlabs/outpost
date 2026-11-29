@@ -66,3 +66,18 @@ Outpost powers both **per-pillar search (`/`)** and **unified cross-pillar searc
 - **`outpost.db` & backup sizing discipline**: Because extracted Drive PDF/text and Note/Email bodies live inside `outpost.db`'s FTS5 tables and are captured by `VACUUM INTO` backups ([ADR-0007](0007-instance-administration-tls-observability-and-backup.md)), enforcing the per-file size/text caps (25 MB PDF / 2 MB text / 256 KB extracted text) and avoiding duplicate `Note Folder` body storage between `notes_fts` and `drive_fts` is mandatory from day one.
 - **Clean downstream UI contracts**: Pillar UI design tickets ([Email](https://github.com/tumbleweedlabs/outpost/issues/20), [Drive & Notes](https://github.com/tumbleweedlabs/outpost/issues/21), [Calendar & Contacts](https://github.com/tumbleweedlabs/outpost/issues/19)) inherit a consistent search UX: `/` search bar with filter chips + sort dropdown, safe backend highlight spans, Email's *"Search older mail on server"* footer action, and `Cmd/Ctrl+K` pillar-grouped top hits linking directly into per-pillar search routes.
 - **Post-MVP extension seams**: Standalone versioned FTS5 tables plus `outpost search reindex` make future additions — optional OCR, Office `.docx`/`.xlsx` extraction, `trigram`/CJK indexing, or PostgreSQL `tsvector` — clean additive upgrades behind the same `/api/v1/search` contract.
+
+## Contact index integration
+
+Contact search backfills from the canonical vCards and group membership in migration 00032.
+After that, the Contact write transaction owns the projection:
+
+- Single-card create and edit use `recordContact`, which indexes the saved card before publishing its change. Bulk move, merge and vCard import can reuse that path per card or call `db.IndexContacts` once with the changed IDs after the batch has written the cards, destination books and memberships. Export only reads canonical data.
+- Group writes call `db.RefreshContactSearchGroups` with the affected member UIDs after updating the group and membership rows. Include UIDs whose membership disappeared on replace, move or delete, as well as new members. This updates group text without decoding the underlying cards again.
+- A canonical Contact delete cascades to the index entry and removes its FTS row in the same transaction. This also covers Address Book and Workspace deletion. A connector disconnect that retains canonical Contacts retains their search entries.
+
+`GET /api/v1/contacts/search` accepts optional `address_book_id` and `group_id` filters.
+Its cursor is bound to the authenticated Workspace, query and filters.
+The cursor tracks live BM25 rank. Relevance can shift between requests as the
+shared index changes, including when another Workspace changes its own corpus.
+The Command Palette and `contacts:` selector lead to `/contacts?contact=<contact ID>`.

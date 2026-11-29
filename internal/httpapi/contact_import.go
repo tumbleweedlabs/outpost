@@ -410,8 +410,7 @@ func saveImportedCard(ctx context.Context, q *sqlcgen.Queries, deps Dependencies
 			if err != nil {
 				return err
 			}
-			group.Name = projected.Name
-			_, err = persistContactGroupUpdate(ctx, deps, q, group, card,
+			_, err = persistContactGroupUpdate(ctx, deps, q, group, projected.Name, card,
 				memberDifference(projected.MemberUIDs, before.MemberUIDs), memberDifference(before.MemberUIDs, projected.MemberUIDs))
 			if err != nil {
 				return err

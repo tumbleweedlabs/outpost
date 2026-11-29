@@ -63,6 +63,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
 		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
 
+		{"GET", contactSearchPath}: {
+			target: contactIsolationTarget(false), queryID: "address_book_id", allowed: 200,
+		},
 		{"GET", addressBooksPath + "/{id}/contacts"}:  {target: contactIsolationTarget(false), allowed: 200},
 		{"POST", addressBooksPath + "/{id}/contacts"}: {target: contactIsolationTarget(false), allowed: 201},
 		{"GET", contactsPath + "/{id}"}:               {target: contactIsolationTarget(true), allowed: 200},
@@ -706,7 +709,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			op := decodeIsolation[operation](t, data)
 			hasResourceID := strings.Contains(path, "{id}")
 			for _, param := range op.Parameters {
-				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id") {
+				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id" || param.Name == "address_book_id") {
 					hasResourceID = true
 				}
 			}

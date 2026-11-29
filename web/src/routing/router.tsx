@@ -15,6 +15,7 @@ import { NotesPage } from '../notes/notes-page';
 import { CalendarPage } from '../calendar/agenda';
 import { validateCalendarSearch } from '../calendar/dates';
 import { ContactsPage } from '../contacts/contacts-page';
+import { validateContactSearch } from '../contacts/search';
 import { validateNoteSearch } from '../notes/search';
 import { pillars } from '../shell/pillars';
 import { General } from '../admin/general';
@@ -96,12 +97,17 @@ const calendar = createRoute({
 const contacts = createRoute({
   getParentRoute: () => workspace,
   path: '/contacts',
-  validateSearch: ({ contact }: Record<string, unknown>): { contact?: string } =>
-    typeof contact === 'string' && /^cnt_[0-9a-f-]{36}$/.test(contact) ? { contact } : {},
+  validateSearch: validateContactSearch,
   component: () => {
     const navigate = contacts.useNavigate();
-    return <ContactsPage userID={contacts.useRouteContext().user.id} contactID={contacts.useSearch().contact ?? ''}
-      onSelectContact={(contact) => { void navigate({ search: { contact: contact || undefined }, replace: true, resetScroll: false }); }} />;
+    const { contact, q } = contacts.useSearch();
+    return <ContactsPage userID={contacts.useRouteContext().user.id} contactID={contact ?? ''} query={q ?? ''}
+      onSelectContact={(id) => {
+        void navigate({ search: (current) => ({ ...current, contact: id || undefined }), replace: true, resetScroll: false });
+      }}
+      onQueryChange={(query) => {
+        void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
+      }} />;
   },
 });
 
