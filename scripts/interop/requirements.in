@@ -1,0 +1,4 @@
+# Real DAV implementations for the interop tier (make ci-interop).
+# Regenerate requirements.txt with scripts/interop/lock after changing a pin.
+radicale==3.9.2
+vdirsyncer==0.21.0
