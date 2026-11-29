@@ -175,14 +175,25 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const savedDay = useRef<string | undefined>(undefined);
   const openedLink = useRef<string | undefined>(undefined);
 
+  // Focus moves in an effect, once React has removed the dialog and enabled
+  // the buttons a save disabled. Until then the target is inert or disabled
+  // and focus() does nothing, which a timer or animation frame can run into.
+  const focusRequest = useRef<{ target: HTMLElement | null } | undefined>(undefined);
+  const [focusRequests, setFocusRequests] = useState(0);
   const restoreCalendarFocus = useCallback(() => {
-    const target = returnFocus.current;
+    focusRequest.current = { target: returnFocus.current ?? focusRequest.current?.target ?? null };
     returnFocus.current = null;
-    requestAnimationFrame(() => {
-      if (target?.isConnected && target !== document.body) target.focus();
-      else (searching ? document.getElementById('pillar-filter') : newEventButton.current)?.focus();
-    });
-  }, [searching]);
+    setFocusRequests((count) => count + 1);
+  }, []);
+  const formOpen = !!eventForm || !!calendarForm;
+  useEffect(() => {
+    const request = focusRequest.current;
+    if (!request || pending || formOpen) return;
+    focusRequest.current = undefined;
+    const { target } = request;
+    if (target?.isConnected && target !== document.body) target.focus();
+    else (searching ? document.getElementById('pillar-filter') : newEventButton.current)?.focus();
+  }, [focusRequests, pending, formOpen, searching]);
 
   const linkSettled = searching || events.isSuccess;
   useEffect(() => {
