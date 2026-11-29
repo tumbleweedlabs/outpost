@@ -13,8 +13,8 @@ import (
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
-// A Sync Connection mirrors remote address books into read-only Address
-// Books. Every card goes through the same Contact and Contact Group writers
+// A Sync Connection mirrors remote address books into Address Books, which
+// are writable when the provider and the User allow it. Every card goes through the same Contact and Contact Group writers
 // as browser edits, imports and native CardDAV, so search, the change log and
 // group membership stay consistent.
 
@@ -26,7 +26,8 @@ func davContacts(collection sqlcgen.DavCollection) bool {
 	return collection.Pillar == string(providersync.PillarContacts)
 }
 
-// followDAVAddressBook creates the read-only local mirror of a remote address book.
+// followDAVAddressBook creates the local mirror of a remote address book. It
+// is read-only when the provider or the User does not allow changes.
 func followDAVAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
 	bookID, err := id.New(id.PrefixAddressBook)
 	if err != nil {
@@ -35,9 +36,14 @@ func followDAVAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Que
 	if _, err := createAddressBook(ctx, q, collection.WorkspaceID, bookID, collection.RemoteName); err != nil {
 		return err
 	}
+	connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
+	if err != nil {
+		return err
+	}
 	if _, err := q.LinkDAVAddressBook(ctx, sqlcgen.LinkDAVAddressBookParams{
 		WorkspaceID: collection.WorkspaceID, ID: bookID,
 		ConnectionID: sql.NullString{String: collection.ConnectionID, Valid: true},
+		ReadOnly:     davReadOnly(collection, connectionReadOnly),
 	}); err != nil {
 		return err
 	}
@@ -108,6 +114,10 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 			live++
 		}
 	}
+	pending, err := pendingPushes(ctx, q, collection.ID)
+	if err != nil {
+		return "", err
+	}
 	var removed []string
 	if item.full {
 		present := make(map[string]bool, len(item.members))
@@ -142,6 +152,17 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 	skipped := 0
 	attached := make(map[string]bool)
 	for _, object := range item.objects {
+		// A provider change to a card with an unsent local change is a
+		// collision: the provider copy stays live and the local edit is kept.
+		if settled, err := settleIncoming(ctx, deps, q, collection, pending, object.Href, &object); settled || err != nil {
+			if err != nil {
+				return "", err
+			}
+			if kept, err := q.GetDAVCard(ctx, sqlcgen.GetDAVCardParams{CollectionID: collection.ID, Href: object.Href}); err == nil && davCardLocalID(kept) != "" {
+				attached[davCardLocalID(kept)] = true
+			}
+			continue
+		}
 		ok, err := applyRemoteCard(ctx, deps, q, collection, bookID, stored, object, attached)
 		if err != nil {
 			return "", err
@@ -149,10 +170,22 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 		if !ok {
 			skipped++
 		}
+		if err := refreshFetchedCardConflicts(ctx, q, collection.ID, object); err != nil {
+			return "", err
+		}
 	}
 	for _, href := range removed {
 		card := stored[href]
+		if settled, err := settleIncoming(ctx, deps, q, collection, pending, href, nil); settled || err != nil {
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
 		if err := q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: collection.ID, Href: href}); err != nil {
+			return "", err
+		}
+		if err := refreshConflicts(ctx, q, collection.ID, href, "", "", ""); err != nil {
 			return "", err
 		}
 		local := davCardLocalID(card)
@@ -170,6 +203,17 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 	return state, q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
 		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.token, Ctag: item.ctag, State: state, Detail: detail,
 	})
+}
+
+// refreshFetchedCardConflicts shows a fetched provider card in the open
+// conflicts of its member, linked to the Contact or Contact Group that now
+// mirrors it.
+func refreshFetchedCardConflicts(ctx context.Context, q *sqlcgen.Queries, collectionID string, object providersync.Object) error {
+	mirror, err := q.GetDAVCard(ctx, sqlcgen.GetDAVCardParams{CollectionID: collectionID, Href: object.Href})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return refreshConflicts(ctx, q, collectionID, object.Href, object.Data, object.ETag, davCardLocalID(mirror))
 }
 
 // removeSyncedCard deletes a mirrored Contact or Contact Group. Group cards
@@ -279,7 +323,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 		return true, q.UpsertDAVCard(ctx, record)
 	}
 	if person.ID == "" {
-		contactID, err := id.New(id.PrefixContact)
+		contactID, err := newSyncedCardID(ctx, itemContact, id.PrefixContact)
 		if err != nil {
 			return false, err
 		}
@@ -298,7 +342,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 func upsertSyncedGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID string,
 	current sqlcgen.ContactGroup, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
 	if current.ID == "" {
-		groupID, err := id.New(id.PrefixContactGroup)
+		groupID, err := newSyncedCardID(ctx, itemGroup, id.PrefixContactGroup)
 		if err != nil {
 			return current, err
 		}
@@ -318,6 +362,8 @@ func upsertSyncedGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 // disconnectSyncedAddressBook keeps a mirrored Address Book as an ordinary
 // writable one, or removes it with its Contacts and Contact Groups.
 func disconnectSyncedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID string, keep bool) error {
+	// Removing local copies after a disconnect never reaches the provider.
+	ctx = withoutDAVPush(ctx)
 	if keep {
 		// Only the book changes: it turns writable and visible to native
 		// CardDAV clients, which then read its Contacts as a new book. The

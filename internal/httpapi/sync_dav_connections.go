@@ -30,8 +30,8 @@ type SyncCollectionResource struct {
 	Name           string `json:"name" doc:"Name reported by the provider."`
 	Color          string `json:"color,omitempty" doc:"Color reported by the provider as #rrggbb."`
 	RemoteWritable bool   `json:"remote_writable" doc:"Whether the provider lets this account change the collection."`
-	ReadOnly       bool   `json:"read_only" doc:"True when the User stopped Outpost from changing this Calendar."`
-	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only."`
+	ReadOnly       bool   `json:"read_only" doc:"True when the User stopped Outpost from changing this Calendar or Address Book."`
+	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this collection is read-only."`
 	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed."`
 	Followed       bool   `json:"followed"`
 	CalendarID     string `json:"calendar_id,omitempty"`
@@ -523,6 +523,12 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				}
 				if count != in.Body.ExpectedContacts {
 					return nil, NewProblem(409, "disconnect_count_changed", "The number of contacts changed. Review the updated count.")
+				}
+				if err := q.DeleteCollectionPushes(ctx, collection.ID); err != nil {
+					return nil, err
+				}
+				if err := q.DeleteCollectionConflicts(ctx, collection.ID); err != nil {
+					return nil, err
 				}
 				if err := q.DeleteDAVCards(ctx, collection.ID); err != nil {
 					return nil, err

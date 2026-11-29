@@ -80,12 +80,14 @@ function groupChanged(error: Error | null) {
 
 type DialogAction = { kind: 'create' } | { kind: 'rename' | 'delete'; group: Group };
 
-export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, select, addMembers }: {
+export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced, select, addMembers }: {
   scope: Scope;
   groupID: string;
   disabled: boolean;
-  /** A synced Address Book shows its Groups without the editing actions. */
+  /** A read-only Address Book shows its Groups without the editing actions. */
   readOnly?: boolean;
+  /** Changes in a synced Address Book also reach its provider. */
+  synced?: boolean;
   select: (id: string) => void;
   addMembers: (id: string) => void;
 }) {
@@ -115,7 +117,7 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, select
         <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'rename', group: active })}>Rename Group</button>
         <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'delete', group: active })}>Delete Group</button>
       </div>}
-      {action && <GroupDialog action={action} scope={scope} close={() => setAction(undefined)} deleted={() => {
+      {action && <GroupDialog action={action} scope={scope} synced={synced} close={() => setAction(undefined)} deleted={() => {
         select('');
         allContacts.current?.focus();
       }} />}
@@ -123,8 +125,8 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, select
   );
 }
 
-function GroupDialog({ scope, action, close, deleted }: {
-  scope: Scope; action: DialogAction; close: () => void; deleted: () => void;
+function GroupDialog({ scope, action, synced, close, deleted }: {
+  scope: Scope; action: DialogAction; synced?: boolean; close: () => void; deleted: () => void;
 }) {
   const mutation = useGroupMutation(scope);
   const field = useRef<HTMLInputElement>(null);
@@ -157,7 +159,8 @@ function GroupDialog({ scope, action, close, deleted }: {
     <Dialog title={title} testID="contact-group-dialog" variant="account"
       initialFocus={action.kind === 'delete' ? undefined : field} close={() => { if (!mutation.isPending) close(); }}>
       <form className="account-form" onSubmit={submit}>
-        {action.kind === 'delete' ? <p>Delete “{action.group.name}”? Its Contacts will stay in this Address Book.</p> : (
+        {action.kind === 'delete' ? <p>Delete “{action.group.name}”? Its Contacts will stay in this Address Book.
+          {synced && ' The Group will also be deleted from the provider account this Address Book syncs with.'}</p> : (
           <div className="account-field">
             <label htmlFor={fieldID}>Group name</label>
             <input id={fieldID} name="name" ref={field} required maxLength={128} autoComplete="off"
