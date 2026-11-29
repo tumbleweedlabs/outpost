@@ -30,10 +30,31 @@ type davProvider struct {
 	oauth http.HandlerFunc
 	// home and rootRedirect, when set, point discovery at another origin.
 	home, rootRedirect string
+	// writes records every PUT and DELETE Outpost sent.
+	writes []davProviderWrite
+	// failures holds statuses to answer the next writes to a member with,
+	// one per write, before the write is applied.
+	failures map[string][]int
+	// lostReplies lists members whose next write is applied but answered
+	// with 503, as if the reply was lost on the way back.
+	lostReplies map[string]bool
+	// beforeWrite runs, without the lock, before a write is applied. It
+	// sees the member and the uploaded body.
+	beforeWrite func(member, body string)
+	// noWriteETag leaves the ETag header off successful PUT replies.
+	noWriteETag bool
+	// writeRedirect, when set, answers every write with a redirect there.
+	writeRedirect string
 }
 
 type davProviderRequest struct {
 	Method, Path, Authorization, Host string
+}
+
+// davProviderWrite is one PUT or DELETE as the provider received it.
+type davProviderWrite struct {
+	Method, Member, IfMatch, IfNoneMatch, ContentType, Body string
+	Status                                                  int
 }
 
 type davProviderCollection struct {
@@ -49,7 +70,65 @@ type davProviderObject struct {
 }
 
 func newDAVProvider(username, password string) *davProvider {
-	return &davProvider{username: username, password: password, epoch: 1, collections: make(map[string]*davProviderCollection)}
+	return &davProvider{username: username, password: password, epoch: 1, collections: make(map[string]*davProviderCollection),
+		failures: make(map[string][]int), lostReplies: make(map[string]bool)}
+}
+
+// object returns a member's current provider copy.
+func (p *davProvider) object(slug, member string) (davProviderObject, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	object, ok := p.collections[slug].objects[member]
+	return object, ok
+}
+
+// members lists a collection's member names.
+func (p *davProvider) members(slug string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return sortedMembers(p.collections[slug])
+}
+
+func (p *davProvider) failNext(member string, statuses ...int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failures[member] = append(p.failures[member], statuses...)
+}
+
+func (p *davProvider) loseReply(member string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lostReplies[member] = true
+}
+
+func (p *davProvider) onWrite(fn func(member, body string)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.beforeWrite = fn
+}
+
+func (p *davProvider) setNoWriteETag() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.noWriteETag = true
+}
+
+func (p *davProvider) redirectWrites(location string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.writeRedirect = location
+}
+
+func (p *davProvider) setReadOnly(slug string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.collections[slug].readOnly = true
+}
+
+func (p *davProvider) written() []davProviderWrite {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]davProviderWrite(nil), p.writes...)
 }
 
 const davProviderHome = "/calendars/alice/"
@@ -177,6 +256,10 @@ func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if req.Method == http.MethodPut || req.Method == http.MethodDelete {
+		p.write(w, req, string(body))
+		return
+	}
 	if req.Method != "PROPFIND" && req.Method != "REPORT" {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -221,6 +304,76 @@ func (p *davProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// write applies a conditional PUT or DELETE to one member. It is called with
+// the lock held.
+func (p *davProvider) write(w http.ResponseWriter, req *http.Request, body string) {
+	slug, member, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, davProviderHome), "/")
+	record := davProviderWrite{Method: req.Method, Member: member, IfMatch: req.Header.Get("If-Match"),
+		IfNoneMatch: req.Header.Get("If-None-Match"), ContentType: req.Header.Get("Content-Type"), Body: body}
+	reply := func(status int) {
+		record.Status = status
+		p.writes = append(p.writes, record)
+		w.WriteHeader(status)
+	}
+	if hook := p.beforeWrite; hook != nil {
+		p.mu.Unlock()
+		hook(member, body)
+		p.mu.Lock()
+	}
+	c := p.collections[slug]
+	if c == nil || member == "" || strings.Contains(member, "/") {
+		reply(http.StatusNotFound)
+		return
+	}
+	if p.writeRedirect != "" {
+		w.Header().Set("Location", p.writeRedirect+req.URL.Path)
+		reply(http.StatusTemporaryRedirect)
+		return
+	}
+	if queue := p.failures[member]; len(queue) > 0 {
+		p.failures[member] = queue[1:]
+		reply(queue[0])
+		return
+	}
+	if c.readOnly {
+		reply(http.StatusForbidden)
+		return
+	}
+	current, exists := c.objects[member]
+	switch {
+	case record.IfNoneMatch == "*" && exists:
+		reply(http.StatusPreconditionFailed)
+		return
+	case record.IfMatch != "" && (!exists || record.IfMatch != current.etag):
+		reply(http.StatusPreconditionFailed)
+		return
+	case req.Method == http.MethodDelete && !exists:
+		reply(http.StatusNotFound)
+		return
+	}
+	p.revision++
+	c.changes[member] = p.revision
+	status := http.StatusNoContent
+	if req.Method == http.MethodDelete {
+		delete(c.objects, member)
+	} else {
+		object := davProviderObject{etag: fmt.Sprintf(`"%s-%d"`, member, p.revision), data: body}
+		c.objects[member] = object
+		if !exists {
+			status = http.StatusCreated
+		}
+		if !p.noWriteETag {
+			w.Header().Set("ETag", object.etag)
+		}
+	}
+	if p.lostReplies[member] {
+		delete(p.lostReplies, member)
+		w.Header().Del("ETag")
+		status = http.StatusServiceUnavailable
+	}
+	reply(status)
 }
 
 func response(href, props string) string {
