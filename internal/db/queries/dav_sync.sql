@@ -6,15 +6,16 @@ INSERT INTO dav_connections (connection_id, provider, account_label, server_url,
     oauth_application_id, credential_cipher, calendar_home_url)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Google Calendar accounts share the provider account tables with CalDAV.
 -- name: GetDAVConnection :one
-SELECT sc.id, sc.workspace_id, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
+SELECT sc.id, sc.workspace_id, sc.kind, sc.state, sc.detail, sc.job_id, sc.last_success_at, sc.last_attempt_at,
     d.provider, d.account_label, d.server_url, d.origin, d.auth_kind, d.oauth_application_id,
     d.credential_cipher, d.calendar_home_url, u.id AS user_id, u.status AS user_status
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
-WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind = 'caldav';
+WHERE sc.workspace_id = ? AND sc.id = ? AND sc.kind IN ('caldav', 'google');
 
 -- name: ListDAVConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
@@ -31,6 +32,9 @@ UPDATE dav_connections SET credential_cipher = sqlc.arg(credential_cipher),
 WHERE connection_id = sqlc.arg(connection_id)
   AND connection_id IN (SELECT id FROM sync_connections WHERE workspace_id = sqlc.arg(workspace_id));
 
+-- name: SetDAVAccountLabel :exec
+UPDATE dav_connections SET account_label = ? WHERE connection_id = ?;
+
 -- name: SetDAVCalendarHome :exec
 UPDATE dav_connections SET calendar_home_url = ? WHERE connection_id = ?;
 
@@ -39,12 +43,12 @@ UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id 
 
 -- Polling skips connections that wait for the User to reauthorize them.
 -- name: ListDueDAVConnections :many
-SELECT sc.id, sc.workspace_id, sc.last_attempt_at FROM sync_connections sc
+SELECT sc.id, sc.workspace_id, sc.kind, sc.last_attempt_at FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
-WHERE sc.kind = 'caldav' AND u.status = 'active' AND d.credential_cipher <> ''
+WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
     AND sc.last_attempt_at <= sqlc.arg(due_before)
     AND coalesce(j.status, '') NOT IN ('queued', 'running')
@@ -137,7 +141,7 @@ WHERE connection_id IN (
 -- name: MarkDAVConnectionsForRecovery :exec
 UPDATE sync_connections SET state = 'reauthorization_required',
     detail = 'The saved credentials could not be recovered. Reauthorize the connection to resume sync.'
-WHERE kind = 'caldav' AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
+WHERE kind IN ('caldav', 'google') AND workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
 
 -- name: DeleteUserSyncOAuthGrants :exec
 DELETE FROM sync_oauth_grants WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));

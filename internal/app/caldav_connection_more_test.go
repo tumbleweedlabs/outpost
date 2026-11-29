@@ -221,10 +221,16 @@ type oauthFixture struct {
 }
 
 func (o *oauthFixture) handler(provider *davProvider) http.HandlerFunc {
+	return o.tokenHandler("/oauth/token", provider.setBearer)
+}
+
+// tokenHandler serves a token endpoint at path and hands each issued access
+// token to the provider that accepts it.
+func (o *oauthFixture) tokenHandler(path string, setBearer func(string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		if err := req.ParseForm(); err != nil || req.URL.Path != "/oauth/token" {
+		if err := req.ParseForm(); err != nil || req.URL.Path != path {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -260,7 +266,7 @@ func (o *oauthFixture) handler(provider *davProvider) http.HandlerFunc {
 			return
 		}
 		o.access = fmt.Sprintf("access-%d-%d", o.codes, o.refreshes)
-		provider.setBearer(o.access)
+		setBearer(o.access)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token": o.access, "token_type": "Bearer", "refresh_token": "refresh-token", "expires_in": 3600,

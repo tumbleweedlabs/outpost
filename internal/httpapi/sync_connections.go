@@ -24,11 +24,11 @@ const syncConnectionsPath = "/api/v1/sync/connections"
 
 type SyncConnectionResource struct {
 	ID            string                   `json:"id"`
-	Kind          string                   `json:"kind" enum:"ical_feed,caldav"`
+	Kind          string                   `json:"kind" enum:"ical_feed,caldav,google"`
 	CalendarID    string                   `json:"calendar_id" doc:"The feed's Calendar. Empty for provider accounts, whose Calendars are listed in collections."`
 	Name          string                   `json:"name"`
 	Origin        string                   `json:"origin"`
-	Provider      string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic"`
+	Provider      string                   `json:"provider,omitempty" enum:"icloud,fastmail,generic,google"`
 	AuthKind      string                   `json:"auth_kind,omitempty" enum:"basic,oauth"`
 	AccountLabel  string                   `json:"account_label,omitempty"`
 	State         string                   `json:"state" enum:"pending,ready,error,empty_guard,reauthorization_required"`
@@ -114,6 +114,7 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 	})
 	registerCalendarSubscriptionSetup(api, deps)
 	registerDAVConnections(api, deps)
+	registerGoogleConnections(api, deps)
 	registerSyncConnectionActions(api, deps)
 }
 
@@ -246,7 +247,7 @@ func registerSyncConnectionActions(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
-			if kind == davKind {
+			if kind == davKind || kind == googleKind {
 				row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: in.ID})
 				if err != nil {
 					return nil, err
