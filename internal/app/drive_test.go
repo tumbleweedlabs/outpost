@@ -15,9 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"testing/iotest"
-	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -676,17 +674,7 @@ func TestDriveRetainsIndexForUnreadableSubtree(t *testing.T) {
 
 func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
 	t.Helper()
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00006_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	migrations := testutil.MigrationsBefore(t, "local_drive")
 	ctx := t.Context()
 	store, err := db.Open(ctx, db.OpenOptions{DataDir: dir, MigrationsFS: migrations})
 	if err != nil {
@@ -727,6 +715,8 @@ func phaseZeroDriveAccount(t *testing.T, dir string) (auth.User, string) {
 	return *user, slug
 }
 
+// mustReadDir stays for in-flight branches written before
+// testutil.MigrationsBefore; new upgrade tests use that helper instead.
 func mustReadDir(t *testing.T, fsys fs.FS) []fs.DirEntry {
 	t.Helper()
 	entries, err := fs.ReadDir(fsys, ".")
@@ -738,7 +728,8 @@ func mustReadDir(t *testing.T, fsys fs.FS) []fs.DirEntry {
 
 func assertPhaseZeroBackup(t *testing.T, ti *testutil.TestInstance, userID, slug string) {
 	t.Helper()
-	backups, err := filepath.Glob(filepath.Join(ti.DB.PreMigrationBackupDir(), "outpost-pre-migration-v5-*.db"))
+	want := testutil.MigrationVersionBefore(t, "local_drive")
+	backups, err := filepath.Glob(filepath.Join(ti.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", want)))
 	if err != nil || len(backups) != 1 {
 		t.Fatalf("expected one pre-upgrade backup: %v, %v", backups, err)
 	}
@@ -748,10 +739,10 @@ func assertPhaseZeroBackup(t *testing.T, ti *testutil.TestInstance, userID, slug
 		t.Fatal(err)
 	}
 	defer backup.Close()
-	var version int
+	var version int64
 	var backupSlug string
 	ctx := t.Context()
-	if err := backup.QueryRowContext(ctx, "SELECT MAX(version_id) FROM goose_db_version").Scan(&version); err != nil || version != 5 {
+	if err := backup.QueryRowContext(ctx, "SELECT MAX(version_id) FROM goose_db_version").Scan(&version); err != nil || version != want {
 		t.Fatalf("backup schema version = %d, error %v", version, err)
 	}
 	if err := backup.QueryRowContext(ctx, "SELECT storage_slug FROM users WHERE id = ?", userID).Scan(&backupSlug); err != nil || backupSlug != slug {
@@ -763,7 +754,7 @@ func driveGetAfterIndex(t *testing.T, ti *testutil.TestInstance, cookie *http.Co
 	t.Helper()
 	var res *http.Response
 	var raw []byte
-	eventuallyDrive(t, 15*time.Second, "Drive finished indexing", func() bool {
+	eventuallyDrive(t, "Drive finished indexing", func() bool {
 		res, raw = doJSONReq(t, ti, http.MethodGet, endpoint, nil, cookie, nil)
 		return res.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(raw, []byte(`"code":"drive_indexing"`))
 	})

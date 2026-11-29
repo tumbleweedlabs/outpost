@@ -1,6 +1,6 @@
 -- name: CreateContactGroup :one
-INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO contact_groups (id, workspace_id, address_book_id, uid, name, card, dav_name)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING RETURNING *;
 
 -- name: ListContactGroups :many

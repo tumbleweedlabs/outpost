@@ -19,6 +19,11 @@ import (
 const (
 	driveWatchPath  = "/api/v1/drive/watch"
 	driveRescanPath = "/api/v1/drive/rescan"
+
+	// driveWaitLimit bounds waits for background Drive work such as scans.
+	// Each wait returns as soon as its state appears; the limit only stops a
+	// hung test, so it leaves room for a heavily loaded race-enabled runner.
+	driveWaitLimit = time.Minute
 )
 
 func TestDriveFollowsExternalMovesAndReplaysAfterRestart(t *testing.T) {
@@ -145,7 +150,7 @@ func TestDriveWatchSuppressesCommittedMutationAndCapturesLaterEdit(t *testing.T)
 	waitDriveWatch(t, f.ti, f.aliceCookie, "watch", "ready", *checked.LastChecked)
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+file.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, raw, http.StatusNotFound, "not_found")
-	eventuallyDrive(t, 5*time.Second, "missing grace to expire", func() bool {
+	eventuallyDrive(t, "missing grace to expire", func() bool {
 		var count int
 		if err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT count(*) FROM drive_items WHERE id = ?", file.ID).Scan(&count); err != nil {
 			t.Fatal(err)
@@ -207,16 +212,34 @@ func getDriveWatch(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie)
 func waitDriveWatch(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, mode, state string, after time.Time) drive.WatchStatus {
 	t.Helper()
 	var status drive.WatchStatus
-	eventuallyDrive(t, 9*time.Second, fmt.Sprintf("Drive %s/%s check after %v", mode, state, after), func() bool {
+	eventuallyDrive(t, fmt.Sprintf("Drive %s/%s check after %v", mode, state, after), func() bool {
 		status = getDriveWatch(t, ti, cookie)
 		return status.Mode == mode && status.State == state && status.LastChecked != nil && status.LastChecked.After(after)
 	})
 	return status
 }
 
-func eventuallyDrive(t *testing.T, timeout time.Duration, desc string, check func() bool) {
+// awaitDriveScanStartedAfter returns once a local Drive scan that began after
+// at has finished. The watcher must already have a check due after at, such
+// as its retry for an item that went missing. It relies on the watcher
+// reporting "checking", not "ready", when a scan ends with a request still
+// queued (see the watch loop in internal/drive/watch.go).
+func awaitDriveScanStartedAfter(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, at time.Time) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	// A check finishing after at shows the time has passed, though that
+	// check may have begun before it. A rescan requested now begins later.
+	waitDriveWatch(t, ti, cookie, "watch", "ready", at)
+	requested := time.Now()
+	res, raw := doJSONReq(t, ti, http.MethodPost, driveRescanPath, nil, cookie, sameOriginHeaders(ti))
+	assertAccountStatus(t, res, raw, http.StatusAccepted, "")
+	// The first ready check after the request began after it: a check already
+	// running when the request arrives reports "checking" instead.
+	waitDriveWatch(t, ti, cookie, "watch", "ready", requested)
+}
+
+func eventuallyDrive(t *testing.T, desc string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(driveWaitLimit)
 	for time.Now().Before(deadline) {
 		if check() {
 			return

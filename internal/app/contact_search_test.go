@@ -3,14 +3,12 @@ package app_test
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -223,28 +221,14 @@ func TestContactSearchWorkspaceIsolation(t *testing.T) {
 }
 
 func TestContactSearchBackfillAndBatch(t *testing.T) {
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00032_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	migrations := testutil.MigrationsBefore(t, "contacts_search")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "search-upgrade@example.test", "search-upgrade", isolationPassword)
-	book := strings.TrimPrefix(groupBook(t, isolationFixture{ti: older, aliceCookie: cookie}, "Existing Book"), addressBooksPath+"/")
+	book := seedLegacyAddressBook(t, older, user.WorkspaceID, "existing-book", "Existing Book")
 	legacyID := id.MustNew(id.PrefixContact)
 	const legacy = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:legacy-search\r\nFN:María Existing\r\nN:Existing;María;;;\r\nTEL;VALUE=uri:tel:+1-212-555-0100;ext=42\r\nCATEGORIES:Coastal,Neighborhood\r\nNOTE:Sandstone\r\n ridge\\, east\r\nEND:VCARD\r\n"
-	if _, err := older.DB.WriteQueries().CreateContact(t.Context(), sqlcgen.CreateContactParams{
-		ID: legacyID, WorkspaceID: user.WorkspaceID, AddressBookID: book, Uid: "legacy-search", Card: legacy,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyContact(t, older, user.WorkspaceID, book, legacyID, "legacy-search", "", legacy)
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}

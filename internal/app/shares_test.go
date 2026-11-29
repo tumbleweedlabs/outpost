@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,6 +22,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/crypto"
 	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
@@ -391,13 +394,17 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 	}
 	// Immediate denial even before watcher scan finishes.
 	assertPublicUnavailable(t, f.ti, token)
-	eventuallyDrive(t, 5*time.Second, "owner sees target_missing during grace window", func() bool {
+	eventuallyDrive(t, "owner sees target_missing during grace window", func() bool {
 		return getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID).Status == shares.StatusTargetMissing
 	})
 	// Re-create with same bytes in Project folder within grace window -> reconciled by size+hash.
 	driveFixtureFile(t, filepath.Join(root, "Files", "Project", "Spec-v3.txt"), []byte("version two updated"))
-	eventuallyDrive(t, 5*time.Second, "matched external move restores share link", func() bool {
-		return getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID).Status == shares.StatusActive
+	eventuallyDrive(t, "matched external move restores share link", func() bool {
+		got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
+		if got.Status == shares.StatusRevoked {
+			t.Fatalf("grace window expired before a scan matched the external move: %+v", got)
+		}
+		return got.Status == shares.StatusActive
 	})
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token, nil, nil, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
@@ -440,10 +447,26 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 		t.Fatal(err)
 	}
 	assertPublicUnavailable(t, f.ti, doomedToken)
-	eventuallyDrive(t, 6*time.Second, "final external deletion permanently revokes share link", func() bool {
-		got := getShareLinkForTest(t, f.ti, f.aliceCookie, doomedLink.ID)
-		return got.Status == shares.StatusRevoked && got.RevokedReason == "target_deleted" && got.ItemName == ""
+	var doomedStatus string
+	eventuallyDrive(t, "a scan notices the deleted target", func() bool {
+		doomedStatus = getShareLinkForTest(t, f.ti, f.aliceCookie, doomedLink.ID).Status
+		return doomedStatus == shares.StatusTargetMissing || doomedStatus == shares.StatusRevoked
 	})
+	if doomedStatus == shares.StatusTargetMissing {
+		// Wait for a scan that began after the grace window, however slow
+		// the runner, instead of guessing how long the scans take.
+		var missingSince int64
+		err := f.ti.DB.Reader().QueryRowContext(t.Context(), "SELECT missing_since FROM drive_items WHERE id = ?", doomed.ID).Scan(&missingSince)
+		switch {
+		case err == nil:
+			awaitDriveScanStartedAfter(t, f.ti, f.aliceCookie, time.Unix(0, missingSince).Add(drive.LocalMissingGrace))
+		case !errors.Is(err, sql.ErrNoRows): // A scan may expire the item first.
+			t.Fatal(err)
+		}
+	}
+	if got := getShareLinkForTest(t, f.ti, f.aliceCookie, doomedLink.ID); got.Status != shares.StatusRevoked || got.RevokedReason != "target_deleted" || got.ItemName != "" {
+		t.Fatalf("link after final external deletion = %+v, want revoked/target_deleted without a target name", got)
+	}
 	driveFixtureFile(t, filepath.Join(root, "Files", "Ephemeral.txt"), []byte("brand new file at same path"))
 	scanDriveDownloads(t, f.ti)
 	assertPublicUnavailable(t, f.ti, doomedToken)
@@ -531,7 +554,7 @@ func TestShareLinkSurvivesLocalIdentityUpgradeAndMoveButNotInodeReuse(t *testing
 	res, body = doJSONReq(t, f.ti, http.MethodGet, driveItemsPath+"/"+file.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, res, body, http.StatusNotFound, "not_found")
 	assertPublicUnavailable(t, f.ti, token)
-	eventuallyDrive(t, 6*time.Second, "deletion revokes the old Share Link", func() bool {
+	eventuallyDrive(t, "deletion revokes the old Share Link", func() bool {
 		got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
 		return got.Status == shares.StatusRevoked && got.RevokedReason == "target_deleted"
 	})

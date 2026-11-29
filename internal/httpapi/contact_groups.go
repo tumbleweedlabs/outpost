@@ -95,7 +95,7 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 		if err := ensureGroupNameAvailable(ctx, q, p.WorkspaceID, in.ID, "", projected.Name); err != nil {
 			return nil, err
 		}
-		row, err := insertContactGroupCard(ctx, deps, q, p.WorkspaceID, in.ID, groupID, card, projected)
+		row, err := insertContactGroupCard(ctx, deps, q, p.WorkspaceID, in.ID, groupID, "", card, projected)
 		if err != nil {
 			return nil, err
 		}
@@ -162,10 +162,10 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 	})
 }
 
-func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, groupID, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
+func insertContactGroupCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, groupID, davName, card string, projected contacts.GroupCard) (sqlcgen.ContactGroup, error) {
 	row, err := q.CreateContactGroup(ctx, sqlcgen.CreateContactGroupParams{
 		ID: groupID, WorkspaceID: workspace, AddressBookID: bookID,
-		Uid: projected.UID, Name: projected.Name, Card: card,
+		Uid: projected.UID, Name: projected.Name, Card: card, DavName: sql.NullString{String: davName, Valid: davName != ""},
 	})
 	if err != nil {
 		return row, groupWriteError(err)
@@ -245,19 +245,24 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 			return NewProblem(412, "precondition_failed", "The Contact Group has changed").WithExtension("current_etag", etag)
 		}
 		if edit == nil {
-			if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: p.WorkspaceID, ID: in.ID}); err != nil {
-				return err
-			}
-			projected, err := contacts.ParseGroupCard(current.Card)
-			if err != nil {
-				return err
-			}
-			return recordContactGroup(ctx, deps, q, current, wsync.OpDelete, projected.MemberUIDs)
+			return deleteContactGroupRow(ctx, deps, q, current)
 		}
 		row, err = editContactGroup(ctx, deps, q, current, *edit)
 		return err
 	})
 	return row, err
+}
+
+// deleteContactGroupRow removes a group card and keeps its member Contacts.
+func deleteContactGroupRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup) error {
+	if err := q.DeleteContactGroup(ctx, sqlcgen.DeleteContactGroupParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
+		return err
+	}
+	projected, err := contacts.ParseGroupCard(row.Card)
+	if err != nil {
+		return err
+	}
+	return recordContactGroup(ctx, deps, q, row, wsync.OpDelete, projected.MemberUIDs)
 }
 
 func recordContactGroup(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.ContactGroup, op wsync.Op, affectedUIDs []string) error {

@@ -1,15 +1,12 @@
 package app_test
 
 import (
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"testing/fstest"
 	"time"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 	"testing"
@@ -175,17 +172,7 @@ func TestS3NoteLinksProjectOnCommit(t *testing.T) {
 
 func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 	t.Parallel()
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00019_" {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
-	}
+	migrations := testutil.MigrationsBefore(t, "note_links")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "links-upgrade@example.test", "links-upgrade", isolationPassword)
@@ -218,7 +205,7 @@ func TestNoteLinksUpgradeAndExternalRename(t *testing.T) {
 	if err := os.Rename(oldPath, filepath.Join(filepath.Dir(oldPath), "Moved.md")); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyDrive(t, 10*time.Second, "external rename changes link resolution", func() bool {
+	eventuallyDrive(t, "external rename changes link resolution", func() bool {
 		out := read(source.ID).Outgoing
 		return len(out) == 2 && out[0].Target == nil && out[1].Target == nil
 	})

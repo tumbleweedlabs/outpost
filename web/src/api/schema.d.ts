@@ -1613,7 +1613,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get CalDAV setup details */
+        /** Get CalDAV and CardDAV setup details */
         get: operations["getMyDAVSetup"];
         put?: never;
         post?: never;
@@ -3286,10 +3286,20 @@ export interface components {
         DavSetupOutputBody: {
             /**
              * Format: uri
-             * @description Stable CalDAV principal URL on the configured public origin.
+             * @description Stable URL of the CalDAV collection that holds every Calendar exposed over DAV.
+             */
+            calendar_home_url: string;
+            /**
+             * Format: uri
+             * @description Stable URL of the CardDAV collection that holds every Address Book.
+             */
+            contacts_home_url: string;
+            /**
+             * Format: uri
+             * @description Stable DAV principal URL on the configured public origin. CalDAV and CardDAV clients discover Calendars and Address Books from it.
              */
             server_url: string;
-            /** @description Stable username for CalDAV Basic authentication with an App Password. */
+            /** @description Stable username for CalDAV and CardDAV Basic authentication with an App Password. */
             username: string;
         };
         DefaultStorageThreshold: {

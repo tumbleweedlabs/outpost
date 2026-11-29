@@ -3,7 +3,6 @@ package app_test
 import (
 	"bytes"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,12 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -503,14 +499,14 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 	if err := os.WriteFile(notePath, []byte("---\ntags: [External/New]\n---\n# Updated elsewhere\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyDrive(t, 10*time.Second, "external tag refresh", func() bool {
+	eventuallyDrive(t, "external tag refresh", func() bool {
 		got := list("?tag=external").Items
 		return len(got) == 1 && got[0].ID == doc.ID && len(list("?tag=saved").Items) == 0
 	})
 	if err := os.Remove(notePath); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyDrive(t, 10*time.Second, "external tag removal", func() bool {
+	eventuallyDrive(t, "external tag removal", func() bool {
 		return len(list("?tag=external").Items) == 0
 	})
 
@@ -518,17 +514,7 @@ func TestNotesMetadataTagsRefreshAcrossSavesAndExternalChanges(t *testing.T) {
 
 func TestNotesMetadataUpgradeIndexesExistingObsidianFile(t *testing.T) {
 	t.Parallel()
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00016_" {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: raw}
-	}
+	migrations := testutil.MigrationsBefore(t, "note_metadata")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "existing@example.test", "existing", isolationPassword)

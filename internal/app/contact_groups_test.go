@@ -1,16 +1,14 @@
 package app_test
 
 import (
-	"io/fs"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -373,21 +371,11 @@ func TestContactGroupLosslessCards(t *testing.T) {
 }
 
 func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
-	migrations := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00029_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	migrations := testutil.MigrationsBefore(t, "contact_groups")
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(migrations))
 	user, cookie := setupAdminHTTP(t, older, "group-upgrade@example.test", "group-upgrade", isolationPassword)
-	book := groupBook(t, isolationFixture{ti: older, aliceCookie: cookie}, "Existing Address Book")
+	book := addressBooksPath + "/" + seedLegacyAddressBook(t, older, user.WorkspaceID, "existing-address-book", "Existing Address Book")
 	contactID := id.MustNew(id.PrefixContact)
 	card := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + contactID + "\r\nFN:Ada\r\nN:;Ada;;;\r\nEND:VCARD\r\n"
 	// Use the previous version's schema since the current Contact route writes UID.
@@ -401,9 +389,10 @@ func TestContactGroupsUpgradePopulatedAddressBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v28-*.db"))
+	version := testutil.MigrationVersionBefore(t, "contact_groups")
+	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version 28 pre-migration backup, got %v (%v)", backups, err)
+		t.Fatalf("expected one version %d pre-migration backup, got %v (%v)", version, backups, err)
 	}
 	headers := sameOriginHeaders(upgraded)
 	resp, body := doJSONReq(t, upgraded, "POST", book+"/groups", map[string]string{"name": "Friends"}, cookie, headers)

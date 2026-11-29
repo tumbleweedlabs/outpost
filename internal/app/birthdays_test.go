@@ -2,17 +2,13 @@ package app_test
 
 import (
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/db"
-	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
@@ -27,44 +23,24 @@ type birthdayOccurrence struct {
 }
 
 func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
-	previous := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00030_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	previous := testutil.MigrationsBefore(t, "birthday_contact_scan")
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	user, cookie := setupAdminHTTP(t, old, "birthdays-upgrade@example.test", "birthdays-upgrade", isolationPassword)
-	headers := sameOriginHeaders(old)
-	resp, body := doJSONReq(t, old, http.MethodPost, addressBooksPath, map[string]string{"name": "Family"}, cookie, headers)
-	assertAccountStatus(t, resp, body, 201, "")
-	book := decodeIsolation[struct{ ID string }](t, body)
 	// Seed schema 29 directly: current Contact writers also maintain the
 	// search index, which this older schema does not have yet.
+	bookID := seedLegacyAddressBook(t, old, user.WorkspaceID, "family", "Family")
 	contactID := id.MustNew(id.PrefixContact)
 	uid := "urn:uuid:" + strings.TrimPrefix(contactID, "cnt_")
-	contact, err := old.DB.WriteQueries().CreateContact(t.Context(), sqlcgen.CreateContactParams{
-		ID: contactID, WorkspaceID: user.WorkspaceID, AddressBookID: book.ID, FirstName: "Ada", Uid: uid,
-		Card: "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Ada\r\nN:;Ada;;;\r\nBDAY:--0314\r\nEND:VCARD\r\n",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, body = doJSONReq(t, old, http.MethodGet, contactsPath+"/"+contact.ID+"/vcard", nil, cookie, nil)
-	assertAccountStatus(t, resp, body, 200, "")
-	original := decodeIsolation[struct{ VCard string }](t, body).VCard
+	original := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Ada\r\nN:;Ada;;;\r\nBDAY:--0314\r\nEND:VCARD\r\n"
+	seedLegacyContact(t, old, user.WorkspaceID, bookID, contactID, uid, "Ada", original)
+	contact := struct{ ID string }{contactID}
 	if err := old.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
 
 	upgraded := testutil.NewTestInstance(t, testutil.WithDataDir(dir))
-	resp, body = doJSONReq(t, upgraded, http.MethodGet, birthdaysPath+"?from=2028-03-14&to=2028-03-14", nil, cookie, nil)
+	resp, body := doJSONReq(t, upgraded, http.MethodGet, birthdaysPath+"?from=2028-03-14&to=2028-03-14", nil, cookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
 	items := decodeIsolation[pagination.Page[birthdayOccurrence]](t, body).Items
 	if len(items) != 1 || items[0].ContactID != contact.ID {
@@ -75,9 +51,10 @@ func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
 	if decodeIsolation[struct{ VCard string }](t, body).VCard != original {
 		t.Fatal("birthday index migration changed the canonical vCard")
 	}
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v29-*.db"))
+	version := testutil.MigrationVersionBefore(t, "birthday_contact_scan")
+	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one backup of schema 29, got %v (%v)", backups, err)
+		t.Fatalf("expected one backup of schema %d, got %v (%v)", version, backups, err)
 	}
 }
 
