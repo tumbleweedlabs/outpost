@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -109,7 +110,7 @@ func registerGoogleConnections(api huma.API, deps Dependencies) {
 			return nil, calendarError(ctx, deps, err)
 		}
 		for _, book := range in.Body.AddressBooks {
-			if book.Href != providersync.GoogleContactsHref(account.server) {
+			if account.app == nil || !googleAppAsksForContacts(account.app.Scopes) || book.Href != providersync.GoogleContactsHref(account.server) {
 				return nil, NewProblem(422, "invalid_address_book_selection", "Choose Address Books from the connection test.")
 			}
 		}
@@ -162,6 +163,30 @@ func googleConnectionContactsAccess(kind, appScopes string, scopeMissing bool) s
 		return contactsSignInAgain
 	}
 	return contactsAvailable
+}
+
+// requireGoogleContactsAccess refuses to follow a Google account's Contacts
+// while Google does not let Outpost read them. Other accounts pass.
+func requireGoogleContactsAccess(ctx context.Context, q *sqlcgen.Queries, workspace, connectionID string) error {
+	row, err := q.GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: workspace, ID: connectionID})
+	if err != nil || row.Kind != googleKind {
+		return err
+	}
+	scopes := ""
+	if row.OauthApplicationID.Valid {
+		app, err := q.GetSyncOAuthApplication(ctx, row.OauthApplicationID.String)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		scopes = app.Scopes
+	}
+	switch googleConnectionContactsAccess(row.Kind, scopes, row.ContactsScopeMissing) {
+	case contactsAdminRequired:
+		return NewProblem(409, "contacts_access_required", "Outpost's Google sign-in option does not ask for contacts. Ask an Admin to add the Contacts scope, then choose Reauthorize.")
+	case contactsSignInAgain:
+		return NewProblem(409, "contacts_access_required", "Google is not letting Outpost see this account's contacts. Choose Reauthorize, sign in, and allow Outpost to see your contacts.")
+	}
+	return nil
 }
 
 // googleContactUpdate is the change to an Address Book's stored Google

@@ -446,6 +446,9 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 			switch {
 			case davFollowed(collection):
 			case davContacts(collection):
+				if err := requireGoogleContactsAccess(ctx, q, workspace, collection.ConnectionID); err != nil {
+					return nil, err
+				}
 				if err := followDAVAddressBook(ctx, deps, q, collection); err != nil {
 					return nil, err
 				}

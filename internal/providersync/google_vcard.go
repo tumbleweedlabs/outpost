@@ -96,23 +96,23 @@ func (w *vcardWriter) line(line string) { writeICalLine(&w.out, line) }
 
 // labeled writes one property with either vCard TYPE values or, for a label
 // vCard has no type for, an X-ABLABEL in the same property group.
-func (w *vcardWriter) labeled(name, types, label, value string) {
+func (w *vcardWriter) labeled(name, params, label, value string) {
 	if label == "" {
-		params := ""
-		if types != "" {
-			params = ";TYPE=" + types
-		}
 		w.line(name + params + ":" + value)
 		return
 	}
 	w.items++
 	group := "item" + strconv.Itoa(w.items) + "."
-	params := ""
-	if types != "" {
-		params = ";TYPE=" + types
-	}
 	w.line(group + name + params + ":" + value)
 	w.line(group + "X-ABLABEL:" + escapeText(label))
+}
+
+// typeParam is the TYPE parameter for vCard TYPE values, if any.
+func typeParam(types string) string {
+	if types == "" {
+		return ""
+	}
+	return ";TYPE=" + types
 }
 
 // googleLabel maps Google's canonical type to vCard TYPE values, or returns
@@ -205,7 +205,7 @@ func googleContactCard(contact GoogleContact, uid string) string {
 			continue
 		}
 		types, label := googleLabel(url.Type, url.FormattedType, googleSiteTypes)
-		w.labeled("URL", types, label, escapeText(value))
+		w.labeled("URL", typeParam(types), label, escapeText(value))
 	}
 	for _, im := range contact.IMClients {
 		if strings.TrimSpace(im.Username) == "" {
@@ -320,14 +320,12 @@ func optionalComponent(value string) string {
 	return ";" + escapeText(value)
 }
 
+// withPref adds vCard 4.0's PREF=1 to the value Google marks primary.
 func withPref(types string, metadata *GoogleFieldMetadata) string {
 	if metadata == nil || !metadata.Primary {
-		return types
+		return typeParam(types)
 	}
-	if types == "" {
-		return "pref"
-	}
-	return types + ",pref"
+	return typeParam(types) + ";PREF=1"
 }
 
 // googleDate formats a full or year-less date the vCard 4.0 way.
