@@ -816,11 +816,13 @@
   .calendar-event-fields { @apply grid min-w-0 gap-3 text-sm; }
   .calendar-event-fields label { @apply grid min-w-0 gap-1; }
   .calendar-event-fields label.calendar-event-all-day { @apply flex items-center gap-2; }
-  .calendar-event-fields input:not([type="checkbox"]), .calendar-event-fields select, .calendar-event-fields textarea {
+  .calendar-event-fields input:not([type="checkbox"], [type="radio"]), .calendar-event-fields select, .calendar-event-fields textarea {
     @apply w-full min-w-0 rounded px-2 py-1.5;
     border: 1px solid var(--border-hairline);
     background: var(--bg-subtle);
   }
+  .calendar-recurrence-scope { @apply grid gap-2; }
+  .calendar-recurrence-scope legend { @apply mb-2 font-medium; }
   .calendar-event-fields small { color: var(--text-secondary); }
   .calendar-event-recurrence { @apply grid min-w-0 gap-3; }
   .calendar-event-recurrence > legend { @apply mb-2 font-medium; }
