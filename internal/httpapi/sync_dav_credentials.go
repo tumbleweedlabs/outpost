@@ -42,8 +42,15 @@ func (c davCredential) token() *oauth2.Token {
 	return &oauth2.Token{AccessToken: c.AccessToken, RefreshToken: c.RefreshToken, TokenType: c.TokenType, Expiry: c.Expiry}
 }
 
-func credentialFromToken(token *oauth2.Token) davCredential {
-	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: token.Expiry}
+// credentialFromToken keeps a token, timing its expiry on now. The oauth2
+// package times it on the wall clock, while renewal compares it with
+// Dependencies.Clock; mixing the two renews a fresh token as already expired.
+func credentialFromToken(token *oauth2.Token, now time.Time) davCredential {
+	expiry := token.Expiry
+	if token.ExpiresIn > 0 {
+		expiry = now.Add(time.Duration(token.ExpiresIn) * time.Second)
+	}
+	return davCredential{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: token.Type(), Expiry: expiry}
 }
 
 func sealDAVCredential(ctx context.Context, deps Dependencies, userID, recordID, purpose string, credential davCredential) (string, error) {
@@ -157,7 +164,7 @@ func refreshDAVToken(ctx context.Context, deps Dependencies, policy outbound.Pol
 		}
 		return credential, errors.New("Could not reach the OAuth provider to renew access.")
 	}
-	renewed := credentialFromToken(token)
+	renewed := credentialFromToken(token, deps.Clock.Now())
 	if renewed.RefreshToken == "" {
 		renewed.RefreshToken = credential.RefreshToken
 	}

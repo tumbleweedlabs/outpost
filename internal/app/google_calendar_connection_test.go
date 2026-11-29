@@ -446,8 +446,9 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 
 func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 	t.Parallel()
-	// Token expiry comes from the wall clock, so the test clock starts there.
-	f := newGoogleFixture(t, testutil.WithStartTime(time.Now()))
+	// The test clock starts days away from the wall clock, so a token expiry
+	// timed on the wall clock instead of the Instance clock fails at once.
+	f := newGoogleFixture(t)
 	f.seed()
 
 	// The Admin's application secret is sealed and never returned.
