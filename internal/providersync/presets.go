@@ -18,14 +18,30 @@ const (
 type Preset struct {
 	Name      string
 	ServerURL string
-	hosts     *regexp.Regexp
+	// ContactsURL is where CardDAV discovery starts when the provider serves
+	// contacts from another host than calendars.
+	ContactsURL string
+	hosts       *regexp.Regexp
 }
 
-// iCloud answers discovery on caldav.icloud.com and serves each account from
-// a numbered partition host such as p42-caldav.icloud.com.
+// iCloud answers discovery on caldav.icloud.com and contacts.icloud.com and
+// serves each account from numbered partition hosts such as
+// p42-caldav.icloud.com and p42-contacts.icloud.com.
 var Presets = map[string]Preset{
-	ProviderICloud:   {Name: "iCloud", ServerURL: "https://caldav.icloud.com/", hosts: regexp.MustCompile(`^(caldav|p[0-9]{1,3}-caldav)\.icloud\.com$`)},
-	ProviderFastmail: {Name: "Fastmail", ServerURL: "https://caldav.fastmail.com/"},
+	ProviderICloud: {Name: "iCloud", ServerURL: "https://caldav.icloud.com/", ContactsURL: "https://contacts.icloud.com/",
+		hosts: regexp.MustCompile(`^(caldav|contacts|p[0-9]{1,3}-(caldav|contacts))\.icloud\.com$`)},
+	ProviderFastmail: {Name: "Fastmail", ServerURL: "https://caldav.fastmail.com/", ContactsURL: "https://carddav.fastmail.com/",
+		hosts: regexp.MustCompile(`^carddav\.fastmail\.com$`)},
+}
+
+// ContactsStart returns where CardDAV discovery starts for a connection.
+func ContactsStart(provider string, server *url.URL) *url.URL {
+	if preset, ok := Presets[provider]; ok && preset.ContactsURL != "" {
+		if start, err := url.Parse(preset.ContactsURL); err == nil {
+			return start
+		}
+	}
+	return server
 }
 
 // ScopeFor returns where the credentials for a connection may be sent.

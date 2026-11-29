@@ -10,6 +10,7 @@ import { newIdempotencyKey } from '../notes/api';
 type Connection = components['schemas']['SyncConnectionResource'];
 type Collection = components['schemas']['SyncCollectionResource'];
 type Discovered = components['schemas']['DiscoveredCalendar'];
+type DiscoveredBook = components['schemas']['DiscoveredAddressBook'];
 type OAuthApp = components['schemas']['SyncOAuthApplication'];
 type Provider = 'icloud' | 'fastmail' | 'generic';
 
@@ -25,13 +26,14 @@ const providers: { id: Provider; name: string; guide: string }[] = [
   },
   {
     id: 'fastmail', name: 'Fastmail',
-    guide: 'In Fastmail, open Settings → Privacy & Security and create an app password with calendar (CalDAV) access. ' +
+    guide: 'In Fastmail, open Settings → Privacy & Security and create an app password with calendar (CalDAV) ' +
+      'and contacts (CardDAV) access. ' +
       'Use your Fastmail email address as the username.',
   },
   {
     id: 'generic', name: 'Other CalDAV server',
-    guide: 'Enter the CalDAV address your provider documents, such as https://cloud.example.com/remote.php/dav/. ' +
-      'Outpost finds your calendars from there.',
+    guide: 'Enter the CalDAV or CardDAV address your provider documents, such as https://cloud.example.com/remote.php/dav/. ' +
+      'Outpost finds your calendars and address books from there.',
   },
 ];
 
@@ -66,7 +68,8 @@ export function ConnectCalendarAccount({ userID }: { userID: string }) {
   const notice = returned.error ? (oauthMessages[returned.error] ?? 'The provider sign-in failed. Try again.') :
     returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
   return <>
-    <p>Follow calendars from iCloud, Fastmail, or another CalDAV server. Synced calendars are read only in Outpost for now.</p>
+    <p>Follow calendars and address books from iCloud, Fastmail, or another CalDAV or CardDAV server.
+      Synced copies are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
     <p role="status">{notice}</p>
     <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
   </>;
@@ -91,7 +94,7 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   const choices = useOAuthChoices();
   const [provider, setProvider] = useState<Provider>(grantProvider || 'icloud');
   const [method, setMethod] = useState<string>(grant ? 'oauth' : 'password');
-  const [found, setFound] = useState<{ calendars: Discovered[]; account: Record<string, string> }>();
+  const [found, setFound] = useState<{ calendars: Discovered[]; books: DiscoveredBook[]; account: Record<string, string> }>();
   const [added, setAdded] = useState(false);
   const action = useAction();
   const retryKey = useRef<string | undefined>(undefined);
@@ -110,7 +113,7 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
 
   async function discover(account: Record<string, string>) {
     const result = requireData(await apiClient.POST(discoverPath, { body: account as never }));
-    setFound({ calendars: result.calendars ?? [], account });
+    setFound({ calendars: result.calendars ?? [], books: result.address_books ?? [], account });
     retryKey.current = undefined;
   }
   // Move focus to the calendar list once discovery shows it.
@@ -159,7 +162,7 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
         <Field label="App password" name="password" type="password" required maxLength={1024} autoComplete="off" />
       </fieldset>}
       <button className="primary-button" type="submit" disabled={action.pending}>
-        {method === 'password' ? 'Find calendars' : 'Continue to sign-in'}
+        {method === 'password' ? 'Find calendars and address books' : 'Continue to sign-in'}
       </button>
       {action.pending && <p role="status">Contacting the provider…</p>}
       {!found && <ActionError error={action.error} />}
@@ -168,16 +171,20 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
     {found && <form className="account-form" method="post" action={connectPath} aria-labelledby="pick-title"
       onSubmit={submit((data) => void action.run(async () => {
         const chosen = data.getAll('calendar');
+        const books = data.getAll('address_book');
         requireData(await apiClient.POST(connectPath, {
-          body: { ...found.account, calendars: found.calendars.filter(({ href }) => chosen.includes(href)) } as never,
+          body: {
+            ...found.account, calendars: found.calendars.filter(({ href }) => chosen.includes(href)),
+            address_books: found.books.filter(({ href }) => books.includes(href)),
+          } as never,
           params: { header: { 'Idempotency-Key': retryKey.current ??= newIdempotencyKey() } },
         }));
         setFound(undefined);
         setAdded(true);
-        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        await refreshSynced(client, userID);
       }))}>
       <h4 id="pick-title" ref={pickedHeading} tabIndex={-1}>
-        Found {found.calendars.length} {found.calendars.length === 1 ? 'calendar' : 'calendars'}
+        Found {plural(found.calendars.length, 'calendar')}{found.books.length > 0 && ' and ' + plural(found.books.length, 'address book')}
       </h4>
       <fieldset disabled={action.pending}>
         <legend>Calendars to follow</legend>
@@ -187,7 +194,13 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
         </label>)}
         {found.calendars.length === 0 && <p>No event calendars were found. You can still connect and follow calendars later.</p>}
       </fieldset>
-      <p>Calendars you leave unchecked stay available here.</p>
+      {found.books.length > 0 && <fieldset disabled={action.pending}>
+        <legend>Address Books to follow</legend>
+        {found.books.map((book) => <label key={book.href}>
+          <input type="checkbox" name="address_book" value={book.href} defaultChecked /> {book.name}
+        </label>)}
+      </fieldset>}
+      <p>Collections you leave unchecked stay available here.</p>
       <ActionError error={action.error} />
       <div className="calendar-event-actions">
         <button className="secondary-button" type="button" disabled={action.pending} onClick={() => setFound(undefined)}>Back</button>
@@ -197,8 +210,21 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   </>;
 }
 
+function plural(n: number, noun: string) {
+  return `${n} ${n === 1 ? noun : noun + 's'}`;
+}
+
+/** Synced Calendars and Address Books both live under these query roots. */
+export async function refreshSynced(client: ReturnType<typeof useQueryClient>, userID: string) {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: ['calendar', userID] }),
+    client.invalidateQueries({ queryKey: ['contacts', userID] }),
+  ]);
+}
+
 export function collectionStatus(collection: Collection) {
-  if (collection.state === 'empty_guard') return 'Reported empty · events kept';
+  const items = collection.pillar === 'contacts' ? 'contacts' : 'events';
+  if (collection.state === 'empty_guard') return `Reported empty · ${items} kept`;
   if (collection.state === 'error') return 'Needs attention';
   if (!collection.available) return 'No longer on the provider · cached copy kept';
   if (collection.followed) return 'Following';
@@ -211,13 +237,17 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
   const [unfollow, setUnfollow] = useState<Collection>();
   const client = useQueryClient();
   const action = useAction();
-  const refresh = () => client.invalidateQueries({ queryKey: ['calendar', userID] });
+  const refresh = () => refreshSynced(client, userID);
   const collections = connection.collections ?? [];
+  const lists = [
+    { label: 'Calendars in ', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
+    { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
+  ].filter(({ items }) => items.length > 0);
   return <>
-    <ul aria-label={'Calendars in ' + connection.name}>
-      {collections.map((collection) => <li key={collection.id}>
+    {lists.map(({ label, items }) => <ul key={label} aria-label={label + connection.name}>
+      {items.map((collection) => <li key={collection.id}>
         <strong>{collection.name}</strong> · {collectionStatus(collection)}
-        {!collection.remote_writable && ' · read only on the provider'}
+        {!collection.remote_writable && collection.pillar !== 'contacts' && ' · read only on the provider'}
         {collection.detail && <p>{collection.detail}</p>}
         <div className="calendar-event-actions">
           {!collection.followed && collection.available && <button type="button" className="secondary-button" disabled={action.pending}
@@ -229,14 +259,14 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
             onClick={() => void action.run(async () => {
               requireData(await apiClient.POST('/api/v1/sync/collections/{id}/allow-empty', { params: { path: { id: collection.id } } }));
               await refresh();
-            })}>Confirm empty and remove local events</button>}
+            })}>Confirm empty and remove local {collection.pillar === 'contacts' ? 'contacts' : 'events'}</button>}
           {(collection.followed || !collection.available) && <button type="button" className="secondary-button"
             disabled={action.pending} onClick={() => setUnfollow(collection)}>
             {collection.available ? 'Stop following' : 'Remove'} {collection.name}
           </button>}
         </div>
       </li>)}
-    </ul>
+    </ul>)}
     <ActionError error={action.error} />
     {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
       <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}>Reauthorize</button>}
@@ -264,7 +294,7 @@ function ReauthorizeForm({ connection, userID, done }: { connection: Connection;
         body: { username: value(data, 'username').trim(), password: value(data, 'password') },
       }));
       form.reset();
-      await client.invalidateQueries({ queryKey: ['calendar', userID] });
+      await refreshSynced(client, userID);
       done();
     }))}>
     <h5 id={titleID}>Reauthorize {connection.name}</h5>
@@ -289,6 +319,8 @@ function UnfollowDialog({ collection, userID, close }: { collection: Collection;
   const action = useAction();
   const path = '/api/v1/sync/collections/{id}/unfollow' as const;
   const params = { path: { id: collection.id } };
+  const book = collection.pillar === 'contacts';
+  const items = book ? 'contacts' : 'events';
   const count = useQuery({
     queryKey: ['sync-unfollow', userID, collection.id],
     staleTime: 0,
@@ -302,27 +334,29 @@ function UnfollowDialog({ collection, userID, close }: { collection: Collection;
   return <dialog ref={dialog} className="calendar-event-dialog" aria-labelledby={titleID}
     onCancel={(event) => { if (action.pending) event.preventDefault(); }} onClose={close}>
     <h2 id={titleID}>{collection.available ? 'Stop following' : 'Remove'} {collection.name}?</h2>
-    {count.isPending && <p role="status">Counting events…</p>}
-    {count.isError && <p role="alert">Could not count affected events.</p>}
+    {count.isPending && <p role="status">Counting {items}…</p>}
+    {count.isError && <p role="alert">Could not count affected {items}.</p>}
     <form className="account-form" method="post" aria-labelledby={titleID}
       onSubmit={submit((form) => void action.run(async () => {
         if (!count.data) return;
         try {
           checkResponse(await apiClient.POST(path, { params, body: {
-            expected_events: count.data.events, keep_copies: value(form, 'copies') === 'keep',
+            expected_events: count.data.events, expected_contacts: count.data.contacts,
+            keep_copies: value(form, 'copies') === 'keep',
           } }));
         } catch (error) {
           if (error instanceof APIError && error.code === 'disconnect_count_changed') await count.refetch();
           throw error;
         }
-        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        await refreshSynced(client, userID);
         dialog.current?.close();
       }))}>
       {count.data && <fieldset disabled={action.pending || count.isFetching}>
-        <legend>{count.data.events} {count.data.events === 1 ? 'event' : 'events'} affected</legend>
+        <legend>{book ? plural(count.data.contacts, 'contact') : plural(count.data.events, 'event')} affected</legend>
         <label><input type="radio" name="copies" value="remove" defaultChecked /> Remove synced copies from Outpost</label>
-        <label><input type="radio" name="copies" value="keep" /> Keep as a local Calendar</label>
+        <label><input type="radio" name="copies" value="keep" /> Keep as a local {book ? 'Address Book' : 'Calendar'}</label>
       </fieldset>}
+      {book && <p>Removing also deletes the Contact Groups imported with this Address Book.</p>}
       <p>The provider keeps its copy either way.</p>
       <ActionError error={action.error} />
       <div className="calendar-event-actions">

@@ -7,6 +7,7 @@ import (
 
 func TestCredentialScope(t *testing.T) {
 	icloud := ScopeFor(ProviderICloud, mustURL(t, Presets[ProviderICloud].ServerURL))
+	fastmail := ScopeFor(ProviderFastmail, mustURL(t, Presets[ProviderFastmail].ServerURL))
 	generic := ScopeFor(ProviderGeneric, mustURL(t, "https://dav.example.com:8443/remote.php/dav/"))
 	for _, tc := range []struct {
 		scope Scope
@@ -18,7 +19,12 @@ func TestCredentialScope(t *testing.T) {
 		{icloud, "http://p42-caldav.icloud.com/123/calendars/home/", false},
 		{icloud, "https://p42-caldav.icloud.com:8443/", false},
 		{icloud, "https://p42-caldav.icloud.com.evil.example/", false},
-		{icloud, "https://contacts.icloud.com/", false},
+		{icloud, "https://contacts.icloud.com/", true},
+		{icloud, "https://p42-contacts.icloud.com/123/carddavhome/", true},
+		{icloud, "https://p42-contacts.icloud.com.evil.example/", false},
+		{icloud, "https://www.icloud.com/", false},
+		{fastmail, "https://carddav.fastmail.com/dav/addressbooks/user/", true},
+		{fastmail, "https://www.fastmail.com/", false},
 		{generic, "https://dav.example.com:8443/calendars/jane/", true},
 		{generic, "https://dav.example.com/calendars/jane/", false},
 		{generic, "http://dav.example.com:8443/calendars/jane/", false},

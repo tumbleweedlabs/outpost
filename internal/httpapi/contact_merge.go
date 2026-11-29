@@ -51,10 +51,7 @@ func mergeContacts(ctx context.Context, deps Dependencies, in *mergeContactsInpu
 		if !in.Body.Confirmed {
 			return NewProblem(422, "merge_confirmation_required", "Confirm the merge to retire the other selected Contacts")
 		}
-		// Current Address Books are local and writable by their Workspace's
-		// authorized writers. Provider-backed books will also need a book-level
-		// capability check here.
-		if err := checkAddressBook(ctx, q, p.WorkspaceID, in.AddressBookID); err != nil {
+		if err := writableAddressBook(ctx, q, p.WorkspaceID, in.AddressBookID); err != nil {
 			return err
 		}
 		seen := make(map[string]bool, len(in.Body.Contacts))
