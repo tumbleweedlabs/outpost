@@ -39,3 +39,9 @@ WHERE workspace_id = sqlc.arg(workspace_id)
     AND (id > sqlc.arg(after_id) OR (id = sqlc.arg(after_id) AND sqlc.arg(resume_series)))
     AND (recurring = 1 OR (starts_at < sqlc.arg(latest_start) AND (ends_at >= sqlc.arg(earliest_end) OR ends_at = '')))
 ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: GetCalendarEventByUID :one
+SELECT * FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? AND uid = ?;
+
+-- name: ListCalendarExportPayloads :many
+SELECT ical FROM calendar_events WHERE workspace_id = ? AND calendar_id = ? ORDER BY id;
