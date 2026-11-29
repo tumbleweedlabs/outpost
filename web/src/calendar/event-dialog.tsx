@@ -269,6 +269,9 @@ export function EventDialog({ selection, userID, calendars, date, timezone, time
             {event && !!calendars.length && <button className="secondary-button" type="button" onClick={() => openAction('duplicate')}>
               {recurring ? 'Duplicate series' : 'Duplicate event'}
             </button>}
+            {event && <a className="secondary-button" href={`/api/v1/calendar/events/${event.id}/export`} download>
+              {recurring ? 'Export series' : 'Export event'}
+            </a>}
             {event && <button ref={deleteButton} className="secondary-button" type="button" onClick={() => openAction('delete')}>
               {recurring ? 'Delete series' : 'Delete event'}
             </button>}

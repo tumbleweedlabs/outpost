@@ -95,6 +95,8 @@ type EnqueueInput struct {
 type RunContext struct {
 	Job            Job
 	UpdateProgress func(ctx context.Context, progress json.RawMessage) error
+	// UpdateProgressTx checkpoints progress alongside a job mutation in Store.WriteTx.
+	UpdateProgressTx func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error
 }
 
 // Permanent marks a handler error that another automatic attempt cannot fix.
@@ -870,30 +872,43 @@ func (m *Manager) executeJob(job Job) {
 		}()
 	}
 
+	updateProgress := func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) (Job, error) {
+		if m.execCtx.Err() != nil {
+			return Job{}, m.execCtx.Err()
+		}
+		now := m.clock.Now().UTC()
+		affected, err := q.UpdateJobProgress(ctx, sqlcgen.UpdateJobProgressParams{
+			ProgressJson: sql.NullString{String: string(progress), Valid: len(progress) > 0},
+			UpdatedAt:    db.FormatTime(now),
+			ID:           job.ID,
+			LeaseOwner:   sql.NullString{String: job.LeaseOwner, Valid: true},
+		})
+		if err != nil {
+			return Job{}, err
+		}
+		if affected == 0 {
+			return Job{}, ErrLeaseLost
+		}
+		updated := job
+		updated.Progress = progress
+		updated.UpdatedAt = now
+		return updated, nil
+	}
 	rc := RunContext{
 		Job: job,
 		UpdateProgress: func(ctx context.Context, progress json.RawMessage) error {
-			if m.execCtx.Err() != nil {
-				return m.execCtx.Err()
+			updated, err := updateProgress(ctx, m.store.WriteQueries(), progress)
+			if err == nil {
+				m.notifyUpdated(updated)
 			}
-			now := m.clock.Now().UTC()
-			affected, err := m.store.WriteQueries().UpdateJobProgress(ctx, sqlcgen.UpdateJobProgressParams{
-				ProgressJson: sql.NullString{String: string(progress), Valid: len(progress) > 0},
-				UpdatedAt:    db.FormatTime(now),
-				ID:           job.ID,
-				LeaseOwner:   sql.NullString{String: job.LeaseOwner, Valid: true},
-			})
-			if err != nil {
-				return err
+			return err
+		},
+		UpdateProgressTx: func(ctx context.Context, q *sqlcgen.Queries, progress json.RawMessage) error {
+			updated, err := updateProgress(ctx, q, progress)
+			if err == nil {
+				db.AfterCommit(ctx, func() { m.notifyUpdated(updated) })
 			}
-			if affected == 0 {
-				return ErrLeaseLost
-			}
-			updated := job
-			updated.Progress = progress
-			updated.UpdatedAt = now
-			m.notifyUpdated(updated)
-			return nil
+			return err
 		},
 	}
 
