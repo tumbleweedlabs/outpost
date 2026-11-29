@@ -20,6 +20,21 @@ chromium_packages=(
     nss pango
 )
 
+# sudo_grants USER: succeeds if sudoers lets USER run any command. Entries
+# that only deny commands (like "(ALL) !/usr/bin/asdcontrol") grant nothing.
+sudo_grants() {
+    sudo -l -U "$1" | awk '
+        /may run the following commands/ { listing = 1; next }
+        listing && NF {
+            sub(/^[[:space:]]*\([^)]*\)[[:space:]]*/, "")
+            gsub(/[A-Z_]+:[[:space:]]*/, "")
+            n = split($0, cmds, /,[[:space:]]*/)
+            for (i = 1; i <= n; i++) if (cmds[i] !~ /^!/) found = 1
+        }
+        END { exit !found }
+    '
+}
+
 create_user() {
     if id "$ci_user" >/dev/null 2>&1; then
         say "user $ci_user exists"
@@ -31,11 +46,20 @@ create_user() {
     if id -nG "$ci_user" | tr ' ' '\n' | grep -qxE 'wheel|sudo|root'; then
         die "$ci_user is in a privileged group; remove it before continuing"
     fi
+    if command -v sudo >/dev/null && sudo_grants "$ci_user"; then
+        die "$ci_user has sudo rights; remove them before continuing"
+    fi
+    # The home is root-owned so jobs cannot swap its top-level directories,
+    # which root creates below, for symlinks.
+    chown "root:$ci_user" "$ci_home"
     chmod 0750 "$ci_home"
+    rm -rf -- "$ci_home/downloads" # Used by earlier versions of this script.
     local dir
-    for dir in downloads tmp tmp/install cache go; do
+    for dir in tmp cache config go $(seq -f 'runner-%g' 1 "$runner_count"); do
+        [[ -L $ci_home/$dir ]] && die "$ci_home/$dir is a symlink; remove it, then rerun"
         install -d -o "$ci_user" -g "$ci_user" -m 0700 "$ci_home/$dir"
     done
+    as_ci mkdir -p -m 0700 "$ci_home/tmp/install"
 }
 
 install_tools() {
@@ -54,7 +78,8 @@ install_tools() {
 }
 
 download_runner() {
-    local tarball="$ci_home/downloads/actions-runner-linux-x64-$runner_version.tar.gz"
+    install -d -o root -g root -m 0700 "$download_dir"
+    local tarball="$download_dir/actions-runner-linux-x64-$runner_version.tar.gz"
     if [[ ! -f $tarball ]] || ! echo "$runner_sha256  $tarball" | sha256sum --check --status; then
         say "downloading actions/runner $runner_version"
         local part="$tarball.part"
@@ -63,7 +88,6 @@ download_runner() {
         echo "$runner_sha256  $part" | sha256sum --check --status ||
             { rm -f -- "$part"; die "actions/runner checksum mismatch"; }
         mv -- "$part" "$tarball"
-        chown "$ci_user:$ci_user" "$tarball"
     fi
     printf '%s' "$tarball"
 }
@@ -73,10 +97,10 @@ configure_runner() {
     local name dir
     name=$(runner_name "$n")
     dir=$(runner_dir "$n")
-    install -d -o "$ci_user" -g "$ci_user" -m 0700 "$dir"
     if [[ ! -x $dir/config.sh ]]; then
         say "unpacking $name"
-        as_ci tar -xzf "$tarball" -C "$dir"
+        # Root opens the tarball; the runner user only sees it on stdin.
+        as_ci tar -xzf - -C "$dir" <"$tarball"
     fi
     if [[ -f $dir/.runner && -n $(runner_id "$name") ]]; then
         say "$name is registered"
@@ -85,39 +109,46 @@ configure_runner() {
     # Local config without a GitHub registration (or the reverse) is stale.
     rm -f -- "$dir/.runner" "$dir/.credentials" "$dir/.credentials_rsaparams"
     say "registering $name"
-    local token_file
-    token_file=$(mktemp "$ci_home/tmp/install/token.XXXXXX")
-    github POST "repos/$repo/actions/runners/registration-token" | jq -r .token >"$token_file"
-    chown "$ci_user:$ci_user" "$token_file"
-    # The token reaches config.sh through its environment, never argv.
+    local token
+    token=$(github POST "repos/$repo/actions/runners/registration-token" | jq -r .token)
+    # The token reaches config.sh on stdin and then its environment, never
+    # argv or a file.
     # shellcheck disable=SC2016 # Expanded by the inner bash.
-    as_ci bash -c 'cd "$1" && ACTIONS_RUNNER_INPUT_TOKEN=$(cat "$2") exec ./config.sh \
-        --unattended --replace --url "https://github.com/$3" --name "$4" \
-        --labels "$5" --work _work' \
-        _ "$dir" "$token_file" "$repo" "$name" "$runner_label" ||
-        { rm -f -- "$token_file"; die "registering $name failed"; }
-    rm -f -- "$token_file"
+    as_ci bash -c 'cd "$1" && ACTIONS_RUNNER_INPUT_TOKEN=$(cat) exec ./config.sh \
+        --unattended --replace --url "https://github.com/$2" --name "$3" \
+        --labels "$4" --work _work' \
+        _ "$dir" "$repo" "$name" "$runner_label" <<<"$token" ||
+        die "registering $name failed"
 }
 
 install_units() {
     local changed=0 file
-    for file in outpost-ci.slice outpost-ci-runner@.service; do
+    if [[ -e $unit_dir/outpost-ci.slice ]]; then
+        # Earlier versions used this name, which systemd nests in outpost.slice.
+        rm -f -- "$unit_dir/outpost-ci.slice"
+        changed=1
+    fi
+    for file in outpostci.slice outpost-ci-runner@.service; do
         if ! cmp -s "$here/$file" "$unit_dir/$file"; then
             install -m 0644 "$here/$file" "$unit_dir/$file"
             changed=1
         fi
     done
-    systemctl daemon-reload
-    local n
+    local n units=()
     for n in $(seq 1 "$runner_count"); do
-        systemctl enable --quiet "outpost-ci-runner@$n.service"
-        if [[ $changed -eq 1 ]]; then
-            # Restarting cancels a running job, so only do it when units changed.
-            systemctl restart "outpost-ci-runner@$n.service"
-        else
-            systemctl start "outpost-ci-runner@$n.service"
-        fi
+        units+=("outpost-ci-runner@$n.service")
     done
+    if [[ $changed -eq 1 ]]; then
+        # Restarting cancels running jobs, so only do it when units changed.
+        # KillMode=process leaves job processes behind on stop, so clear
+        # everything the runner user runs. Reload only once they are stopped:
+        # systemd keeps a running unit in its old slice.
+        systemctl stop "${units[@]}" 2>/dev/null || true
+        pkill -KILL -u "$ci_user" || true
+        systemctl daemon-reload
+    fi
+    systemctl enable --quiet "${units[@]}"
+    systemctl start "${units[@]}"
 }
 
 wait_online() {
@@ -145,7 +176,7 @@ check_chromium() {
     local version probe
     version=$(jq -r '.packages["node_modules/playwright"].version' "$root/web/package-lock.json")
     probe="$ci_home/tmp/install/chromium-probe"
-    rm -rf -- "$probe"
+    as_ci rm -rf -- "$probe"
     as_ci mkdir -p "$probe"
     as_ci npm install --prefix "$probe" --no-save --no-audit --no-fund --silent "playwright@$version" >/dev/null
     as_ci "$probe/node_modules/.bin/playwright" install --only-shell chromium >/dev/null
@@ -164,7 +195,7 @@ check_chromium() {
     fi
     local missing
     missing=$(pacman -T "${chromium_packages[@]}" 2>/dev/null || true)
-    rm -rf -- "$probe"
+    as_ci rm -rf -- "$probe"
     if [[ $launched -eq 1 ]]; then
         say "Chromium $version headless shell launches"
         return

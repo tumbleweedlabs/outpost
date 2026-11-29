@@ -11,7 +11,7 @@ status: accepted
 - **The required `go` and `contract` jobs run on two self-hosted runners on the development machine**, `outpost-ci-1` and `outpost-ci-2`, so the two jobs of one PR run in parallel. `scripts/ci-runner/install.sh` sets them up and `scripts/ci-runner/uninstall.sh` removes them. Both run the same `make` targets as local preflight.
 - **The `CI_RUNS_ON` repository variable picks the runner.** With `CI_RUNS_ON='["self-hosted","outpost"]'` the jobs run on the development machine. When the variable is deleted they fall back to `ubuntu-latest`. When the machine is off or the runners are down, deleting the variable keeps PRs moving. `docker.yml` stays on hosted runners.
 - **The runners keep their caches on disk.** `GOCACHE`, `GOMODCACHE`, the npm cache and Playwright's browsers live in `/var/lib/outpost-ci`, and so does `TMPDIR`, because `/tmp` is RAM-backed here. `setup-go` and `setup-node` caching and Playwright's `--with-deps` apt install apply only on hosted runners. The host is Arch Linux, so the installer checks that Chromium launches and prints any missing Arch packages instead.
-- **CI gets priority over agent work.** The runners run in their own top-level `outpost-ci.slice`, a systemd group beside `user.slice` with twice its CPU and IO weight. `GOMAXPROCS` stays unset.
+- **CI gets priority over agent work.** The runners run in their own top-level `outpostci.slice`, a systemd group beside `user.slice` with twice its CPU weight. (A dash in a slice name means nesting, so `outpost-ci.slice` would sit inside `outpost.slice` and compete with nothing.) `GOMAXPROCS` stays unset.
 
 ## Security boundary
 
@@ -19,7 +19,10 @@ A self-hosted runner executes whatever code a PR's workflow runs, on this machin
 
 - the repository is private, and only its owner can push branches or open PRs;
 - jobs run as `outpost-ci`, a system user with no sudo rights and no login shell;
-- the systemd unit hides `/home`, `/root` and `/run/user` from jobs (`ProtectHome=yes`), makes the rest of the filesystem read-only except the runner's home (`ProtectSystem=strict`), and blocks privilege escalation (`NoNewPrivileges=yes`).
+- the systemd unit hides `/home`, `/root` and `/run/user` from jobs (`ProtectHome=yes`), hides other users' processes (`ProtectProc=invisible`), makes the rest of the filesystem read-only except the runner's home (`ProtectSystem=strict`), and blocks privilege escalation (`NoNewPrivileges=yes`);
+- the installer never writes as root inside directories the runner user owns, and never puts the owner's GitHub token or a registration token on a command line, where any local process could read it.
+
+Jobs can still reach services listening on localhost and abstract Unix sockets, because the runners share the host network. That is accepted under the same trust model.
 
 **Remove the runners before making the repository public or adding outside collaborators.** Delete `CI_RUNS_ON`, then run `scripts/ci-runner/uninstall.sh`. A public repository or an outside contributor could otherwise run arbitrary code on the development machine.
 
