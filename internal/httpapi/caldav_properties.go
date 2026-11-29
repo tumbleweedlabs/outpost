@@ -135,7 +135,13 @@ func (d calDAVRequest) calendarProperties(req dav.PropertyRequest, cal sqlcgen.C
 	}
 	privileges := dav.Property("current-user-privilege-set", dav.Property("privilege", dav.Property("read")))
 	if d.caller.canWrite {
-		for _, name := range []string{"bind", "unbind", "write-content", "write-properties"} {
+		names := []string{"bind", "unbind", "write-content", "write-properties"}
+		// A subscription keeps its events read-only, but like the browser a
+		// client can still rename, recolor, or reorder the collection.
+		if cal.ReadOnly {
+			names = names[3:]
+		}
+		for _, name := range names {
 			privileges.Children = append(privileges.Children, dav.Property("privilege", dav.Property(name)))
 		}
 	}

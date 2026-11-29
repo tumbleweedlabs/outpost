@@ -27,14 +27,16 @@ const calendarsPath = "/api/v1/calendars"
 const eventsPath = "/api/v1/calendar/events"
 
 type CalendarResource struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Slug     string `json:"slug"`
-	Color    string `json:"color" doc:"Local display color as #RRGGBB."`
-	Hidden   bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
-	ReadOnly bool   `json:"read_only" doc:"Whether this Calendar rejects local event mutations."`
-	Order    int64  `json:"order" doc:"Display order shared with native Calendar clients. Lower values appear first."`
-	ETag     string `json:"etag"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Slug             string `json:"slug"`
+	Color            string `json:"color" doc:"Local display color as #RRGGBB."`
+	Hidden           bool   `json:"hidden" doc:"Whether this Calendar is hidden in the User's views."`
+	ReadOnly         bool   `json:"read_only" doc:"Whether this Calendar rejects local event mutations."`
+	DAVExposed       bool   `json:"dav_exposed" doc:"Whether this Calendar is available to DAV clients."`
+	SyncConnectionID string `json:"sync_connection_id,omitempty"`
+	Order            int64  `json:"order" doc:"Display order shared with native Calendar clients. Lower values appear first."`
+	ETag             string `json:"etag"`
 }
 
 type CalendarEventResource struct {
@@ -77,9 +79,10 @@ type calendarName struct {
 }
 
 type calendarPatch struct {
-	Name   *string `json:"name,omitempty" minLength:"1" maxLength:"128"`
-	Color  *string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$"`
-	Hidden *bool   `json:"hidden,omitempty"`
+	DAVExposed *bool   `json:"dav_exposed,omitempty"`
+	Name       *string `json:"name,omitempty" minLength:"1" maxLength:"128"`
+	Color      *string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$"`
+	Hidden     *bool   `json:"hidden,omitempty"`
 }
 
 type CalendarPath struct {
@@ -126,6 +129,7 @@ func calendarJSON(row sqlcgen.Calendar) *calendarOutput {
 	tag := calendarETag(row.ID, row.Version)
 	return &calendarOutput{ETag: tag, CacheControl: privateCalendar, Body: CalendarResource{
 		ID: row.ID, Name: row.Name, Slug: row.Slug, Color: row.Color, Hidden: row.Hidden, Order: row.DavOrder, ETag: tag,
+		ReadOnly: row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String, DAVExposed: row.DavExposed,
 	}}
 }
 
@@ -330,7 +334,7 @@ func registerCalendars(api huma.API, deps Dependencies) {
 		}
 		return calendarJSON(row), nil
 	})
-	huma.Register(api, calendarOperation("renameCalendar", http.MethodPatch, calendarsPath+"/{id}", "Update a local Calendar's name or display settings"), func(ctx context.Context, in *struct {
+	huma.Register(api, calendarOperation("renameCalendar", http.MethodPatch, calendarsPath+"/{id}", "Update a Calendar's local display or DAV settings"), func(ctx context.Context, in *struct {
 		CalendarConditional
 		Body calendarPatch
 	}) (*calendarOutput, error) {
@@ -354,11 +358,14 @@ func registerCalendars(api huma.API, deps Dependencies) {
 			if in.Body.Hidden != nil {
 				row.Hidden = *in.Body.Hidden
 			}
-			if in.Body.Name == nil && in.Body.Color == nil && in.Body.Hidden == nil {
-				return nil, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, or visibility.")
+			if in.Body.DAVExposed != nil {
+				row.DavExposed = *in.Body.DAVExposed
+			}
+			if in.Body.Name == nil && in.Body.Color == nil && in.Body.Hidden == nil && in.Body.DAVExposed == nil {
+				return nil, NewProblem(422, "invalid_calendar_settings", "Supply a Calendar name, color, visibility, or DAV access setting.")
 			}
 			row, err = q.UpdateCalendar(ctx, sqlcgen.UpdateCalendarParams{
-				WorkspaceID: workspace, ID: row.ID, Name: row.Name, Color: row.Color, Hidden: row.Hidden,
+				WorkspaceID: workspace, ID: row.ID, Name: row.Name, Color: row.Color, Hidden: row.Hidden, DavExposed: row.DavExposed,
 			})
 			if err != nil {
 				return nil, err
@@ -471,6 +478,9 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
+			if err := requireEventCalendar(ctx, q, workspace, row.CalendarID); err != nil {
+				return nil, err
+			}
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
@@ -489,6 +499,9 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
+			if err := requireEventCalendar(ctx, q, workspace, row.CalendarID); err != nil {
+				return nil, err
+			}
 			if err := calendarMatch(in.IfMatch, calendarETag(row.ID, row.Version)); err != nil {
 				return nil, err
 			}
@@ -502,6 +515,9 @@ func requireEventCalendar(ctx context.Context, q *sqlcgen.Queries, workspaceID, 
 	if _, err := id.Parse(id.PrefixCalendar, calendarID); err != nil {
 		return NewProblem(422, "invalid_calendar_event", "Supply a valid Calendar ID.")
 	}
-	_, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
+	row, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: workspaceID, ID: calendarID})
+	if err == nil && row.ReadOnly {
+		return NewProblem(403, "read_only_calendar", "This Calendar is read-only.")
+	}
 	return err
 }
