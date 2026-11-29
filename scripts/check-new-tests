@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# Stress the tests this branch adds or changes, so a flaky test is caught
+# before handoff instead of in the landing queue's one CI pass. Run it with
+# `make check-new-tests BASE=origin/master`; see AGENTS.md (Testing).
+set -euo pipefail
+
+readonly go_count=5
+readonly e2e_repeat=3
+
+die() {
+    printf 'check-new-tests: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: scripts/check-new-tests [--list] <base-ref>
+
+Compares the working tree, including uncommitted and untracked files, with
+its merge base with <base-ref>. Runs each top-level Go test added or changed
+in a changed _test.go file with
+  go test -race -count=5 -shuffle=on -run '^(TestA|TestB)$' ./<package>
+and each changed web/e2e/*.e2e.ts file with --repeat-each=3, then prints a
+summary to paste into the handoff. --list prints what would run and exits.
+EOF
+    exit 2
+}
+
+list=0
+if [[ ${1:-} == --list ]]; then
+    list=1
+    shift
+fi
+(($# == 1)) || usage
+base=$1
+cd "$(git rev-parse --show-toplevel)"
+git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "unknown ref: $base"
+merge_base=$(git merge-base "$base" HEAD) || die "no merge base between $base and HEAD"
+
+# Changed files on the working-tree side, plus untracked ones. Deleted files
+# have nothing to run.
+changed_files() {
+    {
+        git diff --name-only --diff-filter=AMR "$merge_base" -- "$@"
+        git ls-files --others --exclude-standard -- "$@"
+    } | sort -u
+}
+
+# Prints "start end" for each changed line range of a tracked file. A pure
+# deletion after line N prints "N- N-": it counts for the function that
+# contains both line N and the line after it.
+changed_ranges() {
+    git diff --unified=0 --no-color "$merge_base" -- "$1" |
+        sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' |
+        while read -r start count; do
+            count=${count:-1}
+            if ((count == 0)); then
+                printf '%s- %s-\n' "$start" "$start"
+            else
+                printf '%s %s\n' "$start" "$((start + count - 1))"
+            fi
+        done
+}
+
+# Prints the top-level Go tests (func TestXxx(t *testing.T)) in a file whose
+# body overlaps a changed range. Relies on gofmt layout: a top-level
+# function ends at the first "}" in column 1.
+changed_go_tests() {
+    local file=$1 ranges
+    if git ls-files --error-unmatch -- "$file" >/dev/null 2>&1; then
+        ranges=$(changed_ranges "$file" | tr '\n' ' ')
+    else
+        ranges="1 999999999"
+    fi
+    [[ -n $ranges ]] || return 0
+    awk -v ranges="$ranges" '
+        BEGIN { n = split(ranges, r, " ") }
+        function touched(from, to,    i, s, e, del) {
+            for (i = 1; i < n; i += 2) {
+                s = r[i]; e = r[i + 1]; del = s ~ /-$/
+                s += 0; e += 0
+                if (del && s >= from && s < to) return 1
+                if (!del && s <= to && e >= from) return 1
+            }
+            return 0
+        }
+        match($0, /^func Test([^a-z(][A-Za-z0-9_]*)?\(/) && /\*testing\.T\)/ {
+            name = substr($0, 6, RLENGTH - 6); start = NR
+            # A one-line function, such as func TestX(t *testing.T) {}.
+            if (/}[[:space:]]*$/) {
+                if (touched(NR, NR)) print name
+                name = ""
+            }
+            next
+        }
+        name != "" && /^}/ {
+            if (touched(start, NR)) print name
+            name = ""
+        }
+    ' "$file"
+}
+
+declare -A go_tests=()
+while IFS= read -r file; do
+    [[ $file == */testdata/* || $file == testdata/* ]] && continue
+    [[ -f $file ]] || continue
+    dir=$(dirname -- "$file")
+    while IFS= read -r test; do
+        go_tests[$dir]+="$test "
+    done < <(changed_go_tests "$file")
+done < <(changed_files '*_test.go')
+
+e2e_files=()
+while IFS= read -r file; do
+    [[ -f $file ]] && e2e_files+=("${file#web/}")
+done < <(changed_files 'web/e2e/*.e2e.ts')
+
+go_dirs=()
+if ((${#go_tests[@]} > 0)); then
+    mapfile -t go_dirs < <(printf '%s\n' "${!go_tests[@]}" | sort)
+fi
+
+# Sorted, de-duplicated test names for one package directory.
+tests_in() {
+    # shellcheck disable=SC2086 # names are Go identifiers
+    printf '%s\n' ${go_tests[$1]} | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+if ((${#go_dirs[@]} == 0 && ${#e2e_files[@]} == 0)); then
+    printf 'check-new-tests: no Go tests or Chromium scenarios changed since %s (%s).\n' \
+        "$base" "$(git rev-parse --short "$merge_base")"
+    exit 0
+fi
+
+if ((list)); then
+    for dir in "${go_dirs[@]}"; do
+        printf 'go ./%s %s\n' "$dir" "$(tests_in "$dir")"
+    done
+    for file in "${e2e_files[@]}"; do
+        printf 'e2e web/%s\n' "$file"
+    done
+    exit 0
+fi
+
+summary=()
+failed=0
+empty=0
+log=$(mktemp "${TMPDIR:-/tmp}/check-new-tests.XXXXXX")
+trap 'rm -f -- "$log"' EXIT
+
+for dir in "${go_dirs[@]}"; do
+    names=$(tests_in "$dir")
+    pattern="^(${names// /|})\$"
+    printf "\n=== go test -race -count=%s -shuffle=on -run '%s' ./%s\n" "$go_count" "$pattern" "$dir"
+    if go test -race -count="$go_count" -shuffle=on -run "$pattern" "./$dir" 2>&1 | tee "$log"; then
+        if grep -Eq '^(ok .*\[no tests to run\]|testing: warning: no tests to run)$' "$log"; then
+            # Build constraints, such as a _windows_test.go file, left nothing to run here.
+            empty=$((empty + 1))
+            summary+=("NONE  ./$dir  $names  (no test ran on $(go env GOOS); check build constraints)")
+        else
+            summary+=("PASS  ./$dir  $names")
+        fi
+    else
+        failed=$((failed + 1))
+        seed=$(sed -nE 's/^-test\.shuffle ([0-9]+)$/\1/p' "$log" | head -n 1)
+        # Top-level tests only; a failing subtest also fails its parent.
+        failing=$(sed -nE 's/^--- FAIL: ([^ /]+) .*/\1/p' "$log" | sort -u | tr '\n' ' ' | sed 's/ $//')
+        summary+=("FAIL  ./$dir  $names")
+        summary+=("      failed: ${failing:-no single test (build error, panic or timeout); see the output above}")
+        summary+=("      reproduce: go test -race -count=$go_count -shuffle=${seed:-on} -run '$pattern' ./$dir")
+    fi
+done
+
+if ((${#e2e_files[@]} > 0)); then
+    printf '\n=== make build-binary (Chromium scenarios run against the production binary)\n'
+    if ! make build-binary; then
+        failed=$((failed + 1))
+        summary+=("FAIL  make build-binary, so no Chromium scenario ran")
+    else
+        for file in "${e2e_files[@]}"; do
+            printf '\n=== playwright test --repeat-each=%s %s\n' "$e2e_repeat" "$file"
+            if npm --prefix web run test:e2e -- --repeat-each="$e2e_repeat" "$file"; then
+                summary+=("PASS  web/$file  (--repeat-each=$e2e_repeat)")
+            else
+                failed=$((failed + 1))
+                summary+=("FAIL  web/$file  (--repeat-each=$e2e_repeat)")
+            fi
+        done
+    fi
+fi
+
+total=$((${#go_dirs[@]} + ${#e2e_files[@]}))
+printf '\ncheck-new-tests against %s (%s): Go tests run with -race -count=%s -shuffle=on\n' \
+    "$base" "$(git rev-parse --short "$merge_base")" "$go_count"
+printf '  %s\n' "${summary[@]}"
+if ((failed > 0)); then
+    printf 'Result: FAIL (%s of %s runs failed)\n' "$failed" "$total"
+    exit 1
+fi
+if ((empty > 0)); then
+    printf 'Result: PASS (%s of %s runs passed, %s ran no test)\n' "$((total - empty))" "$total" "$empty"
+    exit 0
+fi
+printf 'Result: PASS (%s of %s runs passed)\n' "$total" "$total"
