@@ -24,10 +24,11 @@ const booksPath = "/api/v1/address-books"
 const cardsPath = "/api/v1/contacts/{id}"
 
 type addressBook struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Slug     string `json:"slug"`
-	Writable bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Slug             string `json:"slug"`
+	Writable         bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
+	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book is a read-only copy of."`
 }
 type bookOutput struct{ Body addressBook }
 type bookInput struct {
@@ -157,7 +158,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		q := creationQueries(ctx)
-		if err := checkAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
+		if err := writableAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
 			return nil, err
 		}
 		contactID := id.MustNew(id.PrefixContact)
@@ -222,8 +223,9 @@ func registerContacts(api huma.API, deps Dependencies) {
 }
 
 // Local Address Books are writable for their Workspace's authorized writers.
+// Address Books mirrored from a Sync Connection change only through sync.
 func localAddressBook(row sqlcgen.AddressBook) addressBook {
-	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: true}
+	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: !row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String}
 }
 
 func createAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, name string) (sqlcgen.AddressBook, error) {
@@ -259,14 +261,34 @@ func contactsStore(ctx context.Context, deps Dependencies) (*authctx.Principal, 
 }
 
 func checkAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) error {
+	_, err := getAddressBook(ctx, q, workspace, bookID)
+	return err
+}
+
+func getAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.AddressBook, error) {
 	if !id.IsValid(id.PrefixAddressBook, bookID) {
-		return NewProblem(404, "not_found", "Address Book not found")
+		return sqlcgen.AddressBook{}, NewProblem(404, "not_found", "Address Book not found")
 	}
-	_, err := q.GetAddressBook(ctx, sqlcgen.GetAddressBookParams{WorkspaceID: workspace, ID: bookID})
+	row, err := q.GetAddressBook(ctx, sqlcgen.GetAddressBookParams{WorkspaceID: workspace, ID: bookID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return NewProblem(404, "not_found", "Address Book not found")
+		return row, NewProblem(404, "not_found", "Address Book not found")
+	}
+	return row, err
+}
+
+// writableAddressBook checks that an Address Book exists and accepts the
+// User's changes. A read-only copy from a Sync Connection changes only when
+// the provider's copy does.
+func writableAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) error {
+	row, err := getAddressBook(ctx, q, workspace, bookID)
+	if err == nil && row.ReadOnly {
+		err = errReadOnlyAddressBook()
 	}
 	return err
+}
+
+func errReadOnlyAddressBook() error {
+	return NewProblem(403, "read_only_address_book", "This Address Book is a read-only copy from a Sync Connection. Copy Contacts to another Address Book to change them.")
 }
 
 func getContact(ctx context.Context, q *sqlcgen.Queries, workspace, contactID string) (sqlcgen.Contact, error) {
@@ -334,6 +356,9 @@ func mutateContact(ctx context.Context, deps Dependencies, in ChangeContactInput
 		}
 		current, err := getContact(ctx, q, p.WorkspaceID, in.ID)
 		if err != nil {
+			return err
+		}
+		if err := writableAddressBook(ctx, q, p.WorkspaceID, current.AddressBookID); err != nil {
 			return err
 		}
 		if err := requireContactMatch(current, in.Match); err != nil {

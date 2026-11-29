@@ -104,8 +104,12 @@ type fetchedCollection struct {
 }
 
 type davFetch struct {
-	discovered  []providersync.Collection
-	home        string
+	discovered []providersync.Collection
+	home       string
+	// listed reports which pillars the provider listed in this fetch. A
+	// pillar that could not be listed keeps its collections as they are.
+	listed      map[providersync.Pillar]bool
+	bookHome    string
 	collections []fetchedCollection
 }
 
@@ -145,7 +149,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		}
 		fetchErr = session.do(ctx, func(client *providersync.DAVClient) error {
 			var err error
-			fetched, err = fetchDAVCollections(ctx, client, session.server, current.CalendarHomeUrl, snapshot, known)
+			fetched, err = fetchDAVCollections(ctx, client, current, session.server, snapshot, known)
 			return err
 		})
 	}
@@ -192,7 +196,7 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 				return err
 			}
 		default:
-			problems, err := applyDAVFetch(ctx, deps, q, fresh, fetched)
+			calendars, books, err := applyDAVFetch(ctx, deps, q, fresh, fetched)
 			if err != nil {
 				return err
 			}
@@ -204,8 +208,8 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 				return err
 			}
 			var details []string
-			if problems > 0 {
-				details = append(details, fmt.Sprintf("%d %s need attention.", problems, plural(problems, "Calendar", "Calendars")))
+			if problems := davProblemsDetail(calendars, books); problems != "" {
+				details = append(details, problems)
 			}
 			if failed > 0 {
 				details = append(details, pushSummary(int(failed)))
@@ -217,9 +221,11 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		}
 		db.AfterCommit(ctx, func() {
 			if hub := deps.SSE(); hub != nil {
-				hub.PublishSyncStatus(job.WorkspaceID, sse.SyncStatusEvent{
-					Pillar: "calendar", ConnectionID: connectionID, State: attempt.State, Detail: attempt.Detail,
-				})
+				for _, pillar := range []string{"calendar", "contacts"} {
+					hub.PublishSyncStatus(job.WorkspaceID, sse.SyncStatusEvent{
+						Pillar: pillar, ConnectionID: connectionID, State: attempt.State, Detail: attempt.Detail,
+					})
+				}
 			}
 		})
 		if err := recordCalendarChange(ctx, deps, q, job.WorkspaceID, "sync_connection", connectionID, "", "", wsync.OpUpsert); err != nil {
@@ -260,16 +266,25 @@ func davSnapshot(ctx context.Context, q *sqlcgen.Queries, workspace, connectionI
 	}
 	known := make(map[string]map[string]string)
 	for _, collection := range snapshot {
-		if !collection.CalendarID.Valid {
-			continue
-		}
-		objects, err := q.ListDAVObjects(ctx, collection.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		known[collection.ID] = make(map[string]string, len(objects))
-		for _, object := range objects {
-			known[collection.ID][object.Href] = object.Etag
+		switch {
+		case collection.CalendarID.Valid:
+			objects, err := q.ListDAVObjects(ctx, collection.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			known[collection.ID] = make(map[string]string, len(objects))
+			for _, object := range objects {
+				known[collection.ID][object.Href] = object.Etag
+			}
+		case collection.AddressBookID.Valid:
+			cards, err := q.ListDAVCards(ctx, collection.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			known[collection.ID] = make(map[string]string, len(cards))
+			for _, card := range cards {
+				known[collection.ID][card.Href] = card.Etag
+			}
 		}
 	}
 	return snapshot, known, nil
@@ -305,6 +320,20 @@ func saveRenewedDAVCredential(ctx context.Context, deps Dependencies, row sqlcge
 		return nil
 	})
 	return saved, err
+}
+
+// davProblemsDetail summarizes the collections that need the User's attention.
+func davProblemsDetail(calendars, books int) string {
+	switch {
+	case calendars > 0 && books > 0:
+		return fmt.Sprintf("%d %s and %d %s need attention.", calendars, plural(calendars, "Calendar", "Calendars"),
+			books, plural(books, "Address Book", "Address Books"))
+	case calendars > 0:
+		return fmt.Sprintf("%d %s need attention.", calendars, plural(calendars, "Calendar", "Calendars"))
+	case books > 0:
+		return fmt.Sprintf("%d %s need attention.", books, plural(books, "Address Book", "Address Books"))
+	}
+	return ""
 }
 
 func plural(n int, one, many string) string {
@@ -391,34 +420,66 @@ func (s *davSession) do(ctx context.Context, fn func(*providersync.DAVClient) er
 	return err
 }
 
-func fetchDAVCollections(ctx context.Context, client *providersync.DAVClient, server *url.URL, homeURL string,
-	snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (davFetch, error) {
-	var result davFetch
+// listDAVPillar lists one pillar's collections from the saved home, and
+// discovers the home again when it moved or was never found.
+func listDAVPillar(ctx context.Context, homeURL string, list func(*url.URL) ([]providersync.Collection, error),
+	discover func() (providersync.Discovery, error)) ([]providersync.Collection, string, error) {
 	var discovered []providersync.Collection
 	var err error
 	if home, parseErr := url.Parse(homeURL); homeURL != "" && parseErr == nil {
-		discovered, err = client.Calendars(ctx, home)
-		result.home = homeURL
+		discovered, err = list(home)
 	}
 	if homeURL == "" || (err != nil && !errors.Is(err, providersync.ErrUnauthorized)) {
-		// Discover again when the saved home moved or was never found.
-		found, discoverErr := client.Discover(ctx, server)
+		found, discoverErr := discover()
 		if discoverErr != nil {
-			return result, discoverErr
+			return nil, homeURL, discoverErr
 		}
-		discovered, result.home, err = found.Calendars, found.Home, nil
+		return found.Calendars, found.Home, nil
 	}
-	if err != nil {
-		return result, err
+	return discovered, homeURL, err
+}
+
+func fetchDAVCollections(ctx context.Context, client *providersync.DAVClient, row sqlcgen.GetDAVConnectionRow, server *url.URL,
+	snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (davFetch, error) {
+	result := davFetch{listed: map[providersync.Pillar]bool{}}
+	followed := map[providersync.Pillar]bool{}
+	for _, collection := range snapshot {
+		if davFollowed(collection) {
+			followed[providersync.Pillar(collection.Pillar)] = true
+		}
 	}
-	result.discovered = discovered
-	listed := make(map[string]providersync.Collection, len(discovered))
-	for _, c := range discovered {
+	calendars, home, calendarErr := listDAVPillar(ctx, row.CalendarHomeUrl, func(home *url.URL) ([]providersync.Collection, error) {
+		return client.Calendars(ctx, home)
+	}, func() (providersync.Discovery, error) { return client.Discover(ctx, server) })
+	books, bookHome, bookErr := listDAVPillar(ctx, row.AddressbookHomeUrl, func(home *url.URL) ([]providersync.Collection, error) {
+		return client.AddressBooks(ctx, home)
+	}, func() (providersync.Discovery, error) {
+		return client.DiscoverAddressBooks(ctx, providersync.ContactsStart(row.Provider, server))
+	})
+	// A pillar the account does not offer, or that the credential cannot
+	// read (an app password scoped to CalDAV), is skipped unless the User
+	// follows one of its collections or neither pillar could be listed.
+	switch {
+	case calendarErr != nil && (followed[providersync.PillarCalendar] || bookErr != nil):
+		return result, calendarErr
+	case bookErr != nil && followed[providersync.PillarContacts]:
+		return result, bookErr
+	}
+	if calendarErr == nil {
+		result.listed[providersync.PillarCalendar], result.home = true, home
+		result.discovered = append(result.discovered, calendars...)
+	}
+	if bookErr == nil {
+		result.listed[providersync.PillarContacts], result.bookHome = true, bookHome
+		result.discovered = append(result.discovered, books...)
+	}
+	listed := make(map[string]providersync.Collection, len(result.discovered))
+	for _, c := range result.discovered {
 		listed[c.Href] = c
 	}
 	for _, collection := range snapshot {
 		remote, available := listed[collection.Href]
-		if !collection.CalendarID.Valid || !available {
+		if !davFollowed(collection) || !available || string(remote.Pillar) != collection.Pillar {
 			continue
 		}
 		item := fetchCollection(ctx, client, collection, remote, known[collection.ID])
@@ -477,7 +538,7 @@ func fetchCollection(ctx context.Context, client *providersync.DAVClient, collec
 		}
 	}
 	if len(want) > 0 {
-		objects, err := client.Multiget(ctx, collection.Href, want)
+		objects, err := client.Multiget(ctx, providersync.Pillar(collection.Pillar), collection.Href, want)
 		if err != nil {
 			item.err = err
 			return item
@@ -487,14 +548,19 @@ func fetchCollection(ctx context.Context, client *providersync.DAVClient, collec
 	return item
 }
 
-// applyDAVFetch commits one sync. It returns how many collections need the
-// User's attention.
-func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, fetched davFetch) (int, error) {
+// applyDAVFetch commits one sync. It returns how many Calendars and Address
+// Books need the User's attention.
+func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.GetDAVConnectionRow, fetched davFetch) (int, int, error) {
 	// Provider changes are mirrored, never sent back.
 	ctx = withoutDAVPush(ctx)
 	if fetched.home != "" && fetched.home != row.CalendarHomeUrl {
 		if err := q.SetDAVCalendarHome(ctx, sqlcgen.SetDAVCalendarHomeParams{CalendarHomeUrl: fetched.home, ConnectionID: row.ID}); err != nil {
-			return 0, err
+			return 0, 0, err
+		}
+	}
+	if fetched.bookHome != "" && fetched.bookHome != row.AddressbookHomeUrl {
+		if err := q.SetDAVAddressBookHome(ctx, sqlcgen.SetDAVAddressBookHomeParams{AddressbookHomeUrl: fetched.bookHome, ConnectionID: row.ID}); err != nil {
+			return 0, 0, err
 		}
 	}
 	listed := make(map[string]bool, len(fetched.discovered))
@@ -502,51 +568,67 @@ func applyDAVFetch(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, r
 		listed[remote.Href] = true
 		collection, err := upsertDAVCollection(ctx, q, row.WorkspaceID, row.ID, remote)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
+		}
+		if collection.Pillar != string(remote.Pillar) {
+			continue // One URL cannot serve both pillars; keep the first.
 		}
 		if err := applyRemoteDisplay(ctx, deps, q, collection); err != nil {
-			return 0, err
+			return 0, 0, err
+		}
+		if err := applyRemoteAddressBookName(ctx, deps, q, collection); err != nil {
+			return 0, 0, err
 		}
 		if err := applyDAVAccess(ctx, deps, q, collection, row.ReadOnly); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	}
 	collections, err := q.ListDAVCollections(ctx, sqlcgen.ListDAVCollectionsParams{WorkspaceID: row.WorkspaceID, ConnectionID: row.ID})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	current := make(map[string]sqlcgen.DavCollection, len(collections))
-	problems := 0
 	for _, collection := range collections {
 		current[collection.ID] = collection
 		switch {
-		case listed[collection.Href]:
-		case !collection.CalendarID.Valid:
+		case listed[collection.Href] || !fetched.listed[providersync.Pillar(collection.Pillar)]:
+		case !davFollowed(collection):
 			// Nothing local depends on a collection nobody followed.
 			if err := q.DeleteDAVCollection(ctx, sqlcgen.DeleteDAVCollectionParams{WorkspaceID: row.WorkspaceID, ID: collection.ID}); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 		case collection.Available:
 			// Keep the cached copy until the User removes it.
 			if err := q.MarkDAVCollectionUnavailable(ctx, sqlcgen.MarkDAVCollectionUnavailableParams{WorkspaceID: row.WorkspaceID, ID: collection.ID}); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 		}
 	}
+	calendars, books := 0, 0
 	for _, item := range fetched.collections {
 		collection, ok := current[item.collection.ID]
-		if !ok || collection.CalendarID != item.collection.CalendarID {
+		if !ok || collection.CalendarID != item.collection.CalendarID || collection.AddressBookID != item.collection.AddressBookID {
 			continue // Unfollowed or followed again during the fetch.
+		}
+		if davContacts(collection) {
+			state, err := applyFetchedAddressBook(ctx, deps, q, collection, item)
+			if err != nil {
+				return 0, 0, err
+			}
+			if state != "" {
+				books++
+			}
+			continue
 		}
 		state, err := applyFetchedCollection(ctx, deps, q, collection, item)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if state != "" {
-			problems++
+			calendars++
 		}
 	}
-	return problems, nil
+	return calendars, books, nil
 }
 
 // applyRemoteDisplay follows the provider's name and color unless the User

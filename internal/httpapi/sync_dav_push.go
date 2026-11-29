@@ -229,7 +229,7 @@ func sendPush(ctx context.Context, session *davSession, collection sqlcgen.DavCo
 		}
 		var rejected providersync.RejectedError
 		if errors.Is(err, providersync.ErrPrecondition) || errors.As(err, &rejected) || (err == nil && push.Op == pushPut && result.etag == "") {
-			objects, readErr := client.Multiget(ctx, collection.Href, []string{push.Href})
+			objects, readErr := client.Multiget(ctx, providersync.PillarCalendar, collection.Href, []string{push.Href})
 			switch {
 			case readErr != nil && err == nil:
 				// The upload worked, but without its new version a later
@@ -500,10 +500,11 @@ func pushSummary(failed int) string {
 }
 
 // davReadOnly reports whether Outpost must not change a followed collection:
-// the provider denies write access, or the User turned writing off for the
-// account or the Calendar.
+// it is an Address Book, which always mirrors read-only; the provider denies
+// write access; or the User turned writing off for the account or the
+// Calendar.
 func davReadOnly(collection sqlcgen.DavCollection, connectionReadOnly bool) bool {
-	return connectionReadOnly || collection.ReadOnly || !collection.RemoteWritable
+	return davContacts(collection) || connectionReadOnly || collection.ReadOnly || !collection.RemoteWritable
 }
 
 // applyDAVAccess keeps a mirror Calendar's read-only flag in step with the

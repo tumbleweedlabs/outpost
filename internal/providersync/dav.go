@@ -19,6 +19,7 @@ import (
 const (
 	nsDAV     = "DAV:"
 	nsCalDAV  = "urn:ietf:params:xml:ns:caldav"
+	nsCardDAV = "urn:ietf:params:xml:ns:carddav"
 	nsApple   = "http://apple.com/ns/ical/"
 	nsCalSrv  = "http://calendarserver.org/ns/"
 	maxDAVXML = 16 << 20
@@ -39,6 +40,15 @@ var (
 	errNoPrincipal = errors.New("The server did not identify a CalDAV account. Check the server URL.")
 	// ErrPrecondition means the provider copy changed since Outpost last read it.
 	ErrPrecondition = errors.New("The provider copy changed since Outpost last synced it.")
+	errNoContacts   = errors.New("The server did not identify a CardDAV account. Check the server URL.")
+)
+
+// Pillar names the kind of data a remote collection holds.
+type Pillar string
+
+const (
+	PillarCalendar Pillar = "calendar"
+	PillarContacts Pillar = "contacts"
 )
 
 // Scope lists where a connection's credentials may be sent. Every DAV request
@@ -76,7 +86,8 @@ func (b BearerToken) Authorize(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+string(b))
 }
 
-// DAVClient speaks the CalDAV subset Outpost needs to mirror collections.
+// DAVClient speaks the CalDAV and CardDAV subset Outpost needs to mirror
+// collections.
 type DAVClient struct {
 	http  *http.Client
 	scope Scope
@@ -91,8 +102,9 @@ func NewDAVClient(policy outbound.Policy, scope Scope, auth Authorizer) *DAVClie
 	return &DAVClient{http: client, scope: scope, auth: auth}
 }
 
-// Collection describes one remote calendar collection.
+// Collection describes one remote calendar or address book collection.
 type Collection struct {
+	Pillar       Pillar
 	Href         string
 	Name         string
 	Color        string
@@ -188,12 +200,14 @@ type innerXML struct {
 
 type davProps struct {
 	ResourceType *struct {
-		Collection *struct{} `xml:"DAV: collection"`
-		Calendar   *struct{} `xml:"urn:ietf:params:xml:ns:caldav calendar"`
+		Collection  *struct{} `xml:"DAV: collection"`
+		Calendar    *struct{} `xml:"urn:ietf:params:xml:ns:caldav calendar"`
+		AddressBook *struct{} `xml:"urn:ietf:params:xml:ns:carddav addressbook"`
 	} `xml:"DAV: resourcetype"`
 	DisplayName          string    `xml:"DAV: displayname"`
 	CurrentUserPrincipal *hrefProp `xml:"DAV: current-user-principal"`
 	CalendarHomeSet      *hrefProp `xml:"urn:ietf:params:xml:ns:caldav calendar-home-set"`
+	AddressBookHomeSet   *hrefProp `xml:"urn:ietf:params:xml:ns:carddav addressbook-home-set"`
 	Color                string    `xml:"http://apple.com/ns/ical/ calendar-color"`
 	CTag                 string    `xml:"http://calendarserver.org/ns/ getctag"`
 	SyncToken            string    `xml:"DAV: sync-token"`
@@ -206,6 +220,7 @@ type davProps struct {
 	Privileges   *innerXML `xml:"DAV: current-user-privilege-set"`
 	ReportSet    *innerXML `xml:"DAV: supported-report-set"`
 	CalendarData *string   `xml:"urn:ietf:params:xml:ns:caldav calendar-data"`
+	AddressData  *string   `xml:"urn:ietf:params:xml:ns:carddav address-data"`
 }
 
 type davResponse struct {
@@ -251,6 +266,9 @@ func (r davResponse) props() davProps {
 		if p.CalendarHomeSet != nil {
 			merged.CalendarHomeSet = p.CalendarHomeSet
 		}
+		if p.AddressBookHomeSet != nil {
+			merged.AddressBookHomeSet = p.AddressBookHomeSet
+		}
 		if p.Color != "" {
 			merged.Color = p.Color
 		}
@@ -274,6 +292,9 @@ func (r davResponse) props() davProps {
 		}
 		if p.CalendarData != nil {
 			merged.CalendarData = p.CalendarData
+		}
+		if p.AddressData != nil {
+			merged.AddressData = p.AddressData
 		}
 	}
 	return merged
@@ -300,7 +321,7 @@ func readMultistatus(resp *http.Response) (multistatus, error) {
 
 func (c *DAVClient) propfind(ctx context.Context, target *url.URL, depth, props string) (multistatus, *url.URL, error) {
 	body := `<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" ` +
-		`xmlns:A="http://apple.com/ns/ical/" xmlns:CS="http://calendarserver.org/ns/"><D:prop>` + props + `</D:prop></D:propfind>`
+		`xmlns:CR="urn:ietf:params:xml:ns:carddav" xmlns:A="http://apple.com/ns/ical/" xmlns:CS="http://calendarserver.org/ns/"><D:prop>` + props + `</D:prop></D:propfind>`
 	resp, final, err := c.do(ctx, "PROPFIND", target, depth, body)
 	if err != nil {
 		return multistatus{}, nil, err
@@ -325,7 +346,7 @@ func sameResource(a, b *url.URL) bool {
 	return strings.TrimSuffix(a.Scheme+"://"+a.Host+a.EscapedPath(), "/") == strings.TrimSuffix(b.Scheme+"://"+b.Host+b.EscapedPath(), "/")
 }
 
-func (c *DAVClient) principal(ctx context.Context, target *url.URL) (*url.URL, error) {
+func (c *DAVClient) principal(ctx context.Context, target *url.URL, missing error) (*url.URL, error) {
 	ms, final, err := c.propfind(ctx, target, "0", `<D:current-user-principal/>`)
 	if err != nil {
 		return nil, err
@@ -335,18 +356,25 @@ func (c *DAVClient) principal(ctx context.Context, target *url.URL) (*url.URL, e
 			return resolve(final, p.Href)
 		}
 	}
-	return nil, errNoPrincipal
+	return nil, missing
+}
+
+// findPrincipal asks start for the account principal and falls back to the
+// RFC 6764 well-known path.
+func (c *DAVClient) findPrincipal(ctx context.Context, start *url.URL, wellKnownPath string, missing error) (*url.URL, error) {
+	principal, err := c.principal(ctx, start, missing)
+	if err != nil && !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrOutOfScope) && !errors.Is(err, outbound.ErrDestination) {
+		wellKnown := *start
+		wellKnown.Path, wellKnown.RawPath, wellKnown.RawQuery = wellKnownPath, "", ""
+		principal, err = c.principal(ctx, &wellKnown, missing)
+	}
+	return principal, err
 }
 
 // Discover follows RFC 6764 and RFC 4791 from a server URL to the account's
 // calendar collections.
 func (c *DAVClient) Discover(ctx context.Context, start *url.URL) (Discovery, error) {
-	principal, err := c.principal(ctx, start)
-	if err != nil && !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrOutOfScope) && !errors.Is(err, outbound.ErrDestination) {
-		wellKnown := *start
-		wellKnown.Path, wellKnown.RawPath, wellKnown.RawQuery = "/.well-known/caldav", "", ""
-		principal, err = c.principal(ctx, &wellKnown)
-	}
+	principal, err := c.findPrincipal(ctx, start, "/.well-known/caldav", errNoPrincipal)
 	if err != nil {
 		return Discovery{}, err
 	}
@@ -373,15 +401,56 @@ func (c *DAVClient) Discover(ctx context.Context, start *url.URL) (Discovery, er
 	return Discovery{Principal: principal.String(), Home: home.String(), Calendars: calendars}, nil
 }
 
+// ErrNoAddressBookHome means the account has no CardDAV address book home.
+var ErrNoAddressBookHome = errors.New("The server did not report an address book home for this account.")
+
+// DiscoverAddressBooks follows RFC 6764 and RFC 6352 from a server URL to the
+// account's address book collections. Home is the address book home set.
+func (c *DAVClient) DiscoverAddressBooks(ctx context.Context, start *url.URL) (Discovery, error) {
+	principal, err := c.findPrincipal(ctx, start, "/.well-known/carddav", errNoContacts)
+	if err != nil {
+		return Discovery{}, err
+	}
+	ms, final, err := c.propfind(ctx, principal, "0", `<CR:addressbook-home-set/>`)
+	if err != nil {
+		return Discovery{}, err
+	}
+	var home *url.URL
+	for _, r := range ms.Responses {
+		if h := r.props().AddressBookHomeSet; h != nil && strings.TrimSpace(h.Href) != "" {
+			home, err = resolve(final, h.Href)
+			if err != nil {
+				return Discovery{}, errors.New("The server reported an invalid address book home.")
+			}
+		}
+	}
+	if home == nil {
+		return Discovery{}, ErrNoAddressBookHome
+	}
+	books, err := c.AddressBooks(ctx, home)
+	if err != nil {
+		return Discovery{}, err
+	}
+	return Discovery{Principal: principal.String(), Home: home.String(), Calendars: books}, nil
+}
+
 const collectionProps = `<D:resourcetype/><D:displayname/><A:calendar-color/><CS:getctag/><D:sync-token/>` +
 	`<C:supported-calendar-component-set/><D:current-user-privilege-set/><D:supported-report-set/>`
 
 func collectionFrom(final *url.URL, r davResponse) (Collection, bool) {
 	p := r.props()
-	if p.ResourceType == nil || p.ResourceType.Calendar == nil || len(r.Hrefs) == 0 {
+	if p.ResourceType == nil || len(r.Hrefs) == 0 {
 		return Collection{}, false
 	}
-	if p.Components != nil && len(p.Components.Comps) > 0 {
+	pillar := PillarCalendar
+	switch {
+	case p.ResourceType.Calendar != nil:
+	case p.ResourceType.AddressBook != nil:
+		pillar = PillarContacts
+	default:
+		return Collection{}, false
+	}
+	if pillar == PillarCalendar && p.Components != nil && len(p.Components.Comps) > 0 {
 		events := false
 		for _, comp := range p.Components.Comps {
 			events = events || strings.EqualFold(comp.Name, "VEVENT")
@@ -403,7 +472,7 @@ func collectionFrom(final *url.URL, r davResponse) (Collection, bool) {
 		name = name[:128]
 	}
 	collection := Collection{
-		Href: href.String(), Name: name, Color: NormalizeColor(p.Color), CTag: p.CTag, SyncToken: p.SyncToken,
+		Pillar: pillar, Href: href.String(), Name: name, Color: NormalizeColor(p.Color), CTag: p.CTag, SyncToken: p.SyncToken,
 		Writable: p.Privileges != nil && hasElement(p.Privileges.Inner, "write", "write-content", "bind", "all"),
 	}
 	collection.SupportsSync = p.ReportSet != nil && hasElement(p.ReportSet.Inner, "sync-collection")
@@ -440,13 +509,22 @@ func hasElement(inner []byte, names ...string) bool {
 
 // Calendars lists the event collections in a calendar home.
 func (c *DAVClient) Calendars(ctx context.Context, home *url.URL) ([]Collection, error) {
+	return c.collections(ctx, home, PillarCalendar)
+}
+
+// AddressBooks lists the address book collections in an address book home.
+func (c *DAVClient) AddressBooks(ctx context.Context, home *url.URL) ([]Collection, error) {
+	return c.collections(ctx, home, PillarContacts)
+}
+
+func (c *DAVClient) collections(ctx context.Context, home *url.URL, pillar Pillar) ([]Collection, error) {
 	ms, final, err := c.propfind(ctx, home, "1", collectionProps)
 	if err != nil {
 		return nil, err
 	}
 	var result []Collection
 	for _, r := range ms.Responses {
-		if collection, ok := collectionFrom(final, r); ok {
+		if collection, ok := collectionFrom(final, r); ok && collection.Pillar == pillar {
 			result = append(result, collection)
 		}
 	}
@@ -468,7 +546,7 @@ func (c *DAVClient) State(ctx context.Context, href string) (Collection, error) 
 			return collection, nil
 		}
 	}
-	return Collection{}, errors.New("The calendar is no longer available on the provider.")
+	return Collection{}, errors.New("The collection is no longer available on the provider.")
 }
 
 // Members lists every object in a collection with its ETag, for providers
@@ -497,7 +575,7 @@ func (c *DAVClient) Members(ctx context.Context, href string) ([]Member, error) 
 		}
 		members = append(members, Member{Href: u.String(), ETag: p.ETag})
 		if len(members) > MaxCollectionMembers {
-			return nil, fmt.Errorf("The calendar exceeds the limit of %d items.", MaxCollectionMembers)
+			return nil, fmt.Errorf("The collection exceeds the limit of %d items.", MaxCollectionMembers)
 		}
 	}
 	return members, nil
@@ -561,7 +639,7 @@ func (c *DAVClient) Sync(ctx context.Context, href, token string) (Changes, erro
 			changed[key] = p.ETag
 		}
 		if len(order) > MaxCollectionMembers {
-			return Changes{}, fmt.Errorf("The calendar exceeds the limit of %d items.", MaxCollectionMembers)
+			return Changes{}, fmt.Errorf("The collection exceeds the limit of %d items.", MaxCollectionMembers)
 		}
 		if strings.TrimSpace(ms.SyncToken) == "" {
 			return Changes{}, errors.New("The CalDAV provider did not return a sync token.")
@@ -582,8 +660,8 @@ func (c *DAVClient) Sync(ctx context.Context, href, token string) (Changes, erro
 	return Changes{}, errors.New("The CalDAV provider returned too many incremental pages.")
 }
 
-// Multiget fetches the named objects of one collection.
-func (c *DAVClient) Multiget(ctx context.Context, href string, hrefs []string) ([]Object, error) {
+// Multiget fetches the named objects of one calendar or address book.
+func (c *DAVClient) Multiget(ctx context.Context, pillar Pillar, href string, hrefs []string) ([]Object, error) {
 	target, err := url.Parse(href)
 	if err != nil {
 		return nil, outbound.ErrURL
@@ -593,8 +671,12 @@ func (c *DAVClient) Multiget(ctx context.Context, href string, hrefs []string) (
 		end := min(start+multigetBatch, len(hrefs))
 		requested := make(map[string]bool, end-start)
 		var body strings.Builder
-		body.WriteString(`<?xml version="1.0" encoding="utf-8"?><C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` +
-			`<D:prop><D:getetag/><C:calendar-data/></D:prop>`)
+		report, data, namespace := `C:calendar-multiget`, `<C:calendar-data/>`, nsCalDAV
+		if pillar == PillarContacts {
+			report, data, namespace = `C:addressbook-multiget`, `<C:address-data/>`, nsCardDAV
+		}
+		body.WriteString(`<?xml version="1.0" encoding="utf-8"?><` + report + ` xmlns:D="DAV:" xmlns:C="` + namespace + `">` +
+			`<D:prop><D:getetag/>` + data + `</D:prop>`)
 		for _, member := range hrefs[start:end] {
 			u, err := url.Parse(member)
 			if err != nil {
@@ -603,7 +685,7 @@ func (c *DAVClient) Multiget(ctx context.Context, href string, hrefs []string) (
 			requested[member] = true
 			body.WriteString("<D:href>" + html.EscapeString(u.EscapedPath()) + "</D:href>")
 		}
-		body.WriteString(`</C:calendar-multiget>`)
+		body.WriteString(`</` + report + `>`)
 		resp, final, err := c.do(ctx, "REPORT", target, "1", body.String())
 		if err != nil {
 			return nil, err
@@ -621,10 +703,14 @@ func (c *DAVClient) Multiget(ctx context.Context, href string, hrefs []string) (
 				continue // Only objects this request asked for.
 			}
 			p := r.props()
-			if p.CalendarData == nil {
+			data := p.CalendarData
+			if pillar == PillarContacts {
+				data = p.AddressData
+			}
+			if data == nil {
 				continue // Removed between listing and fetch; the next sync sees it.
 			}
-			result = append(result, Object{Href: u.String(), ETag: p.ETag, Data: *p.CalendarData})
+			result = append(result, Object{Href: u.String(), ETag: p.ETag, Data: *data})
 		}
 	}
 	return result, nil
