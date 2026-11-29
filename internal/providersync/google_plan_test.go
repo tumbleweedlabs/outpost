@@ -1,0 +1,169 @@
+package providersync
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+const planAccount = "me@example.test"
+
+func planPieces(t *testing.T, resources ...string) []GoogleEvent {
+	t.Helper()
+	events := make([]GoogleEvent, 0, len(resources))
+	for _, resource := range resources {
+		var event GoogleEvent
+		if err := json.Unmarshal([]byte(resource), &event); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event)
+	}
+	return events
+}
+
+const planMaster = `{"id":"series","etag":"\"7\"","status":"confirmed","iCalUID":"series@google.com",
+	"summary":"Standup","description":"<b>Agenda</b> in the <a href=\"https://docs.example.test\">doc</a>",
+	"start":{"dateTime":"2027-03-01T09:00:00-05:00","timeZone":"America/New_York"},
+	"end":{"dateTime":"2027-03-01T09:30:00-05:00","timeZone":"America/New_York"},
+	"recurrence":["RRULE:FREQ=DAILY;COUNT=10"],
+	"attendees":[
+		{"email":"me@example.test","self":true,"responseStatus":"needsAction"},
+		{"email":"ann@example.test","responseStatus":"accepted","comment":"see you"}
+	],
+	"reminders":{"useDefault":true},"extendedProperties":{"private":{"app":"kept"}}}`
+
+const planOverride = `{"id":"series_20270303T140000Z","etag":"\"8\"","status":"confirmed","iCalUID":"series@google.com",
+	"recurringEventId":"series","originalStartTime":{"dateTime":"2027-03-03T09:00:00-05:00","timeZone":"America/New_York"},
+	"summary":"Standup (moved)",
+	"start":{"dateTime":"2027-03-03T11:00:00-05:00","timeZone":"America/New_York"},
+	"end":{"dateTime":"2027-03-03T11:30:00-05:00","timeZone":"America/New_York"},
+	"attendees":[{"email":"me@example.test","self":true,"responseStatus":"needsAction"},{"email":"ann@example.test","responseStatus":"accepted"}],
+	"reminders":{"useDefault":true}}`
+
+func planBase(t *testing.T, pieces []GoogleEvent, href string) string {
+	t.Helper()
+	object := GoogleObjectFor(pieces, href, []GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount)
+	if object == nil {
+		t.Fatalf("no object %s", href)
+	}
+	return object.Data
+}
+
+func plan(t *testing.T, pieces []GoogleEvent, href, local string) []GoogleStep {
+	t.Helper()
+	steps, err := PlanGoogleWrite(pieces, href, local, false, []GoogleReminder{{Method: "popup", Minutes: 10}}, planAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+func TestPlanGoogleWriteUnchanged(t *testing.T) {
+	pieces := planPieces(t, planMaster, planOverride)
+	if steps := plan(t, pieces, "series@google.com", planBase(t, pieces, "series@google.com")); len(steps) != 0 {
+		t.Fatalf("unchanged object planned %+v", steps)
+	}
+}
+
+func TestPlanGoogleWritePatchesOnlyChangedFields(t *testing.T) {
+	pieces := planPieces(t, planMaster)
+	local := planBase(t, pieces, "series@google.com")
+	local = strings.Replace(local, "SUMMARY:Standup", "SUMMARY:Daily standup", 1)
+	local = strings.Replace(local, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:ann@example.test\r\n",
+		"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=DECLINED:mailto:ann@example.test\r\nATTENDEE:mailto:bo@example.test\r\n", 1)
+	local = strings.Replace(local, "PARTSTAT=NEEDS-ACTION:mailto:me@example.test", "PARTSTAT=ACCEPTED:mailto:me@example.test", 1)
+	steps := plan(t, pieces, "series@google.com", local)
+	if len(steps) != 1 || steps[0].Op != GooglePatch || steps[0].EventID != "series" || steps[0].ETag != `"7"` {
+		t.Fatalf("steps = %+v", steps)
+	}
+	body := steps[0].Body
+	for _, key := range []string{"description", "start", "end", "reminders", "recurrence", "extendedProperties", "location"} {
+		if _, sent := body[key]; sent {
+			t.Fatalf("unchanged %s was sent: %+v", key, body)
+		}
+	}
+	if body["summary"] != "Daily standup" {
+		t.Fatalf("summary = %v", body["summary"])
+	}
+	attendees, _ := json.Marshal(body["attendees"])
+	want := `[{"email":"me@example.test","responseStatus":"accepted","self":true},{"comment":"see you","email":"ann@example.test","responseStatus":"accepted"},{"email":"bo@example.test"}]`
+	if string(attendees) != want {
+		t.Fatalf("attendees = %s, want %s", attendees, want)
+	}
+}
+
+func TestPlanGoogleWriteOccurrences(t *testing.T) {
+	pieces := planPieces(t, planMaster, planOverride)
+	base := planBase(t, pieces, "series@google.com")
+	// Cancel the moved occurrence and move another one.
+	local := strings.Replace(base, "RRULE:FREQ=DAILY;COUNT=10\r\n", "RRULE:FREQ=DAILY;COUNT=10\r\nEXDATE;TZID=America/New_York:20270303T090000\r\n", 1)
+	local = strings.Replace(local, "END:VCALENDAR", "BEGIN:VEVENT\r\nUID:series@google.com\r\nDTSTAMP:20270101T000000Z\r\n"+
+		"RECURRENCE-ID;TZID=America/New_York:20270305T090000\r\nDTSTART;TZID=America/New_York:20270305T100000\r\n"+
+		"DTEND;TZID=America/New_York:20270305T103000\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR", 1)
+	steps := plan(t, pieces, "series@google.com", local)
+	if len(steps) != 2 {
+		t.Fatalf("steps = %+v", steps)
+	}
+	if steps[0].Op != GoogleDelete || steps[0].EventID != "series_20270303T140000Z" || steps[0].ETag != `"8"` {
+		t.Fatalf("cancel = %+v", steps[0])
+	}
+	moved := steps[1]
+	if moved.Op != GooglePatch || moved.EventID != "" || moved.Series != "series" || moved.Original.DateTime != "2027-03-05T09:00:00-05:00" {
+		t.Fatalf("move = %+v", moved)
+	}
+	if start, _ := json.Marshal(moved.Body["start"]); string(start) != `{"dateTime":"2027-03-05T10:00:00-05:00","timeZone":"America/New_York"}` {
+		t.Fatalf("move start = %s", start)
+	}
+	if _, sent := moved.Body["summary"]; sent {
+		t.Fatalf("the series summary was sent again: %+v", moved.Body)
+	}
+
+	// Dropping a moved occurrence without cancelling it cannot be expressed.
+	dropped := base[:strings.LastIndex(base, "BEGIN:VEVENT")] + "END:VCALENDAR\r\n"
+	_, err := PlanGoogleWrite(pieces, "series@google.com", dropped, false, nil, planAccount)
+	var rejected RejectedError
+	if !errors.As(err, &rejected) {
+		t.Fatalf("dropped override err = %v", err)
+	}
+}
+
+func TestPlanGoogleWriteInsertAndDelete(t *testing.T) {
+	local := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:new@outpost.test\r\nDTSTAMP:20270101T000000Z\r\n" +
+		"DTSTART;VALUE=DATE:20270310\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Retro\r\nURL:https://meet.example.test\r\n" +
+		"ATTENDEE;ROLE=OPT-PARTICIPANT:mailto:ann@example.test\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	steps := plan(t, nil, "new@outpost.test", local)
+	if len(steps) != 1 || steps[0].Op != GoogleInsert {
+		t.Fatalf("steps = %+v", steps)
+	}
+	body, _ := json.Marshal(steps[0].Body)
+	want := `{"attendees":[{"email":"ann@example.test","optional":true}],"end":{"date":"2027-03-11"},"iCalUID":"new@outpost.test",` +
+		`"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"],"reminders":{"overrides":[{"method":"popup","minutes":15}],"useDefault":false},` +
+		`"start":{"date":"2027-03-10"},"summary":"Retro"}`
+	if string(body) != want {
+		t.Fatalf("insert = %s\nwant      %s", body, want)
+	}
+
+	pieces := planPieces(t, planMaster, planOverride)
+	deleting, err := PlanGoogleWrite(pieces, "series@google.com", "", true, nil, planAccount)
+	if err != nil || len(deleting) != 1 || deleting[0].Op != GoogleDelete || deleting[0].EventID != "series" || deleting[0].ETag != `"7"` {
+		t.Fatalf("delete = %+v, %v", deleting, err)
+	}
+	gone, err := PlanGoogleWrite(nil, "series@google.com", "", true, nil, planAccount)
+	if err != nil || len(gone) != 0 {
+		t.Fatalf("delete of a missing event = %+v, %v", gone, err)
+	}
+}
+
+func TestGoogleEventDataKeepsUnknownFields(t *testing.T) {
+	event := planPieces(t, planMaster)[0]
+	event.ICalUID = "other@google.com"
+	data, err := event.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"extendedProperties":{"private":{"app":"kept"}}`) || !strings.Contains(string(data), `"iCalUID":"other@google.com"`) {
+		t.Fatalf("data = %s", data)
+	}
+}

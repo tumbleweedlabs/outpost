@@ -115,6 +115,32 @@ function detailTime(value: string, format: TimeFormat, zone?: string) {
   return [day, formatMinutes(wallMinutes(value), format), zone].filter(Boolean).join(' · ');
 }
 
+type Participation = NonNullable<EventDocument['participation']>;
+type Answer = Exclude<Participation, 'needs_action'>;
+
+const answers: { status: Answer; label: string }[] = [
+  { status: 'accepted', label: 'Accept' },
+  { status: 'tentative', label: 'Maybe' },
+  { status: 'declined', label: 'Decline' },
+];
+
+/**
+ * The synced account's answer to an invitation. The provider sends the
+ * response to the organizer, as it would from its own app.
+ */
+function InvitationResponse({ event, pending, respond }: { event: EventDocument; pending: boolean; respond: (status: Answer) => void }) {
+  const id = useId();
+  return <div className="calendar-event-response">
+    <p id={id}>{event.participation === 'needs_action' ? 'You have not answered this invitation.' : 'Your answer'}
+      {event.recurring && ' · applies to every occurrence'}</p>
+    <div role="group" aria-labelledby={id} className="calendar-event-actions">
+      {answers.map(({ status, label }) => <button key={status} type="button" className="secondary-button"
+        aria-pressed={event.participation === status} aria-disabled={pending || undefined}
+        onClick={() => { if (!pending && event.participation !== status) respond(status); }}>{label}</button>)}
+    </div>
+  </div>;
+}
+
 export function EventDialog({ selection, createTime, timeChange, userID, calendars, date, timezone, timeZones, format, pending, error,
   onClose, onSaved, save, retryKey }: {
   selection: CalendarEvent | 'new';
@@ -130,7 +156,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   error: string;
   onClose: () => void;
   onSaved: (event: EventDocument) => void;
-  save: (action: () => Promise<void>) => Promise<void>;
+  save: (action: () => Promise<void>, scope?: 'response') => Promise<void>;
   retryKey: (body: object) => string;
 }) {
   const id = useId();
@@ -357,6 +383,12 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
             </dl>
           )}
           {shown && providerSynced && <p className="text-xs">Edits and deletes here also change this event on the provider.</p>}
+          {event?.participation && !readOnly && !staleSelection && <InvitationResponse event={event} pending={pending}
+            respond={(status) => void save(async () => {
+              checkResponse(await apiClient.POST('/api/v1/calendar/events/{id}/response', {
+                params: { path: { id: event.id }, header: { 'If-Match': event.etag } }, body: { status },
+              }));
+            }, 'response')} />}
           <div className="calendar-event-actions">
             {join && <a className="primary-button" href={join} target="_blank" rel="noopener noreferrer">Join meeting</a>}
             {event && !readOnly && <button className="secondary-button" type="button" ref={editButton} disabled={staleSelection} onClick={() => openAction('edit')}>

@@ -71,8 +71,8 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
-			if row.Kind == googleKind {
-				return nil, NewProblem(409, "read_only_provider", "Google Calendars are read-only in Outpost.")
+			if row.GrantReadOnly && !in.Body.ReadOnly {
+				return nil, NewProblem(409, "read_only_provider", "Outpost can only read this Google account. Reauthorize it to edit its events.")
 			}
 			if err := q.SetDAVConnectionReadOnly(ctx, sqlcgen.SetDAVConnectionReadOnlyParams{
 				ReadOnly: in.Body.ReadOnly, ConnectionID: row.ID, WorkspaceID: workspace,

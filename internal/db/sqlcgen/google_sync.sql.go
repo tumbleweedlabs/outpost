@@ -32,12 +32,72 @@ func (q *Queries) DeleteGoogleItems(ctx context.Context, collectionID string) er
 	return err
 }
 
+const getGoogleItem = `-- name: GetGoogleItem :one
+SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND google_id = ?
+`
+
+type GetGoogleItemParams struct {
+	CollectionID string `json:"collection_id"`
+	GoogleID     string `json:"google_id"`
+}
+
+func (q *Queries) GetGoogleItem(ctx context.Context, arg GetGoogleItemParams) (GoogleCalendarItem, error) {
+	row := q.db.QueryRowContext(ctx, getGoogleItem, arg.CollectionID, arg.GoogleID)
+	var i GoogleCalendarItem
+	err := row.Scan(
+		&i.CollectionID,
+		&i.GoogleID,
+		&i.IcalUid,
+		&i.Data,
+	)
+	return i, err
+}
+
 const listGoogleItems = `-- name: ListGoogleItems :many
 SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? ORDER BY google_id
 `
 
 func (q *Queries) ListGoogleItems(ctx context.Context, collectionID string) ([]GoogleCalendarItem, error) {
 	rows, err := q.db.QueryContext(ctx, listGoogleItems, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GoogleCalendarItem{}
+	for rows.Next() {
+		var i GoogleCalendarItem
+		if err := rows.Scan(
+			&i.CollectionID,
+			&i.GoogleID,
+			&i.IcalUid,
+			&i.Data,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGoogleItemsForUID = `-- name: ListGoogleItemsForUID :many
+SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND ical_uid = ? ORDER BY google_id
+`
+
+type ListGoogleItemsForUIDParams struct {
+	CollectionID string `json:"collection_id"`
+	IcalUid      string `json:"ical_uid"`
+}
+
+// The stored pieces of one iCalendar object: a series master with its
+// instances, which share the master's iCalUID.
+func (q *Queries) ListGoogleItemsForUID(ctx context.Context, arg ListGoogleItemsForUIDParams) ([]GoogleCalendarItem, error) {
+	rows, err := q.db.QueryContext(ctx, listGoogleItemsForUID, arg.CollectionID, arg.IcalUid)
 	if err != nil {
 		return nil, err
 	}
