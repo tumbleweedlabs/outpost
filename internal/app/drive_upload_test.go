@@ -82,7 +82,7 @@ func newUploadRequest(t *testing.T, ti *testutil.TestInstance, path string, body
 
 func driveUploadEventually(t *testing.T, desc string, test func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(driveWaitLimit)
 	for {
 		if test() {
 			return
