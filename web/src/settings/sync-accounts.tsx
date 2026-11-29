@@ -70,8 +70,8 @@ export function ConnectCalendarAccount({ userID }: { userID: string }) {
     returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
   return <>
     <p>Follow calendars and address books from iCloud, Fastmail, or another CalDAV or CardDAV server.
-      Changes you make to Calendars in Outpost are sent back to the provider, unless you make the account or a Calendar read only.
-      Address Books are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
+      Changes you make to Calendars and Address Books in Outpost are sent back to the provider, unless you make the account,
+      a Calendar or an Address Book read only.</p>
     <p role="status">{notice}</p>
     <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
   </>;
@@ -325,6 +325,22 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
   </>;
 }
 
+const conflictFallbacks: Record<Conflict['kind'], string> = {
+  event: 'Untitled event',
+  contact: 'Unnamed Contact',
+  group: 'Unnamed Contact Group',
+};
+
+const conflictNouns: Record<Conflict['kind'], string> = {
+  event: 'event',
+  contact: 'Contact',
+  group: 'Contact Group',
+};
+
+function conflictTitle(conflict: Conflict) {
+  return conflict.summary || conflictFallbacks[conflict.kind];
+}
+
 const conflictReasons: Record<Conflict['reason'], string> = {
   changed_remotely: 'Changed on the provider first',
   deleted_remotely: 'Deleted on the provider first',
@@ -357,10 +373,10 @@ function ConflictList({ connection, userID }: { connection: Connection; userID: 
     {conflicts.isError && <p role="alert">Could not load conflicts.</p>}
     <ul aria-label={'Conflicts in ' + connection.name}>
       {conflicts.data?.map((conflict) => <li key={conflict.id}>
-        <strong>{conflict.summary || 'Untitled event'}</strong> · {conflictReasons[conflict.reason]}
+        <strong>{conflictTitle(conflict)}</strong> · {conflictReasons[conflict.reason]}
         {conflict.detail && <> · {conflict.detail}</>}
         {' '}<button type="button" className="secondary-button" onClick={() => setOpen(conflict)}>
-          Compare versions of {conflict.summary || 'Untitled event'}
+          Compare versions of {conflictTitle(conflict)}
         </button>
       </li>)}
     </ul>
@@ -387,7 +403,7 @@ function ConflictDialog({ conflict, userID, close }: { conflict: Conflict; userI
   const local = conflict.local_op === 'delete' ? 'Your version (you deleted it)' : 'Your version (not sent)';
   return <dialog ref={dialog} className="calendar-event-dialog calendar-event-dialog-full" aria-labelledby={titleID}
     onCancel={(event) => { if (action.pending) event.preventDefault(); }} onClose={close}>
-    <h2 id={titleID}>{conflict.summary || 'Untitled event'}</h2>
+    <h2 id={titleID}>{conflictTitle(conflict)}</h2>
     <p>{conflictReasons[conflict.reason]}{conflict.detail && <>: {conflict.detail}</>}</p>
     {versions.isPending && <p role="status">Loading both versions…</p>}
     {versions.isError && <p role="alert">Could not load the versions.</p>}
@@ -395,7 +411,7 @@ function ConflictDialog({ conflict, userID, close }: { conflict: Conflict; userI
       <h3>Provider version (showing in Outpost)</h3>
       {versions.data.remote_icalendar
         ? <pre className="sync-conflict-raw" tabIndex={0} aria-label="Provider version">{versions.data.remote_icalendar}</pre>
-        : <p>The provider deleted this event.</p>}
+        : <p>The provider deleted this {conflictNouns[conflict.kind]}.</p>}
       <h3>{local}</h3>
       <pre className="sync-conflict-raw" tabIndex={0} aria-label="Your version">{versions.data.local_icalendar}</pre>
     </>}

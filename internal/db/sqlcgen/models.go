@@ -259,6 +259,7 @@ type DavPush struct {
 	NextAttemptAt string `json:"next_attempt_at"`
 	Error         string `json:"error"`
 	UpdatedAt     string `json:"updated_at"`
+	ItemKind      string `json:"item_kind"`
 }
 
 type DriveFolderLayout struct {
@@ -654,6 +655,7 @@ type SyncConflict struct {
 	RemoteIcal   string `json:"remote_ical"`
 	RemoteEtag   string `json:"remote_etag"`
 	CreatedAt    string `json:"created_at"`
+	ItemKind     string `json:"item_kind"`
 }
 
 type SyncConnection struct {

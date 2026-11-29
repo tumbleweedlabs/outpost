@@ -127,7 +127,7 @@ UPDATE calendars SET sync_connection_id = sqlc.arg(connection_id), read_only = s
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: LinkDAVAddressBook :one
-UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = TRUE
+UPDATE address_books SET sync_connection_id = sqlc.arg(connection_id), read_only = sqlc.arg(read_only)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 
 -- name: SetSyncedAddressBookName :exec
@@ -193,6 +193,18 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;
 UPDATE calendars SET read_only = sqlc.arg(read_only), version = version + 1
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
 
+-- name: SetAddressBookReadOnly :one
+UPDATE address_books SET read_only = sqlc.arg(read_only)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND read_only <> sqlc.arg(read_only) RETURNING *;
+
+-- name: GetDAVCardForItem :one
+SELECT * FROM dav_cards WHERE collection_id = sqlc.arg(collection_id) AND kind = sqlc.arg(kind)
+    AND (contact_id = sqlc.arg(item_id) OR group_id = sqlc.arg(item_id))
+LIMIT 1;
+
+-- name: GetDAVCard :one
+SELECT * FROM dav_cards WHERE collection_id = ? AND href = ?;
+
 -- name: GetDAVConnectionReadOnly :one
 SELECT read_only FROM dav_connections WHERE connection_id = ?;
 
@@ -200,17 +212,21 @@ SELECT read_only FROM dav_connections WHERE connection_id = ?;
 SELECT * FROM dav_pushes WHERE collection_id = ? AND href = ?;
 
 -- name: GetDAVPushForEvent :one
-SELECT * FROM dav_pushes WHERE workspace_id = ? AND event_id = ? ORDER BY updated_at DESC LIMIT 1;
+SELECT * FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1;
 
 -- name: GetCollectionPushForEvent :one
-SELECT * FROM dav_pushes WHERE collection_id = ? AND event_id = ? LIMIT 1;
+SELECT * FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1;
+
+-- name: GetCollectionPushForItem :one
+SELECT * FROM dav_pushes WHERE collection_id = sqlc.arg(collection_id) AND item_kind = sqlc.arg(item_kind)
+    AND event_id = sqlc.arg(item_id) LIMIT 1;
 
 -- name: UpsertDAVPush :exec
-INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary,
+INSERT INTO dav_pushes (collection_id, href, workspace_id, connection_id, item_kind, event_id, op, base_etag, ical, summary,
     next_attempt_at, updated_at)
-VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(event_id),
+VALUES (sqlc.arg(collection_id), sqlc.arg(href), sqlc.arg(workspace_id), sqlc.arg(connection_id), sqlc.arg(item_kind), sqlc.arg(event_id),
     sqlc.arg(op), sqlc.arg(base_etag), sqlc.arg(ical), sqlc.arg(summary), sqlc.arg(now), sqlc.arg(now))
-ON CONFLICT (collection_id, href) DO UPDATE SET event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
+ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, event_id = excluded.event_id, op = excluded.op, ical = excluded.ical,
     summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
@@ -247,9 +263,9 @@ UPDATE dav_pushes SET next_attempt_at = sqlc.arg(now) WHERE connection_id = sqlc
 DELETE FROM dav_pushes WHERE collection_id = ?;
 
 -- name: CreateSyncConflict :exec
-INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, event_id, summary, reason, detail,
+INSERT INTO sync_conflicts (id, workspace_id, connection_id, collection_id, href, item_kind, event_id, summary, reason, detail,
     local_op, local_ical, remote_ical, remote_etag, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListSyncConflicts :many
 SELECT * FROM sync_conflicts WHERE workspace_id = sqlc.arg(workspace_id) AND connection_id = sqlc.arg(connection_id)
@@ -338,3 +354,14 @@ DELETE FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?;
 
 -- name: DeleteExpiredSyncOAuthGrants :exec
 DELETE FROM sync_oauth_grants WHERE expires_at <= ?;
+
+-- name: SampleAddressBookCardHead :one
+-- The start of one person card in an Address Book, enough to read its VERSION.
+SELECT CAST(substr(card, 1, 512) AS TEXT) AS head FROM contacts
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+ORDER BY id LIMIT 1;
+
+-- name: SampleAddressBookGroupHead :one
+SELECT CAST(substr(card, 1, 512) AS TEXT) AS head FROM contact_groups
+WHERE workspace_id = sqlc.arg(workspace_id) AND address_book_id = sqlc.arg(address_book_id)
+ORDER BY id LIMIT 1;

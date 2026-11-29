@@ -22,18 +22,20 @@ type SyncConflictResource struct {
 	ID           string `json:"id"`
 	ConnectionID string `json:"connection_id"`
 	CollectionID string `json:"collection_id"`
-	EventID      string `json:"event_id" doc:"The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it."`
+	Kind         string `json:"kind" enum:"event,contact,group" doc:"What the change was made to: an event, a Contact or a Contact Group."`
+	ItemID       string `json:"item_id" doc:"The local event, Contact or Contact Group that now shows the provider's copy. Empty when the provider deleted it."`
+	EventID      string `json:"event_id" doc:"The local event the change was made to. It now shows the provider's copy, or is gone when the provider deleted it. Empty for Contacts and Contact Groups; use item_id."`
 	Summary      string `json:"summary"`
 	Reason       string `json:"reason" enum:"changed_remotely,deleted_remotely,rejected"`
 	Detail       string `json:"detail,omitempty"`
-	LocalOp      string `json:"local_op" enum:"put,delete" doc:"Whether the unsent local change saved or deleted the event."`
+	LocalOp      string `json:"local_op" enum:"put,delete" doc:"Whether the unsent local change saved or deleted the item."`
 	CreatedAt    string `json:"created_at"`
 }
 
 type SyncConflictDocument struct {
 	SyncConflictResource
-	LocalICalendar  string `json:"local_icalendar" doc:"The local copy that was not sent. For a local delete, the last local copy."`
-	RemoteICalendar string `json:"remote_icalendar" doc:"The provider's copy, now live in Outpost. Empty when the provider deleted it."`
+	LocalICalendar  string `json:"local_icalendar" doc:"The local copy that was not sent: iCalendar for an event, a vCard for a Contact or Contact Group. For a local delete, the last local copy."`
+	RemoteICalendar string `json:"remote_icalendar" doc:"The provider's copy, now live in Outpost, in the same format as local_icalendar. Empty when the provider deleted it."`
 }
 
 type syncConflictOutput struct {
@@ -49,14 +51,18 @@ type syncReadOnlyInput struct {
 }
 
 func conflictJSON(row sqlcgen.SyncConflict) SyncConflictResource {
-	return SyncConflictResource{
-		ID: row.ID, ConnectionID: row.ConnectionID, CollectionID: row.CollectionID, EventID: row.EventID,
+	out := SyncConflictResource{
+		ID: row.ID, ConnectionID: row.ConnectionID, CollectionID: row.CollectionID, Kind: row.ItemKind, ItemID: row.EventID,
 		Summary: row.Summary, Reason: row.Reason, Detail: row.Detail, LocalOp: row.LocalOp, CreatedAt: row.CreatedAt,
 	}
+	if row.ItemKind == itemEvent {
+		out.EventID = row.EventID
+	}
+	return out
 }
 
 func registerDAVConflicts(api huma.API, deps Dependencies) {
-	connectionReadOnly := syncOperation("setSyncConnectionReadOnly", http.MethodPost, syncConnectionsPath+"/{id}/read-only", "Stop or allow changes to every Calendar of a provider account")
+	connectionReadOnly := syncOperation("setSyncConnectionReadOnly", http.MethodPost, syncConnectionsPath+"/{id}/read-only", "Stop or allow changes to every Calendar and Address Book of a provider account")
 	connectionReadOnly.DefaultStatus = http.StatusNoContent
 	huma.Register(api, connectionReadOnly, func(ctx context.Context, in *syncReadOnlyInput) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
@@ -82,7 +88,7 @@ func registerDAVConflicts(api huma.API, deps Dependencies) {
 		})
 	})
 
-	collectionReadOnly := syncOperation("setSyncCollectionReadOnly", http.MethodPost, syncCollectionsPath+"/{id}/read-only", "Stop or allow changes to one provider Calendar")
+	collectionReadOnly := syncOperation("setSyncCollectionReadOnly", http.MethodPost, syncCollectionsPath+"/{id}/read-only", "Stop or allow changes to one provider Calendar or Address Book")
 	collectionReadOnly.DefaultStatus = http.StatusNoContent
 	huma.Register(api, collectionReadOnly, func(ctx context.Context, in *syncReadOnlyInput) (*struct{}, error) {
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {

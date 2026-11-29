@@ -123,6 +123,9 @@ func noteDAVDelete(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, e
 
 func savePush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, push sqlcgen.UpsertDAVPushParams) error {
 	push.CollectionID, push.WorkspaceID, push.ConnectionID, push.Now = collection.ID, collection.WorkspaceID, collection.ConnectionID, davNow(deps)
+	if push.ItemKind == "" {
+		push.ItemKind = itemEvent
+	}
 	if err := q.UpsertDAVPush(ctx, push); err != nil {
 		return err
 	}
@@ -196,7 +199,7 @@ func pushDAV(ctx context.Context, deps Dependencies, job jobs.Job, session *davS
 			if err != nil {
 				return err
 			}
-			if fresh.CalendarID != collection.CalendarID || !fresh.CalendarID.Valid {
+			if !davFollowed(fresh) || fresh.CalendarID != collection.CalendarID || fresh.AddressBookID != collection.AddressBookID {
 				return nil // Unfollowed during the upload.
 			}
 			if err := recordPush(ctx, deps, q, fresh, push, result); err != nil {
@@ -207,7 +210,7 @@ func pushDAV(ctx context.Context, deps Dependencies, job jobs.Job, session *davS
 		})
 		if err != nil || !recorded {
 			// Not recording means the job no longer owns the connection, or
-			// the Calendar went away: leave the change for whoever does.
+			// the Calendar or Address Book went away: leave the change for whoever does.
 			return err
 		}
 	}
@@ -229,7 +232,7 @@ func sendPush(ctx context.Context, session *davSession, collection sqlcgen.DavCo
 		}
 		var rejected providersync.RejectedError
 		if errors.Is(err, providersync.ErrPrecondition) || errors.As(err, &rejected) || (err == nil && push.Op == pushPut && result.etag == "") {
-			objects, readErr := client.Multiget(ctx, providersync.PillarCalendar, collection.Href, []string{push.Href})
+			objects, readErr := client.Multiget(ctx, providersync.Pillar(collection.Pillar), collection.Href, []string{push.Href})
 			switch {
 			case readErr != nil && err == nil:
 				// The upload worked, but without its new version a later
@@ -263,13 +266,13 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		switch {
 		case sent.Op == pushDelete && result.remote == nil:
 			return recordUploaded(ctx, deps, q, collection, sent, "")
-		case sent.Op == pushPut && result.remote != nil && calendar.SameRemote(result.remote.Data, sent.Ical):
+		case sent.Op == pushPut && result.remote != nil && sameRemote(sent.ItemKind, result.remote.Data, sent.Ical):
 			// An earlier attempt already landed before Outpost could record it.
 			return recordUploaded(ctx, deps, q, collection, sent, result.remote.ETag)
 		case result.remote == nil:
-			return keepRemote(ctx, deps, q, collection, sent, nil, conflictDeleted, "The event was deleted on the provider.")
+			return keepRemote(ctx, deps, q, collection, sent, nil, conflictDeleted, deletedRemotely(sent.ItemKind))
 		default:
-			return keepRemote(ctx, deps, q, collection, sent, result.remote, conflictChanged, "The event changed on the provider.")
+			return keepRemote(ctx, deps, q, collection, sent, result.remote, conflictChanged, changedRemotely(sent.ItemKind))
 		}
 	case errors.As(result.err, &rejected):
 		return keepRemote(ctx, deps, q, collection, sent, result.remote, conflictRejected, result.err.Error())
@@ -290,48 +293,57 @@ func recordUploaded(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	var live bool
+	switch {
+	case sent.ItemKind != itemEvent && sent.ItemKind != "":
+		live, err = recordCardUploaded(ctx, q, collection, sent, etag)
+	case sent.Op == pushDelete:
+		err = q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href})
+	default:
+		live, err = recordEventUploaded(ctx, q, collection, sent, etag)
+	}
+	if err != nil {
+		return err
+	}
 	if sent.Op == pushDelete {
-		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
-			return err
-		}
-		if pending && fresh.Revision == sent.Revision {
-			return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href})
-		}
-		if pending {
-			return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: "", CollectionID: collection.ID, Href: sent.Href})
-		}
-		return nil
-	}
-	eventID := sql.NullString{}
-	if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
-		eventID = sql.NullString{String: event.ID, Valid: true}
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if err := q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
-		CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID,
-	}); err != nil {
-		return err
+		etag = ""
 	}
 	switch {
 	case pending && fresh.Revision == sent.Revision:
 		return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href})
 	case pending:
 		return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: etag, CollectionID: collection.ID, Href: sent.Href})
-	case !eventID.Valid:
-		// The event was removed locally while it was being created on the
+	case sent.Op == pushPut && !live:
+		// The item was removed locally while it was being created on the
 		// provider: remove the new provider copy too.
 		return savePush(ctx, deps, q, collection, sqlcgen.UpsertDAVPushParams{
-			Href: sent.Href, EventID: sent.EventID, Op: pushDelete, BaseEtag: etag, Ical: sent.Ical, Summary: sent.Summary,
+			Href: sent.Href, ItemKind: sent.ItemKind, EventID: sent.EventID, Op: pushDelete, BaseEtag: etag, Ical: sent.Ical, Summary: sent.Summary,
 		})
 	}
 	return nil
+}
+
+// recordEventUploaded stores the provider version of an uploaded event. It
+// reports whether the event still lives in the Calendar.
+func recordEventUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) (bool, error) {
+	eventID := sql.NullString{}
+	if event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID}); err == nil && event.CalendarID == collection.CalendarID.String {
+		eventID = sql.NullString{String: event.ID, Valid: true}
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	return eventID.Valid, q.UpsertDAVObject(ctx, sqlcgen.UpsertDAVObjectParams{
+		CollectionID: collection.ID, Href: sent.Href, Etag: etag, Kind: "event", EventID: eventID,
+	})
 }
 
 // keepRemote settles a change the provider did not take: the provider copy
 // becomes the live local copy and the local edit is saved as a Sync Conflict.
 func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
 	remote *providersync.Object, reason, detail string) error {
+	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
+		return keepRemoteCard(ctx, deps, q, collection, sent, remote, reason, detail)
+	}
 	ctx = withoutDAVPush(ctx)
 	calendarID := collection.CalendarID.String
 	event, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: collection.WorkspaceID, ID: sent.EventID})
@@ -412,7 +424,7 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 	}
 	return q.CreateSyncConflict(ctx, sqlcgen.CreateSyncConflictParams{
 		ID: conflictID, WorkspaceID: collection.WorkspaceID, ConnectionID: collection.ConnectionID, CollectionID: collection.ID,
-		Href: sent.Href, EventID: event.ID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
+		Href: sent.Href, ItemKind: itemEvent, EventID: event.ID, Summary: summary, Reason: reason, Detail: detail, LocalOp: sent.Op,
 		LocalIcal: local, RemoteIcal: remoteRaw, RemoteEtag: remoteETag, CreatedAt: davNow(deps),
 	})
 }
@@ -468,12 +480,12 @@ func settleIncoming(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	switch {
 	case remote == nil && push.Op == pushDelete:
 		return true, recordUploaded(withoutDAVPush(ctx), deps, q, collection, push, "")
-	case remote != nil && push.Op == pushPut && calendar.SameRemote(remote.Data, push.Ical):
+	case remote != nil && push.Op == pushPut && sameRemote(push.ItemKind, remote.Data, push.Ical):
 		return true, recordUploaded(withoutDAVPush(ctx), deps, q, collection, push, remote.ETag)
 	case remote == nil:
-		return true, keepRemote(ctx, deps, q, collection, push, nil, conflictDeleted, "The event was deleted on the provider.")
+		return true, keepRemote(ctx, deps, q, collection, push, nil, conflictDeleted, deletedRemotely(push.ItemKind))
 	default:
-		return true, keepRemote(ctx, deps, q, collection, push, remote, conflictChanged, "The event changed on the provider.")
+		return true, keepRemote(ctx, deps, q, collection, push, remote, conflictChanged, changedRemotely(push.ItemKind))
 	}
 }
 
@@ -495,21 +507,40 @@ func delayDuePushes(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	return nil
 }
 
+func deletedRemotely(kind string) string {
+	return "The " + itemNoun(kind) + " was deleted on the provider."
+}
+
+func changedRemotely(kind string) string {
+	return "The " + itemNoun(kind) + " changed on the provider."
+}
+
 func pushSummary(failed int) string {
 	return fmt.Sprintf("%d %s could not be sent to the provider yet. Outpost will try again.", failed, plural(failed, "change", "changes"))
 }
 
 // davReadOnly reports whether Outpost must not change a followed collection:
-// it is an Address Book, which always mirrors read-only; the provider denies
-// write access; or the User turned writing off for the account or the
-// Calendar.
+// the provider denies write access, or the User turned writing off for the
+// account or the Calendar or Address Book.
 func davReadOnly(collection sqlcgen.DavCollection, connectionReadOnly bool) bool {
-	return davContacts(collection) || connectionReadOnly || collection.ReadOnly || !collection.RemoteWritable
+	return connectionReadOnly || collection.ReadOnly || !collection.RemoteWritable
 }
 
-// applyDAVAccess keeps a mirror Calendar's read-only flag in step with the
-// provider's permissions and the User's switches.
+// applyDAVAccess keeps a mirror Calendar's or Address Book's read-only flag in
+// step with the provider's permissions and the User's switches.
 func applyDAVAccess(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, connectionReadOnly bool) error {
+	if collection.AddressBookID.Valid {
+		book, err := q.SetAddressBookReadOnly(ctx, sqlcgen.SetAddressBookReadOnlyParams{
+			WorkspaceID: collection.WorkspaceID, ID: collection.AddressBookID.String, ReadOnly: davReadOnly(collection, connectionReadOnly),
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // Unchanged.
+		}
+		if err != nil {
+			return err
+		}
+		return recordAddressBook(ctx, deps, q, book.WorkspaceID, book.ID, wsync.OpUpsert)
+	}
 	if !collection.CalendarID.Valid {
 		return nil
 	}
