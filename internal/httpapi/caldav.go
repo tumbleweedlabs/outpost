@@ -249,8 +249,12 @@ func (d calDAVRequest) serve(w http.ResponseWriter, r *http.Request) error {
 	switch r.Method {
 	case http.MethodOptions:
 		if d.target.kind >= davCalendarResource {
-			if _, err := d.calendar(r.Context(), d.store.Queries()); err != nil {
+			cal, err := d.calendar(r.Context(), d.store.Queries())
+			if err != nil {
 				return err
+			}
+			if cal.ReadOnly {
+				allow = strings.TrimSuffix(allow, ", PUT, DELETE")
 			}
 		}
 		w.Header().Set("Allow", allow)

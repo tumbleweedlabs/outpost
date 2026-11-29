@@ -9,10 +9,10 @@ FROM app_passwords a JOIN users u ON u.id = a.user_id JOIN workspaces w ON w.use
 WHERE a.id = ? AND a.user_id = ? AND w.id = sqlc.arg(workspace_id) AND u.status = 'active';
 
 -- name: ListDAVCalendars :many
-SELECT * FROM calendars WHERE workspace_id = ? ORDER BY slug;
+SELECT * FROM calendars WHERE dav_exposed AND workspace_id = ? ORDER BY slug;
 
 -- name: GetDAVCalendar :one
-SELECT * FROM calendars WHERE workspace_id = ? AND slug = ?;
+SELECT * FROM calendars WHERE dav_exposed AND workspace_id = ? AND slug = ?;
 
 -- name: GetDAVCalendarEvent :one
 SELECT * FROM calendar_events

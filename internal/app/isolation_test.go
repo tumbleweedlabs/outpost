@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os/exec"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -55,6 +57,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	discovered := authenticatedIDOperations(t)
 	attachment := t.TempDir()
 	cases := map[isolationOperation]idIsolationCase{
+		{http.MethodPost, connectionsPath + "/{id}/refresh"}:      {target: subscriptionIsolationTarget, allowed: 202},
+		{http.MethodGet, connectionsPath + "/{id}/disconnect"}:    {target: subscriptionIsolationTarget, allowed: 200},
+		{http.MethodPost, connectionsPath + "/{id}/disconnect"}:   {target: subscriptionIsolationTarget, allowed: 204},
 		{http.MethodPost, calendarImportsPath + "/preview"}:       {target: calendarImportIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarImportsPath}:                    {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
 		{http.MethodGet, calendarsPath + "/{id}/export"}:          {target: calendarIsolationTarget, allowed: http.StatusOK},
@@ -618,7 +623,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		t.FailNow()
 	}
 
-	f := newIsolationFixture(t)
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(outbound.Network{
+		LookupIP: func(context.Context, string, string) ([]netip.Addr, error) { return nil, nil },
+	}))
 	createOrdinaryDriveFolders(t, f)
 	for operation, test := range cases {
 		t.Run(operation.method+" "+operation.path, func(t *testing.T) {
@@ -666,6 +673,19 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 			check(f.aliceCookie, test.allowed, "")
 		})
 	}
+}
+
+func subscriptionIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	job := submitSubscription(t, f, "https://fixture.example.test/feed", "")
+	doneFeedJob(t, f, job, "failed")
+	for _, connection := range listConnections(t, f, f.aliceCookie) {
+		if connection.JobID == job {
+			return isolationTarget{id: connection.ID, payload: map[string]int{"expected_events": 0}}
+		}
+	}
+	t.Fatal("subscription not listed")
+	return isolationTarget{}
 }
 
 func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {

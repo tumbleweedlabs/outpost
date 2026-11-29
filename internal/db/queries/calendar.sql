@@ -9,7 +9,7 @@ SELECT * FROM calendars WHERE workspace_id = ? AND id = ?;
 SELECT * FROM calendars WHERE workspace_id = sqlc.arg(workspace_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(page_size);
 
 -- name: UpdateCalendar :one
-UPDATE calendars SET name = sqlc.arg(name), color = sqlc.arg(color), hidden = sqlc.arg(hidden), version = version + 1,
+UPDATE calendars SET name = sqlc.arg(name), color = sqlc.arg(color), hidden = sqlc.arg(hidden), dav_exposed = sqlc.arg(dav_exposed), version = version + 1,
     dav_color_alpha = CASE WHEN color != sqlc.arg(color) THEN 'FF' ELSE dav_color_alpha END,
     dav_symbolic_color = CASE WHEN color != sqlc.arg(color) THEN '' ELSE dav_symbolic_color END
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) RETURNING *;

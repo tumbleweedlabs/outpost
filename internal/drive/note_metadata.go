@@ -24,9 +24,8 @@ import (
 const maxIndexedNoteBytes = 2 << 20
 
 type NoteTag struct {
-	Path string `json:"path"
-	"strconv" doc:"Normalized tag path without a leading hash."`
-	Count int `json:"count" doc:"Distinct Notes with this tag or one of its descendants."`
+	Path  string `json:"path" doc:"Normalized tag path without a leading hash."`
+	Count int    `json:"count" doc:"Distinct Notes with this tag or one of its descendants."`
 }
 
 type NoteTagList struct {

@@ -560,7 +560,7 @@ func TestCalDAVSyncForwardUpgradeHTTP(t *testing.T) {
 	version := ""
 	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
 		name := entry.Name()
-		if entry.IsDir() || name >= "00033_" {
+		if entry.IsDir() || name >= "00034_" {
 			continue
 		}
 		raw, err := fs.ReadFile(db.MigrationsFS(), name)

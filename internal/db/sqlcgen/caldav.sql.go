@@ -30,7 +30,7 @@ func (q *Queries) GetActiveDAVAppPasswordAccess(ctx context.Context, arg GetActi
 }
 
 const getDAVCalendar = `-- name: GetDAVCalendar :one
-SELECT id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE workspace_id = ? AND slug = ?
+SELECT id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE dav_exposed AND workspace_id = ? AND slug = ?
 `
 
 type GetDAVCalendarParams struct {
@@ -49,6 +49,9 @@ func (q *Queries) GetDAVCalendar(ctx context.Context, arg GetDAVCalendarParams) 
 		&i.Version,
 		&i.Color,
 		&i.Hidden,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
+		&i.DavExposed,
 		&i.DavRevision,
 		&i.DavColorAlpha,
 		&i.DavSymbolicColor,
@@ -328,7 +331,7 @@ func (q *Queries) ListDAVCalendarQuerySources(ctx context.Context, arg ListDAVCa
 }
 
 const listDAVCalendars = `-- name: ListDAVCalendars :many
-SELECT id, workspace_id, slug, name, version, color, hidden, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE workspace_id = ? ORDER BY slug
+SELECT id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed, dav_revision, dav_color_alpha, dav_symbolic_color, dav_order FROM calendars WHERE dav_exposed AND workspace_id = ? ORDER BY slug
 `
 
 func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]Calendar, error) {
@@ -348,6 +351,9 @@ func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]C
 			&i.Version,
 			&i.Color,
 			&i.Hidden,
+			&i.SyncConnectionID,
+			&i.ReadOnly,
+			&i.DavExposed,
 			&i.DavRevision,
 			&i.DavColorAlpha,
 			&i.DavSymbolicColor,

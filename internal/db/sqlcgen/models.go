@@ -48,17 +48,20 @@ type AuditLog struct {
 }
 
 type Calendar struct {
-	ID               string `json:"id"`
-	WorkspaceID      string `json:"workspace_id"`
-	Slug             string `json:"slug"`
-	Name             string `json:"name"`
-	Version          int64  `json:"version"`
-	Color            string `json:"color"`
-	Hidden           bool   `json:"hidden"`
-	DavRevision      int64  `json:"dav_revision"`
-	DavColorAlpha    string `json:"dav_color_alpha"`
-	DavSymbolicColor string `json:"dav_symbolic_color"`
-	DavOrder         int64  `json:"dav_order"`
+	ID               string         `json:"id"`
+	WorkspaceID      string         `json:"workspace_id"`
+	Slug             string         `json:"slug"`
+	Name             string         `json:"name"`
+	Version          int64          `json:"version"`
+	Color            string         `json:"color"`
+	Hidden           bool           `json:"hidden"`
+	SyncConnectionID sql.NullString `json:"sync_connection_id"`
+	ReadOnly         bool           `json:"read_only"`
+	DavExposed       bool           `json:"dav_exposed"`
+	DavRevision      int64          `json:"dav_revision"`
+	DavColorAlpha    string         `json:"dav_color_alpha"`
+	DavSymbolicColor string         `json:"dav_symbolic_color"`
+	DavOrder         int64          `json:"dav_order"`
 }
 
 type CalendarDavChange struct {
@@ -83,6 +86,15 @@ type CalendarEvent struct {
 	EndsAt              string         `json:"ends_at"`
 	UnresolvedEndZone   string         `json:"unresolved_end_zone"`
 	DavName             sql.NullString `json:"dav_name"`
+}
+
+type CalendarSubscription struct {
+	ConnectionID     string `json:"connection_id"`
+	Origin           string `json:"origin"`
+	SourceCipher     string `json:"source_cipher"`
+	ValidatorUrlHash string `json:"validator_url_hash"`
+	Etag             string `json:"etag"`
+	LastModified     string `json:"last_modified"`
 }
 
 type Contact struct {
@@ -525,6 +537,24 @@ type ShareLink struct {
 	CreatedAt          string         `json:"created_at"`
 	UpdatedAt          string         `json:"updated_at"`
 	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
+}
+
+type SyncConnection struct {
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspace_id"`
+	Kind          string         `json:"kind"`
+	State         string         `json:"state"`
+	Detail        string         `json:"detail"`
+	LastAttemptAt string         `json:"last_attempt_at"`
+	LastSuccessAt string         `json:"last_success_at"`
+	JobID         sql.NullString `json:"job_id"`
+}
+
+type SyncProviderSetting struct {
+	Singleton          int64  `json:"singleton"`
+	FeedPollMinutes    int64  `json:"feed_poll_minutes"`
+	PrivateOriginsJson string `json:"private_origins_json"`
+	Revision           int64  `json:"revision"`
 }
 
 type User struct {
