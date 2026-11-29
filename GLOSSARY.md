@@ -74,3 +74,11 @@ _Avoid_: Merge conflict, sync error, duplicate copy
 **Contact Group**:
 A named set of contacts scoped to a single Address Book, stored natively as a separate group vCard locally or mapped to the upstream provider's native group model on a Sync Connection.
 _Avoid_: Label, tag, distribution list
+
+**Spec Branch**:
+The shared git branch (`spec/<issue>-<slug>`) that every ticket of one spec is merged into as it finishes, and that lands on `master` as a single PR. The spec issue names it on its `Branch:` line.
+_Avoid_: Integration branch, feature branch, dev branch
+
+**Critic Review**:
+The one review each ticket gets before it joins its Spec Branch, done by a capable model from a different provider than the one that wrote the code.
+_Avoid_: Ticket review, Opus review, code review

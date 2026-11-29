@@ -1,53 +1,160 @@
-# Landing a ticket
+# Landing work
 
-Each ticket lands as its own PR
-([ADR-0022](../adr/0022-each-ticket-lands-as-its-own-pr.md)), advanced by the
-landing queue
-([ADR-0024](../adr/0024-a-landing-queue-runs-one-ci-pass-per-ticket.md)). The
-`Protect master` ruleset requires a PR whose branch is up to date with
-`master` and passing `go` and `contract` checks. Opening a PR runs no CI: the
-queue dispatches the one required pass when the PR reaches the front, freshly
-updated from `master`. GitHub's native merge queue is unavailable for this
-private repository; `advance-queue.yml` fills that role.
+A spec is built on a spec branch and lands on `master` as one PR, advanced by
+the landing queue
+([ADR-0024](../adr/0024-specs-land-as-one-pr-through-the-landing-queue.md)).
+Pushing to a spec branch runs no CI, and neither does opening a PR: the queue
+dispatches the one required `go` + `contract` pass when the PR reaches the
+front, freshly updated from `master`. The `Protect master` ruleset requires
+those two checks on a branch that is up to date with `master`. GitHub's native
+merge queue is unavailable for this private repository; `advance-queue.yml`
+fills that role.
+
+In the commands below, `<spec branch>` is the name on the spec issue's
+`Branch:` line, such as `spec/168-v0.2.0-alpha`.
 
 ## Start
 
 First look for open PRs labeled `parked` or `needs-integration` and repair
-those — they are closer to done than anything you would start. Then pick a
-ticket that is unblocked: every issue it is blocked by is closed by a merged
-PR. Work on unblocked tickets in parallel freely. A ticket with an open
-dependency waits; it never starts from another ticket's branch.
+those — they are closer to done than anything you would start.
 
-## Verify and review
+**Find the spec branch.** A ticket's spec is its parent issue:
+
+```sh
+gh issue view <ticket> -R tumbleweedlabs/outpost --json parent --jq .parent.number
+gh issue view <spec> -R tumbleweedlabs/outpost --json body --jq .body | grep -m1 '^Branch:'
+```
+
+A ticket with no parent is a one-off: see [One-off tickets](#one-off-tickets).
+
+**Start a spec branch** when the spec has none yet, usually right after it is
+split into tickets:
+
+```sh
+git fetch origin
+git push origin origin/master:refs/heads/spec/<issue>-<slug>
+```
+
+Then put ``Branch: `spec/<issue>-<slug>` `` on the first line of the spec
+issue's body.
+
+**Pick an unblocked ticket.** A ticket is ready when every issue it is blocked
+by is closed, or is open with the `on-spec-branch` label on the same spec
+branch. List the open blockers and check each one's labels:
+
+```sh
+gh issue view <ticket> -R tumbleweedlabs/outpost --json blockedBy \
+  --jq '.blockedBy.nodes[] | select(.state == "OPEN") | .number'
+gh issue view <blocker> -R tumbleweedlabs/outpost --json labels --jq '[.labels[].name]'
+```
+
+Work on unblocked tickets in parallel freely. A ticket with a blocker that is
+not on the spec branch yet waits; it never starts from another ticket's branch.
+
+**Bring the spec branch up to `master`** before a wave of tickets starts: see
+[Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
+
+**Create the ticket worktree** from GitHub's copy of the spec branch:
+
+```sh
+git fetch origin
+git worktree add <path> -b feat/<ticket>-<slug> origin/<spec branch>
+```
+
+## Verify and review a ticket
 
 Develop in the ticket worktree. Run the closest Go package, real-HTTP test or
-Chromium scenario while iterating. Before review, verify each affected layer.
-For changes spanning layers, builds, CI or uncertain scope, run the full
-[local preflight](../../README.md#local-verification). The preflight is the
-only verification before the queue's single CI pass, so don't skimp on it —
-and remember CI builds only what you commit and push. Then run
-`make check-new-tests BASE=origin/master`, which reruns the tests you added or
-changed until a flaky one shows itself; a flake caught here costs minutes,
-one caught in the queue costs a parked PR. Settle the one ticket review,
-recheck the affected behavior and commit.
+Chromium scenario while iterating. Before review, verify each layer the ticket
+touches. Then run `make check-new-tests BASE=origin/<spec branch>`, which
+reruns the tests you added or changed until a flaky one shows itself. Nothing
+runs in CI until the spec PR, so a flake caught here costs minutes and one
+caught there parks the whole spec.
 
-If the ticket adds a migration, run `git fetch origin` and
-`scripts/renumber-migrations origin/master` before opening the PR (see
-[Renumber a migration](#renumber-a-migration)), so it doesn't start out
-colliding with one `master` already has.
+Settle the one critic review (`AGENTS.md`), recheck the affected behavior and
+commit.
 
-## Publish and merge
+## Put a ticket on the spec branch
 
-1. Push the branch and open the PR: `Closes #<issue>`, plus `Part of #<parent>`
-   for a leaf of an umbrella spec.
-2. Arm auto-merge: `gh pr merge <n> -R tumbleweedlabs/outpost --auto --merge
+**Working alone**, in the ticket worktree:
+
+```sh
+git fetch origin
+git -c rerere.enabled=false merge origin/<spec branch>
+# if the merge brought anything in: renumber a colliding migration (below),
+# regenerate contracts, and re-run the checks the merge affects
+git push origin HEAD:<spec branch>
+```
+
+If the push is rejected, another ticket landed on the spec branch first: run
+the same four steps again. The spec branch only moves forward, so never
+force-push it.
+
+**Under an orchestrator**, the worker commits on its ticket branch, merges
+`origin/<spec branch>` in as above, and reports back without pushing. The
+orchestrator merges the ticket branch into its checkout of the spec branch
+with `git -c rerere.enabled=false merge --no-ff feat/<ticket>-<slug>`, pushes,
+and checks the two copies match before it starts another worker:
+
+```sh
+git push origin <spec branch>
+git fetch origin
+test "$(git rev-parse <spec branch>)" = "$(git rev-parse origin/<spec branch>)"
+```
+
+New worktrees start from GitHub's copy, so a merge that was not pushed is
+invisible to the next worker.
+
+Either way, finish the ticket:
+
+```sh
+gh issue edit <ticket> -R tumbleweedlabs/outpost --add-label on-spec-branch
+gh issue comment <ticket> -R tumbleweedlabs/outpost --body "On <spec branch> at <commit>."
+```
+
+The ticket stays open until the spec PR merges. Write the completion report,
+then remove the ticket worktree and delete the ticket branch.
+
+## Merge `master` into the spec branch
+
+Do this before each wave of tickets and before opening the spec PR, in a
+worktree that has the spec branch checked out and matches `origin`:
+
+```sh
+git fetch origin
+git rev-list --count origin/<spec branch>..origin/master   # 0 means nothing to do
+git -c rerere.enabled=false merge origin/master
+scripts/renumber-migrations origin/master
+```
+
+Resolve conflicts as in
+[Resolve a conflict](#resolve-a-conflict-needs-integration), regenerate
+contracts if the merge touched them, run the checks for what the merge
+changed, and push. Tickets already in flight pick the merge up when they merge
+the spec branch in before pushing.
+
+## Open the spec PR
+
+Open it when the spec's tickets are on the branch, or earlier when the user
+asks to land what is there.
+
+1. [Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
+2. Run the full [local preflight](../../README.md#local-verification) and
+   `make check-new-tests BASE=origin/master`. The preflight is the only
+   verification of the whole spec before the queue's single CI pass, so don't
+   skimp on it — and remember CI builds only what you commit and push.
+3. Push the spec branch and open the PR against `master`. Its body has one
+   `Closes #<ticket>` line for each ticket on the branch (the open sub-issues
+   labeled `on-spec-branch`), and `Closes #<spec>` when every ticket of the
+   spec is on it. If the spec has tickets still to build, write
+   `Part of #<spec>` instead.
+4. Arm auto-merge: `gh pr merge <n> -R tumbleweedlabs/outpost --auto --merge
    --delete-branch`. Arming enrolls the PR in the landing queue. Passing `-R`
-   keeps `gh` from switching the ticket worktree to `master`, which is checked
-   out elsewhere. A merge commit keeps the reviewed commit reachable from
+   keeps `gh` from switching the worktree to `master`, which is checked out
+   elsewhere. A merge commit keeps the reviewed commits reachable from
    `master`; leave squash and rebase unused.
-3. Kick the queue once:
+5. Kick the queue once:
    `gh workflow run advance-queue.yml -R tumbleweedlabs/outpost`.
-4. Stop changing the branch — the queue drives from here. It updates the
+6. Stop changing the branch — the queue drives from here. It updates the
    branch when the PR reaches the front, dispatches the `go` + `contract` run,
    auto-merge lands it on green, and the merge advances the next PR. Keep
    watching the PR until it merges (in T3 Code, `watch_pull_request`); touch
@@ -56,16 +163,46 @@ colliding with one `master` already has.
      [Failed checks](#failed-checks);
    - the PR is labeled `needs-integration` → see
      [Resolve a conflict](#resolve-a-conflict-needs-integration).
-5. Confirm the merge and the issue closure, write the completion report, then
-   remove the ticket worktree.
+7. Confirm the merge and that the spec and every ticket closed, write the
+   completion report, then remove the spec worktree.
+
+A spec whose PR merged with tickets still to build gets its branch back the
+same way it started: cut `spec/<issue>-<slug>` from `origin/master` again
+under the same name.
+
+## One-off tickets
+
+A ticket with no parent spec (a bug, a flaky test, a small change that touches
+code) skips the spec branch. Build it in its own worktree on
+`feat/<issue>-<slug>` cut from `origin/master`, verify it, run
+`make check-new-tests BASE=origin/master`, and settle the one critic review.
+For changes spanning layers, builds, CI or uncertain scope, run the full local
+preflight. If it adds a migration, run `git fetch origin` and
+`scripts/renumber-migrations origin/master` first. Then push the branch, open
+a PR with `Closes #<issue>`, and follow steps 4–7 of
+[Open the spec PR](#open-the-spec-pr).
+
+## Straight to `master`
+
+A change that touches no code, tests, workflows or build files — `AGENTS.md`,
+`docs/`, `GLOSSARY.md`, `CHANGELOG.md`, `README.md` — needs no PR, CI run or
+critic review. Commit it on a branch cut from `origin/master` and push with
+`git push origin HEAD:master`. If the push is rejected because `master` moved,
+fetch, merge `origin/master` and push again.
+
+If GitHub rejects the push with "required status checks are expected", the
+ruleset is not letting direct pushes through. Leave the ruleset alone: push
+the branch, open a PR, and land it through the queue like a one-off ticket
+(steps 4–7 of [Open the spec PR](#open-the-spec-pr)), with no critic review.
+Tell the user, since they own the repository settings.
 
 ## Resolve a conflict (`needs-integration`)
 
-The queue merges `master` into branches server-side, so you merge by hand only
-when GitHub reports a conflict. Use
+The queue merges `master` into PR branches server-side, so on a PR you merge
+by hand only when GitHub reports a conflict. Use
 `git -c rerere.enabled=false merge origin/master`: this host enables rerere
 globally, and a stale recorded resolution can silently drop work from either
-side.
+side. The same goes for every merge into or out of a spec branch.
 
 - **Generated contracts** (`api/openapi.json`, `web/src/api/schema.d.ts`,
   `internal/db/sqlcgen/**`): take either side, then regenerate with
@@ -75,25 +212,27 @@ side.
 - **Other conflicts**: resolve them so both sides keep their behavior.
 
 Recheck the affected behavior and push. The queue clears the label and
-re-queues the PR on its own. An integration fix keeps the ticket's one review.
+re-queues the PR on its own. An integration fix earns no new critic review.
 
 ## Renumber a migration
 
-Migration numbers are provisional until the ticket lands
+Migration numbers are provisional until the work lands on `master`
 ([ADR-0025](../adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)).
-Two PRs that each add migration `000NN` merge without a git conflict, so the
-clash shows up as a failed `TestMigrationNumbersUniqueAndContiguous` and a
-parked PR. To fix it, in the ticket worktree:
+Two branches that each add migration `000NN` merge without a git conflict, so
+the clash shows up as a failed `TestMigrationNumbersUniqueAndContiguous`.
+Renumber after every merge that brings in someone else's migrations. Here
+`<base>` is the branch you just merged in: `origin/<spec branch>` in a ticket
+worktree, `origin/master` on a spec branch or a one-off ticket.
 
-1. `git fetch origin` and `git -c rerere.enabled=false merge origin/master`.
-2. `scripts/renumber-migrations origin/master`. It renames the branch's new
-   migrations to the numbers after `master`'s highest, keeping their order,
+1. `git fetch origin` and `git -c rerere.enabled=false merge <base>`.
+2. `scripts/renumber-migrations <base>`. It renames the branch's new
+   migrations to the numbers after the base's highest, keeping their order,
    and does nothing when nothing collides. If it stops because a file names an
    old filename or a bare `000NN` number, switch that reference to the migration's
    name (`testutil.MigrationsBefore(t, "<name>")`) and rerun.
 3. Regenerate sqlc: `go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`.
-4. Rerun `go test ./internal/db/` and the ticket's populated-upgrade test, then
-   commit and push.
+4. Rerun `go test ./internal/db/` and the populated-upgrade tests for the
+   renamed migrations, then commit and push.
 
 ## Failed checks
 
@@ -101,10 +240,10 @@ The queue reruns a failed pass once by itself. A second failure parks the PR
 (`parked` label, one comment naming the run) and the queue advances past it,
 so a red PR never blocks the line.
 
-- **`TestMigrationNumbersUniqueAndContiguous` failed**: another ticket took
-  your migration number first → [Renumber a migration](#renumber-a-migration).
+- **`TestMigrationNumbersUniqueAndContiguous` failed**: `master` took one of
+  your migration numbers first → [Renumber a migration](#renumber-a-migration).
 - **A test failed**: reproduce it locally with the focused test. If it fails,
-  fix it on the branch and push. If it passes locally, it failed twice up
+  fix it on the PR branch and push. If it passes locally, it failed twice up
   there, so don't shrug it off as flaky: look for an open
   `Flaky test: <package>.<Test>` issue from the nightly stress run (comment on
   it, or file the test fix as its own ticket if there is none), then rerun

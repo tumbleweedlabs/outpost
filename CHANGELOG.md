@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Tickets land through a queue with one CI pass per PR. Arm auto-merge and
-  the queue updates the branch, runs the required checks, and merges
-  (ADR-0024).
-- A ticket's migration takes the next free number when its branch is updated.
+- A spec's tickets are built on a shared spec branch and land as one PR
+  through a queue with one CI pass per PR. Arm auto-merge and the queue
+  updates the branch, runs the required checks, and merges. A critic model
+  from another provider reviews each ticket once (ADR-0024).
+- A migration takes the next free number when its branch is updated.
   `scripts/renumber-migrations origin/master` renames a colliding migration,
   and CI fails a branch with a duplicate or skipped number (ADR-0025).
 

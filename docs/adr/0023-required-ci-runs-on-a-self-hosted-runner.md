@@ -4,7 +4,7 @@ status: accepted
 
 # Required CI runs on a self-hosted runner
 
-[ADR-0022](0022-each-ticket-lands-as-its-own-pr.md) has each ticket land as its own PR, so every ticket pays for at least one full CI run, and every merge makes the other open PRs run again. On a 4-vCPU GitHub-hosted runner the race-enabled `go` job takes about 17 minutes end to end and `contract` about 7, and both count against Actions minutes. The development machine has 20 cores and warm caches, and runs the same Go suite in about 3 minutes.
+Every PR that lands on `master` pays for a full CI run ([ADR-0024](0024-specs-land-as-one-pr-through-the-landing-queue.md)). On a 4-vCPU GitHub-hosted runner the race-enabled `go` job takes about 17 minutes end to end and `contract` about 7, and both count against Actions minutes. The development machine has 20 cores and warm caches, and runs the same Go suite in about 3 minutes.
 
 ## Decision
 
