@@ -1,0 +1,88 @@
+name: Stress
+
+# Hunts flaky tests on master (#234). Runs the race-enabled Go suite three
+# times in shuffled order on the self-hosted runners, where minutes are free
+# (ADR-0023), and opens or updates one "Flaky test: <package>.<Test>" issue
+# per failing test. It is not a required check and blocks no merge: a red
+# test becomes an issue for triage, and the run stays green once the issues
+# are filed.
+on:
+  schedule:
+    # 12:17 UTC (04:17 Pacific): the 300 CI runs before Nov 29 started none
+    # between 11:00 and 17:00 UTC. The job holds one of the two runners while
+    # the race-enabled suite runs three times over, so a CI pass queued
+    # meanwhile runs its go and contract jobs one after the other.
+    - cron: "17 12 * * *"
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Go packages to stress (go test pattern)
+        required: false
+        default: ./...
+
+# One stress run at a time; a newer one waits rather than cancelling.
+concurrency:
+  group: stress-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  stress:
+    # Issues are about master; a dispatch on another branch does nothing.
+    if: ${{ github.ref == 'refs/heads/master' }}
+    runs-on: [self-hosted, outpost]
+    timeout-minutes: 75
+    env:
+      PACKAGES: ${{ inputs.packages || './...' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          # Self-hosted runners keep GOCACHE and GOMODCACHE warm on disk.
+          cache: false
+      - name: Stress the Go suite
+        id: stress
+        run: |
+          # Space-separated package patterns; none may start with "-", so the
+          # input cannot pass go test a flag.
+          patterns='^[A-Za-z0-9_.][A-Za-z0-9_./-]*( [A-Za-z0-9_.][A-Za-z0-9_./-]*)*$'
+          if ! [[ $PACKAGES =~ $patterns ]]; then
+            echo "::error::packages must be go test package patterns, got: $PACKAGES"
+            exit 1
+          fi
+          set +e
+          # internal/app takes about 7 minutes per race-enabled pass, so three
+          # passes need about 21; -timeout bounds each package's whole run.
+          # shellcheck disable=SC2086 # PACKAGES is a list of patterns
+          go test -race -count=3 -shuffle=on -json -timeout=45m $PACKAGES >"$RUNNER_TEMP/stress.json"
+          status=$?
+          set -e
+          echo "exit=$status" >>"$GITHUB_OUTPUT"
+          echo "go test exited $status"
+      - name: Open or update flaky-test issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GO_TEST_EXIT: ${{ steps.stress.outputs.exit }}
+        run: >-
+          go run ./scripts/flaky-issues
+          -input "$RUNNER_TEMP/stress.json"
+          -repo "$GITHUB_REPOSITORY"
+          -sha "$GITHUB_SHA"
+          -run-url "$RUN_URL"
+          -go-test-exit "$GO_TEST_EXIT"
+          -packages "$PACKAGES"
+      - name: Upload the go test -json output
+        if: ${{ !cancelled() && steps.stress.outputs.exit != '0' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stress-json
+          path: ${{ runner.temp }}/stress.json
+          retention-days: 14
