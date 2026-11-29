@@ -385,3 +385,76 @@ test('warns before a change that also deletes or adds Contacts at the provider',
   await move.getByLabel('Destination Address Book').selectOption({ label: 'Phone' });
   await expect(move).toContainText('They will be added to the provider account Phone syncs with.');
 });
+
+// Discovery is a page route; connecting, the DAV switches and the native
+// CardDAV requests run against the real backend.
+test('shows a followed Address Book to native DAV clients only after the User turns it on', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'dav-exposure@example.test',
+    password: 'outpost DAV exposure password',
+  });
+  const credential = await post<{ password: string }>(context, origin, '/me/app-passwords', { label: 'Phone' });
+  const { username, contacts_home_url } = await (await context.request.get('/api/v1/me/dav')).json() as
+    { username: string; contacts_home_url: string };
+  const auth = { Authorization: 'Basic ' + Buffer.from(username + ':' + credential.password).toString('base64') };
+  const home = new URL(contacts_home_url).pathname;
+  const native = (path: string, init: RequestInit = {}) => fetch(origin + path, { ...init, headers: { ...auth, ...init.headers } });
+  const listed = async () => {
+    const response = await native(home, { method: 'PROPFIND', headers: { Depth: '1' } });
+    expect(response.status).toBe(207);
+    return response.text();
+  };
+
+  await page.goto('/settings/sync-dav');
+  const server = 'https://dav.example.invalid/';
+  await page.route('**/api/v1/sync/connections/caldav/discover', (route) => route.fulfill({ json: {
+    address_books: [{ href: server + 'addressbooks/jane/people/', name: 'People' }],
+  } }));
+  const accounts = page.getByRole('form', { name: 'Connect an account' });
+  await accounts.getByRole('radio', { name: 'Other CalDAV server', exact: true }).check();
+  await accounts.getByLabel('Server URL').fill(server);
+  await accounts.getByLabel('Username').fill('jane@example.test');
+  await accounts.getByLabel('App password').fill('provider app password');
+  await accounts.getByRole('button', { name: 'Find calendars and address books' }).click();
+  await page.getByRole('form', { name: 'Found 0 calendars and 1 address book' }).getByRole('button', { name: 'Connect account' }).click();
+  await expect(page.getByText('Account connected. First sync queued.')).toBeVisible();
+
+  const books = await (await context.request.get('/api/v1/address-books')).json() as { items: { name: string; slug: string }[] };
+  const slug = books.items.find(({ name }) => name === 'People')!.slug;
+  const people = home + slug + '/';
+  // Off by default: not discoverable and not reachable directly.
+  expect(await listed()).not.toContain(people);
+  expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
+
+  const card = page.getByRole('article', { name: 'dav.example.invalid · jane@example.test' });
+  const settingsSwitch = card.getByRole('switch', { name: 'Show People to DAV clients' });
+  await expect(settingsSwitch).not.toBeChecked();
+  const setup = page.getByRole('region', { name: 'DAV client setup' });
+  await setup.getByText('Collection URLs for clients that ask for one').click();
+  await expect(setup.getByRole('textbox', { name: 'Address Book URL for People' })).toHaveCount(0);
+  await settingsSwitch.check();
+  await expect(settingsSwitch).toBeChecked();
+  await expect(setup.getByRole('textbox', { name: 'Address Book URL for People' })).toHaveValue(contacts_home_url + slug + '/');
+  expect(await listed()).toContain(people);
+  // The provider offered no writes, so native clients get a read-only book.
+  const put = await native(people + 'ada.vcf', {
+    method: 'PUT', body: 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada@example.test\r\nFN:Ada\r\nN:Ada;;;;\r\nEND:VCARD\r\n',
+    headers: { 'Content-Type': 'text/vcard', 'If-None-Match': '*' },
+  });
+  expect(put.status).toBe(403);
+
+  // The Contacts sidebar holds the same switch.
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'People · Read only' }).click();
+  const sidebarSwitch = page.getByRole('switch', { name: 'Show People to DAV clients' });
+  await expect(sidebarSwitch).toBeChecked();
+  // The switch flips at once; wait for the server to save the change.
+  const saved = page.waitForResponse((r) => r.url().endsWith('/dav-exposure') && r.request().method() === 'POST');
+  await sidebarSwitch.uncheck();
+  expect((await saved).status()).toBe(200);
+  await expect(sidebarSwitch).not.toBeChecked();
+  expect(await listed()).not.toContain(people);
+  expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
+  await page.goto('/settings/sync-dav');
+  await expect(card.getByRole('switch', { name: 'Show People to DAV clients' })).not.toBeChecked();
+});

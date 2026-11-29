@@ -402,8 +402,10 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: register Contact import job: %w", err)
 	}
+	// Jobs lets a sync run queue the next one for a change saved meanwhile.
 	if err := httpapi.RegisterCalendarSubscriptionJobs(jobsMgr, httpapi.Dependencies{
 		Store: i.DB, Clock: i.clock, Crypto: i.Crypto, SSE: i.SSE, ProviderNetwork: i.opts.ProviderNetwork, Config: i.Config,
+		Jobs: i.Jobs,
 	}); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register Calendar subscription jobs: %w", err)
