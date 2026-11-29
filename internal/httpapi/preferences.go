@@ -36,16 +36,17 @@ type capabilityOutput struct {
 			ShareMaxLifetimeHours int `json:"share_max_lifetime_hours" doc:"Maximum Share Link lifetime from creation or edit, or zero if uncapped."`
 		} `json:"limits"`
 		Features struct {
-			AppPasswords bool `json:"app_passwords"`
-			Calendar     bool `json:"calendar"`
-			Contacts     bool `json:"contacts"`
-			Drive        bool `json:"drive"`
-			DriveWrite   bool `json:"drive_write"`
-			DAV          bool `json:"dav"`
-			Uploads      bool `json:"uploads"`
-			Previews     bool `json:"previews"`
-			ShareLinks   bool `json:"share_links"`
-			SoftQuota    bool `json:"soft_quota"`
+			AppPasswords          bool `json:"app_passwords"`
+			Calendar              bool `json:"calendar"`
+			Contacts              bool `json:"contacts"`
+			Drive                 bool `json:"drive"`
+			DriveWrite            bool `json:"drive_write"`
+			DAV                   bool `json:"dav"`
+			Uploads               bool `json:"uploads"`
+			Previews              bool `json:"previews"`
+			ShareLinks            bool `json:"share_links"`
+			SoftQuota             bool `json:"soft_quota"`
+			CalendarSubscriptions bool `json:"calendar_subscriptions"`
 		} `json:"features"`
 		Drive struct {
 			Backend      string                         `json:"backend" enum:"local,s3"`
@@ -86,6 +87,7 @@ func registerPreferences(api huma.API, deps Dependencies) {
 		out.Body.Features.AppPasswords = true
 		out.Body.Features.Calendar = deps.Store != nil && deps.Store() != nil
 		out.Body.Features.Contacts = out.Body.Features.Calendar
+		out.Body.Features.CalendarSubscriptions = out.Body.Features.Calendar && deps.Jobs != nil && deps.Jobs() != nil
 		out.Body.Drive.Backend = drive.StorageBackendLocal
 		if deps.Drive != nil {
 			if svc := deps.Drive(); svc != nil {
