@@ -19,9 +19,15 @@ func createCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Qu
 	if err != nil {
 		return row, err
 	}
+	if err := noteDAVPut(ctx, deps, q, row); err != nil {
+		return row, err
+	}
 	return row, recordCalendarEventUpsert(ctx, deps, q, row)
 }
 
+// replaceCalendarEventTx is the shared update path. On a synced Calendar it
+// also records the upload in the same transaction; moving an event between
+// Calendars removes it from the provider it leaves.
 func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.CalendarEvent, calendarID string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
 	if calendarID != current.CalendarID {
 		if err := requireEventCalendar(ctx, q, current.WorkspaceID, calendarID); err != nil {
@@ -37,12 +43,20 @@ func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 			return sqlcgen.CalendarEvent{}, NewProblem(409, "duplicate_event_name", "The destination Calendar already contains an event at this DAV URL.")
 		}
 	}
+	if calendarID != current.CalendarID {
+		if err := noteDAVDelete(ctx, deps, q, current); err != nil {
+			return sqlcgen.CalendarEvent{}, err
+		}
+	}
 	row, err := q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{
 		WorkspaceID: current.WorkspaceID, ID: current.ID, CalendarID: calendarID, Ical: payload.Raw, Summary: payload.Summary,
 		StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone, EndsAt: payload.End, UnresolvedEndZone: payload.EndZone,
 		EditableStart: payload.EditableStart, Recurring: payload.Recurring,
 	})
 	if err != nil {
+		return row, err
+	}
+	if err := noteDAVPut(ctx, deps, q, row); err != nil {
 		return row, err
 	}
 	return row, recordCalendarEventUpsert(ctx, deps, q, row)
@@ -53,6 +67,9 @@ func recordCalendarEventUpsert(ctx context.Context, deps Dependencies, q *sqlcge
 }
 
 func deleteCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.CalendarEvent) error {
+	if err := noteDAVDelete(ctx, deps, q, row); err != nil {
+		return err
+	}
 	if err := q.DeleteCalendarEvent(ctx, sqlcgen.DeleteCalendarEventParams{WorkspaceID: row.WorkspaceID, ID: row.ID}); err != nil {
 		return err
 	}
