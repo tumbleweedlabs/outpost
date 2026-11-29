@@ -2,16 +2,13 @@ package app_test
 
 import (
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
@@ -27,17 +24,7 @@ type birthdayOccurrence struct {
 }
 
 func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
-	previous := fstest.MapFS{}
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		if entry.Name() >= "00030_" {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[entry.Name()] = &fstest.MapFile{Data: data}
-	}
+	previous := testutil.MigrationsBefore(t, "birthday_contact_scan")
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	user, cookie := setupAdminHTTP(t, old, "birthdays-upgrade@example.test", "birthdays-upgrade", isolationPassword)
@@ -75,9 +62,10 @@ func TestBirthdayScanIndexForwardUpgradeHTTP(t *testing.T) {
 	if decodeIsolation[struct{ VCard string }](t, body).VCard != original {
 		t.Fatal("birthday index migration changed the canonical vCard")
 	}
-	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), "outpost-pre-migration-v29-*.db"))
+	version := testutil.MigrationVersionBefore(t, "birthday_contact_scan")
+	backups, err := filepath.Glob(filepath.Join(upgraded.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one backup of schema 29, got %v (%v)", backups, err)
+		t.Fatalf("expected one backup of schema %d, got %v (%v)", version, backups, err)
 	}
 }
 

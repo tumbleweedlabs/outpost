@@ -397,6 +397,7 @@ For one job, use `make ci-go` (race-enabled Go suite) or `make ci-contract`
 (landing script, contract, web tests, production build, licenses and Chromium).
 `make check-land-group` tests `scripts/land-group` against a throwaway
 repository and lints it with `shellcheck` when installed; CI requires it.
+`make check-renumber-migrations` does the same for `scripts/renumber-migrations`.
 `make check-ci-runner` lints the runner scripts the same way. Use
 `make oasdiff BASE=origin/master` for the advisory API compatibility report.
 Run one browser/build invocation per worktree at a time. Use separate
