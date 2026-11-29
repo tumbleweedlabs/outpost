@@ -47,8 +47,29 @@ stop() {
     exit 2
 }
 
+[[ -n ${EPOCHREALTIME-} ]] || die "land-group needs bash 5 or later"
+
+# Milliseconds since the epoch. LAND_GROUP_CLOCK_MS overrides it in tests.
+now_ms() {
+    if [[ -n ${LAND_GROUP_CLOCK_MS-} ]]; then
+        echo "$LAND_GROUP_CLOCK_MS"
+        return
+    fi
+    local t=${EPOCHREALTIME//[^0-9]/.}
+    local micros=${t#*.}000
+    echo "$((10#${t%%.*} * 1000 + 10#${micros:0:3}))"
+}
+
+# format_ms <ms>: fixed-width UTC milliseconds, so timestamps sort as text.
+# Bash formats it because some coreutils builds print %3N without zero padding.
+format_ms() {
+    local stamp
+    TZ=UTC0 printf -v stamp '%(%Y-%m-%dT%H:%M:%S)T' "$(($1 / 1000))"
+    printf '%s.%03dZ\n' "$stamp" "$(($1 % 1000))"
+}
+
 now() {
-    date -u +%Y-%m-%dT%H:%M:%S.%3NZ
+    format_ms "$(now_ms)"
 }
 
 common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
@@ -127,6 +148,18 @@ fetch() {
 }
 
 # Prints ticket records, one JSON object per line, in ready order.
+# Prints a ready time after every recorded one, so acknowledgement order holds
+# even if the clock steps back.
+next_ready_at() {
+    local files=("$tickets_dir"/*.json) newest=-1 ms
+    if [[ -e ${files[0]} ]]; then
+        newest=$(jq -rs 'map(.ready_at | ((.[:19] + "Z") | fromdateiso8601) * 1000 + (.[20:23] | tonumber)) | max' "${files[@]}")
+    fi
+    ms=$(now_ms)
+    ((ms > newest)) || ms=$((newest + 1))
+    format_ms "$ms"
+}
+
 tickets_in_ready_order() {
     local files=("$tickets_dir"/*.json)
     [[ -e ${files[0]} ]] || return 0
@@ -203,7 +236,7 @@ cmd_ack() {
     file=$(ticket_file "$issue")
     [[ -f $file ]] && previous_state=$(jq -r .state "$file")
     # Updating a waiting handoff keeps its place; a returned ticket rejoins at the back.
-    if [[ $previous_state == waiting ]]; then ready=$(jq -r .ready_at "$file"); else ready=$(now); fi
+    if [[ $previous_state == waiting ]]; then ready=$(jq -r .ready_at "$file"); else ready=$(next_ready_at); fi
     case $previous_state in
     grouped) die "#$issue is in group $(jq -r .group "$file"); eject it first" ;;
     merged) die "#$issue already merged" ;;
