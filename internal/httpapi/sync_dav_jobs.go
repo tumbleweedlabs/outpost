@@ -50,6 +50,7 @@ func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
 			}
 			rows, err := q.ListDueDAVConnections(ctx, sqlcgen.ListDueDAVConnectionsParams{
 				DueBefore: davDue(deps, settings.ActivePollMinutes), Now: davNow(deps),
+				WebhookDueBefore: deps.Clock.Now().Add(-googleWebhookSpacing).UTC().Format(db.TimestampFormat),
 			})
 			if err != nil {
 				return err
@@ -60,9 +61,10 @@ func registerDAVJobs(manager *jobs.Manager, deps Dependencies) error {
 				hub = deps.SSE()
 			}
 			for _, row := range rows {
-				// A User with Outpost open polls at the active interval.
+				// A User with Outpost open polls at the active interval. A
+				// Google notification makes the account due at once.
 				active := hub != nil && hub.WorkspaceConnected(row.WorkspaceID)
-				if !active && !row.PushDue && row.LastAttemptAt > idleDue {
+				if !active && !row.PushDue && !row.WebhookDue && row.LastAttemptAt > idleDue {
 					continue
 				}
 				if _, err := enqueueDAV(ctx, q, manager, row.WorkspaceID, row.ID); err != nil {
@@ -150,6 +152,14 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 	if err != nil {
 		return err
 	}
+	// The webhook notifications this run answers: any that arrive later
+	// leave the account due again.
+	var webhookSeq int64
+	if current.Kind == googleKind {
+		if webhookSeq, err = store.Queries().GetGoogleWebhookSeq(ctx, connectionID); err != nil {
+			return err
+		}
+	}
 	// Local changes go out first, so the fetch below sees the provider
 	// versions they produced and any remaining collision is a real one.
 	var fetched davFetch
@@ -166,7 +176,11 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 			fetchErr = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
 				var err error
 				fetched, err = fetchGoogleCollections(ctx, deps, client, snapshot, known)
-				return err
+				if err != nil {
+					return err
+				}
+				syncGoogleChannels(ctx, deps, client, settings, current, fetched)
+				return nil
 			})
 		} else {
 			fetchErr = session.do(ctx, func(client *providersync.DAVClient) error {
@@ -241,6 +255,14 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		}
 		if err := q.FinishSyncConnectionAttempt(ctx, attempt); err != nil {
 			return err
+		}
+		// A failed run answers its notifications too: polling retries it.
+		if current.Kind == googleKind {
+			if err := q.SetGoogleWebhookSynced(ctx, sqlcgen.SetGoogleWebhookSyncedParams{
+				WebhookSyncedSeq: webhookSeq, ConnectionID: connectionID,
+			}); err != nil {
+				return err
+			}
 		}
 		db.AfterCommit(ctx, func() {
 			if hub := deps.SSE(); hub != nil {

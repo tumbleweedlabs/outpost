@@ -27,7 +27,7 @@ The insight behind this decision: under the up-to-date rule, only the final CI r
 
 ## Consequences
 
-- One CI pass per ticket (~24 job-minutes at worst, 12–15 typical), plus one more only after an auto-retry or a parked fix. Landing stays serial — about one ticket per `go`-job duration — which matches the two runners' real throughput; the reruns that used to clog them are gone.
+- One CI pass per ticket (~50 job-minutes at worst under the 40- and 10-minute job limits, 12–15 typical), plus one more only after an auto-retry or a parked fix. Landing stays serial — about one ticket per `go`-job duration — which matches the two runners' real throughput; the reruns that used to clog them are gone.
 - `docs/agents/landing.md` describes arming and the queue instead of the update loop; `AGENTS.md` gains the repair-before-new-work rule.
 - The queue PR itself, and any rollout verification, dispatches `ci.yml` manually — the same mechanism the queue uses.
 - GitHub leaves `workflow_dispatch` check runs out of a PR's status rollup even when the check suite names the PR, so a dispatched run would never satisfy the required contexts on its own. Each `ci.yml` job therefore reports its verdict as a commit status on the head SHA; the Actions app posts it, which matches the ruleset's integration pinning.

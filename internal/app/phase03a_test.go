@@ -86,9 +86,16 @@ func findCookie(resp *http.Response, name string) *http.Cookie {
 	return nil
 }
 
+// sameOriginHeaders marks a request as sent by the Outpost web app. An
+// Instance with an HTTPS public URL only trusts that origin.
 func sameOriginHeaders(ti *testutil.TestInstance) map[string]string {
+	origin := ti.URL
+	if cfg := ti.Instance.Config(); cfg != nil && cfg.IsHTTPS() {
+		u := cfg.ParsedPublicURL()
+		origin = u.Scheme + "://" + u.Host
+	}
 	return map[string]string{
-		"Origin":         ti.URL,
+		"Origin":         origin,
 		"Sec-Fetch-Site": "same-origin",
 	}
 }
