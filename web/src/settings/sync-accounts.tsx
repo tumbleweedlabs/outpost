@@ -273,6 +273,14 @@ function collectionAccess(connection: Connection, collection: Collection) {
 
 const readOnlyCopy = 'Outpost stops sending changes. Changes already saved are still sent.';
 
+function webhookCopy(connection: Connection) {
+  switch (connection.webhooks) {
+    case 'active': return 'Instant updates are on: Google tells Outpost when these Calendars change.';
+    case 'pending': return 'Instant updates start with the next sync.';
+    default: return 'Instant updates are not working, so Outpost checks on its regular schedule. ' + (connection.webhooks_detail ?? '');
+  }
+}
+
 /** The followed and available calendars of one account, plus reauthorization. */
 export function AccountDetails({ connection, userID }: { connection: Connection; userID: string }) {
   const [reauthorizing, setReauthorizing] = useState(connection.state === 'reauthorization_required');
@@ -313,6 +321,8 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
       </label>
       <small id={connection.id + '-read-only'}>{readOnlyCopy}</small>
     </>}
+    {connection.kind === 'google' && connection.webhooks && connection.webhooks !== 'off' &&
+      <p>{webhookCopy(connection)}</p>}
     {lists.map(({ label, items }) => <ul key={label} aria-label={label + connection.name}>
       {items.map((collection) => <li key={collection.id}>
         <strong>{collection.name}</strong> · {collectionStatus(collection)}

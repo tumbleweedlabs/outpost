@@ -324,7 +324,8 @@ function SyncProviderDefaults({ userID }: { userID: string }) {
     {settings.isPending && <p role="status">Loading sync settings…</p>}
     {settings.isError && <p role="alert">Could not load Instance sync settings.</p>}
     {current && <form className="account-form" method="post" action={syncSettingsPath} aria-labelledby="sync-defaults-title"
-      key={current.etag} onSubmit={submit((form) => {
+      key={current.etag} onSubmit={submit((form, element) => {
+        const webhooks = element.elements.namedItem('google_webhooks');
         setSaved(false);
         void action.run(() => stepUp(async () => {
           let updated: typeof current;
@@ -336,6 +337,8 @@ function SyncProviderDefaults({ userID }: { userID: string }) {
                 active_poll_minutes: Number(value(form, 'active_poll_minutes')),
                 idle_poll_minutes: Number(value(form, 'idle_poll_minutes')),
                 private_origins: value(form, 'private_origins').split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+                // A disabled box is left out, which keeps the stored value.
+                ...(webhooks instanceof HTMLInputElement && !webhooks.disabled ? { google_webhooks: webhooks.checked } : {}),
               },
             }));
           } catch (error) {
@@ -359,10 +362,33 @@ function SyncProviderDefaults({ userID }: { userID: string }) {
           <textarea name="private_origins" rows={4} defaultValue={(current.private_origins ?? []).join('\n')}
             autoCorrect="off" autoCapitalize="none" spellCheck={false} />
         </label>
+        <GoogleWebhooksField settings={current} />
         <button className="primary-button" type="submit">Save sync settings</button>
       </fieldset>
       <ActionError error={action.error} />
       <p role="status">{saved ? 'Sync settings saved.' : ''}</p>
     </form>}
   </section>;
+}
+
+type SyncSettings = components['schemas']['SyncProviderSettingsOutputBody'];
+
+/** The opt-in for Google Calendar notifications, disabled with the reason
+ * when Google cannot reach this Instance. */
+function GoogleWebhooksField({ settings }: { settings: SyncSettings }) {
+  const hintID = useId();
+  // Turning webhooks off stays possible after the public URL changed.
+  const locked = !settings.google_webhooks_available && !settings.google_webhooks;
+  return <div className="account-field">
+    <label className="check-field">
+      <input type="checkbox" name="google_webhooks" defaultChecked={settings.google_webhooks} disabled={locked}
+        aria-describedby={hintID} />
+      {' '}Instant updates from Google Calendar
+    </label>
+    <small id={hintID}>
+      {settings.google_webhooks_available
+        ? <>Google tells Outpost when a Calendar changes, at {settings.google_webhook_url}. Outpost still checks on the polling schedule above.</>
+        : <>Can&apos;t be turned on: {settings.google_webhooks_unavailable_reason} Google accounts keep checking on the polling schedule above.</>}
+    </small>
+  </div>;
 }

@@ -1394,7 +1394,9 @@ func (q *Queries) ListDAVObjects(ctx context.Context, collectionID string) ([]Da
 const listDueDAVConnections = `-- name: ListDueDAVConnections :many
 SELECT sc.id, sc.workspace_id, sc.last_attempt_at,
     CAST(EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= ?1)
-        AS BOOLEAN) AS push_due
+        AS BOOLEAN) AS push_due,
+    CAST(d.webhook_seq <> d.webhook_synced_seq AND sc.last_attempt_at <= ?2 AS BOOLEAN)
+        AS webhook_due
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -1402,15 +1404,17 @@ JOIN users u ON u.id = w.user_id
 LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
 WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
-    AND (sc.last_attempt_at <= ?2
-        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= ?1))
+    AND (sc.last_attempt_at <= ?3
+        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= ?1)
+        OR (d.webhook_seq <> d.webhook_synced_seq AND sc.last_attempt_at <= ?2))
     AND coalesce(j.status, '') NOT IN ('queued', 'running')
 ORDER BY sc.last_attempt_at, sc.id LIMIT 50
 `
 
 type ListDueDAVConnectionsParams struct {
-	Now       string `json:"now"`
-	DueBefore string `json:"due_before"`
+	Now              string `json:"now"`
+	WebhookDueBefore string `json:"webhook_due_before"`
+	DueBefore        string `json:"due_before"`
 }
 
 type ListDueDAVConnectionsRow struct {
@@ -1418,12 +1422,15 @@ type ListDueDAVConnectionsRow struct {
 	WorkspaceID   string `json:"workspace_id"`
 	LastAttemptAt string `json:"last_attempt_at"`
 	PushDue       bool   `json:"push_due"`
+	WebhookDue    bool   `json:"webhook_due"`
 }
 
 // Polling skips connections that wait for the User to reauthorize them. A
-// connection with a local change due for upload is due at once.
+// connection with a local change due for upload is due at once. A Google
+// account with an unread webhook notification is due once the last attempt
+// is older than webhook_due_before.
 func (q *Queries) ListDueDAVConnections(ctx context.Context, arg ListDueDAVConnectionsParams) ([]ListDueDAVConnectionsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDueDAVConnections, arg.Now, arg.DueBefore)
+	rows, err := q.db.QueryContext(ctx, listDueDAVConnections, arg.Now, arg.WebhookDueBefore, arg.DueBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -1436,6 +1443,7 @@ func (q *Queries) ListDueDAVConnections(ctx context.Context, arg ListDueDAVConne
 			&i.WorkspaceID,
 			&i.LastAttemptAt,
 			&i.PushDue,
+			&i.WebhookDue,
 		); err != nil {
 			return nil, err
 		}

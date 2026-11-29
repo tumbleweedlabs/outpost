@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
@@ -42,6 +43,8 @@ type SyncConnectionResource struct {
 	PendingChanges int64                    `json:"pending_changes,omitempty" doc:"Local changes saved but not yet accepted by the provider."`
 	FailedChanges  int64                    `json:"failed_changes,omitempty" doc:"Pending changes whose last upload failed and will be retried."`
 	Conflicts      int64                    `json:"conflicts,omitempty" doc:"Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts."`
+	Webhooks       string                   `json:"webhooks,omitempty" enum:"off,pending,active,failed" doc:"Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues)."`
+	WebhooksDetail string                   `json:"webhooks_detail,omitempty" doc:"Why Google refused to notify Outpost, when webhooks failed."`
 }
 
 type syncFeedURL struct {
@@ -103,7 +106,12 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 					JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 				})
 			}
-			accounts, err := listDAVConnectionResources(ctx, q, p.WorkspaceID, cursor.ID, in.Limit+1)
+			settings, err := q.GetSyncProviderSettings(ctx)
+			if err != nil {
+				return err
+			}
+			_, webhooks := googleWebhooksOn(deps, settings)
+			accounts, err := listDAVConnectionResources(ctx, q, p.WorkspaceID, cursor.ID, in.Limit+1, webhooks, davNow(deps))
 			items = append(items, accounts...)
 			return err
 		})
@@ -400,6 +408,11 @@ type SyncProviderSettings struct {
 	ActivePollMinutes int64    `json:"active_poll_minutes" minimum:"1" maximum:"60" doc:"Provider polling interval while the User has Outpost open."`
 	IdlePollMinutes   int64    `json:"idle_poll_minutes" minimum:"5" maximum:"240" doc:"Provider polling interval while the User is away."`
 	PrivateOrigins    []string `json:"private_origins" maxItems:"50"`
+	GoogleWebhooks    bool     `json:"google_webhooks" doc:"Whether Google Calendar accounts ask Google to notify Outpost of changes. Polling continues either way."`
+	// The webhook fields below are read-only and come from OUTPOST_PUBLIC_URL.
+	GoogleWebhooksAvailable bool   `json:"google_webhooks_available" readOnly:"true" doc:"Whether Google can reach this Instance. Webhooks need a public HTTPS OUTPOST_PUBLIC_URL."`
+	GoogleWebhooksReason    string `json:"google_webhooks_unavailable_reason,omitempty" readOnly:"true" doc:"Why webhooks cannot be turned on, when they cannot."`
+	GoogleWebhookURL        string `json:"google_webhook_url,omitempty" readOnly:"true" doc:"The address Google sends notifications to."`
 }
 
 type syncProviderSettingsInput struct {
@@ -407,6 +420,7 @@ type syncProviderSettingsInput struct {
 	ActivePollMinutes *int64   `json:"active_poll_minutes,omitempty" minimum:"1" maximum:"60" doc:"Omit to keep the current value."`
 	IdlePollMinutes   *int64   `json:"idle_poll_minutes,omitempty" minimum:"5" maximum:"240" doc:"Omit to keep the current value."`
 	PrivateOrigins    []string `json:"private_origins" maxItems:"50"`
+	GoogleWebhooks    *bool    `json:"google_webhooks,omitempty" doc:"Omit to keep the current value. Turning webhooks on needs a public HTTPS OUTPOST_PUBLIC_URL."`
 }
 
 type syncProviderSettingsOutput struct {
@@ -418,7 +432,7 @@ type syncProviderSettingsOutput struct {
 	}
 }
 
-func syncProviderSettingsJSON(row sqlcgen.SyncProviderSetting) (*syncProviderSettingsOutput, error) {
+func syncProviderSettingsJSON(deps Dependencies, row sqlcgen.SyncProviderSetting) (*syncProviderSettingsOutput, error) {
 	policy, err := providerPolicy(row, outbound.Network{})
 	if err != nil {
 		return nil, err
@@ -427,8 +441,15 @@ func syncProviderSettingsJSON(row sqlcgen.SyncProviderSetting) (*syncProviderSet
 	out := &syncProviderSettingsOutput{ETag: tag, CacheControl: privateCalendar}
 	out.Body.SyncProviderSettings = SyncProviderSettings{
 		FeedPollMinutes: row.FeedPollMinutes, ActivePollMinutes: row.ActivePollMinutes, IdlePollMinutes: row.IdlePollMinutes,
-		PrivateOrigins: policy.PrivateOrigins,
+		PrivateOrigins: policy.PrivateOrigins, GoogleWebhooks: row.GoogleWebhooks,
 	}
+	var cfg *config.Config
+	if deps.Config != nil {
+		cfg = deps.Config()
+	}
+	settings := &out.Body.SyncProviderSettings
+	settings.GoogleWebhookURL, settings.GoogleWebhooksReason = googleWebhookAddress(cfg)
+	settings.GoogleWebhooksAvailable = settings.GoogleWebhookURL != ""
 	out.Body.ETag = tag
 	return out, nil
 }
@@ -450,7 +471,7 @@ func registerSyncProviderSettings(adminAPI, adminStepUpAPI huma.API, deps Depend
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
-		out, err := syncProviderSettingsJSON(row)
+		out, err := syncProviderSettingsJSON(deps, row)
 		return out, calendarError(ctx, deps, err)
 	})
 	update := accountOperation("updateSyncProviderSettings", http.MethodPut, path, "Update Instance sync settings", adminTag)
@@ -506,14 +527,39 @@ func registerSyncProviderSettings(adminAPI, adminStepUpAPI huma.API, deps Depend
 			if idle < active {
 				return NewProblem(422, "invalid_poll_interval", "The idle polling interval cannot be shorter than the active one.")
 			}
+			webhooks := current.GoogleWebhooks
+			if in.Body.GoogleWebhooks != nil {
+				webhooks = *in.Body.GoogleWebhooks
+			}
+			if webhooks && !current.GoogleWebhooks {
+				var cfg *config.Config
+				if deps.Config != nil {
+					cfg = deps.Config()
+				}
+				if _, reason := googleWebhookAddress(cfg); reason != "" {
+					return NewProblem(422, "google_webhooks_unavailable", "Google Calendar webhooks cannot be turned on. "+reason)
+				}
+			}
 			row, err := q.UpdateSyncProviderSettings(ctx, sqlcgen.UpdateSyncProviderSettingsParams{
 				FeedPollMinutes: in.Body.FeedPollMinutes, PrivateOriginsJson: string(encoded),
-				ActivePollMinutes: active, IdlePollMinutes: idle,
+				ActivePollMinutes: active, IdlePollMinutes: idle, GoogleWebhooks: webhooks,
 			})
 			if err != nil {
 				return err
 			}
-			out, err = syncProviderSettingsJSON(row)
+			if webhooks != current.GoogleWebhooks {
+				// Open or close every account's channels now, not at its next poll.
+				accounts, err := q.ListSyncableGoogleConnections(ctx)
+				if err != nil {
+					return err
+				}
+				for _, account := range accounts {
+					if _, err := enqueueDAV(ctx, q, deps.Jobs(), account.WorkspaceID, account.ID); err != nil {
+						return err
+					}
+				}
+			}
+			out, err = syncProviderSettingsJSON(deps, row)
 			return err
 		})
 		return out, calendarError(ctx, deps, err)

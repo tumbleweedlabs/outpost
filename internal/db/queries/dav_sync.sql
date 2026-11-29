@@ -49,11 +49,15 @@ UPDATE dav_connections SET addressbook_home_url = ? WHERE connection_id = ?;
 UPDATE sync_connections SET state = ?, detail = ? WHERE workspace_id = ? AND id = ?;
 
 -- Polling skips connections that wait for the User to reauthorize them. A
--- connection with a local change due for upload is due at once.
+-- connection with a local change due for upload is due at once. A Google
+-- account with an unread webhook notification is due once the last attempt
+-- is older than webhook_due_before.
 -- name: ListDueDAVConnections :many
 SELECT sc.id, sc.workspace_id, sc.last_attempt_at,
     CAST(EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now))
-        AS BOOLEAN) AS push_due
+        AS BOOLEAN) AS push_due,
+    CAST(d.webhook_seq <> d.webhook_synced_seq AND sc.last_attempt_at <= sqlc.arg(webhook_due_before) AS BOOLEAN)
+        AS webhook_due
 FROM sync_connections sc
 JOIN dav_connections d ON d.connection_id = sc.id
 JOIN workspaces w ON w.id = sc.workspace_id
@@ -62,7 +66,8 @@ LEFT JOIN jobs j ON j.id = sc.job_id AND j.workspace_id = sc.workspace_id
 WHERE sc.kind IN ('caldav', 'google') AND u.status = 'active' AND d.credential_cipher <> ''
     AND sc.state <> 'reauthorization_required'
     AND (sc.last_attempt_at <= sqlc.arg(due_before)
-        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now)))
+        OR EXISTS (SELECT 1 FROM dav_pushes p WHERE p.connection_id = sc.id AND p.next_attempt_at <= sqlc.arg(now))
+        OR (d.webhook_seq <> d.webhook_synced_seq AND sc.last_attempt_at <= sqlc.arg(webhook_due_before)))
     AND coalesce(j.status, '') NOT IN ('queued', 'running')
 ORDER BY sc.last_attempt_at, sc.id LIMIT 50;
 

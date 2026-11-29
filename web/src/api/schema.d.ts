@@ -5299,6 +5299,13 @@ export interface components {
             refreshable: boolean;
             /** @enum {string} */
             state: "pending" | "ready" | "error" | "empty_guard" | "reauthorization_required";
+            /**
+             * @description Google accounts only. Whether Google notifies Outpost of changes: off, pending until the next sync opens the channels, active, or failed (polling continues).
+             * @enum {string}
+             */
+            webhooks?: "off" | "pending" | "active" | "failed";
+            /** @description Why Google refused to notify Outpost, when webhooks failed. */
+            webhooks_detail?: string;
         };
         SyncCursorExpiredProblem: {
             /** @description Stable snake_case machine-readable error code. */
@@ -5378,6 +5385,8 @@ export interface components {
             active_poll_minutes?: number;
             /** Format: int64 */
             feed_poll_minutes: number;
+            /** @description Omit to keep the current value. Turning webhooks on needs a public HTTPS OUTPOST_PUBLIC_URL. */
+            google_webhooks?: boolean;
             /**
              * Format: int64
              * @description Omit to keep the current value.
@@ -5394,6 +5403,14 @@ export interface components {
             etag: string;
             /** Format: int64 */
             feed_poll_minutes: number;
+            /** @description The address Google sends notifications to. */
+            readonly google_webhook_url?: string;
+            /** @description Whether Google Calendar accounts ask Google to notify Outpost of changes. Polling continues either way. */
+            google_webhooks: boolean;
+            /** @description Whether Google can reach this Instance. Webhooks need a public HTTPS OUTPOST_PUBLIC_URL. */
+            readonly google_webhooks_available: boolean;
+            /** @description Why webhooks cannot be turned on, when they cannot. */
+            readonly google_webhooks_unavailable_reason?: string;
             /**
              * Format: int64
              * @description Provider polling interval while the User is away.
