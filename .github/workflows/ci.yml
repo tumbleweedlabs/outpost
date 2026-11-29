@@ -1,6 +1,6 @@
 name: CI
 
-# One CI pass per ticket (ADR-0024): opening a PR runs nothing, and the
+# One CI pass per PR (ADR-0024): opening a PR runs nothing, and the
 # required go and contract checks sit as "Expected", which blocks the merge.
 # advance-queue.yml dispatches this workflow on a PR branch when the PR
 # reaches the front of the landing queue, freshly updated from master, so the
