@@ -448,7 +448,10 @@ test('shows a followed Address Book to native DAV clients only after the User tu
   await page.getByRole('button', { name: 'People · Read only' }).click();
   const sidebarSwitch = page.getByRole('switch', { name: 'Show People to DAV clients' });
   await expect(sidebarSwitch).toBeChecked();
+  // The switch flips at once; wait for the server to save the change.
+  const saved = page.waitForResponse((r) => r.url().endsWith('/dav-exposure') && r.request().method() === 'POST');
   await sidebarSwitch.uncheck();
+  expect((await saved).status()).toBe(200);
   await expect(sidebarSwitch).not.toBeChecked();
   expect(await listed()).not.toContain(people);
   expect((await native(people, { method: 'PROPFIND', headers: { Depth: '0' } })).status).toBe(404);
