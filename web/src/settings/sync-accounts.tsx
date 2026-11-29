@@ -10,6 +10,7 @@ import { newIdempotencyKey } from '../notes/api';
 type Connection = components['schemas']['SyncConnectionResource'];
 type Collection = components['schemas']['SyncCollectionResource'];
 type Discovered = components['schemas']['DiscoveredCalendar'];
+type Conflict = components['schemas']['SyncConflictResource'];
 type DiscoveredBook = components['schemas']['DiscoveredAddressBook'];
 type OAuthApp = components['schemas']['SyncOAuthApplication'];
 type Provider = 'icloud' | 'fastmail' | 'generic';
@@ -69,7 +70,8 @@ export function ConnectCalendarAccount({ userID }: { userID: string }) {
     returned.reauthorized ? 'Reauthorized. Sync resumed.' : '';
   return <>
     <p>Follow calendars and address books from iCloud, Fastmail, or another CalDAV or CardDAV server.
-      Synced copies are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
+      Changes you make to Calendars in Outpost are sent back to the provider, unless you make the account or a Calendar read only.
+      Address Books are read only in Outpost for now. Copy a Contact to another Address Book to change it.</p>
     <p role="status">{notice}</p>
     <ConnectAccountForm userID={userID} grant={returned.grant} grantProvider={returned.provider} />
   </>;
@@ -210,8 +212,8 @@ function ConnectAccountForm({ userID, grant, grantProvider }: { userID: string; 
   </>;
 }
 
-function plural(n: number, noun: string) {
-  return `${n} ${n === 1 ? noun : noun + 's'}`;
+function plural(n: number, noun: string, many = noun + 's') {
+  return `${n} ${n === 1 ? noun : many}`;
 }
 
 /** Synced Calendars and Address Books both live under these query roots. */
@@ -231,6 +233,26 @@ export function collectionStatus(collection: Collection) {
   return 'Available';
 }
 
+/** Local changes still on their way to the provider, or that it did not take. */
+export function changeSummary(connection: Connection) {
+  const pending = connection.pending_changes ?? 0;
+  const failed = connection.failed_changes ?? 0;
+  const conflicts = connection.conflicts ?? 0;
+  return [
+    pending > 0 && plural(pending, 'change', 'changes') + ' waiting to send' + (failed > 0 ? ` (${failed} retrying)` : ''),
+    conflicts > 0 && plural(conflicts, 'conflict', 'conflicts') + ' to review',
+  ].filter(Boolean).join(' · ');
+}
+
+function collectionAccess(connection: Connection, collection: Collection) {
+  if (collection.pillar === 'contacts') return 'Read only';
+  if (!collection.remote_writable) return 'Read only on the provider';
+  if (connection.read_only) return 'Read only for this account';
+  return collection.read_only ? 'Read only' : 'Two-way sync';
+}
+
+const readOnlyCopy = 'Outpost stops sending changes. Changes already saved are still sent.';
+
 /** The followed and available calendars of one account, plus reauthorization. */
 export function AccountDetails({ connection, userID }: { connection: Connection; userID: string }) {
   const [reauthorizing, setReauthorizing] = useState(connection.state === 'reauthorization_required');
@@ -239,16 +261,44 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
   const action = useAction();
   const refresh = () => refreshSynced(client, userID);
   const collections = connection.collections ?? [];
+  const changes = changeSummary(connection);
+  // Shows the requested value until the refreshed account arrives.
+  const [requested, setRequested] = useState<{ id: string; readOnly: boolean }>();
+  const switchedOn = (id: string, readOnly: boolean) => requested?.id === id ? requested.readOnly : readOnly;
+  const setReadOnly = (path: '/api/v1/sync/connections/{id}/read-only' | '/api/v1/sync/collections/{id}/read-only', id: string, readOnly: boolean) => {
+    setRequested({ id, readOnly });
+    void action.run(async () => {
+      try {
+        checkResponse(await apiClient.POST(path, { params: { path: { id } }, body: { read_only: readOnly } }));
+        await refresh();
+      } finally {
+        setRequested(undefined);
+      }
+    });
+  };
   const lists = [
     { label: 'Calendars in ', items: collections.filter(({ pillar }) => pillar !== 'contacts') },
     { label: 'Address Books in ', items: collections.filter(({ pillar }) => pillar === 'contacts') },
   ].filter(({ items }) => items.length > 0);
   return <>
+    <p role="status">{changes}</p>
+    <label>
+      <input type="checkbox" role="switch" checked={switchedOn(connection.id, !!connection.read_only)} disabled={action.pending}
+        aria-describedby={connection.id + '-read-only'}
+        onChange={(event) => setReadOnly('/api/v1/sync/connections/{id}/read-only', connection.id, event.currentTarget.checked)} />
+      {' '}Make every Calendar in {connection.name} read only
+    </label>
+    <small id={connection.id + '-read-only'}>{readOnlyCopy}</small>
     {lists.map(({ label, items }) => <ul key={label} aria-label={label + connection.name}>
       {items.map((collection) => <li key={collection.id}>
         <strong>{collection.name}</strong> · {collectionStatus(collection)}
-        {!collection.remote_writable && collection.pillar !== 'contacts' && ' · read only on the provider'}
+        {collection.followed && <> · {collectionAccess(connection, collection)}</>}
         {collection.detail && <p>{collection.detail}</p>}
+        {collection.followed && collection.remote_writable && collection.pillar !== 'contacts' && <label>
+          <input type="checkbox" role="switch" checked={switchedOn(collection.id, collection.read_only)} disabled={action.pending || !!connection.read_only}
+            onChange={(event) => setReadOnly('/api/v1/sync/collections/{id}/read-only', collection.id, event.currentTarget.checked)} />
+          {' '}Read only: {collection.name}
+        </label>}
         <div className="calendar-event-actions">
           {!collection.followed && collection.available && <button type="button" className="secondary-button" disabled={action.pending}
             onClick={() => void action.run(async () => {
@@ -268,10 +318,98 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
       </li>)}
     </ul>)}
     <ActionError error={action.error} />
+    {(connection.conflicts ?? 0) > 0 && <ConflictList {...{ connection, userID }} />}
     {reauthorizing ? <ReauthorizeForm {...{ connection, userID }} done={() => setReauthorizing(false)} /> :
       <button type="button" className="secondary-button" onClick={() => setReauthorizing(true)}>Reauthorize</button>}
     {unfollow && <UnfollowDialog collection={unfollow} userID={userID} close={() => setUnfollow(undefined)} />}
   </>;
+}
+
+const conflictReasons: Record<Conflict['reason'], string> = {
+  changed_remotely: 'Changed on the provider first',
+  deleted_remotely: 'Deleted on the provider first',
+  rejected: 'The provider refused the change',
+};
+
+/** Local changes the provider did not take. The provider's copy is already live. */
+function ConflictList({ connection, userID }: { connection: Connection; userID: string }) {
+  const [open, setOpen] = useState<Conflict>();
+  const conflicts = useQuery({
+    // Under the Calendar key, so a sync or Keep remote refreshes the list.
+    queryKey: ['calendar', userID, 'sync-conflicts', connection.id, connection.conflicts],
+    queryFn: async ({ signal }) => {
+      let after: string | undefined;
+      const items: Conflict[] = [];
+      do {
+        const page = requireData(await apiClient.GET('/api/v1/sync/connections/{id}/conflicts', {
+          signal, params: { path: { id: connection.id }, query: { after } },
+        }));
+        items.push(...(page.items ?? []));
+        after = page.next_cursor ?? undefined;
+      } while (after);
+      return items;
+    },
+  });
+  const titleID = useId();
+  return <section aria-labelledby={titleID}>
+    <h5 id={titleID}>Conflicts</h5>
+    <p>The provider's version is showing in Outpost. Your edit is saved here so you can compare.</p>
+    {conflicts.isError && <p role="alert">Could not load conflicts.</p>}
+    <ul aria-label={'Conflicts in ' + connection.name}>
+      {conflicts.data?.map((conflict) => <li key={conflict.id}>
+        <strong>{conflict.summary || 'Untitled event'}</strong> · {conflictReasons[conflict.reason]}
+        {conflict.detail && <> · {conflict.detail}</>}
+        {' '}<button type="button" className="secondary-button" onClick={() => setOpen(conflict)}>
+          Compare versions of {conflict.summary || 'Untitled event'}
+        </button>
+      </li>)}
+    </ul>
+    {open && <ConflictDialog conflict={open} userID={userID} close={() => setOpen(undefined)} />}
+  </section>;
+}
+
+function ConflictDialog({ conflict, userID, close }: { conflict: Conflict; userID: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleID = useId();
+  const client = useQueryClient();
+  const action = useAction();
+  const params = { path: { id: conflict.id } };
+  const versions = useQuery({
+    queryKey: ['sync-conflict', userID, conflict.id],
+    staleTime: 0,
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/sync/conflicts/{id}', { params, signal })),
+  });
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => { element?.close(); };
+  }, []);
+  const local = conflict.local_op === 'delete' ? 'Your version (you deleted it)' : 'Your version (not sent)';
+  return <dialog ref={dialog} className="calendar-event-dialog calendar-event-dialog-full" aria-labelledby={titleID}
+    onCancel={(event) => { if (action.pending) event.preventDefault(); }} onClose={close}>
+    <h2 id={titleID}>{conflict.summary || 'Untitled event'}</h2>
+    <p>{conflictReasons[conflict.reason]}{conflict.detail && <>: {conflict.detail}</>}</p>
+    {versions.isPending && <p role="status">Loading both versions…</p>}
+    {versions.isError && <p role="alert">Could not load the versions.</p>}
+    {versions.data && <>
+      <h3>Provider version (showing in Outpost)</h3>
+      {versions.data.remote_icalendar
+        ? <pre className="sync-conflict-raw" tabIndex={0} aria-label="Provider version">{versions.data.remote_icalendar}</pre>
+        : <p>The provider deleted this event.</p>}
+      <h3>{local}</h3>
+      <pre className="sync-conflict-raw" tabIndex={0} aria-label="Your version">{versions.data.local_icalendar}</pre>
+    </>}
+    <p>Keep remote discards your version. The provider's version stays as it is.</p>
+    <ActionError error={action.error} />
+    <div className="calendar-event-actions">
+      <button className="secondary-button" type="button" autoFocus disabled={action.pending} onClick={() => dialog.current?.close()}>Close</button>
+      <button className="primary-button" type="button" disabled={action.pending} onClick={() => void action.run(async () => {
+        checkResponse(await apiClient.POST('/api/v1/sync/conflicts/{id}/keep-remote', { params }));
+        await client.invalidateQueries({ queryKey: ['calendar', userID] });
+        dialog.current?.close();
+      })}>Keep remote</button>
+    </div>
+  </dialog>;
 }
 
 function ReauthorizeForm({ connection, userID, done }: { connection: Connection; userID: string; done: () => void }) {

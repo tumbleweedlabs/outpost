@@ -214,6 +214,7 @@ type DavCollection struct {
 	NamePreference  bool           `json:"name_preference"`
 	ColorPreference bool           `json:"color_preference"`
 	AddressBookID   sql.NullString `json:"address_book_id"`
+	ReadOnly        bool           `json:"read_only"`
 }
 
 type DavConnection struct {
@@ -227,6 +228,7 @@ type DavConnection struct {
 	CredentialCipher   string         `json:"credential_cipher"`
 	CalendarHomeUrl    string         `json:"calendar_home_url"`
 	AddressbookHomeUrl string         `json:"addressbook_home_url"`
+	ReadOnly           bool           `json:"read_only"`
 }
 
 type DavObject struct {
@@ -240,6 +242,23 @@ type DavObject struct {
 type DavPrincipal struct {
 	UserID string `json:"user_id"`
 	Handle string `json:"handle"`
+}
+
+type DavPush struct {
+	CollectionID  string `json:"collection_id"`
+	Href          string `json:"href"`
+	WorkspaceID   string `json:"workspace_id"`
+	ConnectionID  string `json:"connection_id"`
+	EventID       string `json:"event_id"`
+	Op            string `json:"op"`
+	BaseEtag      string `json:"base_etag"`
+	Ical          string `json:"ical"`
+	Summary       string `json:"summary"`
+	Revision      int64  `json:"revision"`
+	Attempts      int64  `json:"attempts"`
+	NextAttemptAt string `json:"next_attempt_at"`
+	Error         string `json:"error"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 type DriveFolderLayout struct {
@@ -618,6 +637,23 @@ type ShareLink struct {
 	CreatedAt          string         `json:"created_at"`
 	UpdatedAt          string         `json:"updated_at"`
 	PasswordCiphertext sql.NullString `json:"password_ciphertext"`
+}
+
+type SyncConflict struct {
+	ID           string `json:"id"`
+	WorkspaceID  string `json:"workspace_id"`
+	ConnectionID string `json:"connection_id"`
+	CollectionID string `json:"collection_id"`
+	Href         string `json:"href"`
+	EventID      string `json:"event_id"`
+	Summary      string `json:"summary"`
+	Reason       string `json:"reason"`
+	Detail       string `json:"detail"`
+	LocalOp      string `json:"local_op"`
+	LocalIcal    string `json:"local_ical"`
+	RemoteIcal   string `json:"remote_ical"`
+	RemoteEtag   string `json:"remote_etag"`
+	CreatedAt    string `json:"created_at"`
 }
 
 type SyncConnection struct {

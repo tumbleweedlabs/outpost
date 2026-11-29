@@ -147,6 +147,11 @@ func TestCardDAVConnectionLifecycleHTTP(t *testing.T) {
 	if len(subscriptionEvents(t, f.isolationFixture)) != 1 {
 		t.Fatal("the Calendar was not mirrored alongside the Address Book")
 	}
+	// Calendars sync both ways; an Address Book stays a read-only copy even
+	// when the provider grants write access.
+	if people.Writable || !f.collection(t, "Home").Writable {
+		t.Fatalf("only the Calendar should upload local changes: %+v", connection.Collections)
+	}
 	bookID := people.AddressBookID
 	if book := listAddressBooks(t, f)[bookID]; book.Name != "People" || book.Writable || book.SyncConnectionID != connection.ID {
 		t.Fatalf("the mirror Address Book should be read-only and linked: %+v", book)

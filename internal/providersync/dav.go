@@ -38,7 +38,9 @@ var (
 	// ErrOutOfScope means the provider pointed at an origin the credentials are not approved for.
 	ErrOutOfScope  = errors.New("The provider pointed to a server outside the approved origin for these credentials.")
 	errNoPrincipal = errors.New("The server did not identify a CalDAV account. Check the server URL.")
-	errNoContacts  = errors.New("The server did not identify a CardDAV account. Check the server URL.")
+	// ErrPrecondition means the provider copy changed since Outpost last read it.
+	ErrPrecondition = errors.New("The provider copy changed since Outpost last synced it.")
+	errNoContacts   = errors.New("The server did not identify a CardDAV account. Check the server URL.")
 )
 
 // Pillar names the kind of data a remote collection holds.
@@ -136,6 +138,18 @@ type Changes struct {
 }
 
 func (c *DAVClient) do(ctx context.Context, method string, target *url.URL, depth, body string) (*http.Response, *url.URL, error) {
+	header := http.Header{}
+	if body != "" {
+		header.Set("Content-Type", "application/xml; charset=utf-8")
+	}
+	if depth != "" {
+		header.Set("Depth", depth)
+	}
+	return c.send(ctx, method, target, header, body)
+}
+
+// send makes one request, following redirects inside the scope.
+func (c *DAVClient) send(ctx context.Context, method string, target *url.URL, header http.Header, body string) (*http.Response, *url.URL, error) {
 	current := target
 	for hop := 0; ; hop++ {
 		if !c.scope.Allows(current) {
@@ -145,11 +159,8 @@ func (c *DAVClient) do(ctx context.Context, method string, target *url.URL, dept
 		if err != nil {
 			return nil, nil, outbound.ErrURL
 		}
-		if body != "" {
-			req.Header.Set("Content-Type", "application/xml; charset=utf-8")
-		}
-		if depth != "" {
-			req.Header.Set("Depth", depth)
+		for name, values := range header {
+			req.Header[name] = values
 		}
 		c.auth.Authorize(req)
 		resp, err := c.http.Do(req)

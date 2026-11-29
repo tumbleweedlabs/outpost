@@ -37,6 +37,7 @@ const (
 	PrefixSyncCollection Prefix = "scl"
 	PrefixOAuthApp       Prefix = "oap"
 	PrefixOAuthGrant     Prefix = "ogr"
+	PrefixSyncConflict   Prefix = "sco"
 )
 
 var (
@@ -69,6 +70,7 @@ var canonicalPrefixes = map[Prefix]struct{}{
 	PrefixSyncCollection: {},
 	PrefixOAuthApp:       {},
 	PrefixOAuthGrant:     {},
+	PrefixSyncConflict:   {},
 }
 
 // KnownPrefixes returns all canonical 3-letter ID prefixes.
@@ -96,6 +98,7 @@ func KnownPrefixes() []Prefix {
 		PrefixSyncCollection,
 		PrefixOAuthApp,
 		PrefixOAuthGrant,
+		PrefixSyncConflict,
 	}
 }
 

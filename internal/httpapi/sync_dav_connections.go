@@ -29,6 +29,8 @@ type SyncCollectionResource struct {
 	Name           string `json:"name" doc:"Name reported by the provider."`
 	Color          string `json:"color,omitempty" doc:"Color reported by the provider as #rrggbb."`
 	RemoteWritable bool   `json:"remote_writable" doc:"Whether the provider lets this account change the collection."`
+	ReadOnly       bool   `json:"read_only" doc:"True when the User stopped Outpost from changing this Calendar."`
+	Writable       bool   `json:"writable" doc:"Whether local edits upload to the provider: the provider allows writes and neither the account nor this Calendar is read-only. Always false for an Address Book, which mirrors read-only."`
 	Available      bool   `json:"available" doc:"False when the provider no longer lists the collection. A followed collection keeps its cached events or contacts until removed."`
 	Followed       bool   `json:"followed"`
 	CalendarID     string `json:"calendar_id,omitempty"`
@@ -316,6 +318,7 @@ func registerDAVConnections(api huma.API, deps Dependencies) {
 	})
 
 	registerDAVCollections(api, deps)
+	registerDAVConflicts(api, deps)
 }
 
 // reauthorizedDAV stores new credentials and starts a sync with them.
@@ -355,8 +358,14 @@ func upsertDAVCollection(ctx context.Context, q *sqlcgen.Queries, workspace, con
 	})
 }
 
-// followDAVCollection creates the read-only local mirror of a collection.
+// followDAVCollection creates the local mirror of a collection. It is
+// two-way when the provider grants write access and the User has not turned
+// writing off.
 func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection) error {
+	connectionReadOnly, err := q.GetDAVConnectionReadOnly(ctx, collection.ConnectionID)
+	if err != nil {
+		return err
+	}
 	calendarID, err := id.New(id.PrefixCalendar)
 	if err != nil {
 		return err
@@ -369,7 +378,7 @@ func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 		color = defaultSyncedColor
 	}
 	cal, err := q.LinkDAVCalendar(ctx, sqlcgen.LinkDAVCalendarParams{
-		WorkspaceID: collection.WorkspaceID, ID: calendarID, Color: color,
+		WorkspaceID: collection.WorkspaceID, ID: calendarID, Color: color, ReadOnly: davReadOnly(collection, connectionReadOnly),
 		ConnectionID: sql.NullString{String: collection.ConnectionID, Valid: true},
 	})
 	if err != nil {
@@ -383,9 +392,10 @@ func followDAVCollection(ctx context.Context, deps Dependencies, q *sqlcgen.Quer
 	return recordCalendarChange(ctx, deps, q, collection.WorkspaceID, "calendar", cal.ID, "", calendarETag(cal.ID, cal.Version), wsync.OpUpsert)
 }
 
-func collectionJSON(row sqlcgen.DavCollection) SyncCollectionResource {
+func collectionJSON(row sqlcgen.DavCollection, connectionReadOnly bool) SyncCollectionResource {
 	return SyncCollectionResource{
 		ID: row.ID, Pillar: row.Pillar, Name: row.RemoteName, Color: row.RemoteColor, RemoteWritable: row.RemoteWritable,
+		ReadOnly: row.ReadOnly, Writable: !davReadOnly(row, connectionReadOnly),
 		Available: row.Available, Followed: davFollowed(row), CalendarID: row.CalendarID.String,
 		AddressBookID: row.AddressBookID.String, State: row.State, Detail: row.Detail,
 	}
@@ -478,6 +488,13 @@ func registerDAVCollections(api huma.API, deps Dependencies) {
 				if count != in.Body.ExpectedEvents {
 					return nil, NewProblem(409, "disconnect_count_changed", "The number of events changed. Review the updated count.")
 				}
+				// Unsent changes and saved conflicts belong to the mirror.
+				if err := q.DeleteCollectionPushes(ctx, collection.ID); err != nil {
+					return nil, err
+				}
+				if err := q.DeleteCollectionConflicts(ctx, collection.ID); err != nil {
+					return nil, err
+				}
 				if err := q.DeleteDAVObjects(ctx, collection.ID); err != nil {
 					return nil, err
 				}
@@ -553,9 +570,10 @@ func listDAVConnectionResources(ctx context.Context, q *sqlcgen.Queries, workspa
 			State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
 			JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			Collections: make([]SyncCollectionResource, 0, len(collections)),
+			ReadOnly:    row.ReadOnly, PendingChanges: row.PendingChanges, FailedChanges: row.FailedChanges, Conflicts: row.Conflicts,
 		}
 		for _, collection := range collections {
-			resource.Collections = append(resource.Collections, collectionJSON(collection))
+			resource.Collections = append(resource.Collections, collectionJSON(collection, row.ReadOnly))
 		}
 		items = append(items, resource)
 	}
