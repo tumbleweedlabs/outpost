@@ -1,9 +1,11 @@
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Combobox } from '@base-ui/react/combobox';
-import { ArrowUpRight, BookOpen, Command, ContactRound, File, Folder, Search } from 'lucide-react';
+import { ArrowUpRight, BookOpen, CalendarDays, Command, ContactRound, File, Folder, Search } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { formatDate, preferredCalendarClock, validateCalendarSearch } from '../calendar/dates';
+import { calendarResultLocation, searchCalendarRequest } from '../calendar/search';
 import { searchContactsRequest } from '../contacts/search';
 import { Dialog } from '../components/ui/dialog';
 import { isIndexing } from '../drive/listing';
@@ -26,8 +28,8 @@ export interface PaletteEntry {
 
 const paletteLimit = 5;
 
-export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, close }: {
-  entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; close: () => void;
+export function CommandPalette({ entries, userID, canSearchDrive, canSearchContacts, canSearchCalendar, calendarTimezone, close }: {
+  entries: PaletteEntry[]; userID: string; canSearchDrive: boolean; canSearchContacts: boolean; canSearchCalendar: boolean; calendarTimezone?: string; close: () => void;
 }) {
   const [search, setSearch] = useState('');
   const [settledQuery, setSettledQuery] = useState('');
@@ -35,12 +37,13 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
   const navigate = useNavigate();
   const term = search.trimStart();
   const commandsOnly = term.startsWith('>');
-  const canSearch = canSearchDrive || canSearchContacts;
+  const canSearch = canSearchDrive || canSearchContacts || canSearchCalendar;
   const searchablePillars = [
     ...(canSearchDrive ? ['drive', 'notes'] : []),
     ...(canSearchContacts ? ['contacts'] : []),
+    ...(canSearchCalendar ? ['calendar'] : []),
   ];
-  const candidate = term.match(/^(drive|notes|contacts):/i)?.[1]?.toLowerCase();
+  const candidate = term.match(/^(drive|notes|contacts|calendar):/i)?.[1]?.toLowerCase();
   const pillar = candidate && searchablePillars.includes(candidate) ? candidate : undefined;
   const q = term.slice(commandsOnly ? 1 : pillar ? pillar.length + 1 : 0).trim();
   const local = pillar ? [] : entries.filter(({ label, kind }) =>
@@ -50,6 +53,7 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
   const driveQ = ready && canSearchDrive && (!pillar || pillar === 'drive') ? q : '';
   const notesQ = ready && canSearchDrive && (!pillar || pillar === 'notes') ? q : '';
   const contactsQ = ready && canSearchContacts && (!pillar || pillar === 'contacts') ? q : '';
+  const calendarQ = ready && canSearchCalendar && (!pillar || pillar === 'calendar') ? q : '';
   // Leave room for Drive hits that also appear in the Notes group.
   const driveLimit = notesQ ? paletteLimit * 2 : paletteLimit;
 
@@ -76,12 +80,17 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     queryFn: contactsQ ? ({ signal }) => searchContactsRequest({ q: contactsQ, limit: paletteLimit }, signal) : skipToken,
     retry: false,
   });
+  const calendar = useQuery({
+    queryKey: ['calendar', userID, 'search', 'palette', calendarQ],
+    queryFn: calendarQ ? ({ signal }) => searchCalendarRequest({ q: calendarQ, limit: paletteLimit }, signal) : skipToken,
+    retry: false,
+  });
   const driveHits = drive.data?.items ?? [];
   const needsNoteFolders = driveHits.some((hit) => hit.kind === 'file' && !hit.hidden && !hit.in_trash && isMarkdownFile(hit.name));
   const noteFolders = useNoteFolders(userID, needsNoteFolders);
   const driveNotesPending = (!!driveQ && drive.isPending) || (!!notesQ && notes.isPending)
     || (needsNoteFolders && noteFolders.isPending);
-  const pending = searching && (!ready || driveNotesPending || (!!contactsQ && contacts.isPending));
+  const pending = searching && (!ready || driveNotesPending || (!!contactsQ && contacts.isPending) || (!!calendarQ && calendar.isPending));
   const noteHits = driveNotesPending ? [] : notes.data?.items ?? [];
   const noteIDs = new Set(noteHits.map((hit) => hit.id));
   const noteEntries: PaletteEntry[] = noteHits.map((hit) => ({
@@ -126,16 +135,38 @@ export function CommandPalette({ entries, userID, canSearchDrive, canSearchConta
     id: 'all-contacts', label: 'See all in Contacts', kind: 'navigation', icon: Search,
     run: () => void navigate({ to: '/contacts', search: { q } }),
   });
+  const clock = useMemo(() => preferredCalendarClock(calendarTimezone, Intl.DateTimeFormat().resolvedOptions().timeZone), [calendarTimezone]);
+  const calendarEntries: PaletteEntry[] = (calendar.data?.items ?? []).map((hit) => {
+    const date = clock.project(hit.start).slice(0, 10);
+    return {
+      id: hit.id + '/' + (hit.recurrence_id ?? ''),
+      label: hit.summary_highlight.text || 'Untitled event', kind: 'result', icon: CalendarDays,
+      path: hit.calendar + ' · ' + formatDate(date, { dateStyle: 'medium' }),
+      highlight: hit.summary_highlight.text ? hit.summary_highlight : undefined, snippet: hit.snippet,
+      run: () => void navigate({ to: '/calendar', search: calendarResultLocation(hit, { view: 'agenda', date }) }),
+    };
+  });
+  if (calendarEntries.length) calendarEntries.push({
+    id: 'all-calendar', label: 'See all in Calendar', kind: 'navigation', icon: Search,
+    run: () => void navigate({
+      to: '/calendar', search: (previous) => {
+        const { view, date } = validateCalendarSearch(previous);
+        return { view, date, q };
+      },
+    }),
+  });
   const groups = [
     { title: 'Notes', entries: noteEntries },
     { title: 'Drive', entries: driveEntries },
     { title: 'Contacts', entries: contactEntries },
+    { title: 'Calendar', entries: calendarEntries },
   ].filter((group) => group.entries.length > 0);
   const visible = [...local, ...groups.flatMap((group) => group.entries)];
   const errorText = [
     driveQ && drive.isError ? (isIndexing(drive.error) ? 'Indexing Drive…' : 'Could not search Drive.') : '',
     notesQ && notes.isError ? (isIndexing(notes.error) ? 'Indexing Notes…' : 'Could not search Notes.') : '',
     contactsQ && contacts.isError ? 'Could not search Contacts.' : '',
+    calendarQ && calendar.isError ? 'Could not search Calendar.' : '',
   ].filter(Boolean).join(' ');
   const emptyText = pillar && !q ? 'Enter a search term' : 'No matches';
 

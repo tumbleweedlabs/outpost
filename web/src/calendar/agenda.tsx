@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { ChevronLeft, ChevronRight, Download, Pencil, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Pencil, Plus, Search } from 'lucide-react';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -15,7 +15,7 @@ import { savePreferences } from '../settings/save-preferences';
 import { useShortcuts } from '../shortcuts/use-shortcuts';
 import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
 import {
-  addDays, birthdaysCalendar, calendarViews, createCalendarClock, formatDate, scheduleEvents, stepDate, visibleDays,
+  addDays, birthdaysCalendar, calendarViews, formatDate, preferredCalendarClock, scheduleEvents, stepDate, visibleDays,
   type BirthdayOccurrence, type CalendarEvent as Event, type CalendarResource as Calendar, type CalendarSearch, type CalendarView, type ScheduledEvent,
 } from './dates';
 import { EventDialog } from './event-dialog';
@@ -24,6 +24,7 @@ import type { GridCreateTime, GridTimeChange } from './event-timing';
 import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
+import { CalendarSearchPanel } from './search';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
 const viewNames = { day: 'Day', week: 'Week', month: 'Month', agenda: 'Agenda' };
@@ -87,14 +88,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const narrow = useSyncExternalStore(subscribeToWidth, narrowScreen);
   const view: CalendarView = narrow ? 'agenda' : search.view ?? 'week';
   const browserZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const zone = prefs?.calendar_timezone || browserZone;
-  const clock = useMemo(() => {
-    try {
-      return { ...createCalendarClock(zone), zone };
-    } catch {
-      return { ...createCalendarClock(browserZone), zone: browserZone };
-    }
-  }, [zone, browserZone]);
+  const clock = useMemo(() => preferredCalendarClock(prefs?.calendar_timezone, browserZone), [prefs?.calendar_timezone, browserZone]);
   const [instant, setInstant] = useState(() => new Date());
   useEffect(() => {
     const interval = window.setInterval(() => setInstant(new Date()), 30_000);
@@ -120,10 +114,14 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     },
   });
   const subscriptions = useSyncConnections(userID);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searching = searchOpen || search.q !== undefined;
+  const searchButton = useRef<HTMLButtonElement>(null);
   const rangeStart = days[0]!;
   const rangeEnd = addDays(days.at(-1)!, 1);
   const events = useQuery({
     queryKey: ['calendar', userID, 'occurrences', rangeStart, rangeEnd, clock.zone],
+    enabled: !searching,
     queryFn: async ({ signal }) => {
       let incomplete = false;
       const items = await loadPages<Event>(async (after) => {
@@ -141,14 +139,29 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const to = days.at(-1)!;
   const birthdays = useQuery({
     queryKey: ['calendar-birthdays', userID, from, to],
-    enabled: showBirthdays,
+    enabled: showBirthdays && !searching,
     queryFn: ({ signal }) => loadPages<BirthdayOccurrence>(async (after) =>
       requireData(await apiClient.GET('/api/v1/calendar/birthdays', { signal, params: { query: { from, to, after } } }))),
   });
   const [calendarForm, setCalendarForm] = useState<Calendar | 'new'>();
   const [localEvent, setEventForm] = useState<EventForm>();
-  const linkedEvent = search.event && events.data?.items.find((item) =>
-    item.id === search.event && item.recurrence_id === search.occurrence);
+  // Reminder and Command Palette links usually point into the loaded period.
+  // Search results and other links outside it are read directly.
+  const listedEvent = search.event && !searching ? events.data?.items.find((item) =>
+    item.id === search.event && item.recurrence_id === search.occurrence) : undefined;
+  const occurrenceDate = search.occurrenceDate ?? search.date;
+  const fetchedEvent = useQuery({
+    queryKey: ['calendar', userID, 'link', search.event, search.occurrence, occurrenceDate],
+    enabled: !!search.event && !listedEvent && (searching || events.isSuccess),
+    retry: (count, failure) => !(failure instanceof APIError && failure.status === 404) && count < 2,
+    queryFn: async ({ signal }): Promise<Event> => search.occurrence
+      ? requireData(await apiClient.GET('/api/v1/calendar/events/{id}/occurrence', {
+        signal, params: { path: { id: search.event! }, query: { recurrence_id: search.occurrence, date: occurrenceDate ?? search.occurrence.slice(0, 10) } },
+      }))
+      : requireData(await apiClient.GET('/api/v1/calendar/events/{id}', { signal, params: { path: { id: search.event! } } })),
+  });
+  const linkedEvent = listedEvent ?? (search.event ? fetchedEvent.data : undefined);
+  const linkMissing = !!search.event && fetchedEvent.error instanceof APIError && fetchedEvent.error.status === 404;
   const linkedForm = useMemo(() => linkedEvent ? { selection: linkedEvent } : undefined, [linkedEvent]);
   const eventForm = search.event ? linkedForm : localEvent;
   const [importOpen, setImportOpen] = useState(false);
@@ -166,21 +179,22 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     returnFocus.current = null;
     requestAnimationFrame(() => {
       if (target?.isConnected && target !== document.body) target.focus();
-      else newEventButton.current?.focus();
+      else (searching ? document.getElementById('pillar-filter') : newEventButton.current)?.focus();
     });
-  }, []);
+  }, [searching]);
 
+  const linkSettled = searching || events.isSuccess;
   useEffect(() => {
     const link = search.event ? JSON.stringify([search.event, search.occurrence]) : undefined;
     if (linkedEvent) {
       openedLink.current = link;
-    } else if (events.isSuccess && link && openedLink.current === link) {
+    } else if (linkSettled && !fetchedEvent.isFetching && link && openedLink.current === link) {
       openedLink.current = undefined;
       restoreCalendarFocus();
     } else if (openedLink.current !== link) {
       openedLink.current = undefined;
     }
-  }, [events.isSuccess, linkedEvent, restoreCalendarFocus, search.event, search.occurrence]);
+  }, [linkSettled, fetchedEvent.isFetching, linkedEvent, restoreCalendarFocus, search.event, search.occurrence]);
 
   useEffect(() => {
     if (search.event) {
@@ -190,14 +204,19 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     }
   }, [search.event, search.occurrence]);
 
+  // Leaving a link keeps the period and any active search behind it.
+  const closeLinkedEvent = useCallback(() => {
+    onNavigate({ view: search.view, date: search.date, q: search.q });
+  }, [onNavigate, search.view, search.date, search.q]);
+
   const openEvent = useCallback((selection: Event | 'new', timing?: { createTime?: GridCreateTime; timeChange?: GridTimeChange }) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     retry.current = undefined;
     setEventForm({ selection, ...timing });
     setCalendarForm(undefined);
-    if (search.event) onNavigate({ view: search.view, date: search.date });
+    if (search.event) closeLinkedEvent();
     setError('');
-  }, [onNavigate, search.event, search.view, search.date]);
+  }, [closeLinkedEvent, search.event]);
 
   function openCalendar(calendar: Calendar | 'new') {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -207,13 +226,35 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
     setError('');
   }
 
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    if (search.q !== undefined || search.event) onNavigate({ view: search.view, date: search.date });
+    requestAnimationFrame(() => searchButton.current?.focus());
+  }, [onNavigate, search.view, search.date, search.q, search.event]);
+
+  // Escape closes an unavailable link first, then the search, restoring the
+  // period that was showing before the search opened.
+  useEffect(() => {
+    if (overlay || eventForm || calendarForm || importOpen || (!searching && !search.event)) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      if (search.event) closeLinkedEvent();
+      else closeSearch();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [overlay, eventForm, calendarForm, importOpen, searching, search.event, closeLinkedEvent, closeSearch]);
+
   function closeForms() {
     setCalendarForm(undefined);
     setEventForm(undefined);
-    if (search.event || savedDay.current) {
-      onNavigate({ view: search.view, date: savedDay.current ?? search.date });
-      savedDay.current = undefined;
+    if (savedDay.current && !searching) {
+      onNavigate({ view: search.view, date: savedDay.current });
+    } else if (search.event) {
+      closeLinkedEvent();
     }
+    savedDay.current = undefined;
     setError('');
     restoreCalendarFocus();
   }
@@ -224,11 +265,17 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
   const goToView = useCallback((next: CalendarView, nextDate = date) => onNavigate({ view: next, date: nextDate }), [onNavigate, date]);
   const onShortcut = useCallback((action: ShortcutActionId) => {
     if (importOpen) return;
+    if (action === 'shell.focusFilter') {
+      if (eventForm || calendarForm) return;
+      if (searching) document.getElementById('pillar-filter')?.focus();
+      else setSearchOpen(true);
+      return;
+    }
     if (!action.startsWith('calendar.')) {
       shellAction(action);
       return;
     }
-    if (pending || eventForm || calendarForm) return;
+    if (pending || eventForm || calendarForm || searching) return;
     switch (action) {
       case 'calendar.newEvent': if (canCreate) openEvent('new'); break;
       case 'calendar.today': goToDate(today); break;
@@ -239,7 +286,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
       case 'calendar.month': if (!narrow) goToView('month'); break;
       case 'calendar.agenda': goToView('agenda'); break;
     }
-  }, [shellAction, pending, eventForm, calendarForm, importOpen, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
+  }, [shellAction, pending, eventForm, calendarForm, importOpen, searching, canCreate, openEvent, goToDate, goToView, today, date, view, narrow]);
   useShortcuts(onShortcut, overlay !== null, shortcuts);
 
   async function save(action: () => Promise<void>, scope: 'editor' | 'calendar' | 'preferences' | 'grid' = 'editor') {
@@ -426,40 +473,57 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         </details>
       </>
     }>
-      <section className="work-surface calendar-workspace" aria-labelledby="calendar-view-heading">
-        <header className="calendar-toolbar">
-          <div className="calendar-period" role="group" aria-label="Calendar period">
-            <button type="button" className="icon-button" aria-label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))}>
-              <ChevronLeft size={18} aria-hidden="true" />
+      <section className="work-surface calendar-workspace" aria-labelledby={searching ? undefined : 'calendar-view-heading'}>
+        {searching ? (
+          <CalendarSearchPanel key={search.q ?? ''} userID={userID} timezone={clock.zone}
+            calendars={calendars.data ?? []} initialQuery={search.q ?? ''} location={search}
+            project={clock.project} close={closeSearch} onSelect={() => {
+              returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              retry.current = undefined;
+              setError('');
+            }} />
+        ) : <>
+          <header className="calendar-toolbar">
+            <div className="calendar-period" role="group" aria-label="Calendar period">
+              <button type="button" className="icon-button" aria-label="Previous period" onClick={() => goToDate(stepDate(date, view, -1))}>
+                <ChevronLeft size={18} aria-hidden="true" />
+              </button>
+              <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
+              <button type="button" className="icon-button" aria-label="Next period" onClick={() => goToDate(stepDate(date, view, 1))}>
+                <ChevronRight size={18} aria-hidden="true" />
+              </button>
+            </div>
+            {!narrow && <div className="calendar-views" role="group" aria-label="Calendar view">
+              {calendarViews.map((option) => (
+                <button key={option} type="button" aria-pressed={view === option}
+                  onClick={() => goToView(option)}>{viewNames[option]}</button>
+              ))}
+            </div>}
+            <button type="button" className="secondary-button" ref={searchButton} onClick={() => setSearchOpen(true)}>
+              <Search size={16} aria-hidden="true" />Search events
             </button>
-            <button type="button" className="secondary-button" onClick={() => goToDate(today)}>Today</button>
-            <button type="button" className="icon-button" aria-label="Next period" onClick={() => goToDate(stepDate(date, view, 1))}>
-              <ChevronRight size={18} aria-hidden="true" />
-            </button>
+            <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
+              disabled={!canCreate || pending} onClick={() => openEvent('new')}><Plus size={16} aria-hidden="true" />New event</button>
+            {!canCreate && calendars.isSuccess && (
+              <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
+            )}
+          </header>
+          <div className="calendar-range">
+            <h2 id="calendar-view-heading">{viewNames[view]}</h2>
+            <p aria-live="polite">{rangeLabel(date, view, days)}</p>
+            <span>{clock.zone}</span>
           </div>
-          {!narrow && <div className="calendar-views" role="group" aria-label="Calendar view">
-            {calendarViews.map((option) => (
-              <button key={option} type="button" aria-pressed={view === option}
-                onClick={() => goToView(option)}>{viewNames[option]}</button>
-            ))}
-          </div>}
-          <button type="button" className="primary-button calendar-new-event" ref={newEventButton}
-            disabled={!canCreate || pending} onClick={() => openEvent('new')}><Plus size={16} aria-hidden="true" />New event</button>
-          {!canCreate && calendars.isSuccess && (
-            <button type="button" className="secondary-button" disabled={pending} onClick={() => openCalendar('new')}>Create calendar</button>
-          )}
-        </header>
-        <div className="calendar-range">
-          <h2 id="calendar-view-heading">{viewNames[view]}</h2>
-          <p aria-live="polite">{rangeLabel(date, view, days)}</p>
-          <span>{clock.zone}</span>
-        </div>
-        {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
-        {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
-        {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
-        {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
-        {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
-        {search.event && events.isSuccess && !linkedEvent && <p role="status">This event occurrence is no longer available.</p>}
+          {(calendars.isError || events.isError) && <p role="alert">Could not load Calendar.</p>}
+          {events.data?.incomplete && <p role="status">Some imported series may be incomplete or show approximate times in this period.</p>}
+          {(calendars.isPending || events.isPending) && <p role="status">Loading Calendar…</p>}
+          {showBirthdays && birthdays.isPending && <p role="status">Loading Birthdays…</p>}
+          {showBirthdays && birthdays.isError && <p role="alert">Could not load Birthdays.</p>}
+        </>}
+        {search.event && !linkedEvent && fetchedEvent.isFetching && <p role="status">Loading event…</p>}
+        {linkMissing && <p role="status">This event occurrence is no longer available.</p>}
+        {search.event && !linkedEvent && fetchedEvent.isError && !linkMissing && <p role="alert">Could not open this event.{' '}
+          <button type="button" className="secondary-button" onClick={closeLinkedEvent}>Close event link</button>
+        </p>}
         {error && !eventForm && <p role="alert">{error}</p>}
         {calendarForm && (
           <form className="calendar-editor" key={calendarForm === 'new' ? 'new' : JSON.stringify([calendarForm.id, calendarForm.name, calendarForm.color, calendarForm.dav_exposed])} onSubmit={submitCalendar}>
@@ -483,7 +547,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
         {eventForm && <EventDialog key={eventFormKey(eventForm)} {...eventForm} userID={userID} calendars={calendars.data ?? []}
           date={date} timezone={clock.zone} timeZones={timeZones} format={format} pending={pending} error={error}
           onClose={closeForms} onSaved={eventSaved} save={save} retryKey={retryKey} />}
-        {calendars.isSuccess && events.isSuccess && (
+        {!searching && calendars.isSuccess && events.isSuccess && (
           view === 'agenda' ? <AgendaList {...schedule} loading={showBirthdays && birthdays.isPending} />
             : view === 'month' ? <MonthGrid {...schedule} {...{ date, onDay }} />
             : <TimeGrid {...schedule} {...{ now, onDay, canCreate }}
