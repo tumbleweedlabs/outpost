@@ -37,14 +37,15 @@ jobs:
           cache: ${{ runner.environment == 'github-hosted' }}
       - run: make ci-go
       - name: Report the required go status
+        # curl, not gh: the self-hosted runners have no gh CLI.
         if: ${{ always() && job.status != 'cancelled' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
-            -f state="${{ job.status == 'success' && 'success' || 'failure' }}" \
-            -f context=go -f description="Dispatched landing pass" \
-            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          curl -sf -X POST -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            -d "{\"state\":\"${{ job.status == 'success' && 'success' || 'failure' }}\",\"context\":\"go\",\"description\":\"Dispatched landing pass\",\"target_url\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
 
   contract:
     # CI_RUNS_ON='["self-hosted","outpost"]' routes the job to this project's
@@ -85,11 +86,12 @@ jobs:
         # branch's merge base with master (fetch-depth is 0 above).
         run: BASE="$(git merge-base HEAD origin/master)" make oasdiff
       - name: Report the required contract status
+        # curl, not gh: the self-hosted runners have no gh CLI.
         if: ${{ always() && job.status != 'cancelled' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
-            -f state="${{ job.status == 'success' && 'success' || 'failure' }}" \
-            -f context=contract -f description="Dispatched landing pass" \
-            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          curl -sf -X POST -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            -d "{\"state\":\"${{ job.status == 'success' && 'success' || 'failure' }}\",\"context\":\"contract\",\"description\":\"Dispatched landing pass\",\"target_url\":\"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}\"}"
