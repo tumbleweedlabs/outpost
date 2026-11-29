@@ -12,7 +12,11 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
-func (d calDAVRequest) checkDAVIf(r *http.Request, q *sqlcgen.Queries, cal sqlcgen.Calendar, current string) (bool, error) {
+// evaluateDAVIf checks a WebDAV If header. self is the request resource's
+// state. lookup resolves another tagged resource on this principal and
+// returns sql.ErrNoRows when it does not exist. The result reports whether a
+// passing list explicitly validated the request resource's strong ETag.
+func (d calDAVRequest) evaluateDAVIf(r *http.Request, self dav.State, lookup func(davResource) (dav.State, error)) (bool, error) {
 	values := r.Header.Values("If")
 	switch len(values) {
 	case 0:
@@ -22,7 +26,27 @@ func (d calDAVRequest) checkDAVIf(r *http.Request, q *sqlcgen.Queries, cal sqlcg
 		return false, davFailure{status: http.StatusBadRequest}
 	}
 	passed, validated, err := dav.EvaluateIf(values[0], func(tag string) (dav.State, bool, error) {
-		return d.davState(r.Context(), q, r.Host, tag, cal, current)
+		if tag == "" {
+			return self, true, nil
+		}
+		u, err := url.Parse(tag)
+		if err != nil || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+			(u.IsAbs() && u.Scheme != "http" && u.Scheme != "https") ||
+			(u.Host != "" && !strings.EqualFold(u.Host, r.Host)) {
+			return dav.State{}, false, nil
+		}
+		target, err := parseDAVPath(u.EscapedPath(), d.handle)
+		if err != nil {
+			return dav.State{}, false, nil
+		}
+		if target == d.target {
+			return self, true, nil
+		}
+		state, err := lookup(target)
+		if errors.Is(err, sql.ErrNoRows) {
+			return dav.State{}, false, nil
+		}
+		return state, false, err
 	})
 	switch {
 	case errors.Is(err, dav.ErrInvalidIf):
@@ -34,6 +58,16 @@ func (d calDAVRequest) checkDAVIf(r *http.Request, q *sqlcgen.Queries, cal sqlcg
 	default:
 		return validated, nil
 	}
+}
+
+func (d calDAVRequest) checkDAVIf(r *http.Request, q *sqlcgen.Queries, cal sqlcgen.Calendar, current string) (bool, error) {
+	self := dav.State{ETag: current}
+	if d.target.kind == davCalendarResource && cal.ID != "" {
+		self.SyncToken = davSyncToken(cal.ID, cal.DavRevision)
+	}
+	return d.evaluateDAVIf(r, self, func(target davResource) (dav.State, error) {
+		return d.calendarState(r.Context(), q, target, cal)
+	})
 }
 
 // checkReadDAVIf uses the same read snapshot as the property or report result.
@@ -57,51 +91,27 @@ func (d calDAVRequest) checkReadDAVIf(r *http.Request, q *sqlcgen.Queries, cal s
 	return err
 }
 
-func (d calDAVRequest) davState(ctx context.Context, q *sqlcgen.Queries, host, tag string, cal sqlcgen.Calendar, current string) (dav.State, bool, error) {
-	target := d.target
-	if tag != "" {
-		u, err := url.Parse(tag)
-		if err != nil || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-			(u.IsAbs() && u.Scheme != "http" && u.Scheme != "https") ||
-			(u.Host != "" && !strings.EqualFold(u.Host, host)) {
-			return dav.State{}, false, nil
-		}
-		target, err = parseDAVPath(u.EscapedPath(), d.handle)
-		if err != nil {
-			return dav.State{}, false, nil
-		}
-	}
-	if target == d.target {
-		state := dav.State{ETag: current}
-		if target.kind == davCalendarResource && cal.ID != "" {
-			state.SyncToken = davSyncToken(cal.ID, cal.DavRevision)
-		}
-		return state, true, nil
-	}
-	if target.kind < davCalendarResource {
-		return dav.State{}, false, nil
+// calendarState resolves a tagged Calendar or event. cal is reused when the
+// tag names a member of the request's Calendar.
+func (d calDAVRequest) calendarState(ctx context.Context, q *sqlcgen.Queries, target davResource, cal sqlcgen.Calendar) (dav.State, error) {
+	if target.kind != davCalendarResource && target.kind != davEventResource {
+		return dav.State{}, sql.ErrNoRows
 	}
 	lookup := d
 	lookup.target = target
 	if target.slug != cal.Slug || cal.ID == "" {
 		var err error
 		cal, err = lookup.calendar(ctx, q)
-		if errors.Is(err, sql.ErrNoRows) {
-			return dav.State{}, false, nil
-		}
 		if err != nil {
-			return dav.State{}, false, err
+			return dav.State{}, err
 		}
 	}
 	if target.kind == davCalendarResource {
-		return dav.State{ETag: davCollectionETag(cal), SyncToken: davSyncToken(cal.ID, cal.DavRevision)}, false, nil
+		return dav.State{ETag: davCollectionETag(cal), SyncToken: davSyncToken(cal.ID, cal.DavRevision)}, nil
 	}
 	event, err := lookup.event(ctx, q, cal.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return dav.State{}, false, nil
-	}
 	if err != nil {
-		return dav.State{}, false, err
+		return dav.State{}, err
 	}
-	return dav.State{ETag: calendarETag(event.ID, event.Version)}, false, nil
+	return dav.State{ETag: calendarETag(event.ID, event.Version)}, nil
 }

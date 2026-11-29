@@ -20,6 +20,14 @@ type AddressBook struct {
 	WorkspaceID string `json:"workspace_id"`
 	Name        string `json:"name"`
 	Slug        string `json:"slug"`
+	DavRevision int64  `json:"dav_revision"`
+}
+
+type AddressBookDavChange struct {
+	AddressBookID string         `json:"address_book_id"`
+	Name          string         `json:"name"`
+	Revision      int64          `json:"revision"`
+	ObjectID      sql.NullString `json:"object_id"`
 }
 
 type AppPassword struct {
@@ -116,25 +124,27 @@ type CalendarSubscription struct {
 }
 
 type Contact struct {
-	ID            string `json:"id"`
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	FirstName     string `json:"first_name"`
-	LastName      string `json:"last_name"`
-	Organization  string `json:"organization"`
-	Card          string `json:"card"`
-	Version       int64  `json:"version"`
-	Uid           string `json:"uid"`
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspace_id"`
+	AddressBookID string         `json:"address_book_id"`
+	FirstName     string         `json:"first_name"`
+	LastName      string         `json:"last_name"`
+	Organization  string         `json:"organization"`
+	Card          string         `json:"card"`
+	Version       int64          `json:"version"`
+	Uid           string         `json:"uid"`
+	DavName       sql.NullString `json:"dav_name"`
 }
 
 type ContactGroup struct {
-	ID            string `json:"id"`
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	Uid           string `json:"uid"`
-	Name          string `json:"name"`
-	Card          string `json:"card"`
-	Version       int64  `json:"version"`
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspace_id"`
+	AddressBookID string         `json:"address_book_id"`
+	Uid           string         `json:"uid"`
+	Name          string         `json:"name"`
+	Card          string         `json:"card"`
+	Version       int64          `json:"version"`
+	DavName       sql.NullString `json:"dav_name"`
 }
 
 type ContactGroupMember struct {

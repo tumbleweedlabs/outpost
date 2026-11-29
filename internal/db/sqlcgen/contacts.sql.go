@@ -7,11 +7,12 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const createAddressBook = `-- name: CreateAddressBook :one
 INSERT INTO address_books (id, workspace_id, name, slug) VALUES (?, ?, ?, ?)
-ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, name, slug
+ON CONFLICT (workspace_id, slug) DO NOTHING RETURNING id, workspace_id, name, slug, dav_revision
 `
 
 type CreateAddressBookParams struct {
@@ -34,24 +35,26 @@ func (q *Queries) CreateAddressBook(ctx context.Context, arg CreateAddressBookPa
 		&i.WorkspaceID,
 		&i.Name,
 		&i.Slug,
+		&i.DavRevision,
 	)
 	return i, err
 }
 
 const createContact = `-- name: CreateContact :one
-INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid
+INSERT INTO contacts (id, workspace_id, address_book_id, first_name, last_name, organization, card, uid, dav_name)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name
 `
 
 type CreateContactParams struct {
-	ID            string `json:"id"`
-	WorkspaceID   string `json:"workspace_id"`
-	AddressBookID string `json:"address_book_id"`
-	FirstName     string `json:"first_name"`
-	LastName      string `json:"last_name"`
-	Organization  string `json:"organization"`
-	Card          string `json:"card"`
-	Uid           string `json:"uid"`
+	ID            string         `json:"id"`
+	WorkspaceID   string         `json:"workspace_id"`
+	AddressBookID string         `json:"address_book_id"`
+	FirstName     string         `json:"first_name"`
+	LastName      string         `json:"last_name"`
+	Organization  string         `json:"organization"`
+	Card          string         `json:"card"`
+	Uid           string         `json:"uid"`
+	DavName       sql.NullString `json:"dav_name"`
 }
 
 func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (Contact, error) {
@@ -64,6 +67,7 @@ func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (C
 		arg.Organization,
 		arg.Card,
 		arg.Uid,
+		arg.DavName,
 	)
 	var i Contact
 	err := row.Scan(
@@ -76,6 +80,7 @@ func (q *Queries) CreateContact(ctx context.Context, arg CreateContactParams) (C
 		&i.Card,
 		&i.Version,
 		&i.Uid,
+		&i.DavName,
 	)
 	return i, err
 }
@@ -95,7 +100,7 @@ func (q *Queries) DeleteContact(ctx context.Context, arg DeleteContactParams) er
 }
 
 const getAddressBook = `-- name: GetAddressBook :one
-SELECT id, workspace_id, name, slug FROM address_books WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, name, slug, dav_revision FROM address_books WHERE workspace_id = ? AND id = ?
 `
 
 type GetAddressBookParams struct {
@@ -111,12 +116,13 @@ func (q *Queries) GetAddressBook(ctx context.Context, arg GetAddressBookParams) 
 		&i.WorkspaceID,
 		&i.Name,
 		&i.Slug,
+		&i.DavRevision,
 	)
 	return i, err
 }
 
 const getContact = `-- name: GetContact :one
-SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid FROM contacts WHERE workspace_id = ? AND id = ?
+SELECT id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name FROM contacts WHERE workspace_id = ? AND id = ?
 `
 
 type GetContactParams struct {
@@ -137,12 +143,13 @@ func (q *Queries) GetContact(ctx context.Context, arg GetContactParams) (Contact
 		&i.Card,
 		&i.Version,
 		&i.Uid,
+		&i.DavName,
 	)
 	return i, err
 }
 
 const listAddressBooks = `-- name: ListAddressBooks :many
-SELECT id, workspace_id, name, slug FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?
+SELECT id, workspace_id, name, slug, dav_revision FROM address_books WHERE workspace_id = ? AND id > ? ORDER BY id LIMIT ?
 `
 
 type ListAddressBooksParams struct {
@@ -165,6 +172,7 @@ func (q *Queries) ListAddressBooks(ctx context.Context, arg ListAddressBooksPara
 			&i.WorkspaceID,
 			&i.Name,
 			&i.Slug,
+			&i.DavRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -328,7 +336,7 @@ func (q *Queries) ListContactsLastName(ctx context.Context, arg ListContactsLast
 
 const moveContact = `-- name: MoveContact :one
 UPDATE contacts SET address_book_id = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name
 `
 
 type MoveContactParams struct {
@@ -350,13 +358,14 @@ func (q *Queries) MoveContact(ctx context.Context, arg MoveContactParams) (Conta
 		&i.Card,
 		&i.Version,
 		&i.Uid,
+		&i.DavName,
 	)
 	return i, err
 }
 
 const updateContact = `-- name: UpdateContact :one
 UPDATE contacts SET first_name = ?, last_name = ?, organization = ?, card = ?, version = version + 1
-WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid
+WHERE workspace_id = ? AND id = ? RETURNING id, workspace_id, address_book_id, first_name, last_name, organization, card, version, uid, dav_name
 `
 
 type UpdateContactParams struct {
@@ -388,6 +397,7 @@ func (q *Queries) UpdateContact(ctx context.Context, arg UpdateContactParams) (C
 		&i.Card,
 		&i.Version,
 		&i.Uid,
+		&i.DavName,
 	)
 	return i, err
 }

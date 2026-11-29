@@ -401,7 +401,7 @@ func saveImportedCard(ctx context.Context, q *sqlcgen.Queries, deps Dependencies
 		}
 		switch {
 		case group.ID == "":
-			_, err = insertContactGroupCard(ctx, deps, q, workspace, bookID, id.MustNew(id.PrefixContactGroup), card, projected)
+			_, err = insertContactGroupCard(ctx, deps, q, workspace, bookID, id.MustNew(id.PrefixContactGroup), "", card, projected)
 			progress.Created++
 		case group.Card == card:
 			progress.Skipped++
@@ -422,7 +422,7 @@ func saveImportedCard(ctx context.Context, q *sqlcgen.Queries, deps Dependencies
 	card := contacts.RewriteImportCard(action.Card, action.UIDToWrite, nil)
 	switch {
 	case person.ID == "":
-		_, err = insertContactCard(ctx, deps, q, workspace, bookID, id.MustNew(id.PrefixContact), action.UID, card)
+		_, err = insertContactCard(ctx, deps, q, workspace, bookID, id.MustNew(id.PrefixContact), action.UID, "", card)
 		progress.Created++
 	case person.Card == card:
 		progress.Skipped++
