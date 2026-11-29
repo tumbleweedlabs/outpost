@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +56,9 @@ func TestDriveS3DefaultReapsLocalUploadStaging(t *testing.T) {
 		items := decodeIsolation[drive.Listing](t, raw).Items
 		return len(items) == 1 && items[0].Name == "Notes" && items[0].Kind == "folder"
 	})
+	// The seed job indexes Notes before it finishes, and an active S3 storage
+	// job turns a storage switch down with 409 storage_job_conflict.
+	waitS3SeedSucceeded(t, f.ti, f.alice.WorkspaceID)
 	local := t.TempDir()
 	res, raw := putWorkspaceStorageBody(t, f.ti, f.adminCookie, adminUserPath+"/"+f.alice.ID+"/storage", map[string]any{
 		"backend": "local", "local_root": local,
@@ -82,6 +86,31 @@ func TestDriveS3DefaultReapsLocalUploadStaging(t *testing.T) {
 	}
 	assertDriveBytes(t, foreign, []byte("another namespace"))
 	driveItemNamed(t, listDrive(t, ti, f.aliceCookie, "").Items, "Notes")
+}
+
+// waitS3SeedSucceeded waits for the Workspace's starter S3 job to finish. It
+// fails at once if the job ends in any state other than succeeded.
+func waitS3SeedSucceeded(t *testing.T, ti *testutil.TestInstance, workspaceID string) {
+	t.Helper()
+	driveUploadEventually(t, "S3 starter job did not finish", func() bool {
+		var status string
+		var lastError sql.NullString
+		err := ti.DB.Reader().QueryRowContext(t.Context(), `
+			SELECT status, last_error FROM jobs
+			WHERE workspace_id = ? AND kind = 'drive.s3_seed'
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		`, workspaceID).Scan(&status, &lastError)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch status {
+		case "succeeded":
+			return true
+		case "failed", "cancelled":
+			t.Fatalf("S3 starter job %s: %s", status, lastError.String)
+		}
+		return false
+	})
 }
 
 func putWorkspaceStorageBody(t *testing.T, ti *testutil.TestInstance, cookie *http.Cookie, path string, body any) (*http.Response, []byte) {
