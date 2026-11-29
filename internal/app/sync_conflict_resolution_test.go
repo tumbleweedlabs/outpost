@@ -362,9 +362,31 @@ func TestSyncConflictPoliciesHTTP(t *testing.T) {
 		t.Fatalf("a refused change should be reviewed: %+v", got)
 	}
 
+	// Local wins does not resend to a Calendar made read only after the edit.
+	// The waiting upload still goes out once, and its collision is reviewed.
+	f.provider.put("home", "walk.ics", providerEvent("walk@provider", "Morning walk", "20270320"))
+	f.syncNow(t, "succeeded")
+	f.provider.failNext("walk.ics", http.StatusServiceUnavailable)
+	f.edit(t, subscriptionEvents(t, f.isolationFixture)["Morning walk"], map[string]string{"summary": "Walk mine"})
+	f.awaitIdle(t)
+	home := f.collection(t, "Home")
+	f.change(t, http.MethodPost, syncCollectionsPath+"/"+home.ID+"/read-only", "", map[string]bool{"read_only": true}, 204, "")
+	f.provider.put("home", "walk.ics", providerEvent("walk@provider", "Walk by phone", "20270321"))
+	f.syncNow(t, "succeeded")
+	if sent := f.writesTo("walk.ics"); len(sent) != 2 || sent[0].Status != 503 || sent[1].Status != 412 {
+		t.Fatalf("a read-only Calendar should get no resend: %+v", sent)
+	}
+	open := f.conflicts(t)
+	walk := slices.IndexFunc(open, func(c httpapi.SyncConflictResource) bool { return c.Summary == "Walk by phone" })
+	if walk < 0 || open[walk].Reason != "changed_remotely" {
+		t.Fatalf("a read-only Calendar's collision should be reviewed: %+v", open)
+	}
+	assertContains(t, f.conflict(t, open[walk].ID).LocalICalendar, "SUMMARY:Walk mine")
+	f.change(t, http.MethodPost, syncCollectionsPath+"/"+home.ID+"/read-only", "", map[string]bool{"read_only": false}, 204, "")
+
 	// Switching back keeps the existing conflicts.
 	f.setConflictPolicy(t, "review")
-	if got := f.conflicts(t); len(got) != 2 {
+	if got := f.conflicts(t); len(got) != 3 {
 		t.Fatalf("changing the policy dropped conflicts: %+v", got)
 	}
 	f.change(t, http.MethodPost, connectionsPath+"/"+f.connectionID+"/conflict-policy", "", map[string]string{"conflict_policy": "newest"}, 422, "")
