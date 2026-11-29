@@ -42,6 +42,13 @@ Summarize what shipped, what you verified, and any remaining blockers. For track
 - **Consult `modern-web-guidance` first**: For any HTML, CSS, DOM, or client-side web UI work (modals/dialogs/popovers, forms, validation, theming/dark mode, layout, container queries, scrollbars, accessibility, animations, dates/timezones, performance), search and retrieve the relevant guides via the `modern-web-guidance` skill (`npx -y modern-web-guidance@latest search "<query>"` → `retrieve "<id>"`) *before* writing code or adding JS libraries. Do **not** run `legacy-scan` on routine feature/fix work (reserve it for explicit codebase modernization audits).
 - **Browser support policy**: Outpost targets modern Chromium-based browsers (Chrome, Brave, Edge, Arc, Vivaldi, Chromium — see `ADR-0008`). **Baseline Widely Available** and Chromium-supported **Newly Available** web platform features are safe without heavy polyfills; prefer native platform primitives and lightweight graceful degradation over external JS polyfill libraries.
 
+## Writing to the user
+
+Everything you write for the user (chat replies, reports, questions, PR and issue text) is plain and human:
+
+- **Plain language (`bro` skill):** explain it as simply as the `bro` skill would. Lead with what it means for the user, and spell out jargon or drop it.
+- **No AI patterns (`unslop` skill):** before sending a report, PR body or issue, edit it with the `unslop` skill.
+
 ## Asking questions
 
 When asking the user to make a design or architecture decision (including grilling rounds):
