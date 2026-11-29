@@ -790,6 +790,36 @@
   .calendar-event > span { @apply max-w-full truncate; }
   .calendar-event .calendar-event-time { color: var(--text-secondary); font-weight: 400; }
   .calendar-time-column > .calendar-event { position: absolute; overflow: clip; line-height: 1; }
+  .calendar-time-column[data-can-create] { cursor: crosshair; user-select: none; }
+  .calendar-time-column > .calendar-event { cursor: pointer; }
+  .calendar-time-column > .calendar-event[data-draggable] { cursor: grab; user-select: none; }
+  .calendar-resize-handle {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    block-size: 8px;
+    cursor: ns-resize;
+    display: grid;
+    place-items: center;
+  }
+  .calendar-resize-handle::after {
+    content: '';
+    inline-size: 1rem;
+    border-block-start: 2px solid currentColor;
+    border-radius: 1px;
+    opacity: 0.45;
+  }
+  .calendar-drag-preview {
+    position: absolute;
+    inset-inline: 2px;
+    z-index: 1;
+    pointer-events: none;
+    overflow: clip;
+    @apply rounded px-1 text-xs;
+    border: 1px dashed var(--calendar-color, var(--accent));
+    background: color-mix(in oklab, var(--calendar-color, var(--accent)) 20%, var(--bg-canvas));
+    color: var(--text-primary);
+  }
   .calendar-now { position: absolute; inset-inline: 0; z-index: 1; pointer-events: none; border-block-start: 2px solid var(--status-err); }
   .calendar-now::before {
     content: '';
