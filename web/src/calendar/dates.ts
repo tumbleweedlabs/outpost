@@ -2,7 +2,14 @@ import type { components } from '../api/schema';
 
 export const calendarViews = ['day', 'week', 'month', 'agenda'] as const;
 export type CalendarView = typeof calendarViews[number];
-export type CalendarSearch = { date?: string; view?: CalendarView; event?: string; occurrence?: string };
+export type CalendarSearch = {
+  date?: string;
+  view?: CalendarView;
+  q?: string;
+  event?: string;
+  occurrence?: string;
+  occurrenceDate?: string;
+};
 export type CalendarResource = components['schemas']['CalendarResource'];
 export type CalendarEvent = components['schemas']['CalendarEventResource'];
 export type BirthdayOccurrence = components['schemas']['BirthdayOccurrence'];
@@ -28,13 +35,18 @@ function civilKey(date: Date) {
   return date.toISOString().slice(0, 10);
 }
 
-export function validateCalendarSearch({ date, view, event, occurrence }: Record<string, unknown>): CalendarSearch {
+export function validateCalendarSearch({ date, view, q, event, occurrence, occurrenceDate }: Record<string, unknown>): CalendarSearch {
+  const validDay = (value: unknown): value is string => typeof value === 'string' &&
+    datePattern.test(value) && civilKey(civilDate(value)) === value;
+  const query = typeof q === 'number' && Number.isSafeInteger(q) ? String(q) : q;
+  const linked = typeof event === 'string' && event.length <= 64;
   return {
-    ...(typeof date === 'string' && datePattern.test(date) &&
-      civilKey(civilDate(date)) === date && { date }),
-    ...(typeof event === 'string' && event.length <= 64 && { event }),
-    ...(typeof occurrence === 'string' && occurrence.length <= 35 && { occurrence }),
+    ...(validDay(date) && { date }),
     ...(typeof view === 'string' && calendarViews.includes(view as CalendarView) && { view: view as CalendarView }),
+    ...(typeof query === 'string' && query && { q: query.slice(0, 1024) }),
+    ...(linked && { event }),
+    ...(linked && typeof occurrence === 'string' && occurrence.length <= 35 && { occurrence }),
+    ...(linked && validDay(occurrenceDate) && { occurrenceDate }),
   };
 }
 
@@ -88,6 +100,15 @@ export function visibleDays(date: string, view: CalendarView, weekStart: WeekSta
 export function stepDate(date: string, view: CalendarView, direction: -1 | 1) {
   if (view === 'month') return addMonths(date, direction);
   return addDays(date, view === 'day' ? direction : direction * 7);
+}
+
+export function preferredCalendarClock(preferred: string | undefined, browserZone: string) {
+  const zone = preferred || browserZone;
+  try {
+    return { ...createCalendarClock(zone), zone };
+  } catch {
+    return { ...createCalendarClock(browserZone), zone: browserZone };
+  }
 }
 
 export function createCalendarClock(zone: string) {

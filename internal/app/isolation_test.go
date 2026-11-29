@@ -62,6 +62,16 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 		{http.MethodPatch, calendarEventsPath + "/{id}"}:          {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
 		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}: {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
 		{http.MethodDelete, calendarEventsPath + "/{id}"}:         {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
+		{http.MethodGet, calendarSearchPath}:                      {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
+		{http.MethodGet, calendarEventsPath + "/{id}/occurrence"}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				cal := createCalendarHTTP(t, f)
+				event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
+				return isolationTarget{id: event.ID, query: url.Values{
+					"date": {"2027-03-20"}, "recurrence_id": {"2027-03-10T23:30:00Z"},
+				}}
+			}, allowed: http.StatusOK,
+		},
 
 		{"GET", contactSearchPath}: {
 			target: contactIsolationTarget(false), queryID: "address_book_id", allowed: 200,
@@ -710,7 +720,7 @@ func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 			op := decodeIsolation[operation](t, data)
 			hasResourceID := strings.Contains(path, "{id}")
 			for _, param := range op.Parameters {
-				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id" || param.Name == "address_book_id") {
+				if param.In == "query" && (param.Name == "parent_id" || param.Name == "item_id" || param.Name == "folder_id" || param.Name == "calendar_id" || param.Name == "address_book_id") {
 					hasResourceID = true
 				}
 			}
