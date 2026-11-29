@@ -24,9 +24,11 @@ SELECT * FROM calendar_events WHERE workspace_id = ? AND calendar_id = ?;
 -- name: CountSubscriptionEvents :one
 SELECT count(*) FROM calendar_events WHERE workspace_id = ? AND calendar_id = ?;
 
+-- Calendar feeds are the only Sync Connection kind so far. Provider
+-- connections (#192) need their own join here instead of calendar_subscriptions.
 -- name: ListSyncConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
-    c.id AS calendar_id, c.name, s.origin
+    c.id AS calendar_id, c.name, s.origin, CAST(s.source_cipher <> '' AS BOOLEAN) AS refreshable
 FROM sync_connections sc
 JOIN calendar_subscriptions s ON s.connection_id = sc.id
 JOIN calendars c ON c.sync_connection_id = sc.id AND c.workspace_id = sc.workspace_id

@@ -335,7 +335,7 @@ func (q *Queries) ListSubscriptionEvents(ctx context.Context, arg ListSubscripti
 
 const listSyncConnections = `-- name: ListSyncConnections :many
 SELECT sc.id, sc.kind, sc.state, sc.detail, sc.last_success_at, sc.job_id, j.status AS job_status,
-    c.id AS calendar_id, c.name, s.origin
+    c.id AS calendar_id, c.name, s.origin, CAST(s.source_cipher <> '' AS BOOLEAN) AS refreshable
 FROM sync_connections sc
 JOIN calendar_subscriptions s ON s.connection_id = sc.id
 JOIN calendars c ON c.sync_connection_id = sc.id AND c.workspace_id = sc.workspace_id
@@ -361,8 +361,11 @@ type ListSyncConnectionsRow struct {
 	CalendarID    string         `json:"calendar_id"`
 	Name          string         `json:"name"`
 	Origin        string         `json:"origin"`
+	Refreshable   bool           `json:"refreshable"`
 }
 
+// Calendar feeds are the only Sync Connection kind so far. Provider
+// connections (#192) need their own join here instead of calendar_subscriptions.
 func (q *Queries) ListSyncConnections(ctx context.Context, arg ListSyncConnectionsParams) ([]ListSyncConnectionsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSyncConnections, arg.WorkspaceID, arg.AfterID, arg.PageSize)
 	if err != nil {
@@ -383,6 +386,7 @@ func (q *Queries) ListSyncConnections(ctx context.Context, arg ListSyncConnectio
 			&i.CalendarID,
 			&i.Name,
 			&i.Origin,
+			&i.Refreshable,
 		); err != nil {
 			return nil, err
 		}

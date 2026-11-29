@@ -138,3 +138,25 @@ func splitFeed(raw string) (string, []feedComponent, error) {
 	}
 	return header.String(), components, nil
 }
+
+// SameFeedContent reports whether two stored objects differ only in DTSTAMP.
+// Many published feeds stamp DTSTAMP with the time of each download, which
+// would otherwise rewrite every event on every poll.
+func SameFeedContent(a, b string) bool {
+	return withoutStamps(a) == withoutStamps(b)
+}
+
+func withoutStamps(raw string) string {
+	var out strings.Builder
+	out.Grow(len(raw))
+	walkCalendarLines(raw, func(line string, _, _ int) {
+		name, _, _ := strings.Cut(line, ":")
+		name, _, _ = strings.Cut(name, ";")
+		if strings.EqualFold(name, ical.PropDateTimeStamp) {
+			return
+		}
+		out.WriteString(line)
+		out.WriteString("\r\n")
+	})
+	return out.String()
+}

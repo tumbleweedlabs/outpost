@@ -1,12 +1,12 @@
-import { Link } from '@tanstack/react-router';
-import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { ChevronLeft, ChevronRight, Pencil, Plus } from 'lucide-react';
 import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
 import { PillarLayout } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
 import { ShellShortcutActions } from '../shell/shortcut-actions';

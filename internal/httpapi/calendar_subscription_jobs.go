@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
@@ -208,7 +209,7 @@ func applySubscriptionFeed(ctx context.Context, deps Dependencies, q *sqlcgen.Qu
 		current, exists := byUID[payload.UID]
 		delete(byUID, payload.UID)
 		if exists {
-			if current.Ical != payload.Raw {
+			if !calendar.SameFeedContent(current.Ical, payload.Raw) {
 				if _, err := replaceCalendarEventTx(ctx, deps, q, current, calendarID, payload); err != nil {
 					return false, err
 				}

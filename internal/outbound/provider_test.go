@@ -34,6 +34,7 @@ func TestURLNormalizesAndRejects(t *testing.T) {
 		"http://10.0.0.5/feed":                    ErrDestination,
 		"http://[fe80::1%25eth0]/feed":            ErrDestination,
 		"http://100.64.0.1/feed":                  ErrDestination,
+		"http://100.100.100.200/feed":             ErrDestination,
 		"http://[64:ff9b::7f00:1]/feed":           ErrDestination,
 	} {
 		if _, err := URL(raw); !errors.Is(err, want) {
@@ -57,14 +58,15 @@ func TestPrivateOriginsNeedExactNamedOrigins(t *testing.T) {
 func TestAddressesVetEveryDNSAnswer(t *testing.T) {
 	t.Parallel()
 	answers := map[string][]string{
-		"public.example.":  {"93.184.216.34", "2606:4700::1111"},
-		"nas.example.":     {"192.168.1.20"},
-		"mixed.example.":   {"93.184.216.34", "10.0.0.1"},
-		"rebind.example.":  {"169.254.169.254"},
-		"carrier.example.": {"100.64.0.10"},
+		"public.example.":   {"93.184.216.34", "2606:4700::1111"},
+		"nas.example.":      {"192.168.1.20"},
+		"mixed.example.":    {"93.184.216.34", "10.0.0.1"},
+		"rebind.example.":   {"169.254.169.254"},
+		"metadata.example.": {"100.100.100.200"},
+		"carrier.example.":  {"100.64.0.10"},
 	}
 	policy := Policy{
-		PrivateOrigins: []string{"https://nas.example", "https://rebind.example", "https://carrier.example"},
+		PrivateOrigins: []string{"https://nas.example", "https://rebind.example", "https://carrier.example", "https://metadata.example"},
 		Network: Network{LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
 			var out []netip.Addr
 			for _, ip := range answers[host] {
@@ -80,7 +82,8 @@ func TestAddressesVetEveryDNSAnswer(t *testing.T) {
 		"https://nas.example:8443/feed":    false,
 		"https://mixed.example/feed":       false,
 		"https://rebind.example/feed":      false, // Approval never unlocks link-local metadata.
-		"https://carrier.example/feed":     false, // Nor shared address space.
+		"https://carrier.example/feed":     true,  // Tailscale and other CGNAT hosts.
+		"https://metadata.example/feed":    false, // A cloud metadata address inside CGNAT.
 		"https://unresolvable.example/abc": false,
 	} {
 		u, err := URL(raw)
@@ -91,5 +94,22 @@ func TestAddressesVetEveryDNSAnswer(t *testing.T) {
 		if (err == nil) != allowed {
 			t.Errorf("addresses(%q) error = %v, want allowed=%t", raw, err, allowed)
 		}
+	}
+}
+
+func TestFeedURLAcceptsWebcalLinks(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]string{
+		"webcal://calendar.example.com/feed.ics":  "https://calendar.example.com/feed.ics",
+		"WEBCALS://calendar.example.com/feed.ics": "https://calendar.example.com/feed.ics",
+		"http://calendar.example.com/feed.ics":    "http://calendar.example.com/feed.ics",
+	} {
+		got, err := FeedURL(raw)
+		if err != nil || got.String() != want {
+			t.Errorf("FeedURL(%q) = %v, %v; want %q", raw, got, err, want)
+		}
+	}
+	if _, err := FeedURL("webcal://127.0.0.1/feed"); !errors.Is(err, ErrDestination) {
+		t.Errorf("FeedURL accepted loopback: %v", err)
 	}
 }

@@ -52,6 +52,8 @@ export function syncConnectionStatus(connection: Connection) {
 export function SyncNowButton({ connection, userID }: { connection: Connection; userID: string }) {
   const client = useQueryClient();
   const action = useAction();
+  // After Master Key recovery the feed URL is gone; the status explains what to do.
+  if (!connection.refreshable) return null;
   return <>
     <button type="button" className="secondary-button" disabled={action.pending || isSyncing(connection)}
       aria-label={'Sync now for ' + connection.name} onClick={() => void action.run(async () => {

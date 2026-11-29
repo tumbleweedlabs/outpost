@@ -4039,6 +4039,8 @@ test('manages a read-only Calendar subscription from Sync & DAV', async ({ page,
 
   const saved = page.getByRole('article', { name: 'Published schedule' });
   await expect(saved.getByText('Up to date')).toBeVisible();
+  // The seeded subscription has no readable feed URL, as after Master Key recovery.
+  await expect(saved.getByRole('button', { name: 'Sync now for Published schedule' })).toHaveCount(0);
   const disconnect = saved.getByRole('button', { name: 'Disconnect', exact: true });
   await disconnect.click();
   const confirmation = page.getByRole('dialog', { name: 'Disconnect Published schedule?' });
