@@ -28,6 +28,11 @@ only verification before the queue's single CI pass, so don't skimp on it —
 and remember CI builds only what you commit and push. Settle the one ticket
 review, recheck the affected behavior and commit.
 
+If the ticket adds a migration, run `git fetch origin` and
+`scripts/renumber-migrations origin/master` before opening the PR (see
+[Renumber a migration](#renumber-a-migration)), so it doesn't start out
+colliding with one `master` already has.
+
 ## Publish and merge
 
 1. Push the branch and open the PR: `Closes #<issue>`, plus `Part of #<parent>`
@@ -63,14 +68,29 @@ side.
   `internal/db/sqlcgen/**`): take either side, then regenerate with
   `make generate-openapi` and
   `go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`.
-- **Migrations**: if `master` gained a migration with your number, renumber
-  yours to the next free number. Update any `000NN_` literals in tests that
-  refer to it, regenerate sqlc, and recheck the populated upgrade from the new
-  predecessor.
+- **Migrations**: see [Renumber a migration](#renumber-a-migration).
 - **Other conflicts**: resolve them so both sides keep their behavior.
 
 Recheck the affected behavior and push. The queue clears the label and
 re-queues the PR on its own. An integration fix keeps the ticket's one review.
+
+## Renumber a migration
+
+Migration numbers are provisional until the ticket lands
+([ADR-0025](../adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)).
+Two PRs that each add migration `000NN` merge without a git conflict, so the
+clash shows up as a failed `TestMigrationNumbersUniqueAndContiguous` and a
+parked PR. To fix it, in the ticket worktree:
+
+1. `git fetch origin` and `git -c rerere.enabled=false merge origin/master`.
+2. `scripts/renumber-migrations origin/master`. It renames the branch's new
+   migrations to the numbers after `master`'s highest, keeping their order,
+   and does nothing when nothing collides. If it stops because a file names an
+   old filename or a bare `000NN` number, switch that reference to the migration's
+   name (`testutil.MigrationsBefore(t, "<name>")`) and rerun.
+3. Regenerate sqlc: `go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate`.
+4. Rerun `go test ./internal/db/` and the ticket's populated-upgrade test, then
+   commit and push.
 
 ## Failed checks
 
@@ -78,6 +98,8 @@ The queue reruns a failed pass once by itself. A second failure parks the PR
 (`parked` label, one comment naming the run) and the queue advances past it,
 so a red PR never blocks the line.
 
+- **`TestMigrationNumbersUniqueAndContiguous` failed**: another ticket took
+  your migration number first → [Renumber a migration](#renumber-a-migration).
 - **A test failed**: reproduce it locally with the focused test. If it fails,
   fix it on the branch and push. If it passes locally, it failed twice up
   there, so don't shrug it off as flaky: file the test fix as its own ticket,

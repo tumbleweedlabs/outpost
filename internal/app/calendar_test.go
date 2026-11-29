@@ -4,18 +4,15 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -413,24 +410,7 @@ func editCalendarEventIsolationTarget(t *testing.T, f isolationFixture) isolatio
 
 func TestCalendarForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	err := fs.WalkDir(db.MigrationsFS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() || path >= "00023" {
-			return nil
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), path)
-		if err != nil {
-			return err
-		}
-		previous[path] = &fstest.MapFile{Data: data}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	previous := testutil.MigrationsBefore(t, "calendar")
 
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
@@ -467,28 +447,16 @@ func TestCalendarForwardUpgradeHTTP(t *testing.T) {
 	if event.Summary != "After upgrade" {
 		t.Fatalf("unexpected upgraded event: %+v", event)
 	}
-	backups, err := filepath.Glob(filepath.Join(live.DB.PreMigrationBackupDir(), "outpost-pre-migration-v22-*.db"))
+	version := testutil.MigrationVersionBefore(t, "calendar")
+	backups, err := filepath.Glob(filepath.Join(live.DB.PreMigrationBackupDir(), fmt.Sprintf("outpost-pre-migration-v%d-*.db", version)))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected one version 22 pre-migration backup, got %v (%v)", backups, err)
+		t.Fatalf("expected one version %d pre-migration backup, got %v (%v)", version, backups, err)
 	}
 }
 
 func TestCalendarViewProjectionForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	err := fs.WalkDir(db.MigrationsFS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || path >= "00026" {
-			return err
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), path)
-		if err == nil {
-			previous[path] = &fstest.MapFile{Data: data}
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	previous := testutil.MigrationsBefore(t, "calendar_views")
 
 	dir := t.TempDir()
 	old := testutil.NewTestInstance(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
