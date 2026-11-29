@@ -24,6 +24,13 @@ jobs:
           go-version-file: go.mod
           # Self-hosted runners keep GOCACHE and GOMODCACHE warm on disk.
           cache: ${{ runner.environment == 'github-hosted' }}
+      - name: Probe runner isolation (throwaway)
+        run: |
+          set -x
+          whoami; echo "TMPDIR=$TMPDIR GOCACHE=$(go env GOCACHE)"; nproc
+          ls -la /home || true
+          if ls /home/tumbleweed 2>/dev/null || cat /home/tumbleweed/.config/gh/hosts.yml 2>/dev/null; then echo "READABLE" ; exit 1; fi
+          echo "home not readable"
       - run: make ci-go
 
   contract:
