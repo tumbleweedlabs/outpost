@@ -309,7 +309,7 @@ func editCard(card string, edit contacts.Edit) (string, error) {
 	if err != nil {
 		return "", NewProblem(422, "invalid_contact", err.Error())
 	}
-	if len(result) > 5<<20 {
+	if len(result) > contacts.MaxCardBytes {
 		return "", NewProblem(422, "contact_too_large", "The Contact exceeds 5 MiB")
 	}
 	fields, _ := contacts.Project(result)

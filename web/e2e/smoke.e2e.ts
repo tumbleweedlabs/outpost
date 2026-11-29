@@ -3898,3 +3898,91 @@ test('changes and removes single and following Calendar occurrences', async ({ p
   await expect(future).toHaveCount(1);
   await expect(workshop).toHaveCount(2);
 });
+
+test('merges selected Contacts only after choosing a survivor and confirming', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', admin);
+  const book = await post<{ id: string }>(context, origin, '/address-books', { name: 'Personal' });
+  const path = '/address-books/' + book.id + '/contacts';
+  const copy = await post<{ id: string }>(context, origin, path, {
+    first_name: 'Ada', last_name: 'Copy',
+    details: [{ kind: 'EMAIL', line: -1, label: 'Work', value: 'ada@work.test' }],
+  });
+  const survivor = await post<{ id: string }>(context, origin, path, {
+    first_name: 'Ada', last_name: 'Lovelace',
+    details: [{ kind: 'EMAIL', line: -1, label: 'Home', value: 'ada@home.test' }],
+  });
+
+  await page.goto('/contacts');
+  const merge = page.getByRole('button', { name: 'Merge selected Contacts' });
+  await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
+  await expect(merge).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await merge.click();
+  const dialog = page.getByRole('dialog', { name: 'Merge Contacts' });
+  const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
+  await expect(confirm).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
+  await expect(dialog.getByText('ada@home.test')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(merge).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toBeVisible();
+
+  async function addDetail(id: string, kind: 'NOTE' | 'TEL', value: string) {
+    const path = '/api/v1/contacts/' + id;
+    const original = await page.request.get(path);
+    await expect(original).toBeOK();
+    const etag = original.headers().etag;
+    if (!etag) throw new Error('Contact GET did not return an ETag');
+    await expect(await page.request.patch(path, {
+      headers: { Origin: origin, 'If-Match': etag },
+      data: { details: [{ kind, line: -1, label: '', value }] },
+    })).toBeOK();
+  }
+  await addDetail(survivor.id, 'NOTE', 'Updated elsewhere');
+  await merge.click();
+  await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
+  await expect(dialog.getByText('This Contact changed.', { exact: false })).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  const selectCopy = page.getByRole('checkbox', { name: 'Select Ada Copy' });
+  const selectSurvivor = page.getByRole('checkbox', { name: 'Select Ada Lovelace' });
+  await expect(selectSurvivor).not.toBeChecked();
+  await selectCopy.check();
+  await selectSurvivor.check();
+
+  await addDetail(copy.id, 'TEL', '+15550100');
+  await merge.click();
+  await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
+  await confirm.click();
+  await expect(page.getByRole('alert')).toContainText('A selected Contact changed');
+  await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Select Ada Copy' }).check();
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+
+  await merge.click();
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
+  await confirm.click();
+  await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'ada@home.test' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'ada@work.test' })).toBeVisible();
+  await expect(page.getByText('+15550100')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit Contact' }).click();
+  await page.getByLabel('First name').fill('Augusta');
+  await page.getByRole('button', { name: 'Save Contact' }).click();
+  await expect(page.getByRole('heading', { name: 'Augusta Lovelace' })).toBeVisible();
+  await expect(await page.request.get('/api/v1/contacts/' + survivor.id)).toBeOK();
+  expect((await page.request.get('/api/v1/contacts/' + copy.id)).status()).toBe(404);
+
+  // Search finds the survivor by the merged phone and forgets the retired copy.
+  const search = page.getByRole('searchbox', { name: 'Search Contacts' });
+  const status = page.getByRole('search', { name: 'Search Contacts' }).getByRole('status');
+  await search.fill('15550100');
+  await expect(status).toHaveText('1 matching Contact');
+  await expect(page.getByRole('search', { name: 'Search Contacts' }).getByRole('button', { name: /Augusta Lovelace/ })).toBeVisible();
+  await search.fill('copy');
+  await expect(status).toHaveText('No matching Contacts');
+});
