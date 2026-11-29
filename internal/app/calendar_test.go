@@ -193,6 +193,11 @@ func TestCalendarViewSettingsHTTP(t *testing.T) {
 	if updated.Color != "#a21caf" || !updated.Hidden || updated.Name != cal.Name || updated.ETag == cal.ETag {
 		t.Fatalf("unexpected Calendar settings: %s", body)
 	}
+	// Local Calendars are writable. The web grid reads this flag to offer
+	// drag, resize and editor actions.
+	if !strings.Contains(string(body), `"read_only":false`) {
+		t.Fatalf("expected a local Calendar to report read_only false: %s", body)
+	}
 	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]bool{"hidden": false}, f.aliceCookie, headers)
 	assertAccountStatus(t, resp, body, 412, "precondition_failed")
 	headers["If-Match"] = updated.ETag
