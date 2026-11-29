@@ -892,6 +892,11 @@
           "name": {
             "type": "string"
           },
+          "order": {
+            "description": "Display order shared with native Calendar clients. Lower values appear first.",
+            "format": "int64",
+            "type": "integer"
+          },
           "read_only": {
             "description": "Whether this Calendar rejects local event mutations.",
             "type": "boolean"
@@ -904,13 +909,14 @@
           }
         },
         "required": [
-          "read_only",
-          "dav_exposed",
           "id",
           "name",
           "slug",
           "color",
           "hidden",
+          "read_only",
+          "dav_exposed",
+          "order",
           "etag"
         ],
         "type": "object"

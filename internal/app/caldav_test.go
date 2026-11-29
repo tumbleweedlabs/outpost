@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/xml"
 	"io"
@@ -143,13 +142,13 @@ func TestCalDAVDiscoveryHTTP(t *testing.T) {
 	collection := home + cal.Slug + "/"
 	resp, body = davRequest(t, f.ti, http.MethodOptions, "/dav/", "", "", "", nil)
 	assertDAVStatus(t, resp, body, 401)
-	if resp.Header.Get("DAV") != "1, calendar-access" || resp.Header.Get("WWW-Authenticate") == "" {
+	if resp.Header.Get("DAV") != "1, calendar-access, sync-collection" || resp.Header.Get("WWW-Authenticate") == "" {
 		t.Fatalf("unauthenticated OPTIONS missed DAV or auth discovery: %v", resp.Header)
 	}
 	for _, path := range []string{"/dav/", principal.Path, home, collection} {
 		resp, body := davRequest(t, f.ti, http.MethodOptions, path, "", setup.Username, password.Password, nil)
 		assertDAVStatus(t, resp, body, 204)
-		if got := resp.Header.Get("DAV"); got != "1, calendar-access" {
+		if got := resp.Header.Get("DAV"); got != "1, calendar-access, sync-collection" {
 			t.Fatalf("OPTIONS %s DAV = %q, want WebDAV and Calendar discovery", path, got)
 		}
 	}
@@ -211,6 +210,9 @@ func TestCalDAVObjectRoundTripHTTP(t *testing.T) {
 		t.Fatalf("DAV HEAD changed object metadata: %s (%v)", raw, resp.Header)
 	}
 	request(http.MethodGet, webPath, "", map[string]string{"If-None-Match": `"different", W/` + web.ETag}, 304)
+	request(http.MethodHead, webPath, "", map[string]string{"If-None-Match": web.ETag}, 304)
+	request(http.MethodGet, webPath, "", map[string]string{"If-Match": `"stale"`}, 412)
+	request(http.MethodGet, webPath, "", map[string]string{"If-Match": web.ETag}, 200)
 
 	eventWithEnd := strings.Replace(gardenEvent, "DTSTART;VALUE=DATE:20270314", "DTSTART;VALUE=DATE:20270314\r\nDTEND;VALUE=DATE:20270318", 1)
 
@@ -641,35 +643,11 @@ func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
 
 	dir := t.TempDir()
 	old := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
-	const calendarID = "cal_01ab7736-a7a2-7000-8000-000000000002"
+	// Seed using the old schema, before either DAV migration.
+	_, eventID := seedLegacyCalendarEvent(t, old.ti, old.alice.WorkspaceID, gardenEvent)
 	credential, _ := old.createAppPassword(t, old.aliceCookie, "Existing app password", "")
-	dbPath := old.ti.DB.DBPath()
 	if err := old.ti.Instance.Close(); err != nil {
 		t.Fatal(err)
-	}
-
-	// Seed the old event schema because this binary's INSERT already names
-	// the new DAV column. Read the migrated row only through normal HTTP.
-	const eventID = "evt_01ab7736-a7a2-7000-8000-000000000001"
-	legacyDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = legacyDB.ExecContext(t.Context(), `
-		INSERT INTO calendars (id, workspace_id, slug, name)
-		VALUES (?, ?, 'personal', 'Personal')`, calendarID, old.alice.WorkspaceID)
-	if err != nil {
-		_ = legacyDB.Close()
-		t.Fatal(err)
-	}
-	_, err = legacyDB.ExecContext(t.Context(), `
-		INSERT INTO calendar_events
-		  (id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring)
-		VALUES (?, ?, ?, 'fixture@example.test', ?, 'Garden day', '2027-03-14', '', 1, 0)`,
-		eventID, old.alice.WorkspaceID, calendarID, gardenEvent)
-	closeErr := legacyDB.Close()
-	if err != nil || closeErr != nil {
-		t.Fatalf("could not seed legacy Calendar event: %v (%v)", err, closeErr)
 	}
 
 	live := testutil.NewTestInstance(t, testutil.WithDataDir(dir))

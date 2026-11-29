@@ -54,7 +54,7 @@ func (z *observanceZone) wall(at time.Time) time.Time {
 	return at.Add(time.Duration(offset) * time.Second)
 }
 
-func readObservanceZone(component *ical.Component, through time.Time) *observanceZone {
+func readObservanceZone(ctx context.Context, component *ical.Component, through time.Time) *observanceZone {
 	transitions := make(map[time.Time]zoneTransition)
 	budget := 20_000
 	for _, child := range component.Children {
@@ -84,7 +84,7 @@ func readObservanceZone(component *ical.Component, through time.Time) *observanc
 		}
 		for _, prop := range child.Props.Values(ical.PropRecurrenceRule) {
 			clock := occurrenceClock{local: time.FixedZone("", from)}
-			if !walkRule(context.Background(), prop.Value, clock.resolve(wall), clock, through.AddDate(1, 0, 0), &budget, func(at occurrenceDate) bool {
+			if !walkRule(ctx, prop.Value, clock.resolve(wall), clock, through.AddDate(1, 0, 0), &budget, func(at occurrenceDate) bool {
 				add(at.wall)
 				return true
 			}) {
