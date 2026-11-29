@@ -267,6 +267,19 @@ func recordCardUploaded(ctx context.Context, q *sqlcgen.Queries, collection sqlc
 	return live, q.UpsertDAVCard(ctx, record)
 }
 
+// restoredCardKey carries the davCard whose ID a returning provider copy
+// takes, when Outpost deleted that card while the provider changed it.
+type restoredCardKey struct{}
+
+// newSyncedCardID is the ID for a provider card that has no local row: the ID
+// of the card it restores, or a fresh one.
+func newSyncedCardID(ctx context.Context, kind string, prefix id.Prefix) (string, error) {
+	if restored, ok := ctx.Value(restoredCardKey{}).(davCard); ok && restored.kind == kind {
+		return restored.id, nil
+	}
+	return id.New(prefix)
+}
+
 // keepRemoteCard settles a card change the provider did not take: the
 // provider copy becomes the live local card and the local edit is saved as a
 // Sync Conflict. A Contact that was deleted or moved away comes back in the
@@ -300,9 +313,18 @@ func keepRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	if remote != nil {
 		remoteRaw, remoteETag = remote.Data, remote.ETag
 		// The provider copy replaces the local card, matched by member URL or
-		// UID within this Address Book. A Contact moved to another book stays
+		// UID within this Address Book. A deleted card returns under its old
+		// ID, as a deleted Event does; a Contact moved to another book stays
 		// there, and the provider copy returns here under a new ID.
-		usable, err := applyRemoteCard(ctx, deps, q, collection, bookID, stored, *remote, map[string]bool{})
+		applyCtx := ctx
+		if !inBook && sent.EventID != "" {
+			if _, err := loadCard(ctx, q, item); errors.Is(err, sql.ErrNoRows) {
+				applyCtx = context.WithValue(ctx, restoredCardKey{}, item)
+			} else if err != nil {
+				return err
+			}
+		}
+		usable, err := applyRemoteCard(applyCtx, deps, q, collection, bookID, stored, *remote, map[string]bool{})
 		if err != nil {
 			return err
 		}

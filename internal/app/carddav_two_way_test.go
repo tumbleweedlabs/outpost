@@ -189,7 +189,9 @@ func TestCardDAVTwoWayPushHTTP(t *testing.T) {
 	assertContains(t, write.Body, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+adaUID, "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:"+bobUID)
 	write = f.lastWrite(t, builders.ID+".vcf")
 	assertCardWrite(t, write, http.MethodPut, buildersTag, "", 204)
-	assertContains(t, write.Body, "MEMBER:urn:uuid:"+daveUID)
+	if !strings.Contains(write.Body, "\r\nMEMBER:urn:uuid:"+daveUID+"\r\n") || strings.Contains(write.Body, "X-ADDRESSBOOKSERVER") {
+		t.Fatalf("a KIND:group membership change was not written as MEMBER:\n%s", write.Body)
+	}
 	if got := memberships(t, f.davConnectFixture, bob.ID); len(got.Items) != 1 || got.Items[0].ID != friends.ID {
 		t.Fatalf("Bob should be a Friend: %+v", got)
 	}
@@ -471,7 +473,8 @@ func TestCardDAVTwoWayConflictsHTTP(t *testing.T) {
 
 	live := f.contacts(t, f.people)
 	back := live["Carol moved"]
-	if live["Bob Local"].ID != "" || live["Bob"].ID != "" || back.ID == "" || live["Erin"].ID != "" || len(live) != 2 {
+	// The Contact the User deleted returns under its old ID, as an Event does.
+	if live["Bob Local"].ID != "" || live["Bob"].ID != "" || back.ID != carol.ID || live["Erin"].ID != "" || len(live) != 2 {
 		t.Fatalf("conflicts did not keep the provider state: %+v", live)
 	}
 	if got := f.group(t, f.people, "Friends by phone"); got.ID != friends.ID {

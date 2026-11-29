@@ -295,8 +295,8 @@ func convertMergeProperty(line mergeProperty, from, to string) mergeProperty {
 		line.convertMedia(to)
 	case "TEL":
 		// vCard 3.0 has no tel: URIs; its phone values are plain text.
-		if number, ok := strings.CutPrefix(line.value, "tel:"); ok && to == "3.0" {
-			line.value = number
+		if to == "3.0" && len(line.value) >= len("tel:") && strings.EqualFold(line.value[:len("tel:")], "tel:") {
+			line.value = line.value[len("tel:"):]
 			line.replaceParameters(nil, "VALUE")
 		}
 	}

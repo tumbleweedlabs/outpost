@@ -210,3 +210,48 @@ test('follows a provider Address Book as a read-only copy that Contacts can be c
   const kept = await (await context.request.get('/api/v1/address-books')).json() as { items: { name: string; writable: boolean }[] };
   expect(kept.items.find(({ name }) => name === 'People')).toMatchObject({ writable: true });
 });
+
+// A writable synced Address Book is answered by page routes, because the smoke
+// Instance cannot reach a provider; the local Address Book is real.
+test('warns before a change that also deletes or adds Contacts at the provider', async ({ page, context, origin }) => {
+  await post(context, origin, '/auth/setup', {
+    email: 'carddav-warning@example.test',
+    password: 'outpost CardDAV warning password',
+  });
+  const mine = await post<{ id: string }>(context, origin, '/address-books', { name: 'Mine' });
+  await post(context, origin, `/address-books/${mine.id}/contacts`, { first_name: 'Local', last_name: 'Person' });
+  const phone = 'abk_00000000-0000-7000-8000-0000000000aa';
+  await page.route((url) => url.pathname === '/api/v1/address-books', async (route) => {
+    const real = await route.fetch();
+    const body = await real.json() as { items: Record<string, unknown>[] };
+    const local = body.items.find(({ id }) => id === mine.id)!;
+    body.items.push({ ...local, id: phone, name: 'Phone', slug: 'phone', writable: true,
+      sync_connection_id: 'syc_00000000-0000-7000-8000-0000000000aa' });
+    await route.fulfill({ response: real, json: body });
+  });
+  const ada = { id: 'cnt_ada', etag: '"ada-1"', first_name: 'Ada', last_name: 'Lovelace', display_name: 'Ada Lovelace', organization: '' };
+  await page.route((url) => url.pathname.startsWith(`/api/v1/address-books/${phone}/`), (route) =>
+    route.fulfill({ json: { items: new URL(route.request().url()).pathname.endsWith('/contacts') ? [ada] : [] } }));
+  const warning = 'They will also be deleted from the provider account this Address Book syncs with.';
+
+  await page.goto('/contacts');
+  await page.getByRole('button', { name: 'Phone', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Ada Lovelace' }).check();
+  await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
+  const remove = page.getByRole('dialog', { name: 'Delete 1 Contact?' });
+  await expect(remove).toContainText(warning);
+  await remove.getByRole('button', { name: 'Cancel' }).click();
+  await expect(remove).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Select Local Person' }).check();
+  await page.getByRole('button', { name: 'Delete selected Contacts' }).click();
+  await expect(remove).toBeVisible();
+  await expect(remove).not.toContainText('provider');
+  await remove.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Move selected Contacts' }).click();
+  const move = page.getByRole('dialog', { name: 'Move 1 Contact' });
+  await expect(move).not.toContainText('provider');
+  await move.getByLabel('Destination Address Book').selectOption({ label: 'Phone' });
+  await expect(move).toContainText('They will be added to the provider account Phone syncs with.');
+});
