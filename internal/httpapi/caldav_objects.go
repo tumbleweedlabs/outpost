@@ -78,6 +78,9 @@ func (d calDAVRequest) writeEvent(w http.ResponseWriter, r *http.Request) error 
 		if err != nil {
 			return err
 		}
+		if cal.ReadOnly {
+			return davFailure{status: http.StatusForbidden}
+		}
 		current, err := d.event(ctx, q, cal.ID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err

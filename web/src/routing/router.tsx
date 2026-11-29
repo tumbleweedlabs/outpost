@@ -1,3 +1,4 @@
+import { SyncDAVSettings } from '../settings/sync-dav';
 import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
@@ -202,6 +203,15 @@ const notesSettings = createRoute({
   component: () => <NotesSettings userID={notesSettings.useRouteContext().user.id} />,
 });
 
+const syncDAV = createRoute({
+  getParentRoute: () => settings,
+  path: '/sync-dav',
+  component: () => {
+    const { user } = syncDAV.useRouteContext();
+    return <SyncDAVSettings userID={user.id} admin={user.is_admin} />;
+  },
+});
+
 const security = createRoute({
   getParentRoute: () => settings,
   path: '/security',
@@ -347,7 +357,7 @@ const publicShareCatchAll = createRoute({
 const routeTree = root.addChildren([
   workspace.addChildren([
     home, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
-    settings.addChildren([appearance, storageSettings, notesSettings, security, securityActivity, shortcutSettings]),
+    settings.addChildren([appearance, storageSettings, notesSettings, syncDAV, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
   login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,

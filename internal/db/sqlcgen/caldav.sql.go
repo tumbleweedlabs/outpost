@@ -30,7 +30,7 @@ func (q *Queries) GetActiveDAVAppPasswordAccess(ctx context.Context, arg GetActi
 }
 
 const getDAVCalendar = `-- name: GetDAVCalendar :one
-SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ? AND slug = ?
+SELECT id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed FROM calendars WHERE dav_exposed AND workspace_id = ? AND slug = ?
 `
 
 type GetDAVCalendarParams struct {
@@ -49,6 +49,9 @@ func (q *Queries) GetDAVCalendar(ctx context.Context, arg GetDAVCalendarParams) 
 		&i.Version,
 		&i.Color,
 		&i.Hidden,
+		&i.SyncConnectionID,
+		&i.ReadOnly,
+		&i.DavExposed,
 	)
 	return i, err
 }
@@ -196,7 +199,7 @@ func (q *Queries) ListDAVCalendarObjects(ctx context.Context, arg ListDAVCalenda
 }
 
 const listDAVCalendars = `-- name: ListDAVCalendars :many
-SELECT id, workspace_id, slug, name, version, color, hidden FROM calendars WHERE workspace_id = ? ORDER BY slug
+SELECT id, workspace_id, slug, name, version, color, hidden, sync_connection_id, read_only, dav_exposed FROM calendars WHERE dav_exposed AND workspace_id = ? ORDER BY slug
 `
 
 func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]Calendar, error) {
@@ -216,6 +219,9 @@ func (q *Queries) ListDAVCalendars(ctx context.Context, workspaceID string) ([]C
 			&i.Version,
 			&i.Color,
 			&i.Hidden,
+			&i.SyncConnectionID,
+			&i.ReadOnly,
+			&i.DavExposed,
 		); err != nil {
 			return nil, err
 		}
