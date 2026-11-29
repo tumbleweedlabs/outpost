@@ -463,7 +463,7 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 				return
 			}
 		}
-		credential := credentialFromToken(token, cfg.Scopes)
+		credential := credentialFromToken(token, cfg.Scopes, deps.Clock.Now())
 		reauthorized := false
 		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			if err := svc.AuthorizeMutation(ctx, q, p, false, false); err != nil {
