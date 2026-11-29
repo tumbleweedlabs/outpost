@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -31,6 +32,7 @@ type SyncConnectionResource struct {
 	LastSuccessAt string `json:"last_success_at,omitempty"`
 	JobID         string `json:"job_id,omitempty"`
 	JobStatus     string `json:"job_status,omitempty"`
+	Refreshable   bool   `json:"refreshable" doc:"Whether Sync now can run. False after Master Key recovery cleared the feed URL."`
 }
 
 type syncFeedURL struct {
@@ -87,7 +89,7 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 			items = append(items, SyncConnectionResource{
 				ID: row.ID, Kind: row.Kind, CalendarID: row.CalendarID, Name: row.Name, Origin: row.Origin,
 				State: row.State, Detail: row.Detail, LastSuccessAt: row.LastSuccessAt,
-				JobID: row.JobID.String, JobStatus: row.JobStatus.String,
+				JobID: row.JobID.String, JobStatus: row.JobStatus.String, Refreshable: row.Refreshable,
 			})
 		}
 		page, err := pagination.BuildPage(items, in.Limit, func(row SyncConnectionResource) pagination.Cursor {
@@ -99,19 +101,43 @@ func registerSyncConnections(api huma.API, deps Dependencies) {
 	registerSyncConnectionActions(api, deps)
 }
 
+type feedTestOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Events int64 `json:"events" doc:"Number of distinct events (by UID) the feed contains."`
+	}
+}
+
+// feedTestsInFlight allows one outbound feed test per User at a time, so the
+// endpoint cannot be used to fan out requests from the Instance.
+var feedTestsInFlight sync.Map
+
 func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
-	huma.Register(api, syncOperation("testCalendarSubscription", http.MethodPost, syncConnectionsPath+"/calendar-feed/test", "Test an iCalendar subscription URL"), func(ctx context.Context, in *struct {
+	test := syncOperation("testCalendarSubscription", http.MethodPost, syncConnectionsPath+"/calendar-feed/test", "Test an iCalendar subscription URL")
+	test.Errors = append(test.Errors, http.StatusTooManyRequests)
+	huma.Register(api, test, func(ctx context.Context, in *struct {
 		Body syncFeedURL
-	}) (*disconnectPreviewOutput, error) {
-		store, _, err := calendarStore(ctx, deps)
+	}) (*feedTestOutput, error) {
+		store, p, err := calendarStore(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		source, err := outbound.URL(strings.TrimSpace(in.Body.URL))
+		accounts, err := availableAuth(deps)
+		if err != nil {
+			return nil, err
+		}
+		source, err := outbound.FeedURL(in.Body.URL)
 		if err != nil {
 			return nil, NewProblem(422, "invalid_feed_url", err.Error())
 		}
-		settings, err := store.Queries().GetSyncProviderSettings(ctx)
+		var settings sqlcgen.SyncProviderSetting
+		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := accounts.AuthorizeMutation(ctx, q, p, false, false); err != nil {
+				return err
+			}
+			settings, err = q.GetSyncProviderSettings(ctx)
+			return err
+		})
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
@@ -119,11 +145,17 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
 		}
+		if _, busy := feedTestsInFlight.LoadOrStore(p.UserID, struct{}{}); busy {
+			return nil, NewProblem(429, "feed_test_busy", "Another feed test is still running. Try again when it finishes.")
+		}
+		defer feedTestsInFlight.Delete(p.UserID)
 		feed, err := providersync.FetchFeed(ctx, policy, source, providersync.Validators{})
 		if err != nil {
 			return nil, NewProblem(422, "feed_test_failed", err.Error())
 		}
-		return &disconnectPreviewOutput{CacheControl: privateCalendar, Body: disconnectCounts{Events: int64(len(feed.Events))}}, nil
+		out := &feedTestOutput{CacheControl: privateCalendar}
+		out.Body.Events = int64(len(feed.Events))
+		return out, nil
 	})
 	create := syncOperation("createCalendarSubscription", http.MethodPost, syncConnectionsPath+"/calendar-feed", "Subscribe to a read-only iCalendar feed")
 	create.DefaultStatus = http.StatusAccepted
@@ -135,7 +167,7 @@ func registerCalendarSubscriptionSetup(api huma.API, deps Dependencies) {
 			Name string `json:"name" minLength:"1" maxLength:"128"`
 		}
 	}) (*syncJobOutput, error) {
-		source, err := outbound.URL(strings.TrimSpace(in.Body.URL))
+		source, err := outbound.FeedURL(in.Body.URL)
 		if err != nil {
 			return nil, NewProblem(422, "invalid_feed_url", err.Error())
 		}

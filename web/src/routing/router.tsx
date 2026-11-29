@@ -1,4 +1,3 @@
-import { SyncDAVSettings } from '../settings/sync-dav';
 import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
@@ -33,6 +32,7 @@ import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
 import { SecurityActivity } from '../settings/activity';
 import { ShortcutSettings } from '../settings/shortcuts';
+import { SyncDAVSettings } from '../settings/sync-dav';
 import { PublicSharePage, PublicShareUnavailable } from '../shares/public';
 import { validateNext } from './next';
 

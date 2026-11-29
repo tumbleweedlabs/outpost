@@ -78,6 +78,10 @@ func FetchFeed(ctx context.Context, policy outbound.Policy, source *url.URL, pre
 }
 
 func feedURLHash(u *url.URL) string {
+	// Hash the same normalized form that conditionalFeed compares against.
+	if vetted, err := outbound.RequestURL(u); err == nil {
+		u = vetted
+	}
 	hash := sha256.Sum256([]byte(u.String()))
 	return hex.EncodeToString(hash[:])
 }
@@ -88,7 +92,7 @@ type conditionalFeed struct {
 }
 
 func (t conditionalFeed) RoundTrip(req *http.Request) (*http.Response, error) {
-	u, err := outbound.URL(req.URL.String())
+	u, err := outbound.RequestURL(req.URL)
 	if err != nil {
 		return nil, err
 	}

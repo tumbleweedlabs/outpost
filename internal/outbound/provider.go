@@ -64,6 +64,27 @@ func URL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// RequestURL vets the URL of an outgoing request. A fragment is never sent,
+// so one in a redirect Location is dropped rather than rejected.
+func RequestURL(u *url.URL) (*url.URL, error) {
+	clean := *u
+	clean.Fragment, clean.RawFragment = "", ""
+	return URL(clean.String())
+}
+
+// FeedURL accepts the webcal:// and webcals:// links that "Subscribe" buttons
+// hand out and fetches them over HTTPS.
+func FeedURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	for _, scheme := range []string{"webcals://", "webcal://"} {
+		if len(raw) > len(scheme) && strings.EqualFold(raw[:len(scheme)], scheme) {
+			raw = "https://" + raw[len(scheme):]
+			break
+		}
+	}
+	return URL(raw)
+}
+
 func Origin(u *url.URL) string { return u.Scheme + "://" + u.Host }
 
 // PrivateOrigin accepts a named, exact origin, including scheme and port.
@@ -84,7 +105,7 @@ func PrivateOrigin(raw string) (string, error) {
 // https://www.iana.org/assignments/iana-ipv6-special-registry/
 var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata inside CGNAT space
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("192.31.196.0/24"),
@@ -107,6 +128,10 @@ var blockedPrefixes = []netip.Prefix{
 
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
 
+// sharedAddressSpace (RFC 6598) carries Tailscale and other overlay networks,
+// so an Admin can approve it like a private LAN address.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
 func allowedIP(ip netip.Addr, allowPrivate bool) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.Zone() != "" {
@@ -117,7 +142,7 @@ func allowedIP(ip netip.Addr, allowPrivate bool) bool {
 			return false
 		}
 	}
-	if ip.IsPrivate() {
+	if ip.IsPrivate() || sharedAddressSpace.Contains(ip) {
 		return allowPrivate
 	}
 	return ip.Is4() || globalIPv6.Contains(ip)
@@ -175,11 +200,11 @@ func (p Policy) Client() *http.Client {
 			if previous.Scheme == "https" && req.URL.Scheme != "https" {
 				return ErrDestination
 			}
-			initial, err := URL(via[0].URL.String())
+			initial, err := RequestURL(via[0].URL)
 			if err != nil {
 				return err
 			}
-			target, err := URL(req.URL.String())
+			target, err := RequestURL(req.URL)
 			if err != nil {
 				return err
 			}
@@ -207,7 +232,7 @@ func (t policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Host != "" && req.Host != req.URL.Host {
 		return nil, ErrDestination
 	}
-	u, err := URL(req.URL.String())
+	u, err := RequestURL(req.URL)
 	if err != nil {
 		return nil, err
 	}

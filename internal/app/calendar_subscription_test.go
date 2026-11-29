@@ -293,6 +293,17 @@ func TestCalendarSubscriptionLifecycleHTTP(t *testing.T) {
 	if copy.ID == first.ID || copy.CalendarID != local.ID || !strings.Contains(copy.ICalendar, "BEGIN:VALARM") {
 		t.Fatalf("copy did not create a separate local event: %+v", copy)
 	}
+	// Alarms written by a feed's author stay in the payload but do not notify
+	// the User; a local copy keeps them as the User's own reminders.
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet,
+		"/api/v1/calendar/reminders?from=2027-03-13T23:30:00Z&through=2027-03-14T00:15:00Z&timezone=UTC", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, 200, "")
+	reminders := decodeIsolation[struct {
+		Items []httpapi.CalendarReminderResource
+	}](t, raw).Items
+	if len(reminders) != 1 || reminders[0].EventID != copy.ID {
+		t.Fatalf("subscription alarms became reminders: %s", raw)
+	}
 
 	credential, _ := f.createAppPassword(t, f.aliceCookie, "Read calendar feed", "")
 	dav := readDAVSetup(t, f.ti, f.aliceCookie)
@@ -307,6 +318,11 @@ func TestCalendarSubscriptionLifecycleHTTP(t *testing.T) {
 	assertDAVStatus(t, davResp, davRaw, 200)
 	davResp, davRaw = davRequest(t, f.ti, http.MethodDelete, href, "", dav.Username, credential.Password, map[string]string{"If-Match": first.ETag})
 	assertDAVStatus(t, davResp, davRaw, 403)
+	davResp, davRaw = davRequest(t, f.ti, http.MethodOptions, href, "", dav.Username, credential.Password, nil)
+	assertDAVStatus(t, davResp, davRaw, 204)
+	if allow := davResp.Header.Get("Allow"); strings.Contains(allow, "PUT") || strings.Contains(allow, "DELETE") {
+		t.Fatalf("read-only event advertises writes: %q", allow)
+	}
 
 	setResponse("", oldTag, true)
 	doneFeedJob(t, f, syncFeedNow(t, f, connection.ID), "succeeded")
@@ -333,6 +349,18 @@ func TestCalendarSubscriptionLifecycleHTTP(t *testing.T) {
 	doneFeedJob(t, f, syncFeedNow(t, f, connection.ID), "succeeded")
 	if current := listConnections(t, f, f.aliceCookie)[0]; current.State != "empty_guard" || len(subscriptionEvents(t, f)) != 2 {
 		t.Fatalf("unexpected empty feed was not guarded: %+v", current)
+	}
+
+	// Many providers stamp DTSTAMP with the fetch time. That alone is not a change.
+	restamped := strings.ReplaceAll(garden+recurring, "DTSTAMP:20260101T000000Z", "DTSTAMP:20261128T101500Z")
+	setResponse(feedStart+restamped+feedEnd, `"restamped"`, false)
+	doneFeedJob(t, f, syncFeedNow(t, f, connection.ID), "succeeded")
+	for _, before := range []httpapi.CalendarEventResource{first, removed} {
+		resp, raw := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+before.ID, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, raw, 200, "")
+		if got := decodeIsolation[httpapi.CalendarEventDocument](t, raw); got.ETag != before.ETag {
+			t.Fatalf("a DTSTAMP-only refresh rewrote %s: %s -> %s", before.Summary, before.ETag, got.ETag)
+		}
 	}
 
 	changed := strings.Replace(garden, "Garden day", "Changed garden", 1)
@@ -415,8 +443,21 @@ func TestCalendarSubscriptionDisconnectFencesHTTP(t *testing.T) {
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, calendarsPath+"/"+connection.CalendarID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	if cal := decodeIsolation[httpapi.CalendarResource](t, body); cal.ReadOnly || cal.SyncConnectionID != "" {
-		t.Fatalf("detached Calendar is still connected: %+v", cal)
+	detached := decodeIsolation[httpapi.CalendarResource](t, body)
+	if detached.ReadOnly || detached.SyncConnectionID != "" {
+		t.Fatalf("detached Calendar is still connected: %+v", detached)
+	}
+	// Sync clients learn about the detach through the shared change feed.
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/changes?pillars=calendar&limit=200", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, 200, "")
+	var sawEvent, sawCalendar, sawConnection bool
+	for _, delta := range decodeIsolation[httpapi.SyncChangesResponseBody](t, body).Items {
+		sawEvent = sawEvent || delta.ResourceID == initial.ID && delta.Op == "upsert" && delta.ETag != nil && *delta.ETag == initial.ETag
+		sawCalendar = sawCalendar || delta.ResourceID == detached.ID && delta.Op == "upsert" && delta.ETag != nil && *delta.ETag == detached.ETag
+		sawConnection = sawConnection || delta.ResourceID == connection.ID && delta.Op == "delete"
+	}
+	if !sawEvent || !sawCalendar || !sawConnection {
+		t.Fatalf("detach changes missing: event=%t calendar=%t connection=%t", sawEvent, sawCalendar, sawConnection)
 	}
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = initial.ETag
@@ -437,6 +478,8 @@ func TestCalendarSubscriptionOutboundPolicyHTTP(t *testing.T) {
 			http.Redirect(w, req, "http://loop.example.test:"+req.URL.Query().Get("port")+"/feed", http.StatusFound)
 		case "/cycle":
 			http.Redirect(w, req, "/cycle", http.StatusFound)
+		case "/fragment":
+			http.Redirect(w, req, "/feed#calendar", http.StatusFound)
 		case "/large":
 			for range 5 {
 				_, _ = w.Write([]byte(strings.Repeat("x", 1<<20)))
@@ -474,6 +517,7 @@ func TestCalendarSubscriptionOutboundPolicyHTTP(t *testing.T) {
 	}
 	testURL(host+"/large", 422)
 	testURL(host+"/feed", 200)
+	testURL(host+"/fragment", 200)
 
 	settingsPath := "/api/v1/admin/settings/sync"
 	lan := feedAddress(server, "lan.example.test")
@@ -619,6 +663,9 @@ func TestCalendarSubscriptionMasterKeyRecoveryHTTP(t *testing.T) {
 	f := newIsolationFixture(t, network, testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[0]}))
 	doneFeedJob(t, f, submitSubscription(t, f, feedAddress(server, "published.example.test")+"/feed?token=secret", ""), "succeeded")
 	connection := listConnections(t, f, f.aliceCookie)[0]
+	if !connection.Refreshable {
+		t.Fatalf("a readable subscription is not refreshable: %+v", connection)
+	}
 
 	dataDir := f.ti.DataDir
 	if err := f.ti.Instance.Close(); err != nil {
@@ -643,7 +690,8 @@ func TestCalendarSubscriptionMasterKeyRecoveryHTTP(t *testing.T) {
 		testutil.WithEnv(map[string]string{"OUTPOST_MASTER_KEY": keys[1]}))
 	f.aliceCookie = loginAccount(t, f.ti, "alice", isolationPassword)
 	recovered := listConnections(t, f, f.aliceCookie)
-	if len(recovered) != 1 || recovered[0].State != "error" || !strings.Contains(recovered[0].Detail, "add the subscription again") {
+	if len(recovered) != 1 || recovered[0].State != "error" || recovered[0].Refreshable ||
+		!strings.Contains(recovered[0].Detail, "add the subscription again") {
 		t.Fatalf("recovery did not flag the subscription: %+v", recovered)
 	}
 	if _, found := subscriptionEvents(t, f)["Garden day"]; !found {
@@ -694,7 +742,16 @@ func TestCalendarSubscriptionFeedValidationHTTP(t *testing.T) {
 		"/binary":   head + event("first", "DESCRIPTION:\xff\r\n") + tail,
 		"/many":     head + many.String() + tail,
 	}
+	slowEntered, slowRelease := make(chan struct{}), make(chan struct{})
 	server, _, opt := testFeed(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/slow" {
+			close(slowEntered)
+			select {
+			case <-slowRelease:
+			case <-req.Context().Done():
+				return
+			}
+		}
 		_, _ = fmt.Fprint(w, feeds[req.URL.Path])
 	})
 	f := newIsolationFixture(t, opt)
@@ -714,9 +771,35 @@ func TestCalendarSubscriptionFeedValidationHTTP(t *testing.T) {
 	}
 	check("/many", 422, "limit of 5000 event components")
 
+	// One feed test at a time per User keeps the endpoint from becoming a prober.
+	slowDone := make(chan struct{})
+	go func() {
+		defer close(slowDone)
+		resp, body := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/calendar-feed/test",
+			map[string]string{"url": base + "/slow"}, f.aliceCookie, sameOriginHeaders(f.ti))
+		if resp.StatusCode != 422 {
+			t.Errorf("slow test: %d %s", resp.StatusCode, body)
+		}
+	}()
+	<-slowEntered
+	released := false
+	defer func() {
+		if !released {
+			close(slowRelease)
+		}
+	}()
+	check("/zones", 429, "feed_test_busy")
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/calendar-feed/test",
+		map[string]string{"url": base + "/zones"}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, 200, "")
+	released = true
+	close(slowRelease)
+	<-slowDone
+	check("/zones", 200, `"events":2`)
+
 	doneFeedJob(t, f, submitSubscription(t, f, base+"/zones", ""), "succeeded")
 	stored := subscriptionEvents(t, f)["second"]
-	resp, raw := doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+stored.ID, nil, f.aliceCookie, nil)
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, calendarEventsPath+"/"+stored.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, raw, 200, "")
 	document := decodeIsolation[httpapi.CalendarEventDocument](t, raw)
 	if !strings.Contains(document.ICalendar, "TZID:Europe/Berlin") || strings.Contains(document.ICalendar, "UID:first") {

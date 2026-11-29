@@ -3086,6 +3086,13 @@ export interface components {
             soft_quota: boolean;
             uploads: boolean;
         };
+        FeedTestOutputBody: {
+            /**
+             * Format: int64
+             * @description Number of distinct events (by UID) the feed contains.
+             */
+            events: number;
+        };
         FieldError: {
             /** @description Machine-readable field validation error code. */
             code?: string;
@@ -4269,7 +4276,7 @@ export interface components {
             detail?: string;
             /** @description Pillar reporting sync status. */
             pillar: string;
-            /** @description Sync status state (syncing, idle, auth_error, error). */
+            /** @description Sync status state (syncing, idle, ready, empty_guard, auth_error, error). Calendar subscriptions report ready, empty_guard or error when a refresh finishes. */
             state: string;
         };
         SaveNoteInputBody: {
@@ -4618,6 +4625,8 @@ export interface components {
             last_success_at?: string;
             name: string;
             origin: string;
+            /** @description Whether Sync now can run. False after Master Key recovery cleared the feed URL. */
+            refreshable: boolean;
             state: string;
         };
         SyncCursorExpiredProblem: {
@@ -17850,7 +17859,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DisconnectCounts"];
+                    "application/json": components["schemas"]["FeedTestOutputBody"];
                 };
             };
             /** @description Bad Request */
@@ -17927,6 +17936,15 @@ export interface operations {
             };
             /** @description Precondition Required */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
