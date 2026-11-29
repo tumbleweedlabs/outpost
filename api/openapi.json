@@ -38,6 +38,10 @@
       "AddressBook": {
         "additionalProperties": false,
         "properties": {
+          "dav_exposed": {
+            "description": "Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -60,7 +64,8 @@
           "id",
           "name",
           "slug",
-          "writable"
+          "writable",
+          "dav_exposed"
         ],
         "type": "object"
       },
@@ -1941,6 +1946,19 @@
         "required": [
           "calendars",
           "address_books"
+        ],
+        "type": "object"
+      },
+      "DavExposureBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dav_exposed": {
+            "description": "True lets native CalDAV and CardDAV clients find and use the collection. False removes it from discovery and refuses direct requests.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dav_exposed"
         ],
         "type": "object"
       },
@@ -7276,6 +7294,10 @@
             "description": "Color reported by the provider as #rrggbb.",
             "type": "string"
           },
+          "dav_exposed": {
+            "description": "Whether native CalDAV and CardDAV clients see this followed collection through Outpost. Off until the User turns it on.",
+            "type": "boolean"
+          },
           "detail": {
             "type": "string"
           },
@@ -7325,7 +7347,8 @@
           "read_only",
           "writable",
           "available",
-          "followed"
+          "followed",
+          "dav_exposed"
         ],
         "type": "object"
       },
@@ -9650,6 +9673,125 @@
           }
         ],
         "summary": "Merge selected Contacts",
+        "tags": [
+          "Contacts"
+        ]
+      }
+    },
+    "/api/v1/address-books/{id}/dav-exposure": {
+      "post": {
+        "operationId": "setAddressBookDAVExposure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DavExposureBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressBook"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Show or hide an Address Book to native CardDAV clients",
         "tags": [
           "Contacts"
         ]
@@ -30175,6 +30317,158 @@
           }
         ],
         "summary": "Confirm that a collection is really empty and remove its local copies",
+        "tags": [
+          "Sync \u0026 DAV"
+        ]
+      }
+    },
+    "/api/v1/sync/collections/{id}/dav-exposure": {
+      "post": {
+        "operationId": "setSyncCollectionDAVExposure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DavExposureBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Show or hide a followed provider Calendar or Address Book to native DAV clients",
         "tags": [
           "Sync \u0026 DAV"
         ]

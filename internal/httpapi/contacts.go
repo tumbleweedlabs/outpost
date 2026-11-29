@@ -29,6 +29,7 @@ type addressBook struct {
 	Slug             string `json:"slug"`
 	Writable         bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
 	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book mirrors. It is writable when writable is true."`
+	DAVExposed       bool   `json:"dav_exposed" doc:"Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden."`
 }
 type bookOutput struct{ Body addressBook }
 type bookInput struct {
@@ -225,7 +226,8 @@ func registerContacts(api huma.API, deps Dependencies) {
 // Local Address Books are writable for their Workspace's authorized writers.
 // Address Books mirrored from a Sync Connection change only through sync.
 func localAddressBook(row sqlcgen.AddressBook) addressBook {
-	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: !row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String}
+	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: !row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String,
+		DAVExposed: row.DavExposed}
 }
 
 func createAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, name string) (sqlcgen.AddressBook, error) {
