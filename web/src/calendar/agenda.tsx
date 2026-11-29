@@ -6,7 +6,7 @@ import { preferencesQuery } from '../api/queries';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
-import { accountKinds, changeSummary, collectionStatus } from '../settings/sync-accounts';
+import { accountKinds, collectionStatus, hasSyncChanges, SyncChanges } from '../settings/sync-accounts';
 import { SyncNowButton, syncConnectionStatus, useSyncConnections } from '../settings/sync-dav';
 import { PillarLayout } from '../shell/pillar-frame';
 import type { Pillar } from '../shell/pillars';
@@ -443,7 +443,7 @@ export function CalendarPage({ pillar, userID, search, onNavigate }: {
                 <p className="text-xs">{calendar.read_only ? 'Read only' : 'Two-way sync'}{collection ? <> · {collectionStatus(collection)}</> : null}</p>
               </div>;
             })}
-            <p className="text-xs">{syncConnectionStatus(account)}{changeSummary(account) && <> · {changeSummary(account)}</>}</p>
+            <p className="text-xs">{syncConnectionStatus(account)}{hasSyncChanges(account) && <> · <SyncChanges connection={account} userID={userID} /></>}</p>
             <SyncNowButton connection={account} userID={userID} />
           </div>;
         })}
