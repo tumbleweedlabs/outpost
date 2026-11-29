@@ -1695,6 +1695,17 @@
       "CreateGoogleConnectionRequest": {
         "additionalProperties": false,
         "properties": {
+          "address_books": {
+            "description": "The Google Contacts Address Book from discovery, to follow it.",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredAddressBook"
+            },
+            "maxItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "calendars": {
             "description": "Calendars from discovery to follow. Others stay available in Settings.",
             "items": {
@@ -1886,6 +1897,20 @@
               "array",
               "null"
             ]
+          },
+          "contacts_access": {
+            "description": "Google accounts only. sign_in_again: the account did not allow Outpost to see its contacts. admin_required: the Google sign-in option does not ask for contacts, so an Admin must add the Contacts scope first. unavailable: Google Contacts could not be reached; contacts_detail says why.",
+            "enum": [
+              "available",
+              "sign_in_again",
+              "admin_required",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "contacts_detail": {
+            "description": "Google accounts only: why Google Contacts could not be reached.",
+            "type": "string"
           }
         },
         "required": [
@@ -7358,6 +7383,15 @@
             "description": "Local changes the provider did not take. The provider copy is live; review them with listSyncConflicts.",
             "format": "int64",
             "type": "integer"
+          },
+          "contacts_access": {
+            "description": "Google accounts only. available: Outpost can read the account's contacts. sign_in_again: the account did not allow Outpost to see its contacts; sign in again with startSyncOAuth and connection_id to add them. admin_required: the Google sign-in option does not ask for contacts; an Admin must add the Contacts scope to it first.",
+            "enum": [
+              "available",
+              "sign_in_again",
+              "admin_required"
+            ],
+            "type": "string"
           },
           "detail": {
             "type": "string"
@@ -31612,7 +31646,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Connect a Google account and follow Calendars",
+        "summary": "Connect a Google account and follow Calendars and Contacts",
         "tags": [
           "Sync \u0026 DAV"
         ]

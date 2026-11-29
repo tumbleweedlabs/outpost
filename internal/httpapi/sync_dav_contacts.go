@@ -167,6 +167,11 @@ func applyFetchedAddressBook(ctx context.Context, deps Dependencies, q *sqlcgen.
 	if skipped > 0 {
 		state, detail = "error", fmt.Sprintf("%d %s could not be imported and %s skipped.", skipped, plural(skipped, "card", "cards"), plural(skipped, "was", "were"))
 	}
+	if item.googleContacts != nil {
+		if err := applyGoogleContacts(ctx, q, collection.ID, *item.googleContacts); err != nil {
+			return "", err
+		}
+	}
 	return state, q.SaveDAVCollectionCursor(ctx, sqlcgen.SaveDAVCollectionCursorParams{
 		WorkspaceID: collection.WorkspaceID, ID: collection.ID, SyncToken: item.token, Ctag: item.ctag, State: state, Detail: detail,
 	})

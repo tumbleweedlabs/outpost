@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -137,10 +139,11 @@ type GoogleChanges struct {
 // Requests never leave the API origin, and redirects are refused so the token
 // is only sent where the Admin pointed the application.
 type GoogleClient struct {
-	http  *http.Client
-	scope Scope
-	auth  Authorizer
-	base  *url.URL
+	http   *http.Client
+	scope  Scope
+	auth   Authorizer
+	base   *url.URL
+	people *url.URL
 }
 
 func NewGoogleClient(policy outbound.Policy, base *url.URL, auth Authorizer) *GoogleClient {
@@ -151,11 +154,54 @@ func NewGoogleClient(policy outbound.Policy, base *url.URL, auth Authorizer) *Go
 		root.Path += "/"
 		root.RawPath = ""
 	}
-	return &GoogleClient{http: client, scope: Scope{Origin: outbound.Origin(base)}, auth: auth, base: &root}
+	return &GoogleClient{http: client, scope: GoogleScope(&root), auth: auth, base: &root, people: GooglePeopleBase(&root)}
 }
 
-// GoogleScope is where a Google connection's token may be sent.
-func GoogleScope(base *url.URL) Scope { return Scope{Origin: outbound.Origin(base)} }
+// googlePeopleHost is the People API host a token for Google's own API may
+// also reach.
+var googlePeopleHost = regexp.MustCompile(`^people\.googleapis\.com$`)
+
+// The two Google services a connection reads, named in error messages.
+const (
+	googleCalendarService = "Google Calendar"
+	googleContactsService = "Google Contacts"
+)
+
+// googleProblem is the error body Google APIs send with a failed request.
+type googleProblem struct {
+	Error struct {
+		Status string `json:"status"`
+		Errors []struct {
+			Reason string `json:"reason"`
+		} `json:"errors"`
+		Details []struct {
+			Reason string `json:"reason"`
+		} `json:"details"`
+	} `json:"error"`
+}
+
+func (p googleProblem) has(reasons ...string) bool {
+	for _, item := range p.Error.Errors {
+		if slices.Contains(reasons, item.Reason) {
+			return true
+		}
+	}
+	for _, item := range p.Error.Details {
+		if slices.Contains(reasons, item.Reason) {
+			return true
+		}
+	}
+	return false
+}
+
+func readGoogleProblem(body io.Reader) googleProblem {
+	var problem googleProblem
+	data, err := io.ReadAll(io.LimitReader(body, 64<<10))
+	if err == nil {
+		_ = json.Unmarshal(data, &problem)
+	}
+	return problem
+}
 
 // CalendarHref is the API address of one calendar. Outpost stores it as the
 // collection href so selections are checked against the credential scope.
@@ -163,7 +209,7 @@ func (c *GoogleClient) CalendarHref(calendarID string) string {
 	return c.base.String() + "calendars/" + url.PathEscape(calendarID)
 }
 
-func (c *GoogleClient) get(ctx context.Context, target string, query url.Values, out any) error {
+func (c *GoogleClient) get(ctx context.Context, service, target string, query url.Values, out any) error {
 	u, err := url.Parse(target)
 	if err != nil || !c.scope.Allows(u) {
 		return ErrOutOfScope
@@ -182,7 +228,7 @@ func (c *GoogleClient) get(ctx context.Context, target string, query url.Values,
 		if errors.Is(err, outbound.ErrDestination) || errors.Is(err, outbound.ErrURL) {
 			return outbound.ErrDestination
 		}
-		return errors.New("Could not reach Google Calendar within the request limits.")
+		return errors.New("Could not reach " + service + " within the request limits.")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
@@ -190,24 +236,37 @@ func (c *GoogleClient) get(ctx context.Context, target string, query url.Values,
 		return ErrUnauthorized
 	case resp.StatusCode == http.StatusGone:
 		return ErrInvalidSyncToken
+	case resp.StatusCode == http.StatusBadRequest && query.Has("syncToken"):
+		// The People API reports an expired sync token as a failed precondition.
+		if problem := readGoogleProblem(resp.Body); problem.Error.Status == "FAILED_PRECONDITION" || problem.has("EXPIRED_SYNC_TOKEN") {
+			return ErrInvalidSyncToken
+		}
+		return errors.New(service + " answered with HTTP 400.")
 	case resp.StatusCode == http.StatusForbidden:
-		return errors.New("Google Calendar refused access. The account may have removed Outpost's permission or reached a usage limit.")
-	case resp.StatusCode == http.StatusNotFound:
+		problem := readGoogleProblem(resp.Body)
+		switch {
+		case service == googleContactsService && problem.has("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"):
+			return ErrContactsScope
+		case problem.has("SERVICE_DISABLED", "accessNotConfigured"):
+			return errors.New(service + " is turned off for Outpost's Google app. Ask an Admin to turn on its API in the Google Cloud project.")
+		}
+		return errors.New(service + " refused access. The account may have removed Outpost's permission or reached a usage limit.")
+	case resp.StatusCode == http.StatusNotFound && service == googleCalendarService:
 		return errors.New("Google Calendar no longer lists this Calendar.")
 	case resp.StatusCode/100 == 3:
-		return errors.New("Google Calendar answered with an unexpected redirect.")
+		return errors.New(service + " answered with an unexpected redirect.")
 	case resp.StatusCode/100 != 2:
-		return errors.New("Google Calendar answered with HTTP " + strconv.Itoa(resp.StatusCode) + ".")
+		return errors.New(service + " answered with HTTP " + strconv.Itoa(resp.StatusCode) + ".")
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGoogleBody+1))
 	if err != nil {
-		return errors.New("Could not read the Google Calendar response.")
+		return errors.New("Could not read the " + service + " response.")
 	}
 	if len(body) > maxGoogleBody {
-		return errors.New("The Google Calendar response is too large.")
+		return errors.New("The " + service + " response is too large.")
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return errors.New("Google Calendar sent an unreadable response.")
+		return errors.New(service + " sent an unreadable response.")
 	}
 	return nil
 }
@@ -225,7 +284,7 @@ func (c *GoogleClient) Calendars(ctx context.Context) ([]GoogleCalendar, error) 
 			Items         []GoogleCalendar `json:"items"`
 			NextPageToken string           `json:"nextPageToken"`
 		}
-		if err := c.get(ctx, c.base.String()+"users/me/calendarList", query, &page); err != nil {
+		if err := c.get(ctx, googleCalendarService, c.base.String()+"users/me/calendarList", query, &page); err != nil {
 			return nil, err
 		}
 		for _, item := range page.Items {
@@ -266,7 +325,7 @@ func (c *GoogleClient) Events(ctx context.Context, href, syncToken string) (Goog
 			NextPageToken string        `json:"nextPageToken"`
 			NextSyncToken string        `json:"nextSyncToken"`
 		}
-		if err := c.get(ctx, href+"/events", query, &body); err != nil {
+		if err := c.get(ctx, googleCalendarService, href+"/events", query, &body); err != nil {
 			return result, err
 		}
 		for _, item := range body.Items {

@@ -13,8 +13,12 @@ import (
 )
 
 // googleAPIPath is where the fake serves the Calendar API. Outpost reaches it
-// through the OAuth application's API address, never Google's.
-const googleAPIPath = "/calendar/v3/"
+// through the OAuth application's API address, never Google's. The People
+// API sits beside it on the same origin.
+const (
+	googleAPIPath    = "/calendar/v3/"
+	googlePeoplePath = "/people/v1/"
+)
 
 // googleProvider is an in-process double of the Google Calendar API v3 parts
 // Outpost reads: the calendar list and events.list with paging, sync tokens
@@ -32,6 +36,17 @@ type googleProvider struct {
 	// hold, when set, blocks the next events request until it is closed and
 	// signals arrived once the request is waiting.
 	hold, arrived chan struct{}
+	// contactsGranted is whether the signed-in account allowed the Contacts
+	// scope. Without it the People API answers 403, as Google does.
+	contactsGranted bool
+	people          map[string]*googleFakeContact
+	groups          []map[string]any
+}
+
+type googleFakeContact struct {
+	body    map[string]any
+	version int
+	deleted bool
 }
 
 type googleRequest struct {
@@ -52,7 +67,43 @@ type googleFakeEvent struct {
 // googlePageSize is small so every listing exercises paging.
 const googlePageSize = 2
 
-func newGoogleProvider() *googleProvider { return &googleProvider{version: 1} }
+func newGoogleProvider() *googleProvider {
+	return &googleProvider{version: 1, people: make(map[string]*googleFakeContact)}
+}
+
+// grantContacts sets whether the account allowed Outpost to read contacts.
+func (p *googleProvider) grantContacts(granted bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.contactsGranted = granted
+}
+
+// putPerson stores a person resource as the People API would return it.
+func (p *googleProvider) putPerson(person map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.version++
+	p.people[person["resourceName"].(string)] = &googleFakeContact{body: person, version: p.version}
+}
+
+// removePerson deletes a contact, leaving the tombstone incremental listings
+// report.
+func (p *googleProvider) removePerson(resourceName string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.version++
+	if person := p.people[resourceName]; person != nil {
+		person.deleted, person.version = true, p.version
+	}
+}
+
+// setGroups replaces the account's contact groups.
+func (p *googleProvider) setGroups(groups ...map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.version++
+	p.groups = groups
+}
 
 func (p *googleProvider) calendar(id string) *googleFakeCalendar {
 	for _, c := range p.calendars {
@@ -170,6 +221,11 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		googleError(w, http.StatusMethodNotAllowed, "Only reads are expected")
 		return
 	}
+	if rest, ok := strings.CutPrefix(req.URL.EscapedPath(), googlePeoplePath); ok {
+		defer p.mu.Unlock()
+		p.peopleAPI(w, req, rest)
+		return
+	}
 	rest, ok := strings.CutPrefix(req.URL.EscapedPath(), googleAPIPath)
 	if !ok {
 		p.mu.Unlock()
@@ -207,6 +263,77 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	p.events(w, req, c)
+}
+
+// googleProblem answers like a Google API error with a status and reason.
+func googleProblem(w http.ResponseWriter, code int, status, reason, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+		"code": code, "message": message, "status": status,
+		"details": []map[string]any{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "googleapis.com"}},
+	}})
+}
+
+// peopleAPI serves people.connections.list and contactGroups.list.
+func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, rest string) {
+	if !p.contactsGranted {
+		googleProblem(w, http.StatusForbidden, "PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes.")
+		return
+	}
+	query := req.URL.Query()
+	switch rest {
+	case "contactGroups":
+		items, next := page(p.groups, query.Get("pageToken"))
+		body := map[string]any{"contactGroups": items, "totalItems": len(p.groups)}
+		if next != "" {
+			body["nextPageToken"] = next
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	case "people/me/connections":
+		if query.Get("requestSyncToken") != "true" || !strings.Contains(query.Get("personFields"), "memberships") {
+			googleProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "BAD_REQUEST", "Outpost must ask for a sync token and memberships")
+			return
+		}
+		since := -1
+		if token := query.Get("syncToken"); token != "" {
+			version, err := strconv.Atoi(strings.TrimPrefix(token, "p"))
+			if err != nil || version < p.expired {
+				googleProblem(w, http.StatusBadRequest, "FAILED_PRECONDITION", "EXPIRED_SYNC_TOKEN", "Sync token is expired. Clear local cache and retry call without the sync token.")
+				return
+			}
+			since = version
+		}
+		names := make([]string, 0, len(p.people))
+		for name := range p.people {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		var listed []map[string]any
+		for _, name := range names {
+			person := p.people[name]
+			switch {
+			case since >= 0 && person.version <= since:
+			case person.deleted && since < 0:
+			case person.deleted:
+				listed = append(listed, map[string]any{"resourceName": name, "metadata": map[string]any{"deleted": true}})
+			default:
+				listed = append(listed, person.body)
+			}
+		}
+		items, next := page(listed, query.Get("pageToken"))
+		body := map[string]any{"connections": items, "totalItems": len(listed)}
+		if next != "" {
+			body["nextPageToken"] = next
+		} else {
+			body["nextSyncToken"] = fmt.Sprintf("p%d", p.version)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	default:
+		googleError(w, http.StatusNotFound, "Not Found")
+	}
 }
 
 func googleError(w http.ResponseWriter, status int, message string) {
