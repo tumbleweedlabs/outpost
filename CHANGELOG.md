@@ -114,6 +114,15 @@
   Book and Group filters. The Command Palette includes Contacts results and
   supports the `contacts:` selector. The authenticated Contacts search API is
   available at `GET /api/v1/contacts/search`.
+- Search Calendar events by summary, location, attendee, or description from
+  the Agenda (`/` or Search events), with optional Calendar and date filters.
+  A date filter matches the occurrences that actually fall in the range, and a
+  repeating series appears once alongside any changed occurrences. Results open
+  the matching occurrence, and Escape returns to the view you were in. The
+  Command Palette includes Calendar results and supports the `calendar:`
+  selector. The API is `GET /api/v1/calendar/search`, and
+  `GET /api/v1/calendar/events/{id}/occurrence` reads one occurrence by its
+  `recurrence_id` and day. Existing events are indexed during the upgrade.
 
 ## v0.1.0-alpha
 

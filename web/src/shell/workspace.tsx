@@ -168,7 +168,8 @@ function WorkspaceChrome({ user }: { user: User }) {
             timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
             desktop={prefs.calendar_desktop_notifications} />}
           {overlay === 'palette' && <CommandPalette entries={entries} userID={user.id}
-            canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts} close={() => setOverlay(null)} />}
+            canSearchDrive={!!capabilities?.features.drive} canSearchContacts={!!capabilities?.features.contacts}
+            canSearchCalendar={!!capabilities?.features.calendar} calendarTimezone={prefs?.calendar_timezone} close={() => setOverlay(null)} />}
           {overlay === 'shortcuts' && <ShortcutGuide shortcuts={shortcuts} close={() => setOverlay(null)} />}
         </div>
       </DriveUploads>

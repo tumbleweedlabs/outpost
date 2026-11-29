@@ -81,3 +81,18 @@ Its cursor is bound to the authenticated Workspace, query and filters.
 The cursor tracks live BM25 rank. Relevance can shift between requests as the
 shared index changes, including when another Workspace changes its own corpus.
 The Command Palette and `contacts:` selector lead to `/contacts?contact=<contact ID>`.
+
+## Calendar index integration
+
+Calendar search backfills from canonical iCalendar in migration 00035.
+After that, SQL triggers on `calendar_events` own the projection, so every
+writer gets it in its own transaction without calling an indexing function:
+
+- Insert, iCalendar update and delete each replace or remove the event's rows. This covers interactive edits, occurrence and following splits, DAV writes, bulk upserts and future sync, and cascading Calendar and Workspace deletes.
+- The triggers call `outpost_calendar_search_documents`, a deterministic SQL function registered by `internal/db`. Every connection that writes events must load that package. Outpost's own connections do; an external SQLite shell cannot write events.
+- Each event has one row for the series master and one per changed, uncancelled exception. Generated occurrences are not stored, so an unbounded series costs one row.
+
+`GET /api/v1/calendar/search` accepts optional `calendar_id` and a `start`/`end` range of at most 93 days in a viewer `timezone`.
+With a range, each matching row is expanded to check that one of its occurrences overlaps the range; a series hit reports its first matching occurrence.
+The cursor is bound to the authenticated Workspace, query and filters, and tracks live BM25 rank like Contacts.
+Results open `/calendar?event=<ID>&occurrence=<recurrence ID>&occurrenceDate=<day>`; the Agenda reads that occurrence through `GET /api/v1/calendar/events/{id}/occurrence` when it is outside the loaded period.

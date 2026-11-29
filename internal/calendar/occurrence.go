@@ -46,7 +46,11 @@ func NewOccurrenceWindow(start, end, timezone string) (OccurrenceWindow, error) 
 type Occurrence struct {
 	// RecurrenceID identifies the original instance even if an override
 	// moved it to a different day. It is empty for a non-recurring event.
-	RecurrenceID                            string
+	RecurrenceID string
+	// SearchSource identifies the exception whose fields apply, including
+	// later instances that a RANGE=THISANDFUTURE exception changed. Empty
+	// means the series master.
+	SearchSource                            string
 	Summary, Start, End, StartZone, EndZone string
 	Details
 }
@@ -271,6 +275,27 @@ func ExpandOccurrences(ctx context.Context, raw string, window OccurrenceWindow)
 	return expandCalendar(ctx, cal, master, payload.Recurring, &clocks, window, nil)
 }
 
+// FindOccurrence uses the Agenda's rules but keeps only the requested
+// instance, so a dense series cannot crowd it out of the result. The date is
+// the day of the occurrence's actual start, which differs from the recurrence
+// ID when an exception moved it; either the source or the viewer's calendar
+// day works, because the adjoining days are searched too.
+func FindOccurrence(ctx context.Context, raw string, date time.Time, recurrenceID string) (Occurrence, bool, error) {
+	cal, master, payload, err := decode(raw)
+	if err != nil || !payload.Recurring || recurrenceID == "" {
+		return Occurrence{}, false, err
+	}
+	from, to := date.AddDate(0, 0, -1), date.AddDate(0, 0, 2)
+	window := OccurrenceWindow{Start: from, End: to, fromInstant: from, toInstant: to}
+	clocks := clocksForExpansion(cal, window.End)
+	expansion, err := expandCalendar(ctx, cal, master, true, &clocks, window,
+		func(_ ical.Event, _, _ occurrenceDate, key string) bool { return key == recurrenceID })
+	if len(expansion.Occurrences) == 0 {
+		return Occurrence{}, false, err
+	}
+	return expansion.Occurrences[0], true, err
+}
+
 func clocksForExpansion(cal *ical.Calendar, through time.Time) occurrenceClocks {
 	clocks := newOccurrenceClocks(cal, through)
 	// Durations and moved exceptions can refer to dates outside the view.
@@ -359,12 +384,14 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 			return true
 		}
 		event := master
+		source := ""
 		rule, ok := latestRange(ranges, at)
 		if ok {
 			if cancelled(rule.event) {
 				return true
 			}
 			event = rule.event
+			source = rule.id.key()
 			at = rule.clock.resolve(at.wall.Add(rule.shift))
 			end = rule.duration.apply(at, rule.clock)
 		}
@@ -374,7 +401,9 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 		if _, seen := found[key]; !seen && len(found) >= maxOccurrences {
 			return false
 		}
-		found[key] = projectOccurrence(event, at, end, key)
+		item := projectOccurrence(event, at, end, key)
+		item.SearchSource = source
+		found[key] = item
 		return true
 	}
 	for _, key := range slices.Sorted(maps.Keys(overrides)) {
@@ -386,7 +415,9 @@ func expandCalendar(ctx context.Context, cal *ical.Calendar, master ical.Event, 
 					complete = false
 					break
 				}
-				found[key] = projectOccurrence(override.event, override.start, end, key)
+				item := projectOccurrence(override.event, override.start, end, key)
+				item.SearchSource = key
+				found[key] = item
 			}
 		}
 	}

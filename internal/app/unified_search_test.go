@@ -17,6 +17,7 @@ import (
 const unifiedSearchPath = "/api/v1/search"
 
 type unifiedSearchResponse struct {
+	Calendar []calendarSearchHit   `json:"calendar"`
 	Drive    []drive.SearchHit     `json:"drive"`
 	Notes    []drive.NoteSearchHit `json:"notes"`
 	Contacts []contactSearchHit    `json:"contacts"`
@@ -41,14 +42,21 @@ func TestUnifiedSearchGroupsMatchesAndDeduplicatesNotes(t *testing.T) {
 	}, nil)
 	book := groupBook(t, f, "Local Contacts")
 	contactID, _ := groupContact(t, f, book, "Café Baker")
+	cal := createCalendarHTTP(t, f)
+	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "start": "2027-03-14", "summary": "Café Event"}, "")
 	query := url.Values{"q": {"caf"}, "limit": {"1"}}
 	if got := searchDrive(t, f.ti, f.aliceCookie, nil, query); got.TotalCount != 2 || len(got.Items) != 1 || got.Items[0].ID != note.ID {
 		t.Fatalf("expected the Note to rank first among two Drive matches: %+v", got)
 	}
 	got := searchWorkspace(t, f, f.aliceCookie, nil, query)
 	if len(got.Drive) != 1 || got.Drive[0].ID != file.ID || len(got.Notes) != 1 || got.Notes[0].ID != note.ID ||
-		len(got.Contacts) != 1 || got.Contacts[0].ID != contactID {
-		t.Fatalf("grouped matches = %+v, want Drive %s, Notes %s and Contacts %s", got, file.ID, note.ID, contactID)
+		len(got.Contacts) != 1 || got.Contacts[0].ID != contactID || len(got.Calendar) != 1 || got.Calendar[0].ID != event.ID {
+		t.Fatalf("grouped matches = %+v, want Drive %s, Notes %s, Contacts %s and Calendar %s", got, file.ID, note.ID, contactID, event.ID)
+	}
+	selected := searchWorkspace(t, f, f.aliceCookie, nil, url.Values{"q": {" CaLeNdAr:caf"}})
+	if len(selected.Calendar) != 1 || selected.Calendar[0].ID != event.ID ||
+		len(selected.Drive)+len(selected.Notes)+len(selected.Contacts) != 0 {
+		t.Fatalf("Calendar selector: %+v", selected)
 	}
 	if name := got.Drive[0].NameHighlight; name.Text != "Café Budget.txt" || len(name.Spans) != 1 || name.Spans[0] != (drive.HighlightSpan{Start: 0, End: 4}) {
 		t.Fatalf("Drive name highlight = %+v", name)
@@ -63,6 +71,7 @@ func TestUnifiedSearchWithOnlyOneServiceAvailable(t *testing.T) {
 	book := groupBook(t, f, "Local Contacts")
 	contactID, _ := groupContact(t, f, book, "Quartz Baker")
 	file := successfulUpload(t, f, "", "Quartz Budget.txt", []byte("Annual budget"), nil)
+	event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": createCalendarHTTP(t, f).ID, "start": "2027-03-14", "summary": "Quartz review"}, "")
 	auth := testHeaderAuthenticator(map[string]*authctx.Principal{
 		"alice": {UserID: f.alice.ID, WorkspaceID: f.alice.WorkspaceID, AuthKind: authctx.AuthKindSession},
 	})
@@ -70,11 +79,11 @@ func TestUnifiedSearchWithOnlyOneServiceAvailable(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		deps        httpapi.Dependencies
-		available   string
-		unavailable string
+		available   []string
+		unavailable []string
 	}{
-		{"Contacts only", httpapi.Dependencies{Store: func() *db.Store { return f.ti.DB }}, "contacts", "drive"},
-		{"Drive only", httpapi.Dependencies{Drive: f.ti.Instance.Drive}, "drive", "contacts"},
+		{"Contacts and Calendar only", httpapi.Dependencies{Store: func() *db.Store { return f.ti.DB }}, []string{"contacts", "calendar"}, []string{"drive"}},
+		{"Drive only", httpapi.Dependencies{Drive: f.ti.Instance.Drive}, []string{"drive"}, []string{"contacts", "calendar"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.deps.Authenticator = func() authctx.Authenticator { return auth }
@@ -96,16 +105,23 @@ func TestUnifiedSearchWithOnlyOneServiceAvailable(t *testing.T) {
 				}
 				return decodeIsolation[unifiedSearchResponse](t, rec.Body.Bytes())
 			}
-			for _, query := range []string{"quartz", tc.available + ":quartz"} {
-				got := check(query, 200)
-				if tc.available == "contacts" && (len(got.Contacts) != 1 || got.Contacts[0].ID != contactID || len(got.Drive)+len(got.Notes) != 0) {
-					t.Fatalf("Contacts results with no Drive service: %+v", got)
-				}
-				if tc.available == "drive" && (len(got.Drive) != 1 || got.Drive[0].ID != file.ID || len(got.Contacts) != 0) {
-					t.Fatalf("Drive results with no Contacts service: %+v", got)
+			got := check("quartz", 200)
+			if tc.available[0] == "contacts" && (len(got.Contacts) != 1 || got.Contacts[0].ID != contactID ||
+				len(got.Calendar) != 1 || got.Calendar[0].ID != event.ID || len(got.Drive)+len(got.Notes) != 0) {
+				t.Fatalf("Contacts and Calendar results with no Drive service: %+v", got)
+			}
+			if tc.available[0] == "drive" && (len(got.Drive) != 1 || got.Drive[0].ID != file.ID || len(got.Contacts)+len(got.Calendar) != 0) {
+				t.Fatalf("Drive results with no database service: %+v", got)
+			}
+			for _, pillar := range tc.available {
+				got := check(pillar+":quartz", 200)
+				if found := len(got.Drive) + len(got.Contacts) + len(got.Calendar); found != 1 {
+					t.Fatalf("%s selector returned %d results: %+v", pillar, found, got)
 				}
 			}
-			check(tc.unavailable+":quartz", 503)
+			for _, pillar := range tc.unavailable {
+				check(pillar+":quartz", 503)
+			}
 		})
 	}
 }
@@ -137,8 +153,8 @@ func TestUnifiedSearchPrefixesAndLimits(t *testing.T) {
 		t.Fatalf("plain-text Drive excerpt and code point highlight = %+v", snippet)
 	}
 
-	for _, query := range []string{"", " \t ", "notes:", "drive: ", "contacts:"} {
-		if got := search(query); got.Notes == nil || got.Drive == nil || got.Contacts == nil || len(got.Notes)+len(got.Drive)+len(got.Contacts) != 0 {
+	for _, query := range []string{"", " \t ", "notes:", "drive: ", "contacts:", "calendar:"} {
+		if got := search(query); got.Notes == nil || got.Drive == nil || got.Contacts == nil || got.Calendar == nil || len(got.Notes)+len(got.Drive)+len(got.Contacts)+len(got.Calendar) != 0 {
 			t.Fatalf("blank term %q should return empty arrays: %+v", query, got)
 		}
 	}
