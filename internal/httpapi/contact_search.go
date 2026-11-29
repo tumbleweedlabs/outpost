@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/calendar"
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
@@ -24,6 +25,7 @@ type contactSearchInput struct {
 	Query         string `query:"q" maxLength:"1024" doc:"Search names, contact details, groups and notes. Supports prefixes, quoted phrases and exclusions."`
 	AddressBookID string `query:"address_book_id" maxLength:"64" doc:"Restrict results to this Address Book."`
 	GroupID       string `query:"group_id" maxLength:"64" doc:"Restrict results to members of this Contact Group."`
+	HasEmail      bool   `query:"has_email" doc:"Restrict results to Contacts with at least one EMAIL property, such as for attendee suggestions. A hit's emails list only usable addresses, so it can be empty when every stored address is invalid."`
 }
 
 type contactSearchHit struct {
@@ -32,6 +34,7 @@ type contactSearchHit struct {
 	AddressBook   string               `json:"address_book"`
 	NameHighlight fts.HighlightedText  `json:"name_highlight"`
 	Snippet       *fts.HighlightedText `json:"snippet,omitempty"`
+	Emails        []string             `json:"emails" nullable:"false" doc:"The Contact's usable email addresses in card order, without duplicates."`
 }
 
 type contactSearchResults struct {
@@ -59,7 +62,7 @@ func registerContactSearch(api huma.API, deps Dependencies) {
 func searchContacts(ctx context.Context, store *db.Store, workspace string, in contactSearchInput) (contactSearchResults, error) {
 	result := contactSearchResults{Page: pagination.Page[contactSearchHit]{Items: []contactSearchHit{}}}
 	in.Query = strings.TrimSpace(in.Query)
-	scope := fmt.Sprintf("%x:", sha256.Sum256([]byte(workspace+"\x00"+in.AddressBookID+"\x00"+in.GroupID+"\x00"+in.Query)))
+	scope := fmt.Sprintf("%x:", sha256.Sum256([]byte(workspace+"\x00"+in.AddressBookID+"\x00"+in.GroupID+"\x00"+strconv.FormatBool(in.HasEmail)+"\x00"+in.Query)))
 	cursor, err := contactsCursor(in.Cursor, scope, id.PrefixContact)
 	if err != nil {
 		return result, err
@@ -118,6 +121,9 @@ WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
 			fromWhere += " AND c.address_book_id = ?"
 			args = append(args, book)
 		}
+		if in.HasEmail {
+			fromWhere += " AND contacts_fts.emails <> ''"
+		}
 		if in.GroupID != "" {
 			fromWhere += " AND EXISTS (SELECT 1 FROM contact_group_members m WHERE m.group_id = ? AND m.member_uid = c.uid)"
 			args = append(args, in.GroupID)
@@ -133,7 +139,7 @@ WHERE contacts_fts MATCH ? AND c.workspace_id = ?`
 		// Target user fields explicitly. Automatic snippet selection can
 		// pick the Workspace token because it is also part of MATCH.
 		query := `WITH matched AS (
-SELECT c.id, b.id AS book_id, b.name AS book_name, contacts_fts.display_name,
+SELECT c.id, b.id AS book_id, b.name AS book_name, contacts_fts.display_name, contacts_fts.emails AS email_list,
     CASE WHEN ?1 THEN bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1) ELSE 0 END AS score,
     highlight(contacts_fts, 2, ?2, ?3) AS name_marked,
     CASE WHEN ?1 THEN snippet(contacts_fts, 3, ?2, ?3, '…', 20) ELSE '' END AS aliases,
@@ -145,7 +151,7 @@ SELECT c.id, b.id AS book_id, b.name AS book_name, contacts_fts.display_name,
     CASE WHEN ?1 THEN snippet(contacts_fts, 9, ?2, ?3, '…', 20) ELSE '' END AS notes
 ` + fromWhere + `
 )
-SELECT id, book_id, book_name, display_name, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
+SELECT id, book_id, book_name, display_name, email_list, score, name_marked, aliases, emails, phones, org_title, groups, categories, notes FROM matched`
 		hasTerms := len(positive) != 0
 		args = append([]any{hasTerms, fts.HighlightStart, fts.HighlightEnd}, args...)
 		if in.Cursor != "" {
@@ -161,11 +167,12 @@ SELECT id, book_id, book_name, display_name, score, name_marked, aliases, emails
 		var hits []rankedHit
 		for rows.Next() {
 			var row rankedHit
-			var name, marked, aliases, emails, phones, orgTitle, groups, categories, notes string
-			if err := rows.Scan(&row.hit.ID, &row.hit.AddressBookID, &row.hit.AddressBook, &name, &row.rank, &marked, &aliases, &emails, &phones, &orgTitle, &groups, &categories, &notes); err != nil {
+			var name, emailList, marked, aliases, emails, phones, orgTitle, groups, categories, notes string
+			if err := rows.Scan(&row.hit.ID, &row.hit.AddressBookID, &row.hit.AddressBook, &name, &emailList, &row.rank, &marked, &aliases, &emails, &phones, &orgTitle, &groups, &categories, &notes); err != nil {
 				return err
 			}
 			row.hit.NameHighlight = fts.Highlights(marked, name)
+			row.hit.Emails = usableEmails(emailList)
 			for _, text := range []string{emails, phones, orgTitle, groups, categories, notes} {
 				if row.hit.Snippet = fts.Snippet(text); row.hit.Snippet != nil {
 					break
@@ -192,4 +199,18 @@ SELECT id, book_id, book_name, display_name, score, name_marked, aliases, emails
 		return nil
 	})
 	return result, err
+}
+
+// usableEmails keeps the indexed addresses a Calendar can invite.
+func usableEmails(list string) []string {
+	emails := []string{}
+	seen := make(map[string]bool)
+	for _, email := range strings.Split(list, "\n") {
+		email = strings.TrimSpace(email)
+		if key := calendar.AttendeeKey(email); calendar.ValidAttendee(email) && !seen[key] {
+			seen[key] = true
+			emails = append(emails, email)
+		}
+	}
+	return emails
 }
