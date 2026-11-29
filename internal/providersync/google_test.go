@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -133,5 +134,23 @@ func TestGoogleClientErrors(t *testing.T) {
 	before = len(*seen)
 	if _, err := client.Events(context.Background(), "http://elsewhere.example.test/calendars/x", ""); !errors.Is(err, ErrOutOfScope) || len(*seen) != before {
 		t.Fatalf("out of scope = %v", err)
+	}
+}
+
+func TestGoogleClientTooManyChanges(t *testing.T) {
+	client, _ := googleTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+		page, _ := strconv.Atoi(req.URL.Query().Get("pageToken"))
+		items := make([]map[string]any, 2500)
+		for i := range items {
+			items[i] = map[string]any{"id": "e" + strconv.Itoa(page*2500+i)}
+		}
+		writeJSON(w, map[string]any{"items": items, "nextPageToken": strconv.Itoa(page + 1)})
+	})
+	href := client.CalendarHref("primary")
+	if _, err := client.Events(context.Background(), href, "s1"); !errors.Is(err, ErrTooManyChanges) {
+		t.Fatalf("incremental overflow = %v", err)
+	}
+	if _, err := client.Events(context.Background(), href, ""); err == nil || errors.Is(err, ErrTooManyChanges) {
+		t.Fatalf("full overflow = %v", err)
 	}
 }

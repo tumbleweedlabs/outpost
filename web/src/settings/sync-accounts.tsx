@@ -69,6 +69,7 @@ const oauthMessages: Record<string, string> = {
   denied: 'The provider sign-in was cancelled.',
   expired: 'The provider sign-in expired. Try again.',
   exchange: 'The provider did not accept the sign-in. Ask an Admin to check the OAuth application.',
+  account: 'You signed in with a different Google account. Reauthorize with the account this connection follows, or connect the other account separately.',
 };
 
 export function ConnectCalendarAccount({ userID }: { userID: string }) {

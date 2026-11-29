@@ -251,6 +251,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	}
 	assertICal(t, "the series", f.event(t, standup.ID).ICalendar,
 		"UID:standup@google.com",
+		"BEGIN:VTIMEZONE", "TZID:America/New_York",
 		"DTSTART;TZID=America/New_York:20270301T090000",
 		"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=10",
 		"EXDATE;TZID=America/New_York:20270315T090000",
@@ -265,7 +266,7 @@ func TestGoogleCalendarConnectionLifecycleHTTP(t *testing.T) {
 	)
 	assertICal(t, "the all-day event", f.event(t, garden.ID).ICalendar,
 		"DTSTART;VALUE=DATE:20270314", "DTEND;VALUE=DATE:20270315", "DESCRIPTION:Bring gloves", "LOCATION:Community garden",
-		"TRANSP:TRANSPARENT", "ACTION:EMAIL", "TRIGGER:-PT1440M")
+		"TRANSP:TRANSPARENT", "ACTION:EMAIL", "ATTENDEE:mailto:"+googlePrimary, "TRIGGER:-PT1440M")
 	// One meeting of a series Alice cannot see stands alone.
 	partyDoc := f.event(t, party.ID).ICalendar
 	assertICal(t, "the lone invitation", partyDoc, "UID:party_20270320T230000Z", "DTSTART;TZID=America/New_York:20270320T180000")
@@ -535,6 +536,17 @@ func TestGoogleCalendarOAuthHTTP(t *testing.T) {
 	resp, body = f.post(t, connectionsPath+"/"+connection.ID+"/reauthorize", map[string]string{"username": "alice", "password": "guess"})
 	assertAccountStatus(t, resp, body, 409, "reauthorize_with_oauth")
 	f.oauth.set(func(o *oauthFixture) { o.refuse = false })
+	// Signing in to another Google account is refused and changes nothing.
+	f.google.updateCalendar(googlePrimary, map[string]any{"primary": false})
+	f.google.addCalendar(map[string]any{"id": "mallory@example.test", "summary": "Mallory", "accessRole": "owner", "primary": true})
+	if got := f.signIn(t, connection.ID).Get("oauth_error"); got != "account" {
+		t.Fatalf("signing in to another account returned oauth_error %q", got)
+	}
+	if connection = f.connection(t); connection.State != "reauthorization_required" || connection.AccountLabel != googlePrimary {
+		t.Fatalf("signing in to another account changed the connection: %+v", connection)
+	}
+	f.google.removeCalendar("mallory@example.test")
+	f.google.updateCalendar(googlePrimary, map[string]any{"primary": true})
 	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
 		t.Fatalf("reauthorization redirect named %q", got)
 	}
@@ -637,7 +649,9 @@ func TestGoogleCalendarMasterKeyRecoveryHTTP(t *testing.T) {
 	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
 	resp, body = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/admin/sync/oauth-applications", nil, f.adminCookie, nil)
 	assertAccountStatus(t, resp, body, 200, "")
-	apps := decodeIsolation[struct{ Items []httpapi.SyncOAuthApplication }](t, body).Items
+	apps := decodeIsolation[struct {
+		Items []httpapi.SyncOAuthApplication
+	}](t, body).Items
 	if len(apps) != 1 || apps[0].ClientSecretSet {
 		t.Fatalf("recovery kept an unreadable client secret: %+v", apps)
 	}

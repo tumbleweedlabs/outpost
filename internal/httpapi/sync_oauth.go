@@ -457,6 +457,12 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 			fail("exchange")
 			return
 		}
+		if grant.ConnectionID.Valid && app.Provider == providersync.ProviderGoogle {
+			if reason := googleAccountChanged(ctx, deps, policy, app, grant, token.AccessToken); reason != "" {
+				fail(reason)
+				return
+			}
+		}
 		credential := credentialFromToken(token)
 		reauthorized := false
 		err = store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
@@ -503,4 +509,36 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 		}
 		back(url.Values{"oauth_grant": {grant.ID}, "provider": {app.Provider}})
 	})
+}
+
+// googleAccountChanged checks that reauthorizing a Google connection signed in
+// to the account it already follows. Google's account chooser lets a User pick
+// another account, which would mix two accounts' Calendars in one connection.
+// The account is known once a sync has named it after the primary calendar.
+func googleAccountChanged(ctx context.Context, deps Dependencies, policy outbound.Policy,
+	app sqlcgen.SyncOauthApplication, grant sqlcgen.SyncOauthGrant, accessToken string) string {
+	row, err := deps.Store().Queries().GetDAVConnection(ctx, sqlcgen.GetDAVConnectionParams{WorkspaceID: grant.WorkspaceID, ID: grant.ConnectionID.String})
+	if err != nil {
+		return "expired"
+	}
+	if row.Kind != googleKind || row.LastSuccessAt == "" || !strings.Contains(row.AccountLabel, "@") {
+		return ""
+	}
+	server, err := oauthServer(app)
+	if err != nil {
+		return "unavailable"
+	}
+	calendars, err := providersync.NewGoogleClient(policy, server, providersync.BearerToken(accessToken)).Calendars(ctx)
+	if err != nil {
+		return "unavailable"
+	}
+	for _, c := range calendars {
+		if c.Primary {
+			if c.ID == row.AccountLabel {
+				return ""
+			}
+			break
+		}
+	}
+	return "account"
 }
