@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -13,11 +12,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -613,33 +610,8 @@ func TestCalDAVEventValidationHTTP(t *testing.T) {
 
 func TestCalDAVForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	oldVersion := ""
-	migrations, err := fs.ReadDir(db.MigrationsFS(), ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundCalDAV := false
-	for _, entry := range migrations {
-		name := entry.Name()
-		if strings.HasSuffix(name, "_local_caldav.sql") {
-			foundCalDAV = true
-			break
-		}
-		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
-			continue
-		}
-		data, err := fs.ReadFile(db.MigrationsFS(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[name] = &fstest.MapFile{Data: data}
-		version, _, _ := strings.Cut(name, "_")
-		oldVersion = strings.TrimLeft(version, "0")
-	}
-	if !foundCalDAV || oldVersion == "" {
-		t.Fatal("could not identify the schema before local CalDAV")
-	}
+	previous := testutil.MigrationsBefore(t, "local_caldav")
+	oldVersion := strconv.FormatInt(testutil.MigrationVersionBefore(t, "local_caldav"), 10)
 
 	dir := t.TempDir()
 	old := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))

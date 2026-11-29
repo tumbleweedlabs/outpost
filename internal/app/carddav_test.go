@@ -2,15 +2,13 @@ package app_test
 
 import (
 	"encoding/xml"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
-	"testing/fstest"
 
-	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
@@ -653,6 +651,21 @@ func TestCardDAVWriteValidationHTTP(t *testing.T) {
 			t.Fatalf("%s: %s", name, raw)
 		}
 	}
+	// Group cards share the browser's 1 MiB group cap (enforced by the shared
+	// vCard parser) and trimmed names.
+	bigNavy := strings.Replace(davx5Navy, "FN:Navy\n", "FN:Navy\nNOTE:"+strings.Repeat(strings.Repeat("n", 72)+"\n ", 15000)+"\n", 1)
+	_, raw = dav.call(t, http.MethodPut, collection+"big.vcf", bigNavy, map[string]string{"Content-Type": "text/vcard", "If-None-Match": "*"}, 403)
+	conditions(raw, "valid-address-data")
+	navyPath := collection + "navy.vcf"
+	dav.put(t, navyPath, strings.Replace(davx5Navy, "FN:Navy", "FN:  Navy  ", 1), map[string]string{"If-None-Match": "*"}, 201)
+	if groups := bookGroups(t, f, book.ID); len(groups) != 1 || groups[0].Name != "Navy" {
+		t.Fatalf("DAV group name was not trimmed: %+v", groups)
+	}
+	navyGet, _ := dav.call(t, http.MethodGet, navyPath, "", nil, 200)
+	if _, raw := dav.call(t, "PROPFIND", collection, "", map[string]string{"Depth": "1"}, 207); !strings.Contains(raw, strings.ReplaceAll(navyGet.Header.Get("ETag"), `"`, "&#34;")) {
+		t.Fatalf("group listing ETag differs from GET %s: %s", navyGet.Header.Get("ETag"), raw)
+	}
+	dav.call(t, http.MethodDelete, navyPath, "", map[string]string{"If-Match": navyGet.Header.Get("ETag")}, 204)
 	// One UID per Address Book, kept across replacements.
 	_, raw = dav.call(t, http.MethodPut, collection+"copy.vcf", appleAda, map[string]string{"Content-Type": "text/vcard", "If-None-Match": "*"}, 403)
 	conditions(raw, `">`+adaPath+"</href></no-uid-conflict>")
@@ -767,29 +780,8 @@ func TestCardDAVIsolationHTTP(t *testing.T) {
 // and checks that existing cards keep their bytes, ETags and stable names.
 func TestCardDAVSyncForwardUpgradeHTTP(t *testing.T) {
 	t.Parallel()
-	previous := fstest.MapFS{}
-	version := ""
-	found := false
-	for _, entry := range mustReadDir(t, db.MigrationsFS()) {
-		name := entry.Name()
-		if strings.HasSuffix(name, "_carddav_sync.sql") {
-			found = true
-			break
-		}
-		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
-			continue
-		}
-		raw, err := fs.ReadFile(db.MigrationsFS(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		previous[name] = &fstest.MapFile{Data: raw}
-		number, _, _ := strings.Cut(name, "_")
-		version = strings.TrimLeft(number, "0")
-	}
-	if !found {
-		t.Fatal("CardDAV sync migration not found")
-	}
+	previous := testutil.MigrationsBefore(t, "carddav_sync")
+	version := strconv.FormatInt(testutil.MigrationVersionBefore(t, "carddav_sync"), 10)
 	dir := t.TempDir()
 	fixture := newIsolationFixture(t, testutil.WithDataDir(dir), testutil.WithMigrationsFS(previous))
 	client := newCardDAVClient(t, fixture, fixture.aliceCookie, "")
