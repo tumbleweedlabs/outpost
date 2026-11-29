@@ -379,7 +379,7 @@ export function AccountDetails({ connection, userID }: { connection: Connection;
           {' '}Read only: {collection.name}
         </label>}
         <div className="calendar-event-actions">
-          {!collection.followed && collection.available && <button type="button" className="secondary-button" disabled={action.pending}
+          {!collection.followed && collection.available && (collection.pillar !== 'contacts' || !contactsHint) && <button type="button" className="secondary-button" disabled={action.pending}
             onClick={() => void action.run(async () => {
               requireData(await apiClient.POST('/api/v1/sync/collections/{id}/follow', { params: { path: { id: collection.id } } }));
               await refresh();

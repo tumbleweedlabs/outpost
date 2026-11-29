@@ -10,7 +10,8 @@ import (
 	"testing"
 )
 
-// recorded serves a People API response recorded from Google.
+// recorded serves a People API response saved in testdata. The files follow
+// the shape of Google's documented responses; they are not live captures.
 func recorded(t *testing.T, w http.ResponseWriter, status int, name string) {
 	t.Helper()
 	data, err := os.ReadFile("testdata/google-people/" + name)
@@ -124,13 +125,13 @@ func TestGoogleContactsRecordedResponses(t *testing.T) {
 		"NICKNAME:Countess",
 		`ORG:Analytical Engines\; Ltd;Research`,
 		"TITLE:Programmer",
-		"EMAIL;TYPE=work,pref:ada@example.test",
+		"EMAIL;TYPE=work;PREF=1:ada@example.test",
 		"EMAIL;TYPE=home:ada@home.example.test",
 		"item1.EMAIL:ada@club.example.test", "item1.X-ABLABEL:Analytical Society",
-		"TEL;TYPE=cell,pref:(555) 010-0001",
+		"TEL;TYPE=cell;PREF=1:(555) 010-0001",
 		"TEL;TYPE=work,fax:555 010 0002",
 		"item2.TEL:555 010 0003", "item2.X-ABLABEL:Main",
-		`ADR;TYPE=home,pref:;;12 St James's Square;London;;SW1Y 4JH;UK`,
+		`ADR;TYPE=home;PREF=1:;;12 St James's Square;London;;SW1Y 4JH;UK`,
 		"item3.URL:https://ada.example.test", "item3.X-ABLABEL:Blog",
 		"item4.IMPP:xmpp:ada@chat.example.test", "item4.X-ABLABEL:Jabber",
 		"BDAY:18151210",
@@ -145,7 +146,7 @@ func TestGoogleContactsRecordedResponses(t *testing.T) {
 		"REV:20270201T083000Z",
 	)
 	// An unnamed contact is shown by its company, as in Google.
-	assertCard(t, "the bakery", bakery, "FN:Corner Bakery", "TEL;TYPE=home,voice,pref:555 010 0100", "BDAY:--0229", "ORG:Corner Bakery")
+	assertCard(t, "the bakery", bakery, "FN:Corner Bakery", "TEL;TYPE=home,voice;PREF=1:555 010 0100", "BDAY:--0229", "ORG:Corner Bakery")
 	if strings.Contains(bakery, "\r\nN:") {
 		t.Errorf("a contact without names should not get an N property:\n%s", bakery)
 	}
@@ -168,7 +169,7 @@ func TestGoogleContactsRecordedResponses(t *testing.T) {
 	if err != nil || len(changes.Contacts) != 2 || !changes.Contacts[0].Deleted() || changes.Contacts[1].Deleted() || changes.Token != "EMeT5o6sMxoECAEQAw" {
 		t.Fatalf("incremental listing = %+v, %v", changes, err)
 	}
-	assertCard(t, "Grace", GoogleCards(people, changes.Contacts[1:], nil)[0].Data, "FN:Grace Hopper", "EMAIL;TYPE=pref:grace@example.test")
+	assertCard(t, "Grace", GoogleCards(people, changes.Contacts[1:], nil)[0].Data, "FN:Grace Hopper", "EMAIL;PREF=1:grace@example.test")
 	if _, err := client.Contacts(ctx, "expired"); !errors.Is(err, ErrInvalidSyncToken) {
 		t.Fatalf("an expired People sync token = %v, want ErrInvalidSyncToken", err)
 	}
