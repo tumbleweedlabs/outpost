@@ -23,8 +23,8 @@ dev server behind one address. It prints the address, which by default uses
 this machine's network IP on port 5173 so a phone or another computer can
 open it too. A UI edit shows in the browser as you save. A Go edit rebuilds
 and restarts the backend in a few seconds; if the build fails, the previous
-backend keeps running and the error is printed. It needs Go and Node.
-Previews use `ffmpeg`, `vips` and `pdftoppm` when they are installed.
+backend keeps running and the error is printed. A backend that stops by
+itself is started again. It needs Go and Node. Previews use `ffmpeg`, `vips` and `pdftoppm` when they are installed.
 
 The data lives in `~/outpost-dev-data` and survives restarts, so you set the
 Instance up once. Before the backend applies a migration this data has not
@@ -36,7 +36,10 @@ kept. Stop a `make dev` running in a terminal before you snapshot or restore.
 On macOS, `make dev-install` starts the live Instance at login from the
 checkout it is run in and keeps it running. `make dev-logs` follows its log
 and `make dev-uninstall` removes it. Run it from a checkout that stays on
-the branch you want to see.
+the branch you want to see. The service keeps the `PATH` and the `OUTPOST_*`
+settings of the shell that installed it, so run `make dev-install` again to
+change them. One data folder runs one live Instance at a time: with the
+service installed, `make dev` needs its own `OUTPOST_DEV_DATA_DIR` and ports.
 
 | Setting                    | Default              | Meaning                                                               |
 | -------------------------- | -------------------- | --------------------------------------------------------------------- |

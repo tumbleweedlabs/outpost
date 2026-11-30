@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
 )
 
 const (
@@ -21,6 +24,12 @@ const (
 	backendStopTimeout = 13 * time.Second
 	viteStopTimeout    = 5 * time.Second
 	hostCheckInterval  = 10 * time.Second
+
+	// A backend that stops by itself is started again: at once when it had
+	// been up for a while, and more and more slowly when it keeps failing.
+	backendSettled  = 10 * time.Second
+	backendRetryMin = time.Second
+	backendRetryMax = time.Minute
 
 	// The login service appends to one log file. Start over once it is this big.
 	maxLogBytes = 20 << 20
@@ -34,10 +43,17 @@ type supervisor struct {
 
 	host string
 
-	backend     *exec.Cmd
-	backendDone chan error
-	vite        *exec.Cmd
-	viteDone    chan error
+	backend        *exec.Cmd
+	backendDone    chan error
+	backendStarted time.Time
+	// installed is set once this run has put a backend binary in place that
+	// is cleared to start: its migrations are covered by a snapshot.
+	installed  bool
+	retry      <-chan time.Time
+	retryDelay time.Duration
+
+	vite     *exec.Cmd
+	viteDone chan error
 }
 
 func newSupervisor(cfg settings, out io.Writer) *supervisor {
@@ -52,6 +68,12 @@ func (s *supervisor) run(ctx context.Context) error {
 	if err := os.MkdirAll(s.cfg.binDir(), 0o750); err != nil {
 		return err
 	}
+	// One runner per data folder. Two would overwrite each other's backend binary.
+	lock, err := db.LockDataDir(s.cfg.stateDir())
+	if err != nil {
+		return fmt.Errorf("a live Instance is already running on %s (the login service, or `make dev` in another terminal): %w", s.cfg.DataDir, err)
+	}
+	defer lock.Close()
 	trimLog(s.cfg.logPath())
 	s.host = s.cfg.resolveHost()
 
@@ -100,13 +122,25 @@ func (s *supervisor) run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			s.logf("the backend stopped (%v). Save a Go file to rebuild it. If the data is newer than this checkout, run `make dev-restore`.", errOrExited(err))
+			s.retryDelay = nextRetryDelay(s.retryDelay, time.Since(s.backendStarted))
+			s.retry = time.After(s.retryDelay)
+			s.logf("the backend stopped (%v); starting it again in %s. If the data is newer than this checkout, run `make dev-restore`.", errOrExited(err), s.retryDelay)
+		case <-s.retry:
+			s.retry = nil
+			if s.backend == nil && s.installed {
+				s.startBackend()
+			}
 		case <-hostCheck.C:
 			if host := s.cfg.resolveHost(); host != s.host {
 				s.host = host
 				s.logf("network address changed; now live at %s", s.cfg.publicURL(host))
-				s.stopBackend()
-				s.startBackend()
+				// Only a backend that is running moves to the new address. One
+				// that is held back, or waiting to be retried, picks it up when
+				// it starts.
+				if s.backend != nil {
+					s.stopBackend()
+					s.startBackend()
+				}
 			}
 		}
 	}
@@ -118,40 +152,90 @@ func (s *supervisor) refreshBackend(ctx context.Context, first bool) {
 	started := time.Now()
 	next := filepath.Join(s.cfg.binDir(), "outpost.next")
 	current := filepath.Join(s.cfg.binDir(), "outpost")
-	build := exec.CommandContext(ctx, "go", "build", "-o", next, "./cmd/outpost")
-	build.Dir = s.cfg.Repo
-	if output, err := build.CombinedOutput(); err != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		s.out.prefixed("[build] ").Write(output)
-		if s.backend != nil {
-			s.logf("build failed; the previous backend keeps running")
-		} else {
-			s.logf("build failed; fix the error and save to try again")
-		}
+	migrations, ok := s.build(ctx, next)
+	if !ok {
 		return
 	}
 	if !first && s.backend != nil && sameFile(next, current) {
 		_ = os.Remove(next)
 		return
 	}
+	// The new binary goes in place only once its migrations are covered by a
+	// snapshot. Until then the binary on disk is the previous one, so nothing
+	// that restarts the backend can run a migration with no snapshot.
 	s.stopBackend()
-	if err := os.Rename(next, current); err != nil {
-		s.logf("install the new backend: %v", err)
+	err := snapshotBeforeNewMigrations(s.cfg, migrations, s.logf)
+	if err == nil {
+		err = os.Rename(next, current)
+	}
+	if err != nil {
+		_ = os.Remove(next)
+		if s.installed {
+			s.logf("could not put the new backend in place; the previous one keeps running: %v", err)
+			s.startBackend()
+		} else {
+			s.logf("could not put the backend in place; not starting it: %v", err)
+		}
 		return
 	}
-	if err := snapshotBeforeNewMigrations(s.cfg, s.logf); err != nil {
-		s.logf("snapshot before new migrations failed; not starting the backend: %v", err)
-		return
-	}
+	s.installed = true
 	s.startBackend()
 	if !first {
 		s.logf("backend rebuilt and restarted in %s", time.Since(started).Round(100*time.Millisecond))
 	}
 }
 
+// build compiles the backend to path and returns the migrations in it. The
+// list is read from the checkout before and after the build. If a branch
+// switch changed it in between, the build runs again, so the list always
+// matches the binary.
+func (s *supervisor) build(ctx context.Context, path string) ([]string, bool) {
+	for range 3 {
+		before, err := migrationNames(s.cfg.Repo)
+		if err != nil {
+			s.logf("read the migrations: %v", err)
+			return nil, false
+		}
+		build := exec.CommandContext(ctx, "go", "build", "-o", path, "./cmd/outpost")
+		build.Dir = s.cfg.Repo
+		if output, err := build.CombinedOutput(); err != nil {
+			if ctx.Err() != nil {
+				return nil, false
+			}
+			s.out.prefixed("[build] ").Write(output)
+			if s.backend != nil {
+				s.logf("build failed; the previous backend keeps running")
+			} else {
+				s.logf("build failed; fix the error and save to try again")
+			}
+			return nil, false
+		}
+		after, err := migrationNames(s.cfg.Repo)
+		if err != nil {
+			s.logf("read the migrations: %v", err)
+			return nil, false
+		}
+		if slices.Equal(before, after) {
+			return after, true
+		}
+	}
+	_ = os.Remove(path)
+	s.logf("the migrations kept changing during the build; save a Go file once the checkout has settled")
+	return nil, false
+}
+
+// nextRetryDelay says how long to wait before starting a backend that stopped
+// by itself. previous is the last delay used and uptime how long it had run.
+func nextRetryDelay(previous, uptime time.Duration) time.Duration {
+	if uptime >= backendSettled || previous <= 0 {
+		return backendRetryMin
+	}
+	return min(previous*2, backendRetryMax)
+}
+
 func (s *supervisor) startBackend() {
+	s.retry = nil
+	s.backendStarted = time.Now()
 	cmd := exec.Command(filepath.Join(s.cfg.binDir(), "outpost"), "serve")
 	cmd.Dir = s.cfg.DataDir
 	cmd.Env = backendEnv(os.Environ(), s.cfg, s.host)
