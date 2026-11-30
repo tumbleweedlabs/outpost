@@ -43,6 +43,11 @@ function pdfResources(): Plugin {
   };
 }
 
+const devBackend = process.env.OUTPOST_DEV_BACKEND ?? 'http://127.0.0.1:8080';
+const devHost = process.env.OUTPOST_DEV_HOST ?? '';
+const devHostName = /[a-z]/i.test(devHost) && devHost !== 'auto' && devHost !== 'localhost' ? devHost : '';
+const backendPaths = ['/api', '/dav', '/.well-known/caldav', '/.well-known/carddav', '/healthz', '/readyz'];
+
 export default defineConfig({
   plugins: [
     react(),
@@ -66,8 +71,11 @@ export default defineConfig({
     license: { fileName: 'third-party-licenses.md' },
   },
   server: {
-    proxy: {
-      '/api': process.env.OUTPOST_DEV_BACKEND ?? 'http://127.0.0.1:8080',
-    },
+    // Vite answers IP addresses and localhost by default. A dev address with a
+    // name (`OUTPOST_DEV_HOST`, set by `make dev`) has to be allowed here.
+    allowedHosts: devHostName ? [devHostName] : undefined,
+    // Everything the Go server answers outside the SPA goes to the backend, so
+    // CalDAV and CardDAV clients and health checks work at the dev address.
+    proxy: Object.fromEntries(backendPaths.map((path) => [path, devBackend])),
   },
 });

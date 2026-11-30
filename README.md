@@ -16,10 +16,43 @@ Fonts, icons, and scripts are served by the Instance. A plain Go build,
 including `go test -race ./...`, uses the committed placeholder and can
 run without Node or generated assets.
 
-For web development, run `npm --prefix web ci` and
-`npm --prefix web run dev` alongside a running Outpost API. Vite proxies
-`/api` to `http://127.0.0.1:8080` by default. Set `OUTPOST_DEV_BACKEND`
-to use a different API origin, and use the Vite origin as the API's
+### Live development
+
+`make dev` runs a live Instance with no Docker: the Go backend and the Vite
+dev server behind one address. It prints the address, which by default uses
+this machine's network IP on port 5173 so a phone or another computer can
+open it too. A UI edit shows in the browser as you save. A Go edit rebuilds
+and restarts the backend in a few seconds; if the build fails, the previous
+backend keeps running and the error is printed. It needs Go and Node.
+Previews use `ffmpeg`, `vips` and `pdftoppm` when they are installed.
+
+The data lives in `~/outpost-dev-data` and survives restarts, so you set the
+Instance up once. Before the backend applies a migration this data has not
+seen, `make dev` saves a snapshot of the whole folder. `make dev-snapshot`
+saves one by hand, `make dev-snapshots` lists them, and `make dev-restore`
+puts the newest back (`SNAPSHOT=<name>` for another). The five newest are
+kept. Stop a `make dev` running in a terminal before you snapshot or restore.
+
+On macOS, `make dev-install` starts the live Instance at login from the
+checkout it is run in and keeps it running. `make dev-logs` follows its log
+and `make dev-uninstall` removes it. Run it from a checkout that stays on
+the branch you want to see.
+
+| Setting                    | Default              | Meaning                                                               |
+| -------------------------- | -------------------- | --------------------------------------------------------------------- |
+| `OUTPOST_DEV_DATA_DIR`     | `~/outpost-dev-data` | Where the dev data, snapshots and logs live                           |
+| `OUTPOST_DEV_HOST`         | `auto`               | Host in the address: `auto` (network IP), `localhost`, or a host name |
+| `OUTPOST_DEV_PORT`         | `5173`               | Port of the address                                                   |
+| `OUTPOST_DEV_BACKEND_PORT` | `18080`              | Loopback port the backend listens on behind Vite                      |
+
+Signing in with Google needs `OUTPOST_DEV_HOST=localhost` or a host name,
+because Google does not redirect to a bare IP address. Other `OUTPOST_*`
+settings in the environment reach the backend unchanged. Docker is for
+releases, and day-to-day work does not need the image.
+
+To run the two halves yourself, start `npm --prefix web run dev` alongside
+an Outpost API. Vite proxies API and DAV requests to `http://127.0.0.1:8080`,
+or to `OUTPOST_DEV_BACKEND`. Use the Vite origin as the API's
 `OUTPOST_PUBLIC_URL` so cookie-authenticated writes pass the origin check.
 Run `npm --prefix web test` for the frontend logic tests.
 
