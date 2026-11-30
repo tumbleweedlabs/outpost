@@ -42,7 +42,7 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 	// leave an upload behind that nothing aborts.
 	if _, err := c.readMultipartResponse(ctx, "start multipart", 1, func() (*http.Request, error) {
 		return c.newSignedRequest(ctx, http.MethodPost, key, url.Values{"uploads": {""}}, headers)
-	}, &initiated); err != nil {
+	}, nil, &initiated); err != nil {
 		return err
 	}
 	if initiated.UploadID == "" {
@@ -58,7 +58,7 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 		defer cancel()
 		_, _ = c.doWrite(abortCtx, "abort multipart", func() (*http.Request, error) {
 			return c.newSignedRequest(abortCtx, http.MethodDelete, key, query, nil)
-		}, http.StatusNoContent)
+		}, http.StatusNoContent, nil)
 	}()
 
 	parts := make([]s3CompletedPart, 0, (size-1)/partSize+1)
@@ -116,17 +116,20 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 		ETag    string   `xml:"ETag"`
 		XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
 	}
+	mutation := headers.Get("X-Amz-Meta-Outpost-Mutation")
 	uncertain, err := c.readMultipartResponse(ctx, "complete multipart", s3MaxAttempts, func() (*http.Request, error) {
 		return c.signedUpload(ctx, http.MethodPost, key, query, completeHeaders, bytes.NewReader(body), 0, int64(len(body)))
-	}, &complete)
+	}, c.recheckPut(ctx, key, match, mutation, fallback), &complete)
+	if errors.Is(err, errS3WriteLanded) {
+		published = true
+		return nil
+	}
 	if err != nil {
 		// A try that failed may have completed the upload, so a later try sees
 		// NoSuchUpload or the condition refusing this write's own object.
-		mutation := headers.Get("X-Amz-Meta-Outpost-Mutation")
-		if uncertain && mutation != "" && (errors.Is(err, ErrNotFound) || errors.Is(err, errS3Condition)) &&
-			c.confirmMutation(ctx, key, mutation) == nil {
-			published = true
-			return nil
+		if uncertain && (errors.Is(err, ErrNotFound) || errors.Is(err, errS3Condition)) {
+			err = c.settleUncertainWrite(ctx, key, mutation, err)
+			published = err == nil
 		}
 		return err
 	}
@@ -135,13 +138,13 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 		return ErrUnavailable
 	}
 	if fallback {
-		return c.confirmMutation(ctx, key, headers.Get("X-Amz-Meta-Outpost-Mutation"))
+		return c.confirmMutation(ctx, key, mutation)
 	}
 	return nil
 }
 
-func (c *s3Client) readMultipartResponse(ctx context.Context, op string, attempts int, build func() (*http.Request, error), result any) (uncertain bool, err error) {
-	resp, uncertain, err := c.send(ctx, op, attempts, build)
+func (c *s3Client) readMultipartResponse(ctx context.Context, op string, attempts int, build func() (*http.Request, error), recheck func() error, result any) (uncertain bool, err error) {
+	resp, uncertain, err := c.sendChecked(ctx, op, attempts, build, recheck)
 	if err != nil {
 		return uncertain, err
 	}

@@ -57,12 +57,13 @@ func (c *s3Client) putObject(ctx context.Context, key string, src io.ReaderAt, s
 	}
 	uncertain, err := c.doWrite(ctx, "put", func() (*http.Request, error) {
 		return c.signRequest(ctx, http.MethodPut, key, nil, headers, s3UploadBody(src, 0, size), size, hash)
-	}, http.StatusOK)
+	}, http.StatusOK, c.recheckPut(ctx, key, match, mutation, fallback))
+	if errors.Is(err, errS3WriteLanded) {
+		return nil
+	}
 	if err != nil {
-		// A try that failed may still have been stored, so a later try's 412
-		// can describe this write itself. Its mutation token tells the two apart.
-		if uncertain && errors.Is(err, errS3Condition) && mutation != "" && c.confirmMutation(ctx, key, mutation) == nil {
-			return nil
+		if uncertain && (errors.Is(err, errS3Condition) || errors.Is(err, ErrNotFound)) {
+			return c.settleUncertainWrite(ctx, key, mutation, err)
 		}
 		return err
 	}
@@ -70,6 +71,49 @@ func (c *s3Client) putObject(ctx context.Context, key string, src io.ReaderAt, s
 		return c.confirmMutation(ctx, key, mutation)
 	}
 	return nil
+}
+
+// recheckPut runs before a put or a multipart completion is sent again. A
+// resend must not overwrite a version stored while it waited, and a resend of
+// a try that was stored would store the object twice. In fallback mode it
+// repeats the locked compare; with conditional writes the provider compares,
+// so only the mutation token needs reading.
+func (c *s3Client) recheckPut(ctx context.Context, key, match, mutation string, fallback bool) func() error {
+	if !fallback && mutation == "" {
+		return nil
+	}
+	return func() error {
+		meta, err := c.HeadObject(ctx, key)
+		if err == nil && mutation != "" && meta.Mutation == mutation {
+			return errS3WriteLanded
+		}
+		if fallback {
+			return s3WriteStateMatches(meta, err, match)
+		}
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		return nil
+	}
+}
+
+// settleUncertainWrite decides a write whose later try was refused after an
+// earlier try failed in a way that may have stored it: the refusal can
+// describe that try's own object. The mutation token tells the two apart. A
+// read-back that fails leaves the outcome unknown, which is reported as
+// unavailable rather than as a conflict.
+func (c *s3Client) settleUncertainWrite(ctx context.Context, key, mutation string, err error) error {
+	if mutation == "" {
+		return err
+	}
+	switch confirmErr := c.confirmMutation(ctx, key, mutation); {
+	case confirmErr == nil:
+		return nil
+	case errors.Is(confirmErr, errS3MutationMismatch):
+		return err
+	default:
+		return confirmErr
+	}
 }
 
 func setS3WriteCondition(headers http.Header, match string) {
@@ -112,7 +156,8 @@ func s3UploadBody(src io.ReaderAt, offset, size int64) io.Reader {
 
 func (c *s3Client) deleteObject(ctx context.Context, key, match string) error {
 	headers := make(http.Header)
-	if c.fallbackWrites() {
+	fallback := c.fallbackWrites()
+	if fallback {
 		unlock, err := c.lockKey(ctx, key)
 		if err != nil {
 			return err
@@ -126,11 +171,29 @@ func (c *s3Client) deleteObject(ctx context.Context, key, match string) error {
 	}
 	uncertain, err := c.doWrite(ctx, "delete", func() (*http.Request, error) {
 		return c.newSignedRequest(ctx, http.MethodDelete, key, nil, headers)
-	}, http.StatusNoContent)
+	}, http.StatusNoContent, func() error {
+		// An earlier try may have deleted the object already, and in fallback
+		// mode another writer may have replaced it while the delete waited.
+		meta, err := c.HeadObject(ctx, key)
+		if errors.Is(err, ErrNotFound) {
+			return errS3WriteLanded
+		}
+		if fallback {
+			return s3WriteStateMatches(meta, err, match)
+		}
+		return err
+	})
+	if errors.Is(err, errS3WriteLanded) {
+		return nil
+	}
 	if err != nil && uncertain && (errors.Is(err, ErrNotFound) || errors.Is(err, errS3Condition)) {
 		// An earlier try may have deleted the object already.
-		if _, headErr := c.HeadObject(ctx, key); errors.Is(headErr, ErrNotFound) {
+		_, headErr := c.HeadObject(ctx, key)
+		switch {
+		case errors.Is(headErr, ErrNotFound):
 			return nil
+		case headErr != nil:
+			return headErr
 		}
 	}
 	return err
@@ -153,6 +216,12 @@ func (c *s3Client) lockKey(ctx context.Context, key string) (func(), error) {
 // the key lock, so no other Outpost write can change the key before the write.
 func (c *s3Client) compareWriteState(ctx context.Context, key, match string) error {
 	meta, err := c.HeadObject(ctx, key)
+	return s3WriteStateMatches(meta, err, match)
+}
+
+// s3WriteStateMatches compares a HEAD result with the version a write expects:
+// none when match is empty, otherwise the object whose ETag is match.
+func s3WriteStateMatches(meta s3ObjectMeta, err error, match string) error {
 	if errors.Is(err, ErrNotFound) {
 		if match == "" {
 			return nil
@@ -188,10 +257,10 @@ func (c *s3Client) confirmMutation(ctx context.Context, key, mutation string) er
 	return nil
 }
 
-// doWrite sends a write, retrying it as send does. uncertain reports that an
+// doWrite sends a write, retrying it as sendChecked does. uncertain reports that an
 // earlier try may have been applied, so a refusal can describe that try.
-func (c *s3Client) doWrite(ctx context.Context, op string, build func() (*http.Request, error), status int) (uncertain bool, err error) {
-	resp, uncertain, err := c.send(ctx, op, s3MaxAttempts, build)
+func (c *s3Client) doWrite(ctx context.Context, op string, build func() (*http.Request, error), status int, recheck func() error) (uncertain bool, err error) {
+	resp, uncertain, err := c.sendChecked(ctx, op, s3MaxAttempts, build, recheck)
 	if err != nil {
 		return uncertain, err
 	}

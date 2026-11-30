@@ -59,9 +59,9 @@ type s3Fault struct {
 	when       func(*http.Request) bool
 	status     int
 	retryAfter string
-	apply      bool // the provider handles the request before the fault answers
-	afterApply func()
-	drop       bool // close the connection without an answer
+	apply      bool   // the provider handles the request before the fault answers
+	after      func() // runs once the provider has (or hasn't) handled it
+	drop       bool   // close the connection without an answer
 }
 
 // s3TestOp names a request the way the faults match it.
@@ -123,9 +123,9 @@ func (f *faultyS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if fault.apply {
 		f.next.ServeHTTP(httptest.NewRecorder(), r)
-		if fault.afterApply != nil {
-			fault.afterApply()
-		}
+	}
+	if fault.after != nil {
+		fault.after()
 	}
 	if fault.drop {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -477,13 +477,18 @@ func TestS3RetryRecognizesItsOwnEarlierWrite(t *testing.T) {
 			fault.status = http.StatusServiceUnavailable
 			fault.apply = !test.lost
 			if test.want != nil && fault.apply {
-				fault.afterApply = func() { store.set("a.md", "theirs", "someone-else") }
+				fault.after = func() { store.set("a.md", "theirs", "someone-else") }
 			}
-			_, server := newFaultyS3(t, store, fault)
+			faults, server := newFaultyS3(t, store, fault)
 			clk := newRetryClock()
 			err, waits := clk.run(func() error { return test.write(retryClientFor(server, clk), before.etag) })
 			if !errors.Is(err, test.want) || (test.want == nil && err != nil) || len(waits) != 1 {
 				t.Fatalf("write = %v after waits %v, want %v after one retry", err, waits, test.want)
+			}
+			// Reading the key before the resend finds the stored try, so the
+			// write is not sent a second time.
+			if sent := faults.count(fault.op); test.want == nil && sent != 1 {
+				t.Fatalf("%s sent %d times, want once", fault.op, sent)
 			}
 			obj, exists := store.object("a.md")
 			switch {
@@ -491,6 +496,123 @@ func TestS3RetryRecognizesItsOwnEarlierWrite(t *testing.T) {
 				t.Fatalf("object still stored: %+v", obj)
 			case test.want == nil && !test.deleted && (obj.body != "mine" || obj.mutation != "token"):
 				t.Fatalf("stored %+v, want this write's bytes and token", obj)
+			}
+		})
+	}
+}
+
+// In fallback mode Outpost compares the key itself before an unconditional
+// write. A resend must compare again: another writer can change the key while
+// the write waits, and the resend would otherwise overwrite or delete that.
+func TestS3RetryComparesAgainBeforeAFallbackResend(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, test := range []struct {
+		name  string
+		fault s3Fault
+		seed  bool
+		write func(c *s3Client, etag string) error
+	}{
+		{
+			name:  "create",
+			fault: s3Fault{op: "put"},
+			write: func(c *s3Client, _ string) error {
+				return c.putObject(ctx, "a.md", strings.NewReader("mine"), 4, "", "token", "")
+			},
+		},
+		{
+			name:  "replace",
+			seed:  true,
+			fault: s3Fault{op: "put"},
+			write: func(c *s3Client, etag string) error {
+				return c.putObject(ctx, "a.md", strings.NewReader("mine"), 4, etag, "token", "")
+			},
+		},
+		{
+			name:  "delete",
+			seed:  true,
+			fault: s3Fault{op: "delete", apply: true},
+			write: func(c *s3Client, etag string) error { return c.deleteObject(ctx, "a.md", etag) },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			store := newMemS3()
+			if test.seed {
+				store.set("a.md", "old", "earlier")
+			}
+			before, _ := store.object("a.md")
+			fault := test.fault
+			fault.status = http.StatusServiceUnavailable
+			fault.after = func() { store.set("a.md", "theirs", "someone-else") }
+			faults, server := newFaultyS3(t, store, fault)
+			clk := newRetryClock()
+			err, _ := clk.run(func() error {
+				client := retryClientFor(server, clk)
+				client.locks = &s3KeyLocks{}
+				client.mode = &atomic.Uint32{}
+				client.mode.Store(s3NoConditionalWrites)
+				return test.write(client, before.etag)
+			})
+			if !errors.Is(err, errS3Condition) || faults.count(fault.op) != 1 {
+				t.Fatalf("write = %v after %d sends, want a changed-object refusal and no resend", err, faults.count(fault.op))
+			}
+			if obj, _ := store.object("a.md"); obj.body != "theirs" {
+				t.Fatalf("stored %+v, want the other writer's object kept", obj)
+			}
+		})
+	}
+}
+
+// A write whose outcome can't be read back is reported as unavailable, not
+// as a changed object: the user should retry, not resolve a conflict.
+func TestS3RetryReportsAnUnreadableOutcomeAsUnavailable(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// headFailsFrom is the first HEAD that fails; every later one fails too.
+		headFailsFrom int64
+		fault         s3Fault
+		puts          int
+	}{
+		// The check before the resend can't read the key.
+		{name: "check before the resend", headFailsFrom: 1, fault: s3Fault{op: "put", apply: true}, puts: 1},
+		// The resend is refused, and the read that would tell this write's
+		// stored try from another writer's object fails.
+		{name: "read after a refusal", headFailsFrom: 2, fault: s3Fault{op: "put"}, puts: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			store := newMemS3()
+			fault := test.fault
+			fault.status = http.StatusServiceUnavailable
+			if !fault.apply {
+				fault.after = func() { store.set("a.md", "theirs", "someone-else") }
+			}
+			var heads atomic.Int64
+			faultList := []s3Fault{fault}
+			for range s3MaxAttempts * 2 {
+				faultList = append(faultList, s3Fault{op: "head", status: http.StatusServiceUnavailable, when: func(*http.Request) bool {
+					return heads.Load() >= test.headFailsFrom
+				}})
+			}
+			faults := &faultyS3{next: store, faults: faultList, sent: map[string]int{}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if s3TestOp(r) == "head" {
+					heads.Add(1)
+				}
+				faults.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			clk := newRetryClock()
+			err, _ := clk.run(func() error {
+				return retryClientFor(server, clk).putObject(context.Background(), "a.md", strings.NewReader("mine"), 4, "", "token", "")
+			})
+			if !errors.Is(err, ErrUnavailable) || errors.Is(err, errS3Condition) {
+				t.Fatalf("putObject = %v, want storage unavailable rather than a changed object", err)
+			}
+			if got := faults.count("put"); got != test.puts {
+				t.Fatalf("put sent %d times, want %d", got, test.puts)
 			}
 		})
 	}
