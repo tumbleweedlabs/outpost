@@ -1,0 +1,647 @@
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Frame } from '@playwright/test';
+import { admin, expect, post, regularUser, test } from './instance';
+import type { components } from '../src/api/schema';
+
+test.describe('Notes and standalone Drive Markdown', () => {
+  test.use({ driveSeed: admin });
+
+  test('shows the protected Notes tree and persists nested navigation, pins, and view preferences', async ({ page, context, origin, dataDir }) => {
+    const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const vault = join(workspaceRoot, 'Notes', 'Projects');
+    await mkdir(join(vault, 'Ideas'), { recursive: true });
+    await mkdir(join(vault, 'Ideas', '.obsidian'), { recursive: true });
+    await writeFile(join(vault, 'Ideas', 'Alpha.md'), '# Alpha\n');
+    const zuluContent = '---\nprivate: frontmatter\n---\n# Zulu\n\nAn **ordinary** note preview.\n';
+    await writeFile(join(vault, 'Ideas', 'Zulu.md'), zuluContent);
+    await writeFile(join(vault, 'Ideas', '.obsidian', 'Ignored.md'), '# Ignore me\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    const tree = page.getByRole('navigation', { name: 'Note Folders' });
+    await tree.getByRole('button', { name: 'Projects', exact: true }).click();
+    await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
+    await expect(tree.getByRole('link', { name: 'Alpha', exact: true })).toBeVisible();
+    await expect(tree.getByText('Ignored')).toHaveCount(0);
+
+    await page.getByLabel('Sort notes').selectOption('name');
+    await tree.getByRole('button', { name: 'Pin Zulu', exact: true }).click();
+    await expect(tree.getByRole('link')).toHaveText(['Zulu', 'Alpha']);
+    await page.getByLabel('Notes layout').selectOption('comfortable');
+    await expect(page.getByRole('navigation', { name: 'Notes list' })).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel('Notes layout')).toHaveValue('comfortable');
+    await expect(page.getByLabel('Sort notes')).toHaveValue('name');
+    if (await tree.getByRole('button', { name: 'Projects', exact: true }).getAttribute('aria-expanded') === 'false') {
+      await tree.getByRole('button', { name: 'Projects', exact: true }).click();
+    }
+    await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
+    const list = page.getByRole('navigation', { name: 'Notes list' });
+    await expect(list.getByRole('button', { name: 'Unpin Zulu', exact: true })).toBeVisible();
+    await expect(list.getByText('An ordinary note preview.')).toBeVisible();
+    await expect(list.getByText('private: frontmatter')).toHaveCount(0);
+    await list.getByRole('link', { name: 'Zulu', exact: false }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Ideas/Zulu.md');
+
+    await page.getByRole('button', { name: 'Move note', exact: true }).click();
+    const move = page.getByRole('dialog', { name: 'Move to folder' });
+    await move.getByRole('button', { name: 'Notes', exact: true }).click();
+    await move.getByRole('button', { name: 'Projects', exact: true }).click();
+    await move.getByRole('button', { name: 'Move here', exact: true }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Projects/Zulu.md');
+    const noteURL = page.url();
+    expect(await readFile(join(vault, 'Zulu.md'), 'utf8')).toBe(zuluContent);
+
+    await page.getByRole('button', { name: 'New subfolder' }).click();
+    const newFolder = page.getByRole('dialog', { name: 'New folder' });
+    await newFolder.getByLabel('Name').fill('Drafts');
+    await newFolder.getByRole('button', { name: 'Create folder' }).click();
+    const drafts = tree.getByRole('button', { name: 'Drafts', exact: true });
+    await expect(drafts).toBeVisible();
+    await tree.getByRole('button', { name: 'Ideas', exact: true }).click();
+    await list.getByRole('link', { name: /^Alpha/ }).dragTo(drafts);
+    await drafts.click();
+    await expect(list.getByRole('link', { name: /^Alpha/ })).toBeVisible();
+    expect(await readFile(join(vault, 'Drafts', 'Alpha.md'), 'utf8')).toBe('# Alpha\n');
+
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'Notes list' }).getByRole('link', { name: 'Projects', exact: true }).dblclick();
+    await page.getByRole('table', { name: 'Projects list' }).getByRole('link', { name: 'Zulu.md', exact: true }).dblclick();
+    await expect(page).toHaveURL(noteURL);
+
+  });
+
+  test('searches registered Notes, filters by a tag, and reopens a matched note', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await writeFile(join(root, 'Map.md'), '---\ntitle: Café Map\n---\n# Ravines\n\nNeedleleaf near `<img src=x>`. #field/wood\n');
+    await writeFile(join(root, 'Meadow.md'), 'More needleleaf. #field/meadow\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    const search = page.getByRole('searchbox', { name: 'Search Notes', exact: true });
+    await expect(search).toBeVisible();
+    await page.keyboard.press('/');
+    await expect(search).toBeFocused();
+    await search.fill('needle');
+
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    const map = results.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'Café Map', exact: true }) });
+    await expect(map).toContainText('Needleleaf near <img src=x>.');
+    await expect(map.locator('mark')).toHaveText('Needleleaf');
+    await expect(results.locator('img')).toHaveCount(0);
+    await expect(results.getByRole('status')).toHaveText('2 results');
+
+    await page.getByText('Tags', { exact: true }).click();
+    await page.getByRole('button', { name: '#field/wood 1', exact: true }).click();
+    await expect(results.getByRole('status')).toHaveText('1 result');
+    await expect(results.getByRole('link', { name: 'Meadow', exact: true })).toHaveCount(0);
+    await results.getByRole('combobox', { name: 'Sort results', exact: true }).selectOption('newest');
+    await expect(page).toHaveURL(/sort=newest/);
+    await map.getByRole('link').click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Map.md');
+    await page.getByRole('link', { name: 'Back to search results' }).click();
+    await expect(map).toBeVisible();
+    await page.getByRole('button', { name: 'Remove tag #field/wood' }).click();
+    await expect(results.getByRole('status')).toHaveText('2 results');
+  });
+
+  test('opens grouped Command Palette results in Notes and Drive', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Notes', 'Ridgeline Log.md'), '# Ridgeline\n');
+    await writeFile(join(root, 'Files', 'Reports', 'Ridgeline.txt'), 'Ridgeline file contents');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/mail');
+    await expect(page.getByTestId('workspace-shell')).toBeVisible();
+
+    const palette = page.getByRole('dialog', { name: 'Search and commands' });
+    const input = palette.getByRole('combobox');
+    const notes = palette.getByRole('group', { name: 'Notes', exact: true });
+    const drive = palette.getByRole('group', { name: 'Drive', exact: true });
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(input).toBeFocused();
+    await input.fill('ridgeline');
+    const note = notes.getByRole('option', { name: /Ridgeline Log/ });
+    await expect(note).toBeVisible();
+    await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /Ridgeline Log/ })).toHaveCount(1);
+    await input.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await input.fill('drive: ridgeline');
+    await expect(notes).toHaveCount(0);
+    await drive.getByRole('option', { name: /Ridgeline\.txt/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Ridgeline.txt', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Close preview' }).click();
+    await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await input.fill('Drive: file contents');
+    await expect(drive.getByRole('option', { name: /Ridgeline\.txt/ })).toBeVisible();
+    await drive.getByRole('option', { name: 'See all in Drive' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toHaveValue('file contents');
+    await expect(page.getByRole('table', { name: 'Drive search results' }).getByRole('button', { name: 'Ridgeline.txt' })).toBeVisible();
+
+    await page.keyboard.press('ControlOrMeta+k');
+    await input.fill('drive: ridgeline');
+    const paths: string[] = [];
+    const recordNavigation = (frame: Frame) => {
+      if (frame === page.mainFrame()) paths.push(new URL(frame.url()).pathname);
+    };
+    page.on('framenavigated', recordNavigation);
+    await drive.getByRole('option', { name: /Ridgeline Log\.md/ }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Ridgeline Log.md');
+    page.off('framenavigated', recordNavigation);
+    expect(paths).toEqual([expect.stringMatching(/^\/notes\/itm_/)]);
+  });
+
+  test('keeps Command Palette search scoped when switching Workspaces', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await writeFile(join(root, 'Files', 'Reports', 'Private Observatory.txt'), 'Same term in both Workspaces');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/admin/users', regularUser);
+    await post(context, origin, '/notes', { name: 'Private Observatory.md', content: 'Admin note body' });
+    await post(context, origin, '/drive/rescan');
+    await page.goto('/mail');
+    await expect(page.getByTestId('workspace-shell')).toBeVisible();
+
+    const palette = page.getByRole('dialog', { name: 'Search and commands' });
+    const input = palette.getByRole('combobox');
+    const openSearch = async (q: string) => {
+      await page.keyboard.press('ControlOrMeta+k');
+      await expect(input).toBeFocused();
+      await input.fill(q);
+    };
+    await openSearch('observatory');
+    await expect(palette.getByRole('option', { name: /Private Observatory\.txt/ })).toBeVisible();
+    await expect(palette.getByRole('group', { name: 'Notes', exact: true })
+      .getByRole('option', { name: /Private Observatory/ })).toBeVisible();
+    await input.press('Escape');
+
+    await page.getByRole('button', { name: 'Profile menu' }).click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await page.getByLabel('Email or username', { exact: true }).fill(regularUser.email);
+    await page.getByLabel('Password', { exact: true }).fill(regularUser.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByTestId('workspace-shell')).toBeVisible();
+    await post(context, origin, '/notes', { name: 'Public-facing log.md', content: 'An observatory is visible from here.' });
+
+    await openSearch('observatory');
+    await expect(palette.getByRole('option', { name: /Public-facing log/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /Private Observatory/ })).toHaveCount(0);
+    await input.fill('notes: observatory');
+    await expect(palette.getByRole('group', { name: 'Drive', exact: true })).toHaveCount(0);
+    await palette.getByRole('option', { name: 'See all in Notes' }).click();
+    await expect(page.getByRole('searchbox', { name: 'Search Notes', exact: true })).toHaveValue('observatory');
+    await expect(page.getByRole('region', { name: 'Notes search results' })
+      .getByRole('link', { name: 'Public-facing log' })).toBeVisible();
+
+    await openSearch('> keyboard');
+    await expect(palette.getByRole('option')).toHaveCount(1);
+    await input.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
+  });
+
+  test('edits Properties without changing unrelated bytes and navigates by tag and heading', async ({ page, context, origin, dataDir }) => {
+    const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const notePath = join(workspaceRoot, 'Notes', 'Field Notes.md');
+    const source = '\uFEFF---\r\ntitle: "Original" # keep title comment\r\n' +
+      "tags: ['garden/trees', 'garden/herbs'] # keep tag comment\r\n" +
+      'aliases:\r\n  - \u0027Old name\u0027 # keep alias comment\r\n' +
+      'untouched: {nested: true}\r\nfeature: true\r\nvisits: 2\r\n---\r\n' +
+      '# Start\r\n\r\nText with #garden/trees.\n\r\n' +
+      'Second Section\r\n--------------\r\n\r\n```md\r\n# Not a heading\r\n```\r\n';
+    await writeFile(notePath, source);
+    await writeFile(join(workspaceRoot, 'Notes', 'Other.md'), '# Other\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByText('Tags', { exact: true }).click();
+    await page.getByRole('button', { name: '#garden 1', exact: true }).click();
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    await expect(results.getByRole('link', { name: 'Other' })).toHaveCount(0);
+    await results.getByRole('link', { name: 'Original', exact: true }).click();
+
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await editor.focus();
+    await editor.press('Backspace');
+
+    await page.getByText('Properties (6)', { exact: true }).click();
+    await page.getByLabel('title', { exact: true }).fill('Revised: field notes');
+    await page.getByLabel('tags item 2', { exact: true }).fill('garden/flowers');
+    await page.getByLabel('aliases item 1', { exact: true }).fill("Today's name");
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+
+    const expected = source.replace('"Original"', '"Revised: field notes"')
+      .replace("'garden/herbs'", "'garden/flowers'").replace("'Old name'", "'Today''s name'");
+    await expect.poll(() => readFile(notePath, 'utf8')).toBe(expected);
+    await expect(page.getByRole('button', { name: '#garden/flowers 1' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '#garden/herbs 1' })).toHaveCount(0);
+    await page.getByText('Outline & links', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Not a heading' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Second Section', exact: true }).click();
+    await expect(editor).toBeFocused();
+    const selectedLine = await editor.evaluate((element) => {
+      const selection = element.ownerDocument.getSelection();
+      return selection?.anchorNode?.parentElement?.closest('.cm-line')?.textContent;
+    });
+    expect(selectedLine?.trim()).toBe('Second Section');
+
+    await page.getByRole('button', { name: 'Edit raw YAML' }).click();
+    await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(editor).toBeFocused();
+  });
+
+  test('suggests existing property spelling and searches frontmatter', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    const source = '---\nnested: {keep: true} # preserve\n---\nBody stays.\n';
+    const target = join(root, 'Target.md');
+    await writeFile(target, source);
+    await writeFile(join(root, 'Template.md'), '---\nReviewStatus: published\ntags: [work, draft]\n---\n');
+    await writeFile(join(root, 'Decoy.md'), 'reviewstatus = draft\n');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/drive/rescan');
+
+    await page.goto('/notes');
+    await page.getByRole('link', { name: 'Target', exact: true }).click();
+    await page.getByText('Properties (1)', { exact: true }).click();
+    const name = page.getByLabel('Property name');
+    const value = page.getByLabel('Property value');
+    await name.fill('reviewstatus');
+    await expect.poll(() => name.evaluate((input: HTMLInputElement) =>
+      Array.from(input.list?.options ?? [], (option) => option.value))).toEqual(['ReviewStatus']);
+    await value.fill('draft');
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+    const expected = source.replace('---\nBody', 'ReviewStatus: draft\n---\nBody');
+    await expect.poll(() => readFile(target, 'utf8')).toBe(expected);
+
+    await name.fill('CustomField');
+    await value.fill('frontmatteronly');
+    await page.getByRole('button', { name: 'Apply properties' }).click();
+    await expect.poll(() => readFile(target, 'utf8')).toBe(expected.replace('---\nBody', 'CustomField: frontmatteronly\n---\nBody'));
+
+    await page.goto('/notes');
+    const search = page.getByRole('searchbox', { name: 'Search Notes' });
+    const results = page.getByRole('region', { name: 'Notes search results' });
+    for (const [query, title] of [
+      ['customfield', 'Target'], ['frontmatteronly', 'Target'],
+      ['reviewstatus = draft', 'Target'], ['tags = draft', 'Template'],
+    ] as const) {
+      await search.fill(query);
+      await search.press('Enter');
+      await expect(results.getByRole('link')).toHaveText([title]);
+    }
+  });
+
+  test('captures Untitled notes, edits Styled/Raw with shortcuts safe, handles 412 conflict, and routes Drive Markdown', async ({ page, context, origin, dataDir }) => {
+    const workspaceRoot = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(workspaceRoot, 'Notes', '.obsidian', 'plugins'), { recursive: true });
+    await writeFile(join(workspaceRoot, 'Notes', '.obsidian', 'plugins', 'ignored.md'), '# Hidden Obsidian Plugin\n');
+    await writeFile(join(workspaceRoot, 'Notes', '.hidden.md'), '# Hidden Dotfile\n');
+    await writeFile(
+      join(workspaceRoot, 'Notes', 'Fixture.md'),
+      '---\r\ntitle: "Seed" # keep comment\r\n---\r\n\r\n# Seed Heading\r\n\r\n' +
+        Array.from({ length: 70 }, (_, i) => `Line ${i + 1} with _underscore_ and *asterisk*`).join('\r\n') +
+        '\r\n',
+    );
+    await writeFile(join(workspaceRoot, 'Files', 'README.md'), '# Standalone Drive Doc\n\nUntouched *line*.\n');
+
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    // Trigger a Drive rescan so the files written after bootstrap are indexed immediately.
+    await post(context, origin, '/drive/rescan');
+
+    // 1. Notes view applies discovery exclusions and immediately captures numbered Untitled notes.
+    await page.goto('/notes');
+    const notesList = page.getByTestId('notes-list');
+    await expect(notesList.getByRole('link', { name: 'Fixture' })).toBeVisible();
+    await expect(notesList.getByText('ignored')).toHaveCount(0);
+    await expect(notesList.getByText('.hidden')).toHaveCount(0);
+
+    await page.getByTestId('new-note-button').click();
+    const titleInput = page.getByTestId('note-title-input');
+    await expect(titleInput).toHaveValue('Untitled');
+    await expect(titleInput).toBeFocused();
+    await expect(page).toHaveURL(/\/notes\/itm_/);
+
+    // Inline rename updates filename without rewriting body bytes, and next New note creates Untitled 2.
+    await titleInput.fill('Quick Capture');
+    await titleInput.press('Enter');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Quick Capture.md');
+    await expect(notesList.getByRole('link', { name: 'Quick Capture' })).toBeVisible();
+
+    await page.getByTestId('new-note-button').click();
+    await expect(titleInput).toHaveValue('Untitled');
+    await page.getByTestId('new-note-button').click();
+    await expect(titleInput).toHaveValue('Untitled 2');
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Untitled 2.md');
+
+    // 2. Global single-key shortcuts stay out of CodeMirror input while editing.
+    const editorContent = page.locator('.cm-content');
+    await editorContent.click();
+    await page.keyboard.type('? [ \\ / i g d');
+    await expect(page.getByTestId('shortcut-guide')).toHaveCount(0);
+    await expect(page.getByTestId('pillar-sidebar')).toBeVisible();
+    await expect(page).toHaveURL(/\/notes\/itm_/);
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved', { timeout: 5_000 });
+    expect(await readFile(join(workspaceRoot, 'Notes', 'Untitled 2.md'), 'utf8')).toBe('? [ \\ / i g d');
+
+    // 3. Styled/Raw switching preserves cursor, selection, scroll, undo, and untouched CRLF bytes.
+    await notesList.getByRole('link', { name: 'Fixture' }).click();
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
+    await expect(editorContent).toContainText('Seed Heading');
+
+    await editorContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' EDIT');
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press('Shift+ArrowLeft');
+    }
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('EDIT');
+
+    const scroller = page.locator('.cm-scroller');
+    await scroller.evaluate((el) => { el.scrollTop = 260; });
+    const scrollBefore = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollBefore).toBeGreaterThan(100);
+
+    const rawButton = page.getByRole('button', { name: 'Raw', exact: true });
+    const styledButton = page.getByRole('button', { name: 'Styled', exact: true });
+    await rawButton.click();
+    await expect(rawButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('markdown-editor')).toHaveAttribute('data-mode', 'raw');
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('EDIT');
+    const scrollInRaw = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollInRaw).toBeGreaterThan(150);
+    expect(Math.abs(scrollInRaw - scrollBefore)).toBeLessThanOrEqual(48);
+
+    // Undo after switching from Styled -> Raw reverts the edit cleanly and preserves untouched CRLF bytes.
+    await editorContent.focus();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(editorContent).not.toContainText('EDIT');
+    await styledButton.click();
+    await expect(styledButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(editorContent).not.toContainText('EDIT');
+    const scrollBackInStyled = await scroller.evaluate((el) => el.scrollTop);
+    expect(scrollBackInStyled).toBeGreaterThan(150);
+
+    // 4. Real external-edit 412 conflict pauses autosave, preserves external bytes, supports Copy + Reload latest.
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    const fixtureDiskPath = join(workspaceRoot, 'Notes', 'Fixture.md');
+    const externalText = '---\r\ntitle: "External Edit" # keep comment\r\n---\r\n\r\nExternal disk version wins.\r\n';
+    // Hold the browser write until the external edit is in place, then let the
+    // compiled server evaluate the original If-Match.
+    await page.route('**/api/v1/notes/itm_*', async (route) => {
+      if (route.request().method() === 'PUT') await writeFile(fixtureDiskPath, externalText);
+      await route.continue();
+    });
+    const staleSave = page.waitForResponse((response) => response.request().method() === 'PUT' &&
+      response.url().includes('/api/v1/notes/') && response.status() === 412);
+    await editorContent.click();
+    await page.keyboard.type('Unsaved browser text');
+    const conflictBanner = page.getByTestId('note-conflict-banner');
+    await expect(conflictBanner).toBeVisible({ timeout: 5_000 });
+    await staleSave;
+    await page.unroute('**/api/v1/notes/itm_*');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Autosave paused');
+    expect(await readFile(fixtureDiskPath, 'utf8')).toBe(externalText);
+    await conflictBanner.getByText('Compare changes', { exact: true }).click();
+    await expect(conflictBanner.getByText(/External disk version wins/)).toBeVisible();
+    await expect(conflictBanner.getByText(/Unsaved browser text/)).toBeVisible();
+
+    await conflictBanner.getByRole('button', { name: 'Copy unsaved text' }).click();
+    await expect(conflictBanner.getByRole('status')).toHaveText(/Copied/);
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copied).toContain('Unsaved browser text');
+
+    await conflictBanner.getByRole('button', { name: 'Reload latest' }).click();
+    const confirmDialog = page.getByTestId('reload-latest-dialog');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await confirmDialog.getByRole('button', { name: 'Discard and reload' }).click();
+    await expect(conflictBanner).toHaveCount(0);
+    await expect(editorContent).toContainText('External disk version wins.');
+
+    // 5. Drive routes Notes/ Markdown to /notes/<id> and standalone Files/README.md in-place in Drive.
+    await page.goto('/drive');
+    const allFiles = page.getByRole('table', { name: 'Drive list' });
+    await allFiles.getByRole('link', { name: 'Notes', exact: true }).dblclick();
+    const notesTable = page.getByRole('table', { name: 'Notes list' });
+    const fixtureLink = notesTable.getByRole('link', { name: 'Fixture.md', exact: true });
+    const fixtureHref = await fixtureLink.getAttribute('href');
+    expect(fixtureHref).toMatch(/^\/notes\/itm_/);
+    await fixtureLink.dblclick();
+    await expect(page).toHaveURL(origin + fixtureHref!);
+    await expect(page.getByTestId('note-path')).toHaveText('Notes/Fixture.md');
+
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    const filesTable = page.getByRole('table', { name: 'Files list' });
+    await filesTable.getByRole('link', { name: 'README.md', exact: true }).dblclick();
+    await expect(page).toHaveURL(/\/drive\?.*file=itm_/);
+    await expect(page.getByTestId('note-path')).toHaveText('Files/README.md');
+    await expect(editorContent).toContainText('Standalone Drive Doc');
+    await editorContent.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('/');
+    await expect(editorContent).toBeFocused();
+    await expect(editorContent).toContainText('/');
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved', { timeout: 5_000 });
+    await page.getByRole('link', { name: 'Back to folder' }).click();
+    await page.getByRole('heading', { name: 'Files', exact: true }).focus();
+    await page.keyboard.press('/');
+    await expect(page.getByRole('searchbox', { name: 'Search Drive', exact: true })).toBeFocused();
+  });
+
+  test('follows an external Markdown move and recovers a disconnected draft', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const note = await post<components['schemas']['NoteDocument']>(context, origin, '/notes', {
+      name: 'Recovery.md', content: '\uFEFFfirst\r\n[[Keep|alias]]',
+    });
+    await page.goto('/notes/' + note.id);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('first');
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await editor.focus();
+
+    const original = join(root, 'Notes', 'Recovery.md');
+    const external = '\uFEFFexternal\r\n[[Keep|alias]]';
+    await writeFile(original, external);
+    await post(context, origin, '/drive/rescan');
+    await expect(editor).toContainText('external');
+    await expect(editor).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Raw', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    const moved = join(root, 'Files', 'Moved.md');
+    await rename(original, moved);
+    await post(context, origin, '/drive/rescan');
+    await expect(page.getByTestId('note-path')).toHaveText('Files/Moved.md');
+    await expect(page).toHaveURL(new RegExp('/drive\\?.*file=' + note.id));
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Moved');
+    const originalURL = page.url();
+
+    // Fail only the browser's API transport. The compiled Instance stays live
+    // so an external tool can continue writing.
+    const disconnect = (route: import('@playwright/test').Route) => route.abort('internetdisconnected');
+    await page.route('**/api/v1/notes/itm_*', disconnect);
+    await page.getByRole('button', { name: 'Raw', exact: true }).click();
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' DRAFT');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    expect(await readFile(moved, 'utf8')).toBe(external);
+    await writeFile(moved, 'a newer external version\r\n');
+    await page.unroute('**/api/v1/notes/itm_*', disconnect);
+    await page.reload();
+    await expect(editor).toContainText('DRAFT');
+    const conflict = page.getByTestId('note-conflict-banner');
+    await expect(conflict).toBeVisible();
+    await conflict.getByRole('button', { name: 'Save as Conflict Copy', exact: true }).click();
+    await expect(conflict).toHaveCount(0);
+    const names = await readdir(join(root, 'Files'));
+    const copied = names.find((name) => /^Moved \(conflict .+\)\.md$/.test(name));
+    expect(copied).toBeDefined();
+    expect(await readFile(join(root, 'Files', copied!), 'utf8')).toBe(external + ' DRAFT');
+    expect(await readFile(moved, 'utf8')).toBe('a newer external version\r\n');
+    await page.goto(originalURL);
+    await expect(editor).toContainText('a newer external version');
+    await expect(conflict).toHaveCount(0);
+
+    // A disconnect with no intervening write resumes against the live ETag.
+    await page.route('**/api/v1/notes/itm_*', disconnect);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('Resume automatically');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await page.unroute('**/api/v1/notes/itm_*', disconnect);
+    await expect.poll(() => readFile(moved, 'utf8')).toBe('a newer external version\r\nResume automatically');
+    await expect(conflict).toHaveCount(0);
+    await expect(page.getByTestId('note-save-status')).toHaveText('Saved');
+    await writeFile(moved, 'external write after the draft saved\r\n');
+    await page.reload();
+    await expect(editor).toContainText('external write after the draft saved');
+    await expect(conflict).toHaveCount(0);
+
+    // The server can commit the first save while the browser loses its response.
+    // Keep a later edit from the same buffer across revalidation.
+    let rejectedResponse = false;
+    const lostResponse = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() !== 'PUT') return route.continue();
+      if (!rejectedResponse) {
+        rejectedResponse = true;
+        await expect(await route.fetch()).toBeOK();
+      }
+      await route.abort('connectionreset');
+    };
+    await page.route('**/api/v1/notes/' + note.id, lostResponse);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('Committed');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await expect.poll(() => readFile(moved, 'utf8')).toContain('Committed');
+    await page.keyboard.insertText(' then edited again');
+    await page.unroute('**/api/v1/notes/' + note.id, lostResponse);
+    await expect.poll(() => readFile(moved, 'utf8')).toBe('external write after the draft saved\r\nCommitted then edited again');
+    await expect(conflict).toHaveCount(0);
+  });
+
+  test('requires approval of the current overwrite version and recovers a deleted Note safely', async ({ page, context, origin, dataDir }) => {
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke', 'Notes');
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const note = await post<components['schemas']['NoteDocument']>(context, origin, '/notes', {
+      name: 'Overwrite.md', content: 'initial\n',
+    });
+    const disk = join(root, 'Overwrite.md');
+    await page.goto('/notes/' + note.id);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('initial');
+
+    const editBeforeSave = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'PUT') await writeFile(disk, 'second version\n');
+      await route.continue();
+    };
+    const noteEndpoint = '**/api/v1/notes/' + note.id;
+    await page.route(noteEndpoint, editBeforeSave);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('unsaved draft');
+    const banner = page.getByTestId('note-conflict-banner');
+    const overwrite = banner.getByRole('button', { name: 'Overwrite', exact: true });
+    await expect(overwrite).toBeEnabled();
+    await page.unroute(noteEndpoint, editBeforeSave);
+    await overwrite.click();
+    const confirmation = page.getByRole('dialog', { name: 'Overwrite the version in storage?' });
+    await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await writeFile(disk, 'third version\n');
+    const staleOverwrite = page.waitForResponse((response) => response.url().endsWith('/notes/' + note.id) &&
+      response.request().method() === 'PUT' && response.status() === 412);
+    await confirmation.getByRole('button', { name: 'Overwrite version in storage' }).click();
+    await staleOverwrite;
+    await expect(overwrite).toBeEnabled();
+    expect(await readFile(disk, 'utf8')).toBe('third version\n');
+    await overwrite.click();
+    await confirmation.getByRole('button', { name: 'Overwrite version in storage' }).click();
+    await expect(banner).toHaveCount(0);
+    await expect.poll(() => readFile(disk, 'utf8')).toBe('initial\nunsaved draft');
+
+    const deleteBeforeSave = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() === 'PUT') await rm(disk);
+      await route.continue();
+    };
+    await page.route(noteEndpoint, deleteBeforeSave);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' after deletion');
+    const deleted = page.getByTestId('note-deleted-banner');
+    await expect(deleted).toBeVisible();
+    await page.unroute(noteEndpoint, deleteBeforeSave);
+    await deleted.getByRole('button', { name: 'Recreate file' }).click();
+    await expect(deleted).toHaveCount(0);
+    await expect(page).not.toHaveURL(origin + '/notes/' + note.id);
+    expect(await readFile(disk, 'utf8')).toBe('initial\nunsaved draft after deletion');
+  });
+
+  test('keeps recovery drafts independent when a tab is copied and clears them on sign-out', async ({ page, context, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const note = await post<components['schemas']['NoteDocument']>(context, origin, '/notes', {
+      name: 'Private draft.md', content: 'Version in storage\n',
+    });
+    const path = '/notes/' + note.id;
+    const endpoint = '**/api/v1/notes/' + note.id;
+    const disconnect = (route: import('@playwright/test').Route) => route.abort('internetdisconnected');
+    await page.goto(path);
+    const editor = page.getByRole('textbox', { name: 'Note editor' });
+    await expect(editor).toContainText('Version in storage');
+    await page.route(endpoint, disconnect);
+    await editor.press('ControlOrMeta+End');
+    await page.keyboard.insertText('Private text from first tab');
+    await expect(page.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+
+    // A popup with an opener clones the first tab's sessionStorage.
+    await page.evaluate(() => sessionStorage.setItem('duplicate-tab-fixture', 'copied'));
+    const opening = page.waitForEvent('popup');
+    await page.evaluate((url) => { window.open(url, '_blank'); }, path);
+    const second = await opening;
+    const secondEditor = second.getByRole('textbox', { name: 'Note editor' });
+    await expect(secondEditor).toHaveText('Version in storage');
+    expect(await second.evaluate(() => sessionStorage.getItem('duplicate-tab-fixture'))).toBe('copied');
+    await second.route(endpoint, disconnect);
+    await secondEditor.press('ControlOrMeta+End');
+    await second.keyboard.insertText('Independent text in second tab');
+    await expect(second.getByTestId('note-save-status')).toHaveText(/saved locally/i);
+    await expect(editor).toContainText('Private text from first tab');
+
+    await page.getByRole('button', { name: 'Profile menu' }).click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await expect(second).toHaveURL(/\/login/);
+    await page.unroute(endpoint, disconnect);
+    await second.unroute(endpoint, disconnect);
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto(path);
+    await expect(editor).toHaveText('Version in storage');
+    await second.goto(path);
+    await expect(secondEditor).toHaveText('Version in storage');
+  });
+});
