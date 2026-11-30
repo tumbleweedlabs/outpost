@@ -145,14 +145,14 @@
   added or removed, and deleted groups, from the app, imports or CardDAV.
   Deleting a group keeps its contacts, and a rename crossing one made on
   Google becomes a Sync Conflict. Photos in Google Contacts can't be changed
-  from Outpost yet. The Google sign-in option asks for `contacts` by default,
-  alongside full Calendar access, and the upgrade switches options that asked
-  for `contacts.readonly`. Admins add the scope to an existing Google OAuth
+  from Outpost yet: a change, import, move or CardDAV write that adds one is
+  refused with `403 contact_photo_read_only`. The Google sign-in option asks
+  for `contacts` by default, alongside full Calendar access, and the upgrade
+  switches options that asked for `contacts.readonly`. Admins add the scope to an existing Google OAuth
   application, then Users who connected before, or with read-only access,
   choose **Reauthorize** on the account. Sync Connection resources and Google
   discovery add `contacts_access`, `POST /api/v1/sync/connections/google`
-  accepts `address_books`, and Address Books add `groups_writable` and
-  `photos_writable`.
+  accepts `address_books`, and Address Books add `photos_writable`.
 
 - Create local Address Books in Contacts, sort and browse their Contacts, and
   edit contact details in the Workspace. The REST API supports retry-safe

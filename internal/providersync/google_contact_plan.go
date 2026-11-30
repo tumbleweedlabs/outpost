@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/contacts"
 )
 
 // Writing a Contact to Google Contacts. Outpost compares the card it built
@@ -57,7 +59,7 @@ type cardProp struct {
 	label       string              // the X-ABLABEL of its group
 }
 
-func (p cardProp) text() string { return unescapeText(p.value) }
+func (p cardProp) text() string { return contacts.UnescapeText(p.value) }
 
 func (p cardProp) types() []string {
 	var out []string
@@ -89,32 +91,14 @@ func (p cardProp) preferred() bool {
 // parseCard reads the properties of a vCard, attaching each X-ABLABEL to the
 // property in its group.
 func parseCard(card string) []cardProp {
-	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "").Replace(card)
 	var props []cardProp
 	labels := map[string]string{}
-	for _, line := range strings.Split(unfolded, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		head, value, ok := splitContentLine(line)
-		if !ok {
+	for _, prop := range contacts.Properties(card) {
+		if prop.Name == "X-ABLABEL" && prop.Group != "" {
+			labels[prop.Group] = prop.Value
 			continue
 		}
-		parts := splitHead(head)
-		name := strings.ToUpper(parts[0])
-		group := ""
-		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
-			group, name = name[:dot], name[dot+1:]
-		}
-		params := map[string][]string{}
-		for _, param := range parts[1:] {
-			key, v, _ := strings.Cut(param, "=")
-			key = strings.ToUpper(key)
-			params[key] = append(params[key], strings.Trim(v, `"`))
-		}
-		if name == "X-ABLABEL" && group != "" {
-			labels[group] = unescapeText(value)
-			continue
-		}
-		props = append(props, cardProp{group: group, name: name, params: params, value: value})
+		props = append(props, cardProp{group: prop.Group, name: prop.Name, params: prop.Params, value: prop.Raw})
 	}
 	for i := range props {
 		if props[i].group != "" {
@@ -122,79 +106,6 @@ func parseCard(card string) []cardProp {
 		}
 	}
 	return props
-}
-
-// splitContentLine splits a line at the colon that ends its head, outside
-// quoted parameter values.
-func splitContentLine(line string) (string, string, bool) {
-	quoted := false
-	for i, r := range line {
-		switch r {
-		case '"':
-			quoted = !quoted
-		case ':':
-			if !quoted {
-				return line[:i], line[i+1:], i > 0
-			}
-		}
-	}
-	return "", "", false
-}
-
-func splitHead(head string) []string {
-	var parts []string
-	start, quoted := 0, false
-	for i, r := range head {
-		switch r {
-		case '"':
-			quoted = !quoted
-		case ';':
-			if !quoted {
-				parts = append(parts, head[start:i])
-				start = i + 1
-			}
-		}
-	}
-	return append(parts, head[start:])
-}
-
-func unescapeText(value string) string {
-	var out strings.Builder
-	for i := 0; i < len(value); i++ {
-		if value[i] != '\\' || i+1 == len(value) {
-			out.WriteByte(value[i])
-			continue
-		}
-		i++
-		switch value[i] {
-		case 'n', 'N':
-			out.WriteByte('\n')
-		default:
-			out.WriteByte(value[i])
-		}
-	}
-	return out.String()
-}
-
-// splitComponents splits a structured value such as N or ADR at unescaped
-// semicolons and unescapes each part.
-func splitComponents(value string, sep byte) []string {
-	var parts []string
-	var current strings.Builder
-	for i := 0; i < len(value); i++ {
-		switch {
-		case value[i] == '\\' && i+1 < len(value):
-			current.WriteByte(value[i])
-			current.WriteByte(value[i+1])
-			i++
-		case value[i] == sep:
-			parts = append(parts, unescapeText(current.String()))
-			current.Reset()
-		default:
-			current.WriteByte(value[i])
-		}
-	}
-	return append(parts, unescapeText(current.String()))
 }
 
 // cardEntry is one entry of a person field as a card shows it: its
@@ -243,7 +154,7 @@ func fieldEntries(field personField, props []cardProp) []cardEntry {
 	case "nicknames":
 		var out []cardEntry
 		for _, p := range mine {
-			for _, nickname := range splitComponents(p.value, ',') {
+			for _, nickname := range contacts.SplitText(p.value, ',') {
 				if nickname = strings.TrimSpace(nickname); nickname != "" {
 					one := cardProp{name: "NICKNAME", value: escapeText(nickname)}
 					out = append(out, cardEntry{key: entryKey([]cardProp{one}), props: []cardProp{one}})
@@ -272,8 +183,8 @@ func nameEntries(props []cardProp) []cardEntry {
 			fn = &props[i]
 		}
 	}
-	if n != nil && strings.Trim(strings.Join(splitComponents(n.value, ';'), ""), " ") != "" {
-		parts := splitComponents(n.value, ';')
+	if n != nil && strings.Trim(strings.Join(contacts.SplitText(n.value, ';'), ""), " ") != "" {
+		parts := contacts.SplitText(n.value, ';')
 		for len(parts) < 5 {
 			parts = append(parts, "")
 		}
@@ -300,7 +211,7 @@ func fallbackName(props []cardProp) string {
 			}
 			value := p.text()
 			if name == "ORG" {
-				value = splitComponents(p.value, ';')[0]
+				value = contacts.SplitText(p.value, ';')[0]
 			}
 			if value = strings.TrimSpace(value); value != "" {
 				return value
@@ -324,7 +235,7 @@ func entryKey(props []cardProp) string {
 		b.WriteByte('|')
 		switch p.name {
 		case "ADR", "ORG":
-			b.WriteString(strings.Join(splitComponents(p.value, ';'), "\x1f"))
+			b.WriteString(strings.Join(contacts.SplitText(p.value, ';'), "\x1f"))
 		case "BDAY", "ANNIVERSARY", "X-ANNIVERSARY", "X-ABDATE":
 			if date, ok := parseCardDate(p.text()); ok {
 				b.WriteString(googleDate(date))
@@ -625,7 +536,7 @@ func newGoogleEntry(field personField, entry cardEntry) (map[string]any, bool) {
 		if p.name == "FN" {
 			return map[string]any{"unstructuredName": strings.TrimSpace(p.text())}, true
 		}
-		parts := splitComponents(p.value, ';')
+		parts := contacts.SplitText(p.value, ';')
 		for len(parts) < 5 {
 			parts = append(parts, "")
 		}
@@ -642,7 +553,7 @@ func newGoogleEntry(field personField, entry cardEntry) (map[string]any, bool) {
 		org := map[string]any{}
 		for _, prop := range entry.props {
 			if prop.name == "ORG" {
-				parts := splitComponents(prop.value, ';')
+				parts := contacts.SplitText(prop.value, ';')
 				if v := strings.TrimSpace(parts[0]); v != "" {
 					org["name"] = v
 				}
@@ -661,7 +572,7 @@ func newGoogleEntry(field personField, entry cardEntry) (map[string]any, bool) {
 		value := strings.TrimSpace(p.text())
 		return withPrimary(withType(map[string]any{"value": value}, googleType(p, googlePhoneTypesBack)), p), value != ""
 	case "addresses":
-		parts := splitComponents(p.value, ';')
+		parts := contacts.SplitText(p.value, ';')
 		for len(parts) < 7 {
 			parts = append(parts, "")
 		}
@@ -761,7 +672,7 @@ func parseCardDate(value string) (*GoogleDate, bool) {
 
 // googleCardOnly are the properties of a Google card that carry no person
 // field of their own.
-var googleCardOnly = []string{"BEGIN", "END", "VERSION", "PRODID", "REV", "UID", "KIND", "PHOTO", "X-GOOGLE-RESOURCE"}
+var googleCardOnly = []string{"BEGIN", "END", "VERSION", "PRODID", "REV", "UID", "KIND", "PHOTO", GoogleResourceProperty}
 
 // KeepUnmappedProperties adds to card, Google's copy of a contact, the
 // properties of local, the Outpost copy, that Google has no field for, so a
@@ -775,19 +686,12 @@ func KeepUnmappedProperties(card, local string) string {
 	for _, prop := range parseCard(card) {
 		mapped = append(mapped, prop.name)
 	}
-	unfolded := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "").Replace(local)
 	var kept []string
-	for _, line := range strings.Split(unfolded, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		head, _, ok := splitContentLine(line)
-		if !ok {
+	for _, prop := range contacts.Properties(local) {
+		if prop.Group != "" || slices.Contains(mapped, prop.Name) {
 			continue
 		}
-		name := strings.ToUpper(splitHead(head)[0])
-		if strings.Contains(name, ".") || slices.Contains(mapped, name) {
-			continue
-		}
-		kept = append(kept, line)
+		kept = append(kept, prop.Line)
 	}
 	end := strings.LastIndex(card, "END:VCARD")
 	if len(kept) == 0 || end < 0 {

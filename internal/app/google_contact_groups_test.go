@@ -42,7 +42,7 @@ func TestGoogleContactGroupsHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleContactsWriteFixture(t)
 	w := f.twoWay
-	if book := listAddressBooks(t, f.davConnectFixture)[f.bookID]; !book.GroupsWritable {
+	if book := listAddressBooks(t, f.davConnectFixture)[f.bookID]; !book.Writable {
 		t.Fatalf("Google Contacts groups should be writable: %+v", book)
 	}
 

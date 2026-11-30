@@ -183,3 +183,29 @@ func TestPatchRemovesNativeLabelWithoutRemovingPreference(t *testing.T) {
 		t.Fatalf("clearing the label changed metadata: %q", patched)
 	}
 }
+
+func TestAddsPhoto(t *testing.T) {
+	v3 := "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nPHOTO;ENCODING=b;TYPE=PNG:iVBORw0K\r\n Ggo=\r\nEND:VCARD\r\n"
+	v4 := "BEGIN:VCARD\nVERSION:4.0\nFN:Ada\nPHOTO:data:image/png;base64,iVBORw0KGgo=\nEND:VCARD\n"
+	bare := "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEND:VCARD\r\n"
+	other := strings.Replace(v3, "iVBORw0K", "iVBORw0L", 1)
+	uri := strings.Replace(bare, "END:", "PHOTO;VALUE=uri:https://example.test/ada\r\nEND:", 1)
+	for _, c := range []struct {
+		name          string
+		before, after string
+		want          bool
+	}{
+		{"new card with a photo", "", v3, true},
+		{"new card without one", "", bare, false},
+		{"photo added", bare, v3, true},
+		{"photo replaced", v3, other, true},
+		{"same photo resent, refolded", v3, strings.Replace(v3, "\r\n Ggo=", "Ggo=", 1), false},
+		{"same photo in the other vCard version", v3, v4, false},
+		{"same photo URI", uri, uri, false},
+		{"photo removed", v3, bare, false},
+	} {
+		if got := AddsPhoto(c.before, c.after); got != c.want {
+			t.Errorf("%s: AddsPhoto = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

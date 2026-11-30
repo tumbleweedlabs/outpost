@@ -3037,8 +3037,6 @@ export interface components {
         AddressBook: {
             /** @description Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden. */
             dav_exposed: boolean;
-            /** @description Whether its Contact Groups accept changes. False when writable is false. */
-            groups_writable: boolean;
             id: string;
             name: string;
             /** @description Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts. */

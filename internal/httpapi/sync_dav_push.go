@@ -374,7 +374,7 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 // version those requests produced, so the stored pieces or card, the object
 // version and the queued change agree for the retry.
 func recordPartialPush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) error {
-	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
+	if isCard(sent.ItemKind) {
 		// A Contact Group reached Google, but not all of its change did.
 		if sent.Op == pushPut {
 			if _, err := recordCardUploaded(ctx, q, collection, sent, etag); err != nil {
@@ -413,7 +413,7 @@ func recordUploaded(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	// itemID is the local item that mirrors the uploaded copy, if any.
 	var itemID string
 	switch {
-	case sent.ItemKind != itemEvent && sent.ItemKind != "":
+	case isCard(sent.ItemKind):
 		itemID, err = recordCardUploaded(ctx, q, collection, sent, etag)
 	case sent.Op == pushDelete:
 		err = q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href})
@@ -479,7 +479,7 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		}
 		review = policy != policyRemoteWins
 	}
-	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
+	if isCard(sent.ItemKind) {
 		return keepRemoteCard(ctx, deps, q, collection, sent, remote, reason, detail, review)
 	}
 	calendarID := collection.CalendarID.String
@@ -580,7 +580,7 @@ func keepLocal(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, colle
 	if err != nil || davReadOnly(collection, connectionReadOnly) {
 		return false, err
 	}
-	card := sent.ItemKind != itemEvent && sent.ItemKind != ""
+	card := isCard(sent.ItemKind)
 	remoteRaw, etag := "", ""
 	if remote != nil {
 		remoteRaw, etag = calendar.NormalizeRemote(remote.Data), remote.ETag

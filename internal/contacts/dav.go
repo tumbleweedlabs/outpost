@@ -22,24 +22,28 @@ func InspectDAV(raw string) (ImportEntry, error) {
 	return entries[0], nil
 }
 
-// Property is one unfolded vCard content line used by CardDAV filters.
+// Property is one unfolded vCard content line.
 type Property struct {
 	Name   string
+	Group  string // lower case, without its dot; empty when ungrouped
 	Params map[string][]string
-	Value  string
+	Value  string // unescaped
+	Raw    string // the value as written, still escaped
+	Line   string // the whole unfolded line, without its line break
 }
 
 // Properties lists the content lines of a stored card, excluding its
 // boundaries. Names and parameter names are upper case, group prefixes are
-// dropped, and text values are unescaped.
+// split off into Group, and text values are unescaped.
 func Properties(card string) []Property {
 	var out []Property
 	for line := range cardLines(card) {
-		head, _, kind, value := property(line)
+		head, group, kind, value := property(line)
 		if head == "" || kind == "BEGIN" || kind == "END" {
 			continue
 		}
-		prop := Property{Name: kind, Value: unescape.Replace(value)}
+		prop := Property{Name: kind, Group: group, Value: unescape.Replace(value), Raw: value,
+			Line: strings.TrimSuffix(strings.TrimSuffix(unfold.Replace(line), "\n"), "\r")}
 		for _, param := range splitParameters(head)[1:] {
 			key, values, found := strings.Cut(param, "=")
 			key = strings.ToUpper(strings.TrimSpace(key))
@@ -58,4 +62,19 @@ func Properties(card string) []Property {
 		out = append(out, prop)
 	}
 	return out
+}
+
+// UnescapeText reads a vCard text value.
+func UnescapeText(value string) string {
+	return unescape.Replace(value)
+}
+
+// SplitText splits a structured or list value, such as N, ADR or NICKNAME,
+// at unescaped separators and unescapes each part.
+func SplitText(value string, separator byte) []string {
+	parts := splitValue(value, separator)
+	for i, part := range parts {
+		parts[i] = unescape.Replace(part)
+	}
+	return parts
 }
