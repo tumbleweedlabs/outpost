@@ -83,3 +83,21 @@ func TestDriveReconcilesFolderFromMatchedChildUnlessInodeWasReused(t *testing.T)
 		})
 	}
 }
+
+func TestLocalMissingGraceDefaultsToThreeSecondsUnlessSet(t *testing.T) {
+	var service Service
+	if got := service.missingGrace(); got != 3*time.Second {
+		t.Fatalf("unset grace = %v, want the 3s default", got)
+	}
+	service.SetLocalMissingGrace(time.Hour)
+	if got := service.missingGrace(); got != time.Hour {
+		t.Fatalf("grace after setting an hour = %v", got)
+	}
+	for _, restore := range []time.Duration{0, -time.Second} {
+		service.SetLocalMissingGrace(time.Hour)
+		service.SetLocalMissingGrace(restore)
+		if got := service.missingGrace(); got != LocalMissingGrace {
+			t.Fatalf("grace after setting %v = %v, want the default", restore, got)
+		}
+	}
+}
