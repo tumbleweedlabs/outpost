@@ -9,6 +9,8 @@ import type { AttachmentDestination, AttachmentSyntax } from '../notes/attachmen
 import { useNoteFolders } from '../notes/api';
 import { NotesViewControls, useNotesPreferences } from '../notes/preferences';
 import { TemplateSelect } from '../notes/templates';
+import '../drive/drive.css';
+import '../notes/notes.css';
 
 export function NotesSettings({ userID }: { userID: string }) {
   const prefs = useNotesPreferences(userID);

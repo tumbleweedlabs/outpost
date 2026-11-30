@@ -8,6 +8,7 @@ import { Standalone } from '../account/standalone';
 import { formatSize } from '../drive/views';
 import { SharedFilePreview } from './file-preview';
 import { PublicFolderShare } from './folder';
+import './shares.css';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 

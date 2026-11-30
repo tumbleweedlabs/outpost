@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, Navigate, Outlet } from '@tanstack/react-router';
 import { profileQuery } from '../api/queries';
+import '../settings/settings.css';
 
 export function AdminLayout() {
   const { data: user } = useQuery(profileQuery);

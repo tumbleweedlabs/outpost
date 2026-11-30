@@ -21,6 +21,8 @@ import { TagBrowser } from './tag-browser';
 import { isNoteSearchActive, NoteSearchBox, NoteSearchResultList, type NoteSearchParams } from './search';
 import { NoteTemplateDialog } from './templates';
 import { useToday } from './today';
+import '../drive/drive.css';
+import './notes.css';
 
 const notesPillar = pillars.find((pillar) => pillar.path === '/notes')!;
 

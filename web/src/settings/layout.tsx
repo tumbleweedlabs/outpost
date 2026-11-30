@@ -1,6 +1,7 @@
 import { Link, Outlet } from '@tanstack/react-router';
 import type { components } from '../api/schema';
 import { AppearanceSettings } from './appearance';
+import './settings.css';
 
 export function SettingsLayout() {
   return (

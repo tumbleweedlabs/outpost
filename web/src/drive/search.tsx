@@ -10,6 +10,7 @@ import { Menu, MenuTrigger } from '../components/ui/menu';
 import { DriveEntryCheckbox, DriveEntryContextMenu, driveEntrySelectionProps, type DriveEntrySelection } from './entries';
 import { isIndexing } from './listing';
 import { formatSize, modifiedTime } from './views';
+import './drive.css';
 
 export type SearchResults = components['schemas']['SearchResults'];
 export type SearchHit = components['schemas']['SearchHit'];
