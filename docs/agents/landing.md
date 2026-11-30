@@ -75,7 +75,9 @@ git worktree add <path> -b feat/<ticket>-<slug> origin/<spec branch>
 
 ## Verify and review a ticket
 
-Develop in the ticket worktree. Run the closest Go package, real-HTTP test or
+Develop in the ticket worktree. A ticket that changes the UI is developed in
+the live checkout instead, so the user sees each save ([Live
+checkout](#live-checkout)). Run the closest Go package, real-HTTP test or
 Chromium scenario while iterating. Before review, verify each layer the ticket
 touches. Then run `make check-new-tests BASE=origin/<spec branch>`, which
 reruns the tests you added or changed until a flaky one shows itself. Nothing
@@ -126,8 +128,47 @@ gh issue edit <ticket> -R tumbleweedlabs/outpost --add-label on-spec-branch
 gh issue comment <ticket> -R tumbleweedlabs/outpost --body "On <spec branch> at <commit>."
 ```
 
-The ticket stays open until the spec PR merges. Write the completion report,
-then remove the ticket worktree and delete the ticket branch.
+The ticket stays open until the spec PR merges, and that merge closes it. Do
+not close it by hand. [Bring the live checkout up to date](#live-checkout),
+write the completion report, remove the ticket worktree, delete the ticket
+branch and settle the thread. None of this waits for the user to review or
+approve the work. Their feedback comes later, as a new ticket or as a request
+to rework this one. For a rework, remove the `on-spec-branch` label, build it
+on a fresh `feat/<ticket>-<slug>` branch and put it on the spec branch the
+same way. A reworked ticket has had its one critic review and gets no other.
+
+## Live checkout
+
+The user's live Instance (`make dev`, installed as a login service) runs from
+the checkout `~/outpost-live`, a git worktree of this repository. Whatever is
+in that folder is what the user sees, as soon as it is saved.
+
+Between tickets it sits on the spec branch's newest commit with no branch
+checked out. After a ticket goes onto the spec branch, move it forward:
+
+```sh
+git -C ~/outpost-live fetch origin
+# A branch checked out there means a ticket is being built in it. Leave it.
+git -C ~/outpost-live symbolic-ref -q HEAD || \
+  git -C ~/outpost-live switch --detach origin/<spec branch>
+```
+
+To build a UI ticket there, check that no branch is checked out and the tree
+is clean, then start the ticket branch in place:
+
+```sh
+git -C ~/outpost-live fetch origin
+git -C ~/outpost-live switch -c feat/<ticket>-<slug> origin/<spec branch>
+```
+
+Verify, review and put the ticket on the spec branch from that folder as from
+any ticket worktree, then run the first block again and delete the ticket
+branch. Never remove this worktree, and run your own tests on other ports and
+data (`OUTPOST_DEV_PORT`, `OUTPOST_DEV_BACKEND_PORT`, `OUTPOST_DEV_DATA_DIR`),
+so the user's Instance and its data in `~/outpost-dev-data` stay as they are.
+If another ticket is already being built there, build yours in a ticket
+worktree and say in the report that it shows up in the live Instance once it
+is on the spec branch.
 
 ## Merge `master` into the spec branch
 
@@ -148,8 +189,8 @@ the spec branch in before pushing.
 
 ## Open the spec PR
 
-Open it when the spec's tickets are on the branch, or earlier when the user
-asks to land what is there.
+Open it when the user asks for it. Tickets finishing does not open it: the
+user reviews the work in the live Instance first and may add tickets.
 
 1. [Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
    Under `/implement-spec`, its `/code-review` of the whole spec branch runs

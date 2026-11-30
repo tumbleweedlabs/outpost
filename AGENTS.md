@@ -26,13 +26,25 @@ A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/00
   - *Working alone (`/implement`):* fetch, merge `origin/<spec branch>` into your ticket branch, re-run the checks the merge affects, and push with `git push origin HEAD:<spec branch>`. If the push is rejected, another ticket got there first: fetch, merge and push again. The spec branch only ever moves forward, so a force-push is never the fix.
   - *Under an orchestrator (`/implement-spec`):* settle your critic review, commit on your ticket branch and report back. The orchestrator merges it into the spec branch, pushes, and confirms its copy matches GitHub's before starting more workers.
 
-  Then label the ticket `on-spec-branch`. It stays open until the spec PR merges.
+  Then label the ticket `on-spec-branch`, write the completion report and settle the thread. None of that waits for the user to look at the work or approve it. The ticket stays open until the spec PR merges to `master`, and that merge closes it. Never close a ticket by hand because its work is finished.
 - **Keep the spec branch close to `master`.** Merge `origin/master` into the spec branch before each wave of tickets and again right before opening the spec PR, so CI tests the spec against current `master`.
-- **Land the spec as one PR.** When the spec's tickets are on the branch, or the user asks for what is there, run the full local preflight and open one PR from the spec branch to `master`. It says `Closes #<ticket>` for every ticket on the branch, and `Closes #<spec>` when that is all of them (`Part of #<spec>` otherwise). Opening it starts the required `go` and `contract` checks on GitHub's runners. Arm auto-merge, which lands it with a merge commit when both pass, and watch it until it merges. If a check fails, fix it on the branch and push. The PR merges on its last green run even when `master` has moved since, so when another code PR is open, let it merge and merge `origin/master` in before you open yours. This PR is the first time CI sees the work, and it opens ready for review, with no draft PR along the way.
+- **Land the spec as one PR, when the user asks for it.** Finishing the last ticket does not open the PR: the user reviews the work in the live Instance first and says when to land. Then run the full local preflight and open one PR from the spec branch to `master`. It says `Closes #<ticket>` for every ticket on the branch, and `Closes #<spec>` when that is all of them (`Part of #<spec>` otherwise). Opening it starts the required `go` and `contract` checks on GitHub's runners. Arm auto-merge, which lands it with a merge commit when both pass, and watch it until it merges. If a check fails, fix it on the branch and push. The PR merges on its last green run even when `master` has moved since, so when another code PR is open, let it merge and merge `origin/master` in before you open yours. This PR is the first time CI sees the work, and it opens ready for review, with no draft PR along the way.
 - **One-off tickets land alone.** A ticket with no parent spec (a bug, a flaky test) is built on `feat/<issue>-<slug>` cut from `origin/master` and lands as its own PR with `Closes #<issue>`, through the same critic review, checks and auto-merge.
 - **Docs and agent rules may go straight to `master`.** A change that touches no code, tests, workflows or build files (`AGENTS.md`, `docs/`, `GLOSSARY.md`, `CHANGELOG.md`, `README.md`) may be committed and pushed to `master` with no PR, CI run or critic review. When GitHub rejects that push, stop and tell the user. Everything else lands through a PR, unless the user asks for a direct push by name.
 - **Migrations**: a new migration takes the next number on your base, and its number may change before it lands ([ADR-0025](docs/adr/0025-migration-numbers-are-assigned-when-a-branch-is-updated.md)). Tests refer to migrations by name (`testutil.MigrationsBefore`), never by number or filename prefix. When the branch you merged in already has your number, run `scripts/renumber-migrations <that branch>` as [the landing procedure](docs/agents/landing.md#renumber-a-migration) describes.
 - **Specs carry no `ready-for-agent` label.** Once a spec issue is split into tickets, remove `ready-for-agent` from the spec so only actionable tickets carry it.
+
+### Live Instance and feedback
+
+The user is the designer and reviews the work in a running app. A change they ask for has to be on their screen within minutes, and work they have not asked about yet has to be there to look at as soon as it exists.
+
+- **The live Instance.** `make dev` runs the app with no Docker: UI edits show on save and Go edits restart the backend in seconds (README, "Live development"). The user's always-on copy is a login service that runs from the checkout `~/outpost-live` and keeps its data in `~/outpost-dev-data`. `make dev-address` prints its address. Leave the service, its checkout and its data in place, and test on other ports with other data (`OUTPOST_DEV_PORT`, `OUTPOST_DEV_BACKEND_PORT`, `OUTPOST_DEV_DATA_DIR`).
+- **Build what the user sees in the live checkout.** A ticket that changes the UI is built in `~/outpost-live` on its ticket branch (`git switch -c feat/<ticket>-<slug> origin/<spec branch>`), so every save reaches the user's browser. One ticket uses that checkout at a time. Every other ticket builds in its own worktree.
+- **Keep the live checkout current.** When a ticket goes onto the spec branch, put the live checkout on the spec branch's newest commit, unless another ticket is being built there ([the landing procedure](docs/agents/landing.md#put-a-ticket-on-the-spec-branch) has the command).
+- **Screen first.** For a ticket with new UI, put the screen up with placeholder data before building the backend and the tests. Tell the user it is there and keep building. Do not wait for an answer.
+- **Prototypes are built in the real app,** on the real routes and components, so an accepted prototype is the starting code and what the user approved is what ships.
+- **Feedback is a ticket.** The user looks at finished work when they choose. Each piece of feedback becomes a new ticket on the same spec branch, however small. When the user names a ticket to rework, remove its `on-spec-branch` label and build the rework on that ticket. There is no queue of finished tickets waiting for approval.
+- **Checks match the size of the change.** While building, compile or type-check (`go build ./...`, `npm --prefix web run typecheck`) and run the tests of what you touched. The full preflight runs once, before the spec PR. The Docker image is built and smoke-tested at release time only, never to show a change.
 
 ### Testing
 
@@ -43,6 +55,8 @@ A spec is built on one shared branch and lands as one PR ([ADR-0024](docs/adr/00
 ### Critic review (once per ticket)
 
 Each ticket gets exactly **one** review, by a critic: a capable model from a different provider than the one that wrote the code. It happens after the work passes local verification and before the ticket goes onto the spec branch (or, for a one-off ticket, before its PR opens).
+
+**The review is per ticket, never per change.** A commit, a tweak, a fix or a round of edits is never reviewed on its own. Nothing earns a ticket a second review: not the fixes from its first review, not a merge, and not rework after the user sends the ticket back. Feedback that becomes a new ticket gets that ticket's one review.
 
 | Model that wrote the ticket's code | Critic                                      |
 | ---------------------------------- | ------------------------------------------- |
@@ -64,7 +78,7 @@ The critic review is separate from the whole-spec review. `/implement-spec` stil
 
 ### Task completion
 
-This is your one final report to the user. For a ticket on a spec, write it once the critic review is settled and the ticket is on the spec branch. For a spec PR or a one-off ticket, write it once the PR is merged.
+This is your one final report to the user. For a ticket on a spec, write it once the critic review is settled and the ticket is on the spec branch, then settle the thread without waiting for a reply. For a spec PR or a one-off ticket, write it once the PR is merged.
 
 Summarize what shipped, what you verified (including the `make check-new-tests` summary), and any remaining blockers. For a ticket on a spec, link the issue and name the spec branch and the commit that put the work there. For a PR, link it and the issues it closes and report their verified merge and closure status. Report the review outcome: which model was the critic, how many findings there were, which you fixed, and which you declined, each with its one-line reason, so the user makes the final call on declined findings. End with the next actionable step or phase, its issue link when available, and whether it is ready to start.
 
