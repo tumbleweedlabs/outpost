@@ -151,6 +151,25 @@ func TestDriveS3WithoutConditionalWrites(t *testing.T) {
 
 // The Admin sees which step failed and whether the provider denied access or
 // cannot do the request at all.
+// A provider without conditional writes that answers 503 once during the
+// write check still gets its assignment saved (#296).
+func TestDriveS3WriteCheckRetriesAfterOne503(t *testing.T) {
+	t.Parallel()
+	const bucket = "b2-bucket"
+	s3 := newFakeS3Server(t, s3TestAccessKey, s3TestSecretKey, s3TestRegion, bucket)
+	s3.RefuseConditionalWrites()
+	s3.FailWriteOnce(http.MethodPut, "*", http.StatusServiceUnavailable)
+	f := newIsolationFixture(t, testutil.WithS3HTTPClient(s3.Client()))
+
+	view := attachWorkspaceS3(t, f.ti, f.adminCookie, f.alice.ID, s3, bucket, "ws")
+	if !view.VerifiedWrite || !view.VerifiedDelete || s3.ConditionalRefusals() == 0 {
+		t.Fatalf("write check did not grant Write and Delete through the fallback: %+v, %d refusals", view, s3.ConditionalRefusals())
+	}
+	if logs := f.ti.Logs.String(); !strings.Contains(logs, "S3 request failed; trying again") || !strings.Contains(logs, `"status":503`) {
+		t.Fatalf("server log does not record the retried 503:\n%s", logs)
+	}
+}
+
 func TestDriveS3WriteCheckNamesDeniedAndUnsupportedSteps(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

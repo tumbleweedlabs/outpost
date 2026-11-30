@@ -185,7 +185,9 @@ func decryptWorkspaceS3Row(ctx context.Context, cryptoSvc *crypto.Service, row s
 }
 
 func (s *Service) newS3Client(cfg config.S3Settings) *s3Client {
-	return newS3Client(cfg, s.s3HTTPClient, s.clock)
+	client := newS3Client(cfg, s.s3HTTPClient, s.clock)
+	client.logger = s.logger
+	return client
 }
 
 func (s *Service) resolveS3Target(workspaceID, slug string) (s3WorkspaceTarget, bool) {

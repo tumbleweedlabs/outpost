@@ -172,9 +172,9 @@ func (s *Service) probeS3Writes(ctx context.Context, target s3WorkspaceTarget) (
 	case errors.As(err, &failure):
 		s.logger.WarnContext(ctx, "S3 write check failed", append(attrs,
 			"check", failure.check(), "step", failure.step.name, "status", failure.status, "code", failure.code,
-			"conditional_writes", !noConditions, "error", failure.cause)...)
+			"conditional_writes", !noConditions, "attempts", s3Attempts(failure.cause), "error", failure.cause)...)
 	case err != nil:
-		s.logger.WarnContext(ctx, "S3 write check failed", append(attrs, "error", err)...)
+		s.logger.WarnContext(ctx, "S3 write check failed", append(attrs, "attempts", s3Attempts(err), "error", err)...)
 	case noConditions:
 		s.logger.InfoContext(ctx, "S3 provider refuses conditional writes; using locked compare-and-write", attrs...)
 	}
