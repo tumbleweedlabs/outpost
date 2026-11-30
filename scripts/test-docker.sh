@@ -110,8 +110,9 @@ verify_persistence
 
 echo "Checking embedded PDF text search in the packaged image"
 drive_items="$OUTPOST_PUBLIC_URL/api/v1/drive/items"
-files_id=$(request -b "$scratch/cookies" "$drive_items" |
-    jq -er '.items[] | select(.name == "Files" and .kind == "folder") | .id')
+# A new Workspace starts with only Notes, so the smoke makes its own folder.
+files_id=$(request -b "$scratch/cookies" -H 'Content-Type: application/json' -d '{"name":"Files"}' \
+    "$drive_items/folders" | jq -er 'select(.kind == "folder") | .id')
 pdf_id=$(request -b "$scratch/cookies" -H 'Content-Type: application/octet-stream' \
     --data-binary @testdata/search/embedded-text.pdf \
     "$drive_items/upload?parent_id=$files_id&name=itinerary.pdf" | jq -er '.id')

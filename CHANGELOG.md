@@ -375,7 +375,9 @@ upgrade steps and checks.
 - `scripts/test-docker.sh` also checks Calendar, Contacts, search and native
   DAV in the packaged image, and that an event survives container
   replacement. `OUTPOST_IMAGE=<tag>` runs it on an image that is already
-  built, such as a loaded release candidate.
+  built, such as a loaded release candidate. Its PDF search step makes its
+  own folder instead of expecting the `Files` folder that new Workspaces no
+  longer get.
 - `scripts/test-release-upgrade.py` upgrades data written by the shipped
   v0.1.0-alpha binary with a candidate binary, then rolls back with the
   automatic snapshot and upgrades again.
