@@ -37,6 +37,13 @@ assert_contains() {
     [[ $1 == *"$2"* ]] || fail "expected output to contain '$2'; got: $1"
 }
 
+# Edits a file in place with a sed script. GNU and BSD sed disagree about
+# `sed -i`, so write a copy and move it over the original instead.
+edit() {
+    sed "$1" "$2" >"$2.edit"
+    mv -- "$2.edit" "$2"
+}
+
 commit() {
     git add -A
     git commit -q -m "$1"
@@ -123,14 +130,14 @@ test_nothing_changed() {
 
 test_lists_only_changed_test() {
     new_repo
-    sed -i 's/t.Fatal("two")/t.Fatalf("two: %d", Double(2))/' pkg/a_test.go
+    edit 's/t.Fatal("two")/t.Fatalf("two: %d", Double(2))/' pkg/a_test.go
     commit change
     assert_eq "$("$script" --list master)" "go ./pkg TestTwo"
 }
 
 test_includes_uncommitted_and_untracked() {
     new_repo
-    sed -i 's/t.Fatal("one")/t.Fatal("first")/' pkg/a_test.go
+    edit 's/t.Fatal("one")/t.Fatal("first")/' pkg/a_test.go
     mkdir -p other
     printf 'package other\n\nimport "testing"\n\nfunc TestNew(t *testing.T) {}\n\nfunc Test_under(t *testing.T) {}\n\nfunc Testlower(t *testing.T) {}\n' >other/new_test.go
     assert_eq "$("$script" --list master)" "go ./other TestNew Test_under
@@ -140,14 +147,15 @@ go ./pkg TestOne"
 test_deletion_inside_and_whole_test() {
     new_repo
     # Drops the helper check from TestTwo and all of TestThree.
-    sed -i '/if helper() != 1 {/,/^\t}$/d; /^func TestThree/,/^}$/d' pkg/a_test.go
+    # BSD sed has no \t escape, so the closing brace pattern gets a real tab.
+    edit '/if helper() != 1 {/,/^'$'\t''}$/d; /^func TestThree/,/^}$/d' pkg/a_test.go
     commit delete
     assert_eq "$("$script" --list master)" "go ./pkg TestTwo"
 }
 
 test_ignores_helpers_testmain_and_testdata() {
     new_repo
-    sed -i 's/return 1 }/return 1 + 0 }/; s/os.Exit(m.Run())/os.Exit(m.Run() + 0)/' pkg/a_test.go
+    edit 's/return 1 }/return 1 + 0 }/; s/os.Exit(m.Run())/os.Exit(m.Run() + 0)/' pkg/a_test.go
     mkdir -p pkg/testdata
     printf 'package x\n\nimport "testing"\n\nfunc TestFixture(t *testing.T) {}\n' >pkg/testdata/x_test.go
     commit helpers
@@ -166,10 +174,10 @@ test_lists_changed_e2e() {
 test_uses_merge_base() {
     new_repo
     git checkout -q master
-    sed -i 's/t.Fatal("three")/t.Fatal("3")/' pkg/a_test.go
+    edit 's/t.Fatal("three")/t.Fatal("3")/' pkg/a_test.go
     commit master-moves
     git checkout -q branch
-    sed -i 's/t.Fatal("one")/t.Fatal("1")/' pkg/a_test.go
+    edit 's/t.Fatal("one")/t.Fatal("1")/' pkg/a_test.go
     commit branch-change
     assert_eq "$("$script" --list master)" "go ./pkg TestOne"
 }
@@ -204,7 +212,7 @@ EOF2
 
 test_passes_stable_test() {
     new_repo
-    sed -i 's/t.Fatal("two")/t.Fatal("2")/' pkg/a_test.go
+    edit 's/t.Fatal("two")/t.Fatal("2")/' pkg/a_test.go
     commit stable
     out=$("$script" master 2>&1)
     assert_contains "$out" "PASS  ./pkg  TestTwo"

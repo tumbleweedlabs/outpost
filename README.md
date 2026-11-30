@@ -65,7 +65,60 @@ Run the **Docker smoke** GitHub Actions workflow manually, or run
 `bash scripts/test-docker.sh` locally with Docker Compose, curl, and jq. It builds
 the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
 and sign-in across a restart and container replacement using a disposable
-Compose project. The regular PR workflow runs independently.
+Compose project. It also creates a Calendar event and a Contact, finds them
+through search, and reads them over CalDAV and CardDAV with an App Password.
+Set `OUTPOST_IMAGE` to an image tag to test that image instead of building
+one. The regular PR workflow runs independently.
+
+## Upgrading
+
+1. Stop Outpost. Back up the data directory, the Master Key and the storage
+   root (or note the S3 bucket and prefix).
+2. Replace the binary, or pull or load the new image. With Compose, keep the
+   named volume.
+3. Start the new version on the same data. Before it changes the database,
+   Outpost saves a copy in
+   `<data.dir>/backups/pre-migration/outpost-pre-migration-v<old schema>-*.db`.
+
+To go back, stop the new version, restore all three backups and start the
+old version. The automatic copy holds only the database. To use it instead,
+leave the Master Key and storage in place, delete `outpost.db`,
+`outpost.db-wal` and `outpost.db-shm` in the data directory, and copy the
+snapshot to `<data.dir>/outpost.db`. Either way, anything created after the
+upgrade is lost. Each release's notes in `docs/releases/` list
+what changes. See
+[upgrading from v0.1.0-alpha](docs/releases/v0.2.0-alpha.md#upgrading-from-v010-alpha).
+
+## Calendar, Contacts and sync
+
+Calendar and Contacts are ready after setup or upgrade. To sync them with a
+native app such as Apple Calendar and Contacts, DAVx⁵ or Thunderbird, create
+an App Password in **Settings → Security → App Passwords** and enter the
+server URL and username shown there. Apps find the Calendars and Address
+Books from `/.well-known/caldav` and `/.well-known/carddav`. Apple devices
+need an HTTPS `OUTPOST_PUBLIC_URL`.
+
+Users connect other accounts in **Settings → Sync & DAV**:
+
+- **iCloud, Fastmail or another CalDAV/CardDAV server** with an
+  app-specific password, or with OAuth when an Admin has added an OAuth
+  application for the provider.
+- **Google Calendar and Contacts** after an Admin adds a Google OAuth
+  application there. In Google Cloud, create an OAuth client for a web
+  application with the redirect URI
+  `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, and turn on the Google
+  Calendar API and the People API.
+- **Published iCalendar feeds** (`https://` or `webcal://`) as read-only
+  subscriptions.
+
+Changes sync both ways. Outpost polls about every 3 minutes while a User has
+it open and every 20 minutes otherwise; Admins change both in **Instance sync
+settings**. Instant Google Calendar updates are off by default and need an
+HTTPS `OUTPOST_PUBLIC_URL` on a public host name. When the same item changed
+on both sides, Outpost keeps both as a Sync Conflict for the User to settle.
+Followed provider collections stay hidden from native apps until the User
+turns them on. Feeds and providers on private networks are refused unless an
+Admin allows their exact origin in Instance sync settings.
 
 ## Drive search
 

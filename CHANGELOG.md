@@ -1,15 +1,35 @@
 # Changelog
 
-## Unreleased
+## v0.2.0-alpha
 
-- A spec's tickets are built on a shared spec branch and land as one PR.
-  Opening the PR runs the required checks on GitHub-hosted runners, and
-  auto-merge lands it when they pass. A critic model from another provider
-  reviews each ticket once (ADR-0024). The landing queue, the self-hosted
-  runners and the nightly stress run are gone.
-- A migration takes the next free number when its branch is updated.
-  `scripts/renumber-migrations origin/master` renames a colliding migration,
-  and CI fails a branch with a duplicate or skipped number (ADR-0025).
+This release adds Calendar and Contacts. Native apps sync them over CalDAV
+and CardDAV, and Sync Connections keep Google, iCloud, Fastmail and other
+CalDAV/CardDAV accounts in sync both ways. See the
+[v0.2.0-alpha release verification](docs/releases/v0.2.0-alpha.md) for the
+upgrade steps and checks.
+
+- Each Workspace has one Notes tree at `Notes/` on its Storage Backend
+  (ADR-0018). Notes shows its subfolders, Drive manages its contents, and
+  Outpost refuses to rename, move or delete the folder itself. A bulk request
+  that would change it is refused before any item changes. New Workspaces
+  start with only `Notes/`. Registering more Note Folders is gone, and
+  folders registered in v0.1.0-alpha stay where they are in Drive.
+- Notes suggests property names and values from the Workspace and searches
+  by property.
+- Share Link owners can generate, copy and reveal a link password. Revealing
+  a saved password needs Step-up Re-authentication (ADR-0019). Passwords set
+  in v0.1.0-alpha can't be revealed until they are set again.
+- While the Master Key backup prompt is pending, Admins can download the
+  generated `master.key` over HTTPS after verifying their identity.
+- Admins choose Read, Write and Delete for a Workspace's S3 bucket. Delete
+  needs Write, and Trash, rename and move need both. Outpost checks the
+  bucket allows what was chosen before it switches storage, and keeps the
+  current storage when a check fails (ADR-0021). Existing assignments keep
+  all three.
+- Drive opens the Workspace root, adds range and toggle selection, and
+  downloads a named folder as a ZIP. The Workspace root, or a selection of
+  every top-level item, can't be downloaded as one ZIP. Rename dialogs keep
+  the file extension.
 
 - Unnamed Share Links follow the current item name. Expired and revoked links
   appear in a read-only Archive with dates.
@@ -78,8 +98,7 @@
 - Connect an iCloud, Fastmail, or other CalDAV account in **Settings → Sync &
   DAV**. Pick a provider, follow its setup steps, and enter an app-specific
   password, or sign in with OAuth when an Admin has configured it. Find
-  calendars before connecting and choose which to follow. Followed calendars
-  are read-only mirrors for now, with DAV exposure off. Outpost uses
+  calendars before connecting and choose which to follow. Outpost uses
   incremental sync (RFC 6578) when the provider supports it and falls back to
   collection tags and listings. Tasks on the provider are skipped and never
   changed. An expired sync token triggers a full refresh that matches events
@@ -106,10 +125,9 @@
   sync settings add optional `active_poll_minutes` and `idle_poll_minutes`.
 - Connect a Google account in **Settings → Sync & DAV** once an Admin has
   added a Google OAuth application (the form fills in Google's sign-in
-  addresses and the read-only Calendar scope). Sign in with Google, pick the
-  calendars to follow, and they arrive with their Google names and colors as
-  read-only mirrors. Outpost reads them through the Google Calendar API and
-  never writes to Google. Recurring events keep their series rules, moved and
+  addresses and scopes). Sign in with Google, pick the calendars to follow,
+  and they arrive with their Google names and colors. Outpost syncs them
+  through the Google Calendar API. Recurring events keep their series rules, moved and
   cancelled occurrences, reminders, organizer, guests and their replies, and
   the Meet link. Google accounts share CalDAV's polling, Sync now, empty
   calendar guard, follow and unfollow, reauthorization, and Safe Disconnect.
@@ -132,6 +150,46 @@
   `google_webhook_url`. Google Sync Connections add `webhooks` (`off`,
   `pending`, `active`, or `failed`) and `webhooks_detail`. Google posts to
   `POST /api/v1/sync/google/notifications`.
+- CalDAV accounts can follow their Address Books too. The setup lists
+  Calendars and Address Books, and Contacts arrive through the same
+  incremental sync, empty guard, Stop following and Safe Disconnect.
+- Calendars and Address Books on a CalDAV/CardDAV account sync both ways.
+  Edits, new items, deletions, imports and series splits made in Outpost go
+  back to the provider. Each change is queued with the edit and sent as a
+  conditional write before the next pull, so a restart or an outage doesn't
+  lose it. Busy or unreachable providers are retried with backoff, from 30
+  seconds up to an hour. Cards and groups are written in the Address Book's
+  own vCard version and group style. Existing writable mirrors turn two-way
+  on upgrade.
+- Google Calendars sync both ways for accounts that granted Calendar write
+  access: new events, edits, deletions and replies to invitations. Writable
+  Google accounts can create a Google Calendar. Accounts that signed in with
+  read-only access stay read-only until reauthorized, and Settings says how.
+  The API answers an invitation with
+  `POST /api/v1/calendar/events/{id}/response`.
+- Each provider account, and each Calendar or Address Book on it, has a
+  read-only switch that stops Outpost from changing it:
+  `POST /api/v1/sync/connections/{id}/read-only` and
+  `POST /api/v1/sync/collections/{id}/read-only`.
+- When an item changed both in Outpost and on the provider, Outpost keeps the
+  provider's copy live and saves the local edit as a Sync Conflict. The live
+  conflict count opens a drawer with the changed fields side by side and the
+  raw versions. Pick Keep remote, Overwrite remote with my edit, Duplicate as
+  a separate item, or Keep remote for all. Each account can instead let the
+  remote or local copy win. The API is `/api/v1/sync/conflicts/{id}` with
+  `keep-remote`, `overwrite`, `duplicate` and `duplicate-contact`,
+  `GET /api/v1/sync/connections/{id}/conflicts`,
+  `POST /api/v1/sync/connections/{id}/conflicts/keep-remote`, and
+  `POST /api/v1/sync/connections/{id}/conflict-policy` with `review`,
+  `remote_wins` or `local_wins`.
+- Followed provider Calendars and Address Books stay hidden from native
+  CalDAV and CardDAV apps until the User shows them in Settings or the
+  sidebar. Hidden ones leave discovery and refuse direct requests. Shown ones
+  keep their read-only rules, and native writes go to the provider through
+  the same queue. The API is
+  `POST /api/v1/sync/collections/{id}/dav-exposure` and
+  `POST /api/v1/address-books/{id}/dav-exposure`, and Address Books add
+  `dav_exposed`. Local Calendars and Address Books stay visible.
 - Google accounts can also follow their contacts as a "Google Contacts"
   Address Book. Outpost reads them through the People API, keeps names,
   emails, phones, addresses, organizations, birthdays, notes and Google group
@@ -261,6 +319,68 @@
   or address, pick a suggestion with the keyboard, or type any email address.
   Contacts search hits include `emails`, and `has_email=true` limits results
   to Contacts with an email address.
+
+### Upgrading from v0.1.0-alpha
+
+- Stop v0.1.0-alpha and back up the data directory, Master Key and storage
+  root. Start v0.2.0-alpha on the same data. On first start it saves the old
+  database as `backups/pre-migration/outpost-pre-migration-v19-*.db`, then
+  migrates. Accounts, credentials, App Passwords, Drive, Notes and Share
+  Links carry over. Calendar and Contacts start empty.
+- To go back, restore all three v0.1.0-alpha backups. The automatic
+  snapshot holds only the database: to use it, keep the Master Key and
+  storage in place, delete `outpost.db`, `outpost.db-wal` and
+  `outpost.db-shm`, and copy the snapshot to `<data.dir>/outpost.db`.
+  Calendars, Contacts and Sync Connections made after the upgrade are lost.
+- See [Upgrading from v0.1.0-alpha](docs/releases/v0.2.0-alpha.md#upgrading-from-v010-alpha)
+  for what changes for Notes, Share Link passwords, S3 assignments and
+  provider accounts.
+
+### API changes since v0.1.0-alpha
+
+- `PUT`, `PATCH` and `DELETE /api/v1/notes/folders/{id}` are removed.
+  `GET /api/v1/notes/folders` returns the Workspace Notes folder, whether it
+  is available, and any `former_folders` outside it.
+- `PATCH /api/v1/shares/{id}` returns `409 share_expired` for an expired
+  Share Link (see above).
+- Renaming, moving, trashing or deleting the Workspace `Notes/` folder
+  through the Drive API returns `409 protected_notes`. A bulk request that
+  includes it changes nothing.
+- `GET /api/v1/drive/downloads` returns `422 workspace_root_export` for the
+  Workspace root or a selection of every top-level item. Download a folder
+  or a smaller selection instead.
+- Existing responses gain required fields: `calendar` and `contacts` in
+  `GET /api/v1/search`; `drive.can_delete`, `features.calendar`,
+  `features.calendar_subscriptions` and `features.contacts` in
+  `GET /api/v1/me/capabilities`; the Calendar preferences in
+  `/api/v1/me/preferences`; S3 `write`, `delete`, `verified_write` and
+  `verified_delete` in Admin Workspace storage; and `download_available` in
+  the Master Key backup notice. Regenerate clients that decode strictly.
+- Everything else is new endpoints, optional fields and new error codes on
+  new behavior. The
+  [OpenAPI contract](api/openapi.json) and
+  [generated TypeScript types](web/src/api/schema.d.ts) describe this
+  release. The additive-only API policy starts at Outpost 1.0.
+
+### Development
+
+- A spec's tickets are built on a shared spec branch and land as one PR.
+  Opening the PR runs the required checks on GitHub-hosted runners, and
+  auto-merge lands it when they pass. A critic model from another provider
+  reviews each ticket once (ADR-0024). The landing queue, the self-hosted
+  runners and the nightly stress run are gone.
+- A migration takes the next free number when its branch is updated.
+  `scripts/renumber-migrations origin/master` renames a colliding migration,
+  and CI fails a branch with a duplicate or skipped number (ADR-0025).
+- `scripts/test-docker.sh` also checks Calendar, Contacts, search and native
+  DAV in the packaged image, and that an event survives container
+  replacement. `OUTPOST_IMAGE=<tag>` runs it on an image that is already
+  built, such as a loaded release candidate.
+- `scripts/test-release-upgrade.py` upgrades data written by the shipped
+  v0.1.0-alpha binary with a candidate binary, then rolls back with the
+  automatic snapshot and upgrades again.
+- The `scripts/check-new-tests.sh` self-tests pass on macOS. They used GNU
+  `sed -i` and `\t`, which BSD sed rejects.
 
 ## v0.1.0-alpha
 
