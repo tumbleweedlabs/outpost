@@ -7,6 +7,8 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
+import '../calendar/calendar.css';
+import './settings.css';
 
 type Connection = components['schemas']['SyncConnectionResource'];
 type Collection = components['schemas']['SyncCollectionResource'];

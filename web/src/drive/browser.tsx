@@ -27,6 +27,7 @@ import { DriveWatch } from './watch';
 import { DriveTrash } from './trash';
 import { isMarkdownFile, isPathInNoteFolders, useNoteFolders } from '../notes/api';
 import { NoteEditorPane } from '../notes/note-editor-pane';
+import './drive.css';
 
 const drive = pillars.find((pillar) => pillar.path === '/drive')!;
 export type DriveRouteView = DriveView | 'trash' | 'shared';

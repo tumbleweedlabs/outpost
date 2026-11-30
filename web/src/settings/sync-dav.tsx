@@ -9,6 +9,8 @@ import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
 import { AccountDetails, accountKinds, ConnectCalendarAccount, OAuthApplications, refreshSynced } from './sync-accounts';
+import '../calendar/calendar.css';
+import './settings.css';
 
 const connectionsPath = '/api/v1/sync/connections' as const;
 const feedPath = '/api/v1/sync/connections/calendar-feed' as const;
