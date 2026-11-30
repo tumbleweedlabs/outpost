@@ -40,6 +40,38 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
+.PHONY: dev dev-snapshot dev-restore dev-snapshots dev-install dev-uninstall dev-logs dev-address
+
+# The live development Instance: the Go backend and Vite behind one address,
+# with no Docker. UI edits hot-reload and Go edits restart the backend. Its
+# settings are the OUTPOST_DEV_* variables (`go run ./cmd/outpost-dev help`).
+dev:
+	go run ./cmd/outpost-dev run
+
+# Copies of the dev data. `make dev-restore SNAPSHOT=<name>` picks one;
+# without a name it restores the newest.
+dev-snapshot:
+	go run ./cmd/outpost-dev snapshot
+
+dev-restore:
+	go run ./cmd/outpost-dev restore $(SNAPSHOT)
+
+dev-snapshots:
+	go run ./cmd/outpost-dev snapshots
+
+# macOS: start the live Instance at login from this checkout and keep it running.
+dev-install:
+	go run ./cmd/outpost-dev install
+
+dev-uninstall:
+	go run ./cmd/outpost-dev uninstall
+
+dev-logs:
+	tail -n 200 -f "$${OUTPOST_DEV_DATA_DIR:-$$HOME/outpost-dev-data}/.dev/dev.log"
+
+dev-address:
+	@go run ./cmd/outpost-dev address
+
 .PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
