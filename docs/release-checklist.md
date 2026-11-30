@@ -7,6 +7,13 @@ Automated CI cannot drive these apps. Record each run in the results table at
 the end of its section, and link the table from the release notes in
 `docs/releases/`.
 
+## Docker image
+
+Day-to-day work and review run from source with `make dev`, so nothing before
+the release builds the image. Build and smoke-test it once, on the commit
+being tagged: run the **Docker smoke** GitHub Actions workflow, or
+`bash scripts/test-docker.sh` locally (README, "Docker").
+
 ## Calendar and contacts apps (CalDAV and CardDAV)
 
 `make test-interop` (README, "DAV interop") already runs Radicale and
