@@ -122,3 +122,45 @@ func EmbeddedPhoto(card string) ([]byte, string) {
 	}
 	return nil, ""
 }
+
+// AddsPhoto reports whether after, a new version of the card before (empty
+// for a new card), carries a photo before does not. An embedded photo
+// compares by its image bytes, so the same photo refolded or in the other
+// vCard version is no change. Removing a photo is not adding one.
+func AddsPhoto(before, after string) bool {
+	kept := map[string]bool{}
+	for _, photo := range photoKeys(before) {
+		kept[photo] = true
+	}
+	for _, photo := range photoKeys(after) {
+		if !kept[photo] {
+			return true
+		}
+	}
+	return false
+}
+
+func photoKeys(card string) []string {
+	var keys []string
+	for _, line := range physicalLines(card) {
+		head, _, kind, value := property(line)
+		if kind != "PHOTO" {
+			continue
+		}
+		_, data := photoDataURI(value)
+		for _, parameter := range splitParameters(head)[1:] {
+			name, encoding, _ := strings.Cut(parameter, "=")
+			encoding = strings.Trim(encoding, `"`)
+			if strings.EqualFold(name, "ENCODING") &&
+				(strings.EqualFold(encoding, "b") || strings.EqualFold(encoding, "base64")) {
+				data = decodePhoto(value)
+			}
+		}
+		if data == nil {
+			keys = append(keys, "uri:"+strings.Join(strings.Fields(value), ""))
+			continue
+		}
+		keys = append(keys, "data:"+string(data))
+	}
+	return keys
+}

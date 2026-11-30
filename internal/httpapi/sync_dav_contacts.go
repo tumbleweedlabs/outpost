@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -338,7 +337,7 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 			return false, err
 		}
 	} else {
-		if strings.Contains(object.Data, "\nX-GOOGLE-RESOURCE:") {
+		if providersync.GoogleCardResource(object.Data) != "" {
 			// Google has no field for some vCard properties; the Contact
 			// keeps its own.
 			if kept, err := contacts.InspectDAV(providersync.KeepUnmappedProperties(entry.Card, person.Card)); err == nil {

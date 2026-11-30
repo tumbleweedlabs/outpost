@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/contacts"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -110,7 +109,15 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 			}
 		}
 		if !known {
-			found, err := landedGoogleGroup(ctx, q, client, collection, push)
+			found, err := landedGoogleCreate(ctx, q, collection, push, itemGroup,
+				func(href string) (string, bool) { return providersync.GoogleGroupResourceName(people, href) },
+				func(resource, etag string) *providersync.GoogleContactGroup {
+					return &providersync.GoogleContactGroup{ResourceName: resource, ETag: etag}
+				},
+				func() (*providersync.GoogleContactGroup, error) {
+					// The create sent the card's UID as the Contact Group keeps it.
+					return client.FindContactGroup(ctx, contacts.NormalizeUID(providersync.CardUID(push.Ical)))
+				})
 			if errors.Is(err, errPushMoved) {
 				result.href, result.etag = people+found.ResourceName, found.ETag
 				return err
@@ -132,12 +139,8 @@ func sendGoogleGroupPush(ctx context.Context, deps Dependencies, session *davSes
 				if err != nil {
 					return providersync.RejectedError{Message: "Outpost could not read this Contact Group to send it to Google."}
 				}
-				if !push.CreateSent {
-					if err := deps.Store().WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-						return q.MarkDAVPushCreateSent(ctx, sqlcgen.MarkDAVPushCreateSentParams{CollectionID: collection.ID, Href: push.Href})
-					}); err != nil {
-						return err
-					}
+				if err := markGoogleCreateSent(ctx, deps, collection, push); err != nil {
+					return err
 				}
 				created, err := client.CreateContactGroup(ctx, local.Name, local.UID)
 				if err != nil {
@@ -295,30 +298,11 @@ func (update *googleContactUpdate) upsertsOrNil() []providersync.GoogleContact {
 	return update.upserts
 }
 
-// landedGoogleGroup finds a Contact Group a lost create already put on
-// Google, as landedGoogleCreate does for a Contact.
-func landedGoogleGroup(ctx context.Context, q *sqlcgen.Queries, client *providersync.GoogleClient, collection sqlcgen.DavCollection,
-	push sqlcgen.DavPush) (*providersync.GoogleContactGroup, error) {
-	stored, err := q.GetDAVCardForItem(ctx, sqlcgen.GetDAVCardForItemParams{
-		CollectionID: collection.ID, Kind: itemGroup, ItemID: sql.NullString{String: push.EventID, Valid: true},
-	})
-	if err == nil && stored.Href != push.Href {
-		if resource, ok := providersync.GoogleGroupResourceName(client.PeopleBase(), stored.Href); ok {
-			return &providersync.GoogleContactGroup{ResourceName: resource, ETag: stored.Etag}, errPushMoved
-		}
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-	if !push.CreateSent {
-		return nil, nil
-	}
-	// The create sent the card's UID as the Contact Group keeps it.
-	return client.FindContactGroup(ctx, contacts.NormalizeUID(providersync.CardUID(push.Ical)))
-}
-
 // sameGoogleGroup reports whether Google's group card holds the Contact
 // Group sent: the same name and members, in any order. Google keeps nothing
-// else of a group, and lists members in its own order.
+// else of a group, and lists members in its own order. Both must name the
+// same Google group, so a group created again on Google replaces the card
+// that named the deleted one.
 func sameGoogleGroup(remote, sent string) bool {
 	a, errA := contacts.ParseGroupCard(remote)
 	b, errB := contacts.ParseGroupCard(sent)
@@ -331,16 +315,5 @@ func sameGoogleGroup(remote, sent string) bool {
 		return uids
 	}
 	return a.Name == b.Name && slices.Equal(members(a), members(b)) &&
-		googleGroupResource(remote) == googleGroupResource(sent)
-}
-
-// googleGroupResource is the Google group a card names, so a group created
-// again on Google replaces the card that named the deleted one.
-func googleGroupResource(card string) string {
-	for line := range strings.SplitSeq(card, "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "X-GOOGLE-RESOURCE:"); ok {
-			return rest
-		}
-	}
-	return ""
+		providersync.GoogleCardResource(remote) == providersync.GoogleCardResource(sent)
 }

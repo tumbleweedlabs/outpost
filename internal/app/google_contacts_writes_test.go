@@ -349,7 +349,7 @@ func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 
 	// Photos stay as Google has them.
 	photo := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-	w.change(t, http.MethodPatch, contactsPath+"/"+ada.ID, ada.ETag, map[string]string{"photo": photo}, 409, "contact_photo_read_only")
+	w.change(t, http.MethodPatch, contactsPath+"/"+ada.ID, ada.ETag, map[string]string{"photo": photo}, 403, "contact_photo_read_only")
 	if writes := f.peopleWrites(""); len(writes) != 0 {
 		t.Fatalf("a refused change reached Google: %+v", writes)
 	}
@@ -739,4 +739,54 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 		t.Fatalf("a CardDAV group write did not reach Google: %+v", writes)
 	}
 	settled(t, "the CardDAV group")
+}
+
+// TestGoogleContactsPhotoRefusedHTTP refuses a photo for Google Contacts on
+// every path, since Outpost cannot send one to Google and would lose it when
+// it shows Google's copy: a native CardDAV write and a move from another
+// Address Book are refused before anything changes.
+func TestGoogleContactsPhotoRefusedHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleContactsWriteFixture(t)
+	w := f.twoWay
+	ada := f.contacts(t)["Ada Lovelace"]
+	photo := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+	resp, body := f.post(t, addressBooksPath+"/"+f.bookID+"/dav-exposure", map[string]bool{"dav_exposed": true})
+	assertAccountStatus(t, resp, body, 200, "")
+	native := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
+	book := native.contacts + listAddressBooks(t, f.davConnectFixture)[f.bookID].Slug + "/"
+	pictured := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:native-pictured\r\nFN:Pictured\r\nN:;Pictured;;;\r\nPHOTO;ENCODING=b;TYPE=PNG:" + photo + "\r\nEND:VCARD\r\n"
+	native.put(t, book+"native-pictured.vcf", pictured, map[string]string{"If-None-Match": "*"}, http.StatusForbidden)
+	card, _ := rawContactVCard(t, f.isolationFixture, ada.ID)
+	withPhoto := strings.Replace(card, "END:VCARD", "PHOTO;ENCODING=b;TYPE=PNG:"+photo+"\r\nEND:VCARD", 1)
+	current, _ := native.call(t, http.MethodGet, book+ada.ID+".vcf", "", nil, http.StatusOK)
+	native.put(t, book+ada.ID+".vcf", withPhoto, map[string]string{"If-Match": current.Header.Get("ETag")}, http.StatusForbidden)
+	if after, _ := rawContactVCard(t, f.isolationFixture, ada.ID); after != card {
+		t.Fatalf("a refused CardDAV write changed Ada: %q", after)
+	}
+
+	// A Contact with a photo stays where it is.
+	mine := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Mine")
+	resp, body = f.post(t, addressBooksPath+"/"+mine.ID+"/contacts", map[string]string{"first_name": "Pictured", "photo": "data:image/png;base64," + photo})
+	assertAccountStatus(t, resp, body, 201, "")
+	local := decodeIsolation[bookContact](t, body)
+	resp, body = f.post(t, addressBooksPath+"/"+mine.ID+"/contacts/bulk", contactBatch{
+		Action: "move", DestinationBookID: f.bookID, Contacts: []selectedContact{{local.ID, local.ETag}},
+	})
+	assertAccountStatus(t, resp, body, 403, "contact_photo_read_only")
+	if kept, _ := rawContactVCard(t, f.isolationFixture, local.ID); !strings.Contains(kept, "PHOTO") {
+		t.Fatalf("a refused move lost the photo: %q", kept)
+	}
+	if moved := contactsByName(t, f.davConnectFixture, mine.ID); moved["Pictured"].ID != local.ID {
+		t.Fatalf("a refused move took the Contact out of Mine: %+v", moved)
+	}
+
+	w.awaitIdle(t)
+	if writes := f.peopleWrites(""); len(writes) != 0 {
+		t.Fatalf("a refused photo reached Google: %+v", writes)
+	}
+	if _, ok := f.contacts(t)["Pictured"]; ok {
+		t.Fatal("a refused photo added a Contact to Google Contacts")
+	}
 }
