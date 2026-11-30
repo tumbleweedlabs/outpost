@@ -155,6 +155,19 @@ git -C ~/outpost-live symbolic-ref -q HEAD || \
   git -C ~/outpost-live switch --detach origin/<spec branch>
 ```
 
+The login service runs a copy of the runner (`cmd/outpost-dev`) built when it
+was installed. When the commits you just moved to change `cmd/outpost-dev`,
+build it again and restart the service, then check the address answers:
+
+```sh
+make -C ~/outpost-live dev-install
+curl --cacert ~/outpost-dev-data/.dev/tls/ca.crt "$(make -s -C ~/outpost-live dev-address)/readyz"
+```
+
+`dev-install` writes the service's settings from your shell, so run it with
+no `OUTPOST_*` variables set unless the user asked for one. It keeps the data
+and the certificate authority in `~/outpost-dev-data/.dev/tls`.
+
 To build a UI ticket there, check that no branch is checked out and the tree
 is clean, then start the ticket branch in place:
 
