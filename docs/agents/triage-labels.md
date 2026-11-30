@@ -20,4 +20,4 @@ These are not triage roles. They mark where work stands on its way to `master` (
 
 | Label               | Goes on | Meaning                                                                                                   |
 | ------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| `on-spec-branch`    | Ticket  | The work is finished: verified, critic-reviewed and merged into its spec branch. It waits for the spec PR, whose merge closes the ticket. Tickets it blocks on that spec branch may start. Remove it when the user sends the ticket back for rework. It means nothing once the issue is closed. |
+| `on-spec-branch`    | Ticket  | The work is finished: verified, critic-reviewed when the ticket needs it, and merged into its spec branch. It waits for the spec PR, whose merge closes the ticket. Tickets it blocks on that spec branch may start. Remove it when the user sends the ticket back for rework. It means nothing once the issue is closed. |
