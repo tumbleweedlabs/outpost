@@ -259,28 +259,35 @@ test('connects a CalDAV account from Settings, shows its calendars, and disconne
   await expect(page.getByText('Read only · Following')).toBeVisible();
 
   await page.goto('/settings/sync-dav');
-  await card.getByRole('button', { name: 'Disconnect' }).click();
-  const dialog = page.getByRole('dialog', { name: /Disconnect/ });
-  await expect(dialog).toContainText('0 events affected');
   // A background refresh of the count (the event stream reconnecting, the
   // window regaining focus) leaves the choice open; the backend still checks
-  // the count it is sent. The route holds that refresh until the end.
-  let releaseRecount = () => {};
+  // the count it is sent. The route lets the first count through and holds
+  // every later one until the end.
+  let counts = 0;
+  let releaseRecounts = () => {};
+  const recountsReleased = new Promise<void>((release) => { releaseRecounts = release; });
   let recountArrived = () => {};
   const recountHeld = new Promise<void>((arrived) => { recountArrived = arrived; });
   await page.route('**/api/v1/sync/connections/*/disconnect', async (route) => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    await new Promise<void>((release) => { releaseRecount = release; recountArrived(); });
+    if (route.request().method() !== 'GET' || ++counts === 1) return route.fallback();
+    recountArrived();
+    await recountsReleased;
     await route.fallback();
   });
-  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-  await recountHeld;
-  await dialog.getByRole('radio', { name: 'Keep as local Calendars' }).check();
-  await dialog.getByRole('button', { name: 'Disconnect' }).click();
-  await expect(page.getByText('Kept 0 events as local Calendars.')).toBeVisible();
-  await expect(card).toHaveCount(0);
-  releaseRecount();
-  await page.unrouteAll({ behavior: 'wait' });
+  try {
+    await card.getByRole('button', { name: 'Disconnect' }).click();
+    const dialog = page.getByRole('dialog', { name: /Disconnect/ });
+    await expect(dialog).toContainText('0 events affected');
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await recountHeld;
+    await dialog.getByRole('radio', { name: 'Keep as local Calendars' }).check();
+    await dialog.getByRole('button', { name: 'Disconnect' }).click();
+    await expect(page.getByText('Kept 0 events as local Calendars.')).toBeVisible();
+    await expect(card).toHaveCount(0);
+  } finally {
+    releaseRecounts();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });
 
 // Discovery and the provider's cards are page routes; connecting, the
