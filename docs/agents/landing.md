@@ -153,6 +153,10 @@ git -C ~/outpost-live symbolic-ref -q HEAD || \
   git -C ~/outpost-live switch --detach origin/<spec branch>
 ```
 
+The service runs a copy of the runner built when it was installed. After a
+change to `cmd/outpost-dev` itself, run `make dev-install` in `~/outpost-live`
+again.
+
 To build a UI ticket there, check that no branch is checked out and the tree
 is clean, then start the ticket branch in place:
 

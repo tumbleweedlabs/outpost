@@ -122,13 +122,16 @@ func (s *supervisor) run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			s.retryDelay = nextRetryDelay(s.retryDelay, time.Since(s.backendStarted))
-			s.retry = time.After(s.retryDelay)
-			s.logf("the backend stopped (%v); starting it again in %s. If the data is newer than this checkout, run `make dev-restore`.", errOrExited(err), s.retryDelay)
+			delay := s.retryLater(time.Since(s.backendStarted))
+			s.logf("the backend stopped (%v); starting it again in %s. If the data is newer than this checkout, run `make dev-restore`.", errOrExited(err), delay)
 		case <-s.retry:
 			s.retry = nil
-			if s.backend == nil && s.installed {
+			switch {
+			case s.backend != nil:
+			case s.installed:
 				s.startBackend()
+			default:
+				s.refreshBackend(ctx, true)
 			}
 		case <-hostCheck.C:
 			if host := s.cfg.resolveHost(); host != s.host {
@@ -174,7 +177,9 @@ func (s *supervisor) refreshBackend(ctx context.Context, first bool) {
 			s.logf("could not put the new backend in place; the previous one keeps running: %v", err)
 			s.startBackend()
 		} else {
-			s.logf("could not put the backend in place; not starting it: %v", err)
+			// Most often another Outpost has the data folder. Keep trying, so
+			// the Instance comes up by itself once that one stops.
+			s.logf("could not put the backend in place; trying again in %s: %v", s.retryLater(0), err)
 		}
 		return
 	}
@@ -222,6 +227,14 @@ func (s *supervisor) build(ctx context.Context, path string) ([]string, bool) {
 	_ = os.Remove(path)
 	s.logf("the migrations kept changing during the build; save a Go file once the checkout has settled")
 	return nil, false
+}
+
+// retryLater schedules another try at starting the backend and returns how
+// long from now. uptime is how long the backend ran before it stopped.
+func (s *supervisor) retryLater(uptime time.Duration) time.Duration {
+	s.retryDelay = nextRetryDelay(s.retryDelay, uptime)
+	s.retry = time.After(s.retryDelay)
+	return s.retryDelay
 }
 
 // nextRetryDelay says how long to wait before starting a backend that stopped

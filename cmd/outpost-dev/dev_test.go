@@ -194,6 +194,10 @@ func TestWatcherReportsSavedBackendFiles(t *testing.T) {
 		t.Fatalf("after an edit in the new folder: %d", kinds)
 	}
 
+	// A change of attributes alone is not a save.
+	if err := os.Chmod(filepath.Join(repo, "internal", "notes", "notes.go"), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(repo, "web", "package-lock.json"), "{}\n")
 	if kinds := <-watch.Changes(); kinds != changeWebDeps {
 		t.Fatalf("after a lock file change: %d", kinds)
