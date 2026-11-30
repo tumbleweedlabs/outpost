@@ -30,7 +30,7 @@ type addressBook struct {
 	Writable         bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
 	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book mirrors. It is writable when writable is true."`
 	DAVExposed       bool   `json:"dav_exposed" doc:"Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden."`
-	GroupsWritable   bool   `json:"groups_writable" doc:"Whether its Contact Groups accept changes. False when writable is false, and for Google Contacts, whose groups Outpost does not change yet."`
+	GroupsWritable   bool   `json:"groups_writable" doc:"Whether its Contact Groups accept changes. False when writable is false."`
 	PhotosWritable   bool   `json:"photos_writable" doc:"Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts."`
 }
 type bookOutput struct{ Body addressBook }
@@ -234,12 +234,12 @@ func registerContacts(api huma.API, deps Dependencies) {
 
 // Local Address Books are writable for their Workspace's authorized writers.
 // Address Books mirrored from a Sync Connection change only through sync.
-// google marks a mirror of Google Contacts, whose groups and photos Outpost
-// does not change yet.
+// google marks a mirror of Google Contacts, whose photos Outpost does not
+// change yet.
 func localAddressBook(row sqlcgen.AddressBook, google bool) addressBook {
 	writable := !row.ReadOnly
 	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: writable, SyncConnectionID: row.SyncConnectionID.String,
-		DAVExposed: row.DavExposed, GroupsWritable: writable && !google, PhotosWritable: writable && !google}
+		DAVExposed: row.DavExposed, GroupsWritable: writable, PhotosWritable: writable && !google}
 }
 
 func addressBookJSON(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.AddressBook) (addressBook, error) {
@@ -327,20 +327,6 @@ func googleAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookI
 	}
 	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: collection.ConnectionID})
 	return kind == googleKind, err
-}
-
-// writableGroups checks that an Address Book accepts Contact Group changes.
-// Outpost does not send Contact Groups to Google Contacts yet, so groups in a
-// Google Address Book change only when Google's do.
-func writableGroups(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) error {
-	if err := writableAddressBook(ctx, q, workspace, bookID); err != nil {
-		return err
-	}
-	google, err := googleAddressBook(ctx, q, workspace, bookID)
-	if err == nil && google {
-		err = NewProblem(409, "contact_groups_read_only", "Contact Groups in Google Contacts can't be changed from Outpost yet. Change them in Google Contacts, and Outpost shows the change after the next sync.")
-	}
-	return err
 }
 
 // photoWritable refuses a photo change Google Contacts would not keep.

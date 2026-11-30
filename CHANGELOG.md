@@ -141,8 +141,11 @@
   copy Outpost last read: fields Outpost does not show stay on Google, and a
   contact changed on Google in the meantime becomes a Sync Conflict. Google
   keeps only the fields it has, so after a change the Contact shows Google's
-  copy. Contact Groups and photos in Google Contacts can't be changed from
-  Outpost yet. The Google sign-in option asks for `contacts` by default,
+  copy. Contact Groups go back to Google too: new groups, renames, members
+  added or removed, and deleted groups, from the app, imports or CardDAV.
+  Deleting a group keeps its contacts, and a rename crossing one made on
+  Google becomes a Sync Conflict. Photos in Google Contacts can't be changed
+  from Outpost yet. The Google sign-in option asks for `contacts` by default,
   alongside full Calendar access, and the upgrade switches options that asked
   for `contacts.readonly`. Admins add the scope to an existing Google OAuth
   application, then Users who connected before, or with read-only access,

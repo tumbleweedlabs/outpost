@@ -263,14 +263,31 @@ func (c GoogleContact) UID() string {
 
 // GoogleContactGroup is one contact group. Only the User's own groups become
 // Contact Groups; system groups such as starred stay membership references.
+// A group Outpost created carries its Contact Group's UID in clientData, as
+// a contact does. MemberResourceNames is only filled by a single group read.
 type GoogleContactGroup struct {
 	ResourceName  string `json:"resourceName"`
+	ETag          string `json:"etag,omitempty"`
 	Name          string `json:"name,omitempty"`
 	FormattedName string `json:"formattedName,omitempty"`
 	GroupType     string `json:"groupType,omitempty"`
 	Metadata      *struct {
 		Deleted bool `json:"deleted,omitempty"`
 	} `json:"metadata,omitempty"`
+	ClientData          []GoogleClientData `json:"clientData,omitempty"`
+	MemberResourceNames []string           `json:"memberResourceNames,omitempty"`
+	MemberCount         int                `json:"memberCount,omitempty"`
+}
+
+// UID is the vCard UID of the group: the one Outpost stored on it, or one
+// derived from its resource name.
+func (g GoogleContactGroup) UID() string {
+	for _, data := range g.ClientData {
+		if data.Key == googleUIDKey && strings.TrimSpace(data.Value) != "" {
+			return data.Value
+		}
+	}
+	return GoogleUID(g.ResourceName)
 }
 
 // UserGroup reports whether the group is one the User made.
@@ -361,7 +378,7 @@ func (c *GoogleClient) ContactGroups(ctx context.Context) ([]GoogleContactGroup,
 	var groups []GoogleContactGroup
 	page := ""
 	for range maxSyncRounds {
-		query := url.Values{"pageSize": {"1000"}, "groupFields": {"name,groupType,metadata"}}
+		query := url.Values{"pageSize": {"1000"}, "groupFields": {googleGroupFields}}
 		if page != "" {
 			query.Set("pageToken", page)
 		}

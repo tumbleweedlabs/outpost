@@ -219,6 +219,8 @@ func pushDAV(ctx context.Context, deps Dependencies, job jobs.Job, session *davS
 		switch {
 		case session.row.Kind == googleKind && push.ItemKind == itemContact:
 			result = sendGoogleContactPush(ctx, deps, session, collection, push)
+		case session.row.Kind == googleKind && push.ItemKind == itemGroup:
+			result = sendGoogleGroupPush(ctx, deps, session, collection, push)
 		case session.row.Kind == googleKind:
 			result = sendGooglePush(ctx, deps, session, collection, push)
 		default:
@@ -334,7 +336,7 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 			return err
 		}
 		if result.mirror && result.remote != nil {
-			return mirrorGoogleContact(ctx, deps, q, collection, sent, *result.remote)
+			return mirrorGoogleCard(ctx, deps, q, collection, sent, *result.remote)
 		}
 		return nil
 	case errors.Is(result.err, providersync.ErrPrecondition):
@@ -369,10 +371,17 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 }
 
 // recordPartialPush moves a change that partly reached Google onto the
-// version those requests produced, so the stored pieces, the object version
-// and the queued change agree for the retry.
+// version those requests produced, so the stored pieces or card, the object
+// version and the queued change agree for the retry.
 func recordPartialPush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) error {
-	if etag == "" {
+	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
+		// A Contact Group reached Google, but not all of its change did.
+		if sent.Op == pushPut {
+			if _, err := recordCardUploaded(ctx, q, collection, sent, etag); err != nil {
+				return err
+			}
+		}
+	} else if etag == "" {
 		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
 			return err
 		}

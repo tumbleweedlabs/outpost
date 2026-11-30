@@ -282,13 +282,13 @@ func deleteGoogleContact(ctx context.Context, client *providersync.GoogleClient,
 	return nil
 }
 
-// mirrorGoogleContact shows Google's copy of a Contact once a change to it
-// is recorded, when Google did not keep all of the card, such as properties
-// it has no field for. A local change queued meanwhile goes out next and is
+// mirrorGoogleCard shows Google's copy of a Contact or Contact Group once a
+// change to it is recorded, when Google did not keep all of the card, such as
+// properties it has no field for. A local change queued meanwhile goes out next and is
 // left alone.
-func mirrorGoogleContact(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
+func mirrorGoogleCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush,
 	remote providersync.Object) error {
-	if sent.Op != pushPut || sameRemote(itemContact, remote.Data, sent.Ical) {
+	if sent.Op != pushPut || sameRemote(sent.ItemKind, remote.Data, sent.Ical) {
 		return nil
 	}
 	if _, err := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: sent.Href}); err == nil {

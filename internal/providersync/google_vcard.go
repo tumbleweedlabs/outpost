@@ -64,6 +64,12 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 	return objects
 }
 
+// GoogleGroupCard is the card of one of the User's groups with the given
+// member UIDs, as GoogleCards builds it.
+func GoogleGroupCard(people string, group GoogleContactGroup, members []string) Object {
+	return googleCardObject(people+group.ResourceName, googleGroupCard(group, slices.Clone(members)))
+}
+
 // GoogleContactCard is the card of one contact, as GoogleCards builds it.
 func GoogleContactCard(people string, contact GoogleContact) Object {
 	return googleCardObject(people+contact.ResourceName, googleContactCard(contact, contact.UID()))
@@ -79,7 +85,7 @@ func googleGroupCard(group GoogleContactGroup, members []string) string {
 	var out strings.Builder
 	out.WriteString("BEGIN:VCARD\r\nVERSION:3.0\r\n")
 	name := escapeText(truncateRunes(group.DisplayName(), 128))
-	writeICalLine(&out, "UID:"+GoogleUID(group.ResourceName))
+	writeICalLine(&out, "UID:"+group.UID())
 	writeICalLine(&out, "FN:"+name)
 	writeICalLine(&out, "N:"+name+";;;;")
 	out.WriteString("X-ADDRESSBOOKSERVER-KIND:group\r\n")

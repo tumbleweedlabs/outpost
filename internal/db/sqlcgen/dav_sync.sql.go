@@ -1980,7 +1980,7 @@ func (q *Queries) MoveDAVPush(ctx context.Context, arg MoveDAVPushParams) error 
 
 const nextDuePush = `-- name: NextDuePush :one
 SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
-ORDER BY updated_at, collection_id, href LIMIT 1
+ORDER BY item_kind = 'group', updated_at, collection_id, href LIMIT 1
 `
 
 type NextDuePushParams struct {
@@ -1988,6 +1988,8 @@ type NextDuePushParams struct {
 	NextAttemptAt string `json:"next_attempt_at"`
 }
 
+// Contacts go before Contact Groups, so a group's new members exist on the
+// provider when the group reaches it.
 func (q *Queries) NextDuePush(ctx context.Context, arg NextDuePushParams) (DavPush, error) {
 	row := q.db.QueryRowContext(ctx, nextDuePush, arg.ConnectionID, arg.NextAttemptAt)
 	var i DavPush
