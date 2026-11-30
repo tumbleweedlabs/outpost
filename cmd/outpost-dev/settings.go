@@ -51,6 +51,13 @@ func loadSettings(repo string, getenv func(string) string, homeDir func() (strin
 	}
 	cfg.DataDir = dataDir
 	if host := strings.TrimSpace(getenv(envHost)); host != "" {
+		if _, _, err := net.SplitHostPort(host); err == nil {
+			return settings{}, fmt.Errorf("%s is a host with no port, got %q; the port is %s", envHost, host, envPort)
+		}
+		// An IPv6 address is written bare here; the address adds the brackets.
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
 		cfg.Host = host
 	}
 	for _, port := range []struct {

@@ -51,7 +51,9 @@ checkout it is run in and keeps it running. `make dev-logs` follows its log
 and `make dev-uninstall` removes it. Run it from a checkout that stays on
 the branch you want to see. The service keeps the `PATH` and the `OUTPOST_*`
 settings of the shell that installed it, so run `make dev-install` again to
-change them. One data folder runs one live Instance at a time: with the
+change them. It also runs the copy of the runner built at install time, so
+run `make dev-install` again after an update to `cmd/outpost-dev`, such as
+the one that moved the address to HTTPS. One data folder runs one live Instance at a time: with the
 service installed, `make dev` needs its own `OUTPOST_DEV_DATA_DIR` and ports.
 
 | Setting                    | Default              | Meaning                                                               |

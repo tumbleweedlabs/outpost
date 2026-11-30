@@ -86,12 +86,22 @@ func TestLoadSettings(t *testing.T) {
 			t.Fatalf("publicURL = %q", got)
 		}
 	})
+	t.Run("an IPv6 host", func(t *testing.T) {
+		for _, host := range []string{"::1", "[::1]"} {
+			cfg := testSettings(t, map[string]string{envHost: host})
+			if got := cfg.publicURL(cfg.resolveHost()); cfg.Host != "::1" || got != "https://[::1]:5173" {
+				t.Errorf("%s: host = %q, publicURL = %q", host, cfg.Host, got)
+			}
+		}
+	})
 	t.Run("rejects", func(t *testing.T) {
 		repo := testCheckout(t)
 		for name, env := range map[string]map[string]string{
 			"a port that is not a number": {envPort: "web"},
 			"a port out of range":         {envBackendPort: "70000"},
 			"the same port twice":         {envPort: "7000", envBackendPort: "7000"},
+			"a host with a port":          {envHost: "dev.example:6000"},
+			"an IPv6 host with a port":    {envHost: "[::1]:6000"},
 		} {
 			env[envDataDir] = "/srv/dev"
 			if _, err := loadSettings(repo, func(name string) string { return env[name] }, os.UserHomeDir); err == nil {
@@ -131,6 +141,7 @@ func TestBackendEnv(t *testing.T) {
 		// Vite answers HTTPS; the backend behind it stays on plain HTTP.
 		"OUTPOST_TLS_CERT_FILE=/keys/tls.crt",
 		"OUTPOST_TLS_KEY_FILE=/keys/tls.key",
+		"OUTPOST_TRUSTED_PROXIES=10.0.0.0/8",
 		"OUTPOST_DEV_HOST=auto",
 		"OUTPOST_LOG_LEVEL=debug",
 	}, cfg, "10.0.0.5")
@@ -140,6 +151,7 @@ func TestBackendEnv(t *testing.T) {
 		"OUTPOST_DATA_DIR=/srv/dev",
 		"OUTPOST_LISTEN_ADDR=127.0.0.1:18080",
 		"OUTPOST_PUBLIC_URL=https://10.0.0.5:5173",
+		"OUTPOST_TRUSTED_PROXIES=127.0.0.1,::1",
 	}
 	if !slices.Equal(env, want) {
 		t.Fatalf("backendEnv =\n%s\nwant\n%s", strings.Join(env, "\n"), strings.Join(want, "\n"))

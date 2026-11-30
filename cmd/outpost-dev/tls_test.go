@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,9 +28,9 @@ func authorityPool(t *testing.T, cfg settings) *x509.CertPool {
 	return pool
 }
 
-// verifyServerCert checks the certificate on disk the way a browser that
+// checkServerCert checks the certificate on disk the way a browser that
 // trusts the authority would, for each name, at the given time.
-func verifyServerCert(t *testing.T, cfg settings, at time.Time, names ...string) {
+func checkServerCert(t *testing.T, cfg settings, at time.Time, names ...string) {
 	t.Helper()
 	cert := loadServerCert(cfg)
 	if cert == nil {
@@ -57,7 +58,7 @@ func TestCertificateAuthorityIsMadeOnceAndKept(t *testing.T) {
 	if want := certTime.Add(serverCertLifetime - serverCertRenewBefore); !renewAt.Equal(want) {
 		t.Fatalf("renewal due %s, want %s", renewAt, want)
 	}
-	verifyServerCert(t, cfg, certTime, "192.168.1.20", "localhost", "127.0.0.1", "::1")
+	checkServerCert(t, cfg, certTime, "192.168.1.20", "localhost", "127.0.0.1", "::1")
 	for _, key := range []string{cfg.authorityKeyPath(), cfg.serverKeyPath()} {
 		info, err := os.Stat(key)
 		if err != nil {
@@ -98,7 +99,7 @@ func TestServerCertificateFollowsTheAddress(t *testing.T) {
 	if _, err := ensureCertificate(cfg, "10.0.0.7", certTime); err != nil {
 		t.Fatal(err)
 	}
-	verifyServerCert(t, cfg, certTime, "10.0.0.7", "localhost")
+	checkServerCert(t, cfg, certTime, "10.0.0.7", "localhost")
 	if readFile(t, cfg.authorityCertPath()) != authority {
 		t.Error("a new address made a new authority")
 	}
@@ -107,7 +108,7 @@ func TestServerCertificateFollowsTheAddress(t *testing.T) {
 	if _, err := ensureCertificate(cfg, "dev.example", certTime); err != nil {
 		t.Fatal(err)
 	}
-	verifyServerCert(t, cfg, certTime, "dev.example", "127.0.0.1")
+	checkServerCert(t, cfg, certTime, "dev.example", "127.0.0.1")
 
 	// Going offline moves the address to localhost, which every certificate
 	// already covers, so the one on disk stays.
@@ -155,7 +156,7 @@ func TestServerCertificateIsRenewedBeforeItExpires(t *testing.T) {
 	if !next.After(renewAt) {
 		t.Fatalf("next renewal %s is not after %s", next, renewAt)
 	}
-	verifyServerCert(t, cfg, renewAt, "192.168.1.20")
+	checkServerCert(t, cfg, renewAt, "192.168.1.20")
 }
 
 func TestServerCertificateIsIssuedAgainWhenItsKeyIsGone(t *testing.T) {
@@ -178,26 +179,8 @@ func TestServerCertificateIsIssuedAgainWhenItsKeyIsGone(t *testing.T) {
 // Instance, is used as it is, so devices that trust it need nothing new.
 func TestAnAuthorityAlreadyInTheFolderIsUsed(t *testing.T) {
 	cfg := testSettings(t, nil)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := &x509.Certificate{
-		Subject:               pkix.Name{CommonName: "Earlier Local CA"},
-		NotBefore:             certTime.Add(-time.Hour),
-		NotAfter:              certTime.Add(200 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := signCertificate(template, template, key.Public(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM := string(encodeCert(der))
-	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	writeFile(t, cfg.authorityCertPath(), certPEM)
-	writeFile(t, cfg.authorityKeyPath(), keyPEM)
+	template := authorityTemplate(certTime.Add(-time.Hour), certTime.Add(3*365*24*time.Hour))
+	certPEM, keyPEM := writeAuthority(t, cfg, template)
 
 	renewAt, err := ensureCertificate(cfg, "192.168.1.20", certTime)
 	if err != nil {
@@ -206,11 +189,110 @@ func TestAnAuthorityAlreadyInTheFolderIsUsed(t *testing.T) {
 	if readFile(t, cfg.authorityCertPath()) != certPEM || readFile(t, cfg.authorityKeyPath()) != keyPEM {
 		t.Fatal("the authority in the folder was replaced")
 	}
-	verifyServerCert(t, cfg, certTime, "192.168.1.20")
-	// The server certificate never outlives the authority that signed it.
-	if want := template.NotAfter.Add(-serverCertRenewBefore); !renewAt.Equal(want) {
+	checkServerCert(t, cfg, certTime, "192.168.1.20")
+	if want := certTime.Add(serverCertLifetime - serverCertRenewBefore); !renewAt.Equal(want) {
 		t.Errorf("renewal due %s, want %s", renewAt, want)
 	}
+}
+
+// An authority close to its end can only sign a certificate that ends with
+// it. That certificate is kept to the end instead of being issued again on
+// every check.
+func TestAnAuthorityNearItsEndIssuesOneLastCertificate(t *testing.T) {
+	cfg := testSettings(t, nil)
+	template := authorityTemplate(certTime.Add(-time.Hour), certTime.Add(20*24*time.Hour))
+	writeAuthority(t, cfg, template)
+
+	renewAt, err := ensureCertificate(cfg, "192.168.1.20", certTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !renewAt.Equal(template.NotAfter) {
+		t.Fatalf("renewal due %s, want the authority's end %s", renewAt, template.NotAfter)
+	}
+	checkServerCert(t, cfg, certTime, "192.168.1.20")
+	server := readFile(t, cfg.serverCertPath())
+	again, err := ensureCertificate(cfg, "192.168.1.20", certTime.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.Equal(renewAt) || readFile(t, cfg.serverCertPath()) != server {
+		t.Error("the last certificate was issued again before the authority ended")
+	}
+	if _, err := ensureCertificate(cfg, "192.168.1.20", template.NotAfter); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("error at the authority's end = %v, want one that says it expired", err)
+	}
+}
+
+// A certificate from the authority that a browser would refuse for a server
+// is not reused.
+func TestServerCertificateForAnotherUseIsReplaced(t *testing.T) {
+	cfg := testSettings(t, nil)
+	if _, err := ensureCertificate(cfg, "192.168.1.20", certTime); err != nil {
+		t.Fatal(err)
+	}
+	authority, authorityKey, err := loadOrCreateAuthority(cfg, certTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "192.168.1.20"},
+		NotBefore:   certTime.Add(-time.Hour),
+		NotAfter:    certTime.Add(serverCertLifetime),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		IPAddresses: []net.IP{net.ParseIP("192.168.1.20"), net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		DNSNames:    []string{"localhost"},
+	}
+	der, err := signCertificate(template, authority, key.Public(), authorityKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := encodeKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfg.serverKeyPath(), string(keyPEM))
+	writeFile(t, cfg.serverCertPath(), string(encodeCert(der)))
+
+	if _, err := ensureCertificate(cfg, "192.168.1.20", certTime); err != nil {
+		t.Fatal(err)
+	}
+	checkServerCert(t, cfg, certTime, "192.168.1.20", "localhost")
+}
+
+func authorityTemplate(notBefore, notAfter time.Time) *x509.Certificate {
+	return &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "Earlier Local CA"},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+}
+
+// writeAuthority puts an authority in the folder the way OpenSSL writes one,
+// with an RSA key in its older form, and returns the two files' text.
+func writeAuthority(t *testing.T, cfg settings, template *x509.Certificate) (certPEM, keyPEM string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := signCertificate(template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM = string(encodeCert(der))
+	keyPEM = string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	writeFile(t, cfg.authorityCertPath(), certPEM)
+	writeFile(t, cfg.authorityKeyPath(), keyPEM)
+	return certPEM, keyPEM
 }
 
 func TestABrokenAuthorityIsLeftAlone(t *testing.T) {
@@ -234,6 +316,14 @@ func TestABrokenAuthorityIsLeftAlone(t *testing.T) {
 		},
 		"the certificate is not a certificate": func(t *testing.T, cfg settings) {
 			writeFile(t, cfg.authorityCertPath(), "not a certificate\n")
+		},
+		"it is not valid yet": func(t *testing.T, cfg settings) {
+			writeAuthority(t, cfg, authorityTemplate(certTime.Add(24*time.Hour), certTime.Add(365*24*time.Hour)))
+		},
+		"it is not allowed to sign certificates": func(t *testing.T, cfg settings) {
+			template := authorityTemplate(certTime.Add(-time.Hour), certTime.Add(365*24*time.Hour))
+			template.KeyUsage = x509.KeyUsageDigitalSignature
+			writeAuthority(t, cfg, template)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

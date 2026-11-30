@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { appearanceKey, bootstrapAppearance, schemeQuery, themeIDs } from './src/appearance/theme.ts';
@@ -52,6 +52,23 @@ const devTLSCert = process.env.OUTPOST_DEV_TLS_CERT;
 const devTLSKey = process.env.OUTPOST_DEV_TLS_KEY;
 const backendPaths = ['/api', '/dav', '/.well-known/caldav', '/.well-known/carddav', '/healthz', '/readyz'];
 
+// The backend behind Vite is plain HTTP on loopback. These headers tell it how
+// each request reached Vite, so a page opened at any name the certificate
+// covers passes the origin check. They are set here, never passed on from the
+// browser, and a backend reads them only from a proxy it is told to trust
+// (`OUTPOST_TRUSTED_PROXIES`, which `make dev` sets).
+const forwardClient: ProxyOptions['configure'] = (proxy) => {
+  proxy.on('proxyReq', (proxyReq, req) => {
+    proxyReq.setHeader('X-Forwarded-Proto', devTLSCert && devTLSKey ? 'https' : 'http');
+    proxyReq.removeHeader('X-Forwarded-Host');
+    if (req.socket.remoteAddress) {
+      proxyReq.setHeader('X-Forwarded-For', req.socket.remoteAddress);
+    } else {
+      proxyReq.removeHeader('X-Forwarded-For');
+    }
+  });
+};
+
 export default defineConfig({
   plugins: [
     react(),
@@ -83,6 +100,8 @@ export default defineConfig({
     // CalDAV and CardDAV clients and health checks work at the dev address.
     // The Host header is passed on unchanged: the backend compares it with the
     // absolute URLs that CalDAV and CardDAV clients send.
-    proxy: Object.fromEntries(backendPaths.map((path) => [path, { target: devBackend, changeOrigin: false }])),
+    proxy: Object.fromEntries(
+      backendPaths.map((path) => [path, { target: devBackend, changeOrigin: false, configure: forwardClient }]),
+    ),
   },
 });
