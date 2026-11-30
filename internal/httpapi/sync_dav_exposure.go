@@ -74,7 +74,8 @@ func registerDAVExposure(api huma.API, deps Dependencies) {
 					return nil, err
 				}
 			}
-			return &bookOutput{Body: localAddressBook(row)}, nil
+			book, err := addressBookJSON(ctx, q, row)
+			return &bookOutput{Body: book}, err
 		})
 		return out, err
 	})

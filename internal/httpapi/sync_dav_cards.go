@@ -24,8 +24,9 @@ const (
 	itemGroup   = "group"
 )
 
-// cardTarget is the followed collection behind a synced Address Book.
-func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.DavCollection, bool, error) {
+// cardTarget is the followed collection behind a synced Address Book, when a
+// change to a card of kind goes to its provider.
+func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, kind string) (sqlcgen.DavCollection, bool, error) {
 	if off, _ := ctx.Value(davPushOff{}).(bool); off {
 		return sqlcgen.DavCollection{}, false, nil
 	}
@@ -38,13 +39,14 @@ func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID strin
 	if err != nil {
 		return collection, false, err
 	}
-	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: collection.ConnectionID})
+	provider, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: collection.ConnectionID})
 	if err != nil {
 		return collection, false, err
 	}
-	// Google Contacts is a read-only mirror: even though Google Calendars
-	// take edits, no card change is ever sent to Google.
-	return collection, kind != googleKind, nil
+	// Google Contact Groups are not sent to Google yet: Outpost refuses
+	// changes to them, and the ones a Contact change implies, such as a
+	// removed member, follow from Google's own copy on the next sync.
+	return collection, provider != googleKind || kind == itemContact, nil
 }
 
 // davCard is one Contact or Contact Group as the queue sees it.
@@ -91,7 +93,7 @@ func cardObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 // noteCardPut records, in the transaction of a local change, that a card
 // must be uploaded to its provider.
 func noteCardPut(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, item davCard) error {
-	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID)
+	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID, item.kind)
 	if !ok || err != nil {
 		return err
 	}
@@ -109,7 +111,7 @@ func noteCardPut(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, ite
 // stored provider member still points at it. A card that never reached the
 // provider is simply forgotten.
 func noteCardDelete(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, item davCard) error {
-	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID)
+	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID, item.kind)
 	if !ok || err != nil {
 		return err
 	}
@@ -118,7 +120,15 @@ func noteCardDelete(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 		return err
 	}
 	if etag == "" && !known {
-		return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: href})
+		pending, err := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: href})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !pending.CreateSent) {
+			return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: href})
+		}
+		if err != nil {
+			return err
+		}
+		// A create was sent and its answer lost: the contact may be on the
+		// provider, so the change becomes its deletion.
 	}
 	if item.card == "" {
 		// Bulk actions drop large cards; the conflict copy needs the card.
@@ -145,7 +155,11 @@ func loadCard(ctx context.Context, q *sqlcgen.Queries, item davCard) (string, er
 // some, such as iCloud, require. It is empty for an Address Book that is not
 // synced, whose cards keep their own version.
 func nativeCardVersion(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string, group bool) (string, error) {
-	if _, ok, err := cardTarget(ctx, q, workspace, bookID); !ok || err != nil {
+	kind := itemContact
+	if group {
+		kind = itemGroup
+	}
+	if _, ok, err := cardTarget(ctx, q, workspace, bookID, kind); !ok || err != nil {
 		return "", err
 	}
 	params := sqlcgen.SampleAddressBookCardHeadParams{WorkspaceID: workspace, AddressBookID: bookID}

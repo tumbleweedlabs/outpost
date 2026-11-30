@@ -34,9 +34,21 @@ func (f googleFixture) discoverGoogleAll(t *testing.T, grant string) googleDisco
 // askForContacts is the Admin adding the Contacts scope to the Google app.
 func (f *googleFixture) askForContacts(t *testing.T) {
 	t.Helper()
+	f.askForContactsScope(t, providersync.GoogleContactsScope)
+}
+
+// askForContactsReadOnly is the Admin adding only the read-only Contacts
+// scope, which keeps Google Contacts read-only.
+func (f *googleFixture) askForContactsReadOnly(t *testing.T) {
+	t.Helper()
+	f.askForContactsScope(t, providersync.GoogleContactsReadOnlyScope)
+}
+
+func (f *googleFixture) askForContactsScope(t *testing.T, scope string) {
+	t.Helper()
 	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
 	request := f.appRequest()
-	request["scopes"] = providersync.GoogleCalendarScope + " " + providersync.GoogleContactsScope
+	request["scopes"] = providersync.GoogleCalendarScope + " " + scope
 	headers := sameOriginHeaders(f.ti)
 	headers["If-Match"] = f.app.ETag
 	resp, body := doJSONReq(t, f.ti, http.MethodPut, "/api/v1/admin/sync/oauth-applications/"+f.app.ID, request, f.adminCookie, headers)
@@ -105,7 +117,9 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 	f.seed()
 	f.seedContacts()
 	f.google.grantContacts(true)
-	f.askForContacts(t)
+	// Read-only access keeps this test on reading; google_contacts_writes_test
+	// covers edits.
+	f.askForContactsReadOnly(t)
 
 	// One sign-in lists Calendars and the account's contacts as one Address
 	// Book, and the wizard follows both.
@@ -308,16 +322,18 @@ func TestGoogleContactsConnectionHTTP(t *testing.T) {
 }
 
 // TestGoogleContactsReadOnlyOnWritableAccountHTTP checks that a Google
-// account whose Calendars accept edits still mirrors its contacts read-only:
-// no switch makes the Address Book writable, edits are refused, and nothing
-// is queued for or sent to the People API.
+// account whose Calendars accept edits but that granted only read access to
+// contacts mirrors them read-only: no switch makes the Address Book
+// writable, edits are refused, and nothing is queued for or sent to the
+// People API. Once the Admin asks for full access and the User signs in
+// again, the Address Book takes edits.
 func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleFixture(t)
 	f.seed()
 	f.seedContacts()
 	f.google.grantContacts(true)
-	f.askForContacts(t)
+	f.askForContactsReadOnly(t)
 	grant := f.signIn(t, "").Get("oauth_grant")
 	found := f.discoverGoogleAll(t, grant)
 	resp, body := f.post(t, connectionsPath+"/google", map[string]any{"oauth_grant_id": grant, "calendars": found.Calendars, "address_books": found.AddressBooks})
@@ -369,6 +385,19 @@ func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
 		if req.Method != http.MethodGet {
 			t.Fatalf("Outpost wrote to the People API: %+v", req)
 		}
+	}
+
+	// The Admin asks for full access and the User signs in again.
+	f.askForContacts(t)
+	if got := f.signIn(t, connection.ID).Get("reauthorized"); got != connection.ID {
+		t.Fatalf("reauthorization redirect named %q", got)
+	}
+	f.syncNow(t, "succeeded")
+	if book = f.collection(t, googleContactsBook); !book.Writable || !book.RemoteWritable {
+		t.Fatalf("full Contacts access should make Google Contacts writable: %+v", book)
+	}
+	if listed := listAddressBooks(t, f.davConnectFixture)[book.AddressBookID]; !listed.Writable || listed.GroupsWritable || listed.PhotosWritable {
+		t.Fatalf("the mirror should take Contact edits but not group or photo changes yet: %+v", listed)
 	}
 }
 

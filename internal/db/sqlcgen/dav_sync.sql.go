@@ -618,7 +618,7 @@ func (q *Queries) GetCalendarAccountAddress(ctx context.Context, arg GetCalendar
 }
 
 const getCollectionPushForEvent = `-- name: GetCollectionPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE collection_id = ? AND event_id = ? AND item_kind = 'event' LIMIT 1
 `
 
 type GetCollectionPushForEventParams struct {
@@ -646,12 +646,13 @@ func (q *Queries) GetCollectionPushForEvent(ctx context.Context, arg GetCollecti
 		&i.UpdatedAt,
 		&i.Overrides,
 		&i.ItemKind,
+		&i.CreateSent,
 	)
 	return i, err
 }
 
 const getCollectionPushForItem = `-- name: GetCollectionPushForItem :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ?1 AND item_kind = ?2
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE collection_id = ?1 AND item_kind = ?2
     AND event_id = ?3 LIMIT 1
 `
 
@@ -681,6 +682,7 @@ func (q *Queries) GetCollectionPushForItem(ctx context.Context, arg GetCollectio
 		&i.UpdatedAt,
 		&i.Overrides,
 		&i.ItemKind,
+		&i.CreateSent,
 	)
 	return i, err
 }
@@ -998,7 +1000,7 @@ func (q *Queries) GetDAVObjectForEvent(ctx context.Context, arg GetDAVObjectForE
 }
 
 const getDAVPush = `-- name: GetDAVPush :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ? AND href = ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE collection_id = ? AND href = ?
 `
 
 type GetDAVPushParams struct {
@@ -1026,12 +1028,13 @@ func (q *Queries) GetDAVPush(ctx context.Context, arg GetDAVPushParams) (DavPush
 		&i.UpdatedAt,
 		&i.Overrides,
 		&i.ItemKind,
+		&i.CreateSent,
 	)
 	return i, err
 }
 
 const getDAVPushForEvent = `-- name: GetDAVPushForEvent :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE workspace_id = ? AND event_id = ? AND item_kind = 'event' ORDER BY updated_at DESC LIMIT 1
 `
 
 type GetDAVPushForEventParams struct {
@@ -1059,6 +1062,7 @@ func (q *Queries) GetDAVPushForEvent(ctx context.Context, arg GetDAVPushForEvent
 		&i.UpdatedAt,
 		&i.Overrides,
 		&i.ItemKind,
+		&i.CreateSent,
 	)
 	return i, err
 }
@@ -1330,7 +1334,7 @@ func (q *Queries) ListAddressBookGroupIDs(ctx context.Context, arg ListAddressBo
 }
 
 const listCollectionPushes = `-- name: ListCollectionPushes :many
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE collection_id = ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE collection_id = ?
 `
 
 func (q *Queries) ListCollectionPushes(ctx context.Context, collectionID string) ([]DavPush, error) {
@@ -1359,6 +1363,7 @@ func (q *Queries) ListCollectionPushes(ctx context.Context, collectionID string)
 			&i.UpdatedAt,
 			&i.Overrides,
 			&i.ItemKind,
+			&i.CreateSent,
 		); err != nil {
 			return nil, err
 		}
@@ -1683,7 +1688,7 @@ func (q *Queries) ListDueDAVConnections(ctx context.Context, arg ListDueDAVConne
 }
 
 const listDueDAVPushes = `-- name: ListDueDAVPushes :many
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
 `
 
 type ListDueDAVPushesParams struct {
@@ -1717,6 +1722,7 @@ func (q *Queries) ListDueDAVPushes(ctx context.Context, arg ListDueDAVPushesPara
 			&i.UpdatedAt,
 			&i.Overrides,
 			&i.ItemKind,
+			&i.CreateSent,
 		); err != nil {
 			return nil, err
 		}
@@ -1940,8 +1946,40 @@ func (q *Queries) MarkDAVConnectionsForRecovery(ctx context.Context, userID stri
 	return err
 }
 
+const markDAVPushCreateSent = `-- name: MarkDAVPushCreateSent :exec
+UPDATE dav_pushes SET create_sent = TRUE WHERE collection_id = ? AND href = ?
+`
+
+type MarkDAVPushCreateSentParams struct {
+	CollectionID string `json:"collection_id"`
+	Href         string `json:"href"`
+}
+
+func (q *Queries) MarkDAVPushCreateSent(ctx context.Context, arg MarkDAVPushCreateSentParams) error {
+	_, err := q.db.ExecContext(ctx, markDAVPushCreateSent, arg.CollectionID, arg.Href)
+	return err
+}
+
+const moveDAVPush = `-- name: MoveDAVPush :exec
+UPDATE OR IGNORE dav_pushes SET href = ?1
+WHERE collection_id = ?2 AND href = ?3
+`
+
+type MoveDAVPushParams struct {
+	NewHref      string `json:"new_href"`
+	CollectionID string `json:"collection_id"`
+	OldHref      string `json:"old_href"`
+}
+
+// Moves a change to the member URL its provider assigned. A change already
+// queued there stays, and the moved one is dropped.
+func (q *Queries) MoveDAVPush(ctx context.Context, arg MoveDAVPushParams) error {
+	_, err := q.db.ExecContext(ctx, moveDAVPush, arg.NewHref, arg.CollectionID, arg.OldHref)
+	return err
+}
+
 const nextDuePush = `-- name: NextDuePush :one
-SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
+SELECT collection_id, href, workspace_id, connection_id, event_id, op, base_etag, ical, summary, revision, attempts, next_attempt_at, error, updated_at, overrides, item_kind, create_sent FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
 ORDER BY updated_at, collection_id, href LIMIT 1
 `
 
@@ -1970,6 +2008,7 @@ func (q *Queries) NextDuePush(ctx context.Context, arg NextDuePushParams) (DavPu
 		&i.UpdatedAt,
 		&i.Overrides,
 		&i.ItemKind,
+		&i.CreateSent,
 	)
 	return i, err
 }

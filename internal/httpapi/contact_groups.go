@@ -81,7 +81,7 @@ func registerContactGroups(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		q := creationQueries(ctx)
-		if err := writableAddressBook(ctx, q, p.WorkspaceID, in.ID); err != nil {
+		if err := writableGroups(ctx, q, p.WorkspaceID, in.ID); err != nil {
 			return nil, err
 		}
 		groupID := id.MustNew(id.PrefixContactGroup)
@@ -244,7 +244,7 @@ func mutateContactGroup(ctx context.Context, deps Dependencies, in ChangeContact
 		if err != nil {
 			return err
 		}
-		if err := writableAddressBook(ctx, q, p.WorkspaceID, current.AddressBookID); err != nil {
+		if err := writableGroups(ctx, q, p.WorkspaceID, current.AddressBookID); err != nil {
 			return err
 		}
 		etag := contactGroupETag(current.ID, current.Version)

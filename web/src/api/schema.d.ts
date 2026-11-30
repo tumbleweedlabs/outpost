@@ -3037,8 +3037,12 @@ export interface components {
         AddressBook: {
             /** @description Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden. */
             dav_exposed: boolean;
+            /** @description Whether its Contact Groups accept changes. False when writable is false, and for Google Contacts, whose groups Outpost does not change yet. */
+            groups_writable: boolean;
             id: string;
             name: string;
+            /** @description Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts. */
+            photos_writable: boolean;
             slug: string;
             /** @description Sync Connection this Address Book mirrors. It is writable when writable is true. */
             sync_connection_id?: string;

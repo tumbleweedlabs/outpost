@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -80,6 +81,12 @@ func (d cardDAVRequest) writeCard(w http.ResponseWriter, r *http.Request) error 
 		created = errors.Is(err, sql.ErrNoRows)
 		if created && r.Method == http.MethodDelete {
 			return sql.ErrNoRows
+		}
+		if current.group.ID != "" || (r.Method == http.MethodPut && payloadErr == nil && entry.Group) {
+			// Google Contacts groups are read-only, as in the browser.
+			if google, err := googleAddressBook(ctx, q, d.caller.workspaceID, book.ID); err != nil || google {
+				return cmp.Or(err, error(davFailure{status: http.StatusForbidden}))
+			}
 		}
 		tag := ""
 		if !created {
