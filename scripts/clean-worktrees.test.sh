@@ -26,15 +26,17 @@ failures=0
 current=""
 
 # Answers `gh issue view <n> ...` from the file $GH_ISSUES, one issue a line:
-# "<n> OPEN|CLOSED [labels]". An issue that is not listed fails, as it does
-# when gh is logged out.
+# "<n> OPEN|CLOSED spec|ticket [labels]". An issue that is not listed fails,
+# as it does when gh is logged out. $GH_HOOK, when set, runs first: it stands
+# for whatever else happens on the machine while GitHub answers.
 mkdir -p "$scratch/bin"
 cat >"$scratch/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 [[ ${1:-} == issue && ${2:-} == view ]] || exit 2
-while read -r n state labels; do
+if [[ -n ${GH_HOOK:-} ]]; then eval "$GH_HOOK"; fi
+while read -r n state kind labels; do
     if [[ $n == "$3" ]]; then
-        printf '%s %s\n' "$state" "$labels"
+        printf '%s %s %s\n' "$state" "$kind" "$labels"
         exit 0
     fi
 done <"$GH_ISSUES"
@@ -45,7 +47,7 @@ export PATH="$scratch/bin:$PATH"
 # Keeps the default live checkout path away from the real one.
 export HOME="$scratch/home"
 mkdir -p "$HOME"
-unset OUTPOST_LIVE_CHECKOUT
+unset OUTPOST_LIVE_CHECKOUT GH_HOOK
 
 fail() {
     printf 'FAIL %s: %s\n' "$current" "$*" >&2
@@ -80,7 +82,7 @@ new_repo() {
     git config user.email test@example.test
     git config user.name Test
     git config commit.gpgsign false
-    printf '/data/\nweb/node_modules/\n' >.gitignore
+    printf '/data/\nweb/node_modules/\n*.out\n' >.gitignore
     echo base >file.txt
     mkdir web
     echo "{}" >web/package.json
@@ -103,8 +105,14 @@ land() {
     git -C "$t/repo" push -q origin "$1:refs/heads/$2"
 }
 
+# issue <number> OPEN|CLOSED [labels]: a ticket as GitHub reports it.
 issue() {
-    printf '%s\n' "$*" >>"$GH_ISSUES"
+    printf '%s %s ticket %s\n' "$1" "$2" "${3:-}" >>"$GH_ISSUES"
+}
+
+# spec_issue <number> OPEN|CLOSED: a spec, which names its branch in its body.
+spec_issue() {
+    printf '%s %s spec\n' "$1" "$2" >>"$GH_ISSUES"
 }
 
 run() {
@@ -264,10 +272,83 @@ test_keeps_worktree_holding_data() {
     assert_removed "$t/built" feat/12-built
 }
 
+test_keeps_worktree_holding_an_ignored_export() {
+    new_repo
+    worktree export feat/11-export
+    land feat/11-export master
+    issue 11 CLOSED
+    # .gitignore covers *.out for build output, and this is not build output.
+    echo rows >"$t/export/export.out"
+    out=$("$script" --apply)
+    assert_contains "$out" "keep    $t/export  [feat/11-export]  holds ignored files that are not build output: export.out"
+    assert_kept "$t/export" feat/11-export
+    [[ -f $t/export/export.out ]] || fail "the export was deleted"
+}
+
+test_keeps_worktree_with_edits_git_was_told_to_ignore() {
+    new_repo
+    worktree hidden feat/11-hidden
+    land feat/11-hidden master
+    issue 11 CLOSED
+    git -C "$t/hidden" update-index --assume-unchanged file.txt
+    echo more >>"$t/hidden/file.txt"
+    out=$("$script" --apply)
+    assert_contains "$out" "keep    $t/hidden  [feat/11-hidden]  has files marked assume-unchanged or skip-worktree"
+    assert_kept "$t/hidden" feat/11-hidden
+}
+
+test_keeps_a_commit_made_while_it_runs() {
+    new_repo
+    worktree busy feat/11-busy
+    land feat/11-busy master
+    issue 11 CLOSED
+    # The commit lands after HEAD was read and before the removal.
+    export GH_HOOK="echo late >'$t/busy/late.txt' && git -C '$t/busy' add -A && git -C '$t/busy' commit -q -m late"
+    out=$("$script" --apply)
+    unset GH_HOOK
+    assert_contains "$out" "keep    $t/busy  [feat/11-busy]  it got a new commit while this ran"
+    assert_kept "$t/busy" feat/11-busy
+    [[ $(git -C "$t/busy" log -1 --format=%s) == late ]] || fail "the late commit is gone"
+}
+
+test_dry_run_leaves_local_tags_alone() {
+    new_repo
+    git tag local-only
+    git config fetch.pruneTags true
+    out=$("$script")
+    git show-ref --verify --quiet refs/tags/local-only || fail "the dry run deleted a local tag"
+}
+
+test_does_not_trust_a_spec_branch_deleted_on_origin() {
+    new_repo
+    worktree orphan feat/11-orphan
+    land feat/11-orphan spec/1-big
+    issue 11 OPEN on-spec-branch
+    # This clone fetches master only, so a plain fetch would never notice
+    # that the spec branch is gone and its tracking ref is stale.
+    git config remote.origin.fetch '+refs/heads/master:refs/remotes/origin/master'
+    git -C "$t/origin.git" update-ref -d refs/heads/spec/1-big
+    out=$("$script" --apply)
+    assert_contains "$out" "keep    $t/orphan  [feat/11-orphan]  has commits that are not on"
+    assert_kept "$t/orphan" feat/11-orphan
+}
+
+test_keeps_spec_review_branch_after_the_spec_closes() {
+    new_repo
+    spec_issue 1 CLOSED
+    worktree review fix/1-spec-review
+    land fix/1-spec-review master
+    out=$("$script" --apply)
+    assert_contains "$out" "keep    $t/review  [fix/1-spec-review]  #1 is the spec, not a ticket"
+    assert_kept "$t/review" fix/1-spec-review
+    out=$("$script" --apply fix/1-spec-review)
+    assert_removed "$t/review" fix/1-spec-review
+}
+
 test_named_branch_skips_only_the_ticket_check() {
     new_repo
     # Issue 1 is the spec, still open.
-    issue 1 OPEN
+    spec_issue 1 OPEN
     worktree review fix/1-spec-review
     land fix/1-spec-review spec/1-big
     worktree notes notes
@@ -278,7 +359,7 @@ test_named_branch_skips_only_the_ticket_check() {
     worktree unmerged fix/1-unmerged
 
     out=$("$script" --apply)
-    assert_contains "$out" "keep    $t/review  [fix/1-spec-review]  #1 is open and not labelled on-spec-branch"
+    assert_contains "$out" "keep    $t/review  [fix/1-spec-review]  #1 is the spec, not a ticket"
     assert_contains "$out" "keep    $t/notes  [notes]  its branch names no ticket"
     assert_kept "$t/review" fix/1-spec-review
     assert_kept "$t/notes" notes
@@ -297,7 +378,7 @@ test_spec_worktree_waits_for_master_and_its_issue() {
     new_repo
     worktree spec spec/1-big
     land spec/1-big spec/1-big
-    issue 1 CLOSED
+    spec_issue 1 CLOSED
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/spec  [spec/1-big]  not merged into origin/master"
     assert_kept "$t/spec" spec/1-big
@@ -305,13 +386,13 @@ test_spec_worktree_waits_for_master_and_its_issue() {
     # Merged, but the spec is open: the branch was cut again for more tickets.
     land spec/1-big master
     : >"$GH_ISSUES"
-    issue 1 OPEN
+    spec_issue 1 OPEN
     out=$("$script" --apply)
     assert_contains "$out" "keep    $t/spec  [spec/1-big]  #1 is open"
     assert_kept "$t/spec" spec/1-big
 
     : >"$GH_ISSUES"
-    issue 1 CLOSED
+    spec_issue 1 CLOSED
     out=$("$script" --apply)
     assert_contains "$out" "remove  $t/spec  [spec/1-big]  #1 closed, on origin/master"
     assert_removed "$t/spec" spec/1-big
@@ -388,6 +469,12 @@ run test_keeps_live_checkout
 run test_keeps_the_worktree_it_runs_from
 run test_keeps_detached_worktree
 run test_keeps_worktree_holding_data
+run test_keeps_worktree_holding_an_ignored_export
+run test_keeps_worktree_with_edits_git_was_told_to_ignore
+run test_keeps_a_commit_made_while_it_runs
+run test_dry_run_leaves_local_tags_alone
+run test_does_not_trust_a_spec_branch_deleted_on_origin
+run test_keeps_spec_review_branch_after_the_spec_closes
 run test_named_branch_skips_only_the_ticket_check
 run test_spec_worktree_waits_for_master_and_its_issue
 run test_deletes_finished_branches_without_a_worktree

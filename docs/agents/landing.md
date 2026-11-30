@@ -185,11 +185,12 @@ scripts/clean-worktrees           # lists what it would remove and what it keeps
 scripts/clean-worktrees --apply   # removes it
 ```
 
-Run it from any checkout of this repository. It removes a worktree only when
-all of these hold:
+Run it from the main checkout. It never removes the worktree it runs from, so
+run from a ticket worktree it leaves that one behind. It removes a worktree
+only when all of these hold:
 
 - it is clean, untracked files included, and holds no ignored files other
-  than build output (a `data/` folder keeps it);
+  than build output (a `data/` folder or an `export.out` keeps it);
 - its commits are on `origin/master` or an `origin/spec/*` branch;
 - its ticket, the issue number in `<type>/<issue>-<slug>`, is closed or
   labeled `on-spec-branch`.
