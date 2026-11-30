@@ -72,7 +72,7 @@ dev-logs:
 dev-address:
 	@go run ./cmd/outpost-dev address
 
-.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests preflight
+.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -121,6 +121,10 @@ check-new-tests:
 test-check-new-tests:
 	scripts/check-new-tests.test.sh
 
+# Lints scripts/clean-worktrees and runs it against throwaway repositories.
+test-clean-worktrees:
+	scripts/clean-worktrees.test.sh
+
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then \
@@ -141,4 +145,4 @@ ci-contract:
 	$(MAKE) check-licenses
 	npm --prefix web run test:e2e
 
-preflight: ci-go ci-contract test-check-new-tests
+preflight: ci-go ci-contract test-check-new-tests test-clean-worktrees

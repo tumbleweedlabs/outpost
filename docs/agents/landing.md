@@ -130,9 +130,9 @@ gh issue comment <ticket> -R tumbleweedlabs/outpost --body "On <spec branch> at 
 
 The ticket stays open until the spec PR merges, and that merge closes it. Do
 not close it by hand. [Bring the live checkout up to date](#live-checkout),
-write the completion report, remove the ticket worktree, delete the ticket
-branch and settle the thread. None of this waits for the user to review or
-approve the work. Their feedback comes later, as a new ticket or as a request
+write the completion report, [clear the finished
+worktrees](#clear-finished-worktrees) and settle the thread. None of this
+waits for the user to review or approve the work. Their feedback comes later, as a new ticket or as a request
 to rework this one. For a rework, remove the `on-spec-branch` label, build it
 on a fresh `feat/<ticket>-<slug>` branch and put it on the spec branch the
 same way. A reworked ticket has had its one critic review and gets no other.
@@ -166,13 +166,44 @@ git -C ~/outpost-live switch -c feat/<ticket>-<slug> origin/<spec branch>
 ```
 
 Verify, review and put the ticket on the spec branch from that folder as from
-any ticket worktree, then run the first block again and delete the ticket
-branch. Never remove this worktree, and run your own tests on other ports and
+any ticket worktree, then run the first block again. The next
+[`scripts/clean-worktrees --apply`](#clear-finished-worktrees) deletes the
+ticket branch. Never remove this worktree, and run your own tests on other ports and
 data (`OUTPOST_DEV_PORT`, `OUTPOST_DEV_BACKEND_PORT`, `OUTPOST_DEV_DATA_DIR`),
 so the user's Instance and its data in `~/outpost-dev-data` stay as they are.
 If another ticket is already being built there, build yours in a ticket
 worktree and say in the report that it shows up in the live Instance once it
 is on the spec branch.
+
+## Clear finished worktrees
+
+Finished worktrees pile up, each with its own `web/node_modules`. One script
+removes them and their local branches:
+
+```sh
+scripts/clean-worktrees           # lists what it would remove and what it keeps, with reasons
+scripts/clean-worktrees --apply   # removes it
+```
+
+Run it from any checkout of this repository. It removes a worktree only when
+all of these hold:
+
+- it is clean, untracked files included, and holds no ignored files other
+  than build output (a `data/` folder keeps it);
+- its commits are on `origin/master` or an `origin/spec/*` branch;
+- its ticket, the issue number in `<type>/<issue>-<slug>`, is closed or
+  labeled `on-spec-branch`.
+
+A `spec/*` worktree goes once its commits are on `origin/master` and its spec
+issue is closed. The main checkout, the live checkout, a locked worktree
+(`git worktree lock <path>`) and the worktree you run it from always stay. It
+also deletes finished local ticket branches that have no worktree, and it
+never touches a branch on GitHub.
+
+A branch that names no ticket, or names the spec (`fix/168-spec-review`), is
+kept until you name it: `scripts/clean-worktrees --apply fix/168-spec-review`.
+Naming a branch skips the ticket check only. It still has to be clean and
+merged.
 
 ## Merge `master` into the spec branch
 
@@ -237,7 +268,9 @@ user reviews the work in the live Instance first and may add tickets.
    - GitHub reports a conflict with `master` → see
      [Resolve a conflict](#resolve-a-conflict).
 7. Confirm the merge and that every issue the PR said it closes is closed,
-   write the completion report, then remove the spec worktree.
+   write the completion report, then
+   [clear the finished worktrees](#clear-finished-worktrees), which now
+   include the spec worktree.
 
 A spec whose PR merged with tickets still to build gets its branch back the
 same way it started: cut `spec/<issue>-<slug>` from `origin/master` again
