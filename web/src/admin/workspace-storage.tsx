@@ -6,6 +6,7 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
+import '../settings/settings.css';
 
 const endpoint = '/api/v1/admin/users/{id}/storage' as const;
 

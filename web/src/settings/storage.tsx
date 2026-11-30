@@ -8,6 +8,8 @@ import { preferencesQuery } from '../api/queries';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { formatSize } from '../drive/views';
+import '../drive/drive.css';
+import './settings.css';
 
 type Usage = components['schemas']['StorageUsage'];
 type Category = components['schemas']['StorageCategory'];

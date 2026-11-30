@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { apiClient } from '../api/client';
 import { preferencesQuery } from '../api/queries';
 import { savePreferences } from './save-preferences';
+import '../calendar/calendar.css';
 
 export function NotificationSettings({ userID }: { userID: string }) {
   const client = useQueryClient();

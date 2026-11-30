@@ -12,6 +12,8 @@ import { useNoteSession } from './use-note-session';
 import { NoteConflictDiff } from './note-conflict-diff';
 import type { EditorMode } from './editor-buffer';
 import { NoteTemplateDialog } from './templates';
+import '../drive/drive.css';
+import './notes.css';
 
 const MarkdownEditor = lazy(() => import('./markdown-editor').then((m) => ({ default: m.MarkdownEditor })));
 

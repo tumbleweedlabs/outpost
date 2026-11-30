@@ -1,0 +1,91 @@
+@reference "../styles.css";
+
+@layer components.shares {
+  .drive-details-shares {
+    @apply grid gap-3 pt-3;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .share-manager { @apply grid min-w-0 gap-4; }
+  .share-create-form, .share-edit-form, .share-list-section { @apply grid min-w-0 gap-2.5; }
+  .share-section-heading { @apply flex items-center justify-between gap-2; }
+  .share-manager h4 { @apply text-xs font-semibold uppercase tracking-wide; color: var(--text-secondary); }
+  .share-paused-notice {
+    @apply rounded-md px-3 py-2 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--status-warn);
+    color: var(--text-primary);
+  }
+  /* The Drive details panel mutes its paragraphs. That rule no longer reaches
+     this notice, because this sublayer outranks the Drive one. */
+  .drive-details .share-paused-notice { color: var(--text-secondary); }
+  .share-notice:empty { display: none; }
+  .share-notice { @apply text-sm; color: var(--text-secondary); }
+  .share-list { @apply grid gap-2.5; }
+  .share-row {
+    @apply grid min-w-0 gap-2 rounded-lg p-3;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+  }
+  .share-row-header { @apply flex items-center justify-between gap-2; }
+  .share-row-label { @apply text-sm font-semibold; overflow-wrap: anywhere; }
+  .share-status {
+    @apply shrink-0 rounded-full px-2 py-0.5 text-xs font-medium;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+  }
+  .share-status[data-status="paused"], .share-status[data-status="expired"], .share-status[data-status="target_missing"] {
+    background: var(--bg-elevated);
+    border: 1px solid var(--status-warn);
+    color: var(--text-primary);
+  }
+  .share-status[data-status="revoked"] {
+    background: var(--bg-elevated);
+    border: 1px solid var(--status-err);
+    color: var(--status-err);
+  }
+  .share-row-meta { @apply text-xs; color: var(--text-secondary); }
+  .share-row-url { @apply text-xs; overflow-wrap: anywhere; font-family: var(--font-mono); color: var(--text-secondary); }
+  .share-row-actions { @apply flex flex-wrap items-center gap-2; }
+  .share-copy-control { @apply inline-flex flex-wrap items-center gap-1.5; }
+  .share-copy-button { @apply inline-flex items-center gap-1.5; }
+  .share-copy-status { @apply text-xs; color: var(--text-secondary); }
+  .share-copy-status:empty { display: none; }
+  .share-row-actions button { @apply inline-flex items-center gap-1.5 text-xs; }
+  .public-share-card { @apply grid w-full min-w-0 gap-3; }
+  .public-share-meta { @apply flex flex-wrap items-center gap-1.5 text-sm; color: var(--text-secondary); }
+  .public-share-breadcrumbs ol { @apply flex flex-wrap items-center gap-x-2 gap-y-1; }
+  .public-share-breadcrumbs li { @apply flex min-w-0 items-baseline gap-2; overflow-wrap: anywhere; }
+  .public-share-breadcrumbs li + li::before { content: "/" / ""; color: var(--text-secondary); }
+  .public-share-breadcrumbs a[aria-current="page"] { @apply font-semibold; }
+  .public-share-folder-tools { @apply flex flex-wrap items-end gap-3; }
+  .public-share-folder-tools search { @apply flex-1; min-inline-size: min(100%, 14rem); }
+  .public-share-entries li {
+    @apply grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b py-2 text-sm;
+    border-color: var(--border-hairline);
+  }
+  .public-share-entries li > :first-child { @apply flex min-w-0 items-center gap-2; }
+  .public-share-entries bdi { overflow-wrap: anywhere; }
+  .public-share-entries svg { @apply shrink-0; }
+  .public-share-entries .secondary-button { @apply inline-flex items-center justify-center; min-inline-size: 2.25rem; }
+  .public-share-preview {
+    @apply grid min-w-0 gap-3 rounded-lg border p-3;
+    border-color: var(--border-hairline);
+  }
+  .share-preview-image { @apply mx-auto max-h-[65dvh] max-w-full object-contain; }
+  .public-share-preview .drive-video-preview { @apply h-auto w-full; }
+  .public-share-preview .drive-pdf-page { @apply max-h-[65dvh]; }
+  .share-markdown { @apply min-w-0 space-y-3; overflow-wrap: anywhere; }
+  .share-markdown :is(h2, h3, h4, h5, h6) { @apply font-semibold; }
+  .share-markdown h2 { @apply text-lg; }
+  .share-markdown ul { @apply list-disc ps-5; }
+  .share-markdown ol { @apply list-decimal ps-5; }
+  .share-markdown blockquote { @apply border-s-2 ps-3; border-color: var(--border-hairline); }
+  .share-markdown pre { @apply overflow-auto rounded p-2; background: var(--bg-elevated); }
+  .share-note-reference { @apply rounded px-1; background: var(--bg-elevated); color: var(--text-secondary); }
+  .public-share-details { @apply w-full; }
+  .standalone .share-download-button {
+    @apply inline-flex w-full items-center justify-center gap-2;
+    color: var(--accent-fg);
+    text-decoration: none;
+  }
+}
