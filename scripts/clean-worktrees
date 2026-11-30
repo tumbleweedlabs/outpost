@@ -7,10 +7,11 @@ set -euo pipefail
 # <type>/<issue>-<slug>: the branch of a ticket, or of a spec for spec/.
 readonly branch_re='^[a-z]+/([0-9]+)-'
 
-# Ignored files `git worktree remove` deletes without a word. Build output can
-# go. Anything else, such as an Instance's data folder or config file, keeps
-# the worktree.
-readonly throwaway_re='^(outpost|bin/|web/node_modules/|web/build/|web/test-results/|(.*/)?\.DS_Store|.*\.tsbuildinfo|.*\.test|.*\.out|.*\.exe|coverage\..*)$'
+# Ignored files `git worktree remove` deletes without a word. These names are
+# build output and can go. Anything else keeps the worktree, such as an
+# Instance's data folder or config file, or a `*.out` file, which .gitignore
+# also covers but which could be somebody's export.
+readonly throwaway_re='^(outpost|bin/|web/node_modules/|web/build/|web/test-results/|(.*/)?\.DS_Store|(.*/)?[^/]*\.tsbuildinfo)$'
 
 die() {
     printf 'clean-worktrees: %s\n' "$*" >&2
@@ -64,28 +65,41 @@ for branch in "${!named[@]}"; do
     git show-ref --verify --quiet "refs/heads/$branch" || die "no local branch named $branch"
 done
 
-git fetch --quiet --prune origin || die "git fetch failed, so it cannot tell what is merged"
+# The merge check reads origin/master and origin/spec/*. Naming them here
+# refreshes and prunes exactly those, whatever this clone is set up to fetch.
+# Tags are left alone, also when fetch.pruneTags is set.
+git fetch --quiet --prune --no-prune-tags --no-tags origin \
+    '+refs/heads/master:refs/remotes/origin/master' \
+    '+refs/heads/spec/*:refs/remotes/origin/spec/*' ||
+    die "git fetch failed, so it cannot tell what is merged"
 
 declare -A issue_cache=()
 
-# issue_status <number>: sets status to closed, on-spec-branch, open or unknown.
+# Prints "<state> <spec|ticket> <labels>". A spec names its branch on a
+# `Branch:` line of its body (AGENTS.md).
+readonly issue_jq='.state + " " + (if ((.body // "") | test("^Branch: *`?spec/")) then "spec" else "ticket" end) + " " + ([.labels[].name] | join(","))'
+
+# issue_status <number>: sets status to closed, on-spec-branch, open or
+# unknown, and kind to spec or ticket.
 issue_status() {
     local n=$1 out state labels
     if [[ -z ${issue_cache[$n]:-} ]]; then
-        issue_cache[$n]=unknown
-        if out=$(gh issue view "$n" --json state,labels --jq '.state + " " + ([.labels[].name] | join(","))' 2>/dev/null); then
-            state=${out%% *}
-            labels=,${out#* },
-            if [[ $state == CLOSED ]]; then
-                issue_cache[$n]=closed
+        issue_cache[$n]="unknown ticket"
+        if out=$(gh issue view "$n" --json state,labels,body --jq "$issue_jq" 2>/dev/null); then
+            read -r state kind labels <<<"$out"
+            labels=,$labels,
+            if [[ $kind != spec && $kind != ticket ]]; then
+                :
+            elif [[ $state == CLOSED ]]; then
+                issue_cache[$n]="closed $kind"
             elif [[ $state == OPEN && $labels == *,on-spec-branch,* ]]; then
-                issue_cache[$n]=on-spec-branch
+                issue_cache[$n]="on-spec-branch $kind"
             elif [[ $state == OPEN ]]; then
-                issue_cache[$n]=open
+                issue_cache[$n]="open $kind"
             fi
         fi
     fi
-    status=${issue_cache[$n]}
+    read -r status kind <<<"${issue_cache[$n]}"
 }
 
 # judge <branch> <commit>: sets keep to the reason the branch stays, or leaves
@@ -114,6 +128,10 @@ judge() {
     fi
     issue=${BASH_REMATCH[1]}
     issue_status "$issue"
+    if [[ $status != unknown && $kind == spec && $branch != spec/* ]]; then
+        keep="#$issue is the spec, not a ticket (name the branch to remove it)"
+        return
+    fi
     case $status in
         closed) why="#$issue closed, on $holder" ;;
         on-spec-branch)
@@ -132,6 +150,22 @@ judge() {
 precious() {
     git -C "$1" status --porcelain --ignored 2>/dev/null |
         sed -n 's/^!! //p' | { grep -Ev "$throwaway_re" || true; } | sed -n '1,3p' | paste -sd' ' -
+}
+
+# hidden <path>: succeeds when the worktree has files marked assume-unchanged
+# or skip-worktree. An edit to one shows in neither `git status` nor
+# `git worktree remove`.
+hidden() {
+    local marked
+    marked=$(git -C "$1" ls-files -v | grep '^[a-zS]' || true)
+    [[ -n $marked ]]
+}
+
+# drop_branch <branch> <commit>: deletes the branch only while it still points
+# at the commit that was judged, so a commit made since then is never lost.
+drop_branch() {
+    git update-ref -d "refs/heads/$1" "$2" 2>/dev/null || return 1
+    git config --remove-section "branch.$1" 2>/dev/null || true
 }
 
 paths=() heads=() branches=() locked=() gone=()
@@ -186,6 +220,8 @@ for i in "${!paths[@]}"; do
         keep="git status failed there"
     elif [[ -n $dirty ]]; then
         keep="has uncommitted or untracked files"
+    elif hidden "$path"; then
+        keep="has files marked assume-unchanged or skip-worktree, whose edits git does not show"
     else
         data=$(precious "$path")
         if [[ -n $data ]]; then
@@ -199,15 +235,28 @@ for i in "${!paths[@]}"; do
         printf 'keep    %s  %s\n' "$shown" "$keep"
         continue
     fi
-    printf 'remove  %s  %s\n' "$shown" "$why"
-    worktrees=$((worktrees + 1))
     if ((apply)); then
-        if git worktree remove "$path" && git branch -q -D "$branch"; then
-            unset "attached[$branch]"
-        else
+        # Looking up the ticket takes a moment. A commit made there since
+        # HEAD was read has not been judged.
+        if [[ $(git -C "$path" rev-parse HEAD 2>/dev/null) != "${heads[i]}" ]]; then
+            printf 'keep    %s  it got a new commit while this ran\n' "$shown"
+            continue
+        fi
+        printf 'remove  %s  %s\n' "$shown" "$why"
+        if ! git worktree remove "$path"; then
             printf 'clean-worktrees: could not remove %s\n' "$path" >&2
             failed=$((failed + 1))
+            continue
         fi
+        worktrees=$((worktrees + 1))
+        unset "attached[$branch]"
+        if ! drop_branch "$branch" "${heads[i]}"; then
+            printf 'clean-worktrees: kept branch %s, which moved while this ran\n' "$branch" >&2
+            failed=$((failed + 1))
+        fi
+    else
+        printf 'remove  %s  %s\n' "$shown" "$why"
+        worktrees=$((worktrees + 1))
     fi
 done
 
@@ -226,7 +275,7 @@ while read -r branch commit; do
     printf 'delete  branch %s  %s\n' "$branch" "$why"
     deleted=$((deleted + 1))
     if ((apply)); then
-        if ! git branch -q -D "$branch"; then
+        if ! drop_branch "$branch" "$commit"; then
             printf 'clean-worktrees: could not delete %s\n' "$branch" >&2
             failed=$((failed + 1))
         fi
