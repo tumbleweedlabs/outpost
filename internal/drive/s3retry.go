@@ -24,26 +24,32 @@ const (
 	// s3RetryAfterMax caps a provider's Retry-After, so a provider that keeps
 	// failing still produces "storage unavailable" within a bounded time.
 	s3RetryAfterMax = 5 * time.Second
+	// s3ErrorBodyWait bounds reading a failed answer's body, so a provider
+	// that sends a 503's headers and then stalls can't hold up the retry.
+	s3ErrorBodyWait = 5 * time.Second
 )
 
-// s3RetriesExhausted is the last failure of a request that was sent
-// s3MaxAttempts times.
-type s3RetriesExhausted struct {
+// errS3WriteLanded ends a write's retries: the check before a resend found
+// that an earlier try was stored.
+var errS3WriteLanded = errors.New("an earlier try of this S3 write was stored")
+
+// s3TriesError is the failure of a request that was sent more than once.
+type s3TriesError struct {
 	attempts int
 	err      error
 }
 
-func (e *s3RetriesExhausted) Error() string {
+func (e *s3TriesError) Error() string {
 	return fmt.Sprintf("%v (after %d tries)", e.err, e.attempts)
 }
 
-func (e *s3RetriesExhausted) Unwrap() error { return e.err }
+func (e *s3TriesError) Unwrap() error { return e.err }
 
 // s3Attempts reports how many times the request behind err was sent.
 func s3Attempts(err error) int {
-	var exhausted *s3RetriesExhausted
-	if errors.As(err, &exhausted) {
-		return exhausted.attempts
+	var tries *s3TriesError
+	if errors.As(err, &tries) {
+		return tries.attempts
 	}
 	return 1
 }
@@ -67,7 +73,24 @@ func retryableS3Status(status int) bool {
 // left it applied: a write's later answer can describe the state that try
 // created rather than the state before it.
 func (c *s3Client) send(ctx context.Context, op string, attempts int, build func() (*http.Request, error)) (resp *http.Response, uncertain bool, err error) {
+	return c.sendChecked(ctx, op, attempts, build, nil)
+}
+
+// sendChecked is send with a check that runs before every resend. A write
+// uses it to read the key again: the key may have changed while the request
+// waited, and the earlier try may have been stored after all. The check
+// returns nil to resend, errS3WriteLanded when the earlier try was stored, or
+// the error that ends the write.
+func (c *s3Client) sendChecked(ctx context.Context, op string, attempts int, build func() (*http.Request, error), recheck func() error) (resp *http.Response, uncertain bool, err error) {
 	for attempt := 1; ; attempt++ {
+		if attempt > 1 && recheck != nil {
+			if err := recheck(); err != nil {
+				if errors.Is(err, errS3WriteLanded) {
+					return nil, uncertain, err
+				}
+				return nil, uncertain, &s3TriesError{attempts: attempt - 1, err: err}
+			}
+		}
 		req, err := build()
 		if err != nil {
 			return nil, uncertain, err
@@ -80,21 +103,20 @@ func (c *s3Client) send(ctx context.Context, op string, attempts int, build func
 		case err != nil:
 			failure = errors.Join(ErrUnavailable, err)
 			if ctx.Err() != nil {
-				return nil, uncertain, failure
+				return nil, uncertain, triedErr(attempt, failure)
 			}
 		case retryableS3Status(resp.StatusCode):
 			status = resp.StatusCode
 			retryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), c.clock.Now())
+			stop := time.AfterFunc(s3ErrorBodyWait, func() { resp.Body.Close() })
 			failure = parseS3Error(resp)
+			stop.Stop()
 			resp.Body.Close()
 		default:
 			return resp, uncertain, nil
 		}
 		if attempt >= attempts {
-			if attempts > 1 {
-				failure = &s3RetriesExhausted{attempts: attempt, err: failure}
-			}
-			return nil, uncertain, failure
+			return nil, uncertain, triedErr(attempt, failure)
 		}
 		uncertain = true
 		wait := retryAfter
@@ -111,10 +133,17 @@ func (c *s3Client) send(ctx context.Context, op string, attempts int, build func
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, uncertain, errors.Join(failure, ctx.Err())
+			return nil, uncertain, triedErr(attempt, errors.Join(failure, ctx.Err()))
 		case <-timer.C():
 		}
 	}
+}
+
+func triedErr(attempts int, err error) error {
+	if attempts > 1 {
+		return &s3TriesError{attempts: attempts, err: err}
+	}
+	return err
 }
 
 func (c *s3Client) retryTimer(wait time.Duration) clock.Timer {

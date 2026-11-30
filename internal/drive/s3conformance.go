@@ -357,14 +357,17 @@ func runS3WriteCheck(ctx context.Context, client *s3Client, key string, deleteEn
 	if err := expectS3Refusal(s3StepReplaceStale, client.putObject(ctx, key, nil, 0, wrong, "", "")); err != nil {
 		return err
 	}
-	if err := client.putObject(ctx, key, strings.NewReader(token), int64(len(token)), meta.ETag, token, ""); err != nil {
+	// The replacement carries its own token: a retried replace reads it back
+	// to tell its own stored try from the object it replaces.
+	replaced := uuid.NewString()
+	if err := client.putObject(ctx, key, strings.NewReader(replaced), int64(len(replaced)), meta.ETag, replaced, ""); err != nil {
 		return s3CheckError(s3StepReplace, err)
 	}
 	fresh, err := client.HeadObject(ctx, key)
 	if err != nil {
 		return s3CheckError(s3StepReadReplaced, err)
 	}
-	if fresh.ETag == "" || fresh.ETag == meta.ETag || fresh.Mutation != token {
+	if fresh.ETag == "" || fresh.ETag == meta.ETag || fresh.Mutation != replaced {
 		return s3CheckMismatch(s3StepReadReplaced, s3CheckMetadata, "replaced object did not read back")
 	}
 	cleanupETag = fresh.ETag
