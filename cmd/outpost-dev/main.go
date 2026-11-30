@@ -1,5 +1,5 @@
 // Command outpost-dev runs a live development Instance: the Go backend and the
-// Vite dev server behind one address, with no Docker. A UI edit hot-reloads in
+// Vite dev server behind one HTTPS address, with no Docker. A UI edit hot-reloads in
 // the browser and a Go edit rebuilds and restarts the backend.
 //
 // It is a development tool. Releases ship cmd/outpost only.
@@ -32,6 +32,10 @@ Settings (environment):
                              network IP (default), "localhost", or a name
   OUTPOST_DEV_PORT           Port of the address (default 5173)
   OUTPOST_DEV_BACKEND_PORT   Loopback port of the backend (default 18080)
+
+The address is HTTPS with a self-signed certificate. Its certificate authority
+is .dev/tls/ca.crt in the data folder: trust it once on a device to stop that
+device's browser warning.
 `
 
 func main() {

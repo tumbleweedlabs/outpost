@@ -46,6 +46,10 @@ function pdfResources(): Plugin {
 const devBackend = process.env.OUTPOST_DEV_BACKEND ?? 'http://127.0.0.1:8080';
 const devHost = process.env.OUTPOST_DEV_HOST ?? '';
 const devHostName = /[a-z]/i.test(devHost) && devHost !== 'auto' && devHost !== 'localhost' ? devHost : '';
+// `make dev` serves HTTPS with a certificate its runner keeps. Without these,
+// `npm run dev` answers plain HTTP.
+const devTLSCert = process.env.OUTPOST_DEV_TLS_CERT;
+const devTLSKey = process.env.OUTPOST_DEV_TLS_KEY;
 const backendPaths = ['/api', '/dav', '/.well-known/caldav', '/.well-known/carddav', '/healthz', '/readyz'];
 
 export default defineConfig({
@@ -71,6 +75,7 @@ export default defineConfig({
     license: { fileName: 'third-party-licenses.md' },
   },
   server: {
+    https: devTLSCert && devTLSKey ? { cert: readFileSync(devTLSCert), key: readFileSync(devTLSKey) } : undefined,
     // Vite answers IP addresses and localhost by default. A dev address with a
     // name (`OUTPOST_DEV_HOST`, set by `make dev`) has to be allowed here.
     allowedHosts: devHostName ? [devHostName] : undefined,
