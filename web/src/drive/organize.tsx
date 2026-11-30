@@ -6,6 +6,7 @@ import { Dialog } from '../components/ui/dialog';
 import { formatLinkUpdates } from '../notes/link-updates';
 import { useListing, type Breadcrumb, type Item } from './listing';
 import { canTransferTo } from './transfer';
+import './drive.css';
 
 type NameAction = { kind: 'new-folder'; parent?: string } | { kind: 'rename'; item: Item };
 type TransferAction = { kind: 'move' | 'copy'; items: Pick<Item, 'id' | 'parent_id'>[] };

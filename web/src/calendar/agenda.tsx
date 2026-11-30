@@ -26,6 +26,7 @@ import { CalendarImportDialog } from './import-dialog';
 import { MiniMonth } from './mini-month';
 import { AgendaList, calendarColor, MonthGrid, TimeGrid } from './schedule';
 import { CalendarSearchPanel } from './search';
+import './calendar.css';
 
 type Page<T> = { items: T[] | null; next_cursor: string | null };
 const viewNames = { day: 'Day', week: 'Week', month: 'Month', agenda: 'Agenda' };

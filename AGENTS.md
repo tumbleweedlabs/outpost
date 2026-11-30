@@ -56,6 +56,11 @@ The user is the designer and reviews the work in a running app. A change they as
 - **Run the interop tests for sync and DAV changes.** A spec that touches sync or DAV server code (`internal/providersync`, `internal/sync`, `internal/dav`) runs `make test-interop` locally before its PR opens, or labels the PR `interop` so GitHub runs it there. Nothing runs these tests on a schedule. `make check-new-tests` never builds the `interop` tag, so it can report PASS for a changed interop test without running it: `make test-interop` is the check for those tests.
 - **A flaky test gets an issue.** When a test fails in CI and passes on a rerun, open a `Flaky test: <package>.<Test>` issue labeled `bug` and `needs-triage` with the failing output and the run link, or comment on the one that exists. Nothing hunts for flaky tests on a schedule, so this report is the only record.
 
+### Per-feature files
+
+- **Isolation cases go in the feature's file.** A new endpoint that takes an ID registers its workspace isolation case in `internal/app/isolation_<feature>_test.go`, through `registerIsolationCases` in that file's `init()`. `TestOpenAPIWorkspaceIDIsolation` fails for an operation with no case, and a second case for the same operation panics.
+- **Feature CSS lives beside the feature.** A feature's rules go in a CSS file next to its module (`web/src/drive/drive.css`), imported by that module, inside the feature's own `components.<feature>` layer. `web/src/styles.css` keeps the design tokens, the base and shell styles, and the layer order.
+
 ### Critic review (once per ticket)
 
 Each ticket gets exactly **one** review, by a critic: a capable model from a different provider than the one that wrote the code. It happens after the work passes local verification and before the ticket goes onto the spec branch (or, for a one-off ticket, before its PR opens).

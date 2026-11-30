@@ -10,16 +10,15 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os/exec"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/auth"
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
-	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
-	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -52,668 +51,64 @@ type idIsolationCase struct {
 	allowed   int
 }
 
-func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
-	t.Parallel()
-	discovered := authenticatedIDOperations(t)
-	attachment := t.TempDir()
-	cases := map[isolationOperation]idIsolationCase{
-		{http.MethodPost, connectionsPath + "/{id}/refresh"}:    {target: subscriptionIsolationTarget, allowed: 202},
-		{http.MethodGet, connectionsPath + "/{id}/disconnect"}:  {target: subscriptionIsolationTarget, allowed: 200},
-		{http.MethodPost, connectionsPath + "/{id}/disconnect"}: {target: subscriptionIsolationTarget, allowed: 204},
-		{http.MethodPost, connectionsPath + "/{id}/reauthorize"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davIsolationTarget(t, f)
-			target.payload = map[string]string{"username": "alice@provider.test", "password": "replacement"}
-			return target
-		}, allowed: 202},
-		{http.MethodPost, syncCollectionsPath + "/{id}/follow"}:      {target: davCollectionIsolationTarget, allowed: 202},
-		{http.MethodGet, syncCollectionsPath + "/{id}/unfollow"}:     {target: davCollectionIsolationTarget, allowed: 200},
-		{http.MethodPost, syncCollectionsPath + "/{id}/unfollow"}:    {target: davCollectionIsolationTarget, allowed: 204},
-		{http.MethodPost, syncCollectionsPath + "/{id}/allow-empty"}: {target: davCollectionIsolationTarget, allowed: 409},
-		{http.MethodPost, connectionsPath + "/{id}/read-only"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davIsolationTarget(t, f)
-			target.payload = map[string]bool{"read_only": true}
-			return target
-		}, allowed: 204},
-		{http.MethodPost, syncCollectionsPath + "/{id}/read-only"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davCollectionIsolationTarget(t, f)
-			target.payload = map[string]bool{"read_only": true}
-			return target
-		}, allowed: 204},
-		{http.MethodPost, syncCollectionsPath + "/{id}/dav-exposure"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davCollectionIsolationTarget(t, f)
-			target.payload = map[string]bool{"dav_exposed": true}
-			return target
-		}, allowed: 204},
-		{http.MethodGet, connectionsPath + "/{id}/conflicts"}:        {target: davIsolationTarget, allowed: 200},
-		{http.MethodGet, "/api/v1/sync/conflicts/{id}"}:              {target: syncConflictIsolationTarget, allowed: 200},
-		{http.MethodPost, "/api/v1/sync/conflicts/{id}/keep-remote"}: {target: syncConflictIsolationTarget, allowed: 204},
-		{http.MethodPost, "/api/v1/sync/conflicts/{id}/overwrite"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := syncConflictIsolationTarget(t, f)
-			target.headers = map[string]string{"If-Match": fmt.Sprintf("%q", target.id+"-1")}
-			return target
-		}, allowed: 403},
-		{http.MethodPost, "/api/v1/sync/conflicts/{id}/duplicate"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := syncConflictIsolationTarget(t, f)
-			target.payload = map[string]string{"target_id": createCalendarHTTP(t, f).ID}
-			return target
-		}, allowed: 201},
-		// The fixture conflict is about an event, so its own Workspace is told
-		// to use the event endpoint; another Workspace cannot see it at all.
-		{http.MethodPost, "/api/v1/sync/conflicts/{id}/duplicate-contact"}: {target: syncConflictIsolationTarget, allowed: 409},
-		{http.MethodPost, connectionsPath + "/{id}/conflicts/keep-remote"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			conflict := syncConflictIsolationTarget(t, f)
-			var connection string
-			if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT connection_id FROM sync_conflicts WHERE id = ?`, conflict.id).Scan(&connection); err != nil {
-				t.Fatal(err)
-			}
-			return isolationTarget{id: connection, payload: map[string]string{"through_id": conflict.id}}
-		}, allowed: 200},
-		{http.MethodPost, connectionsPath + "/{id}/conflict-policy"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davIsolationTarget(t, f)
-			target.payload = map[string]string{"conflict_policy": "remote_wins"}
-			return target
-		}, allowed: 204},
-		{http.MethodPost, connectionsPath + "/{id}/calendars"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davIsolationTarget(t, f)
-			// Only Google accounts can create calendars, so Alice gets 409.
-			target.payload = map[string]string{"name": "Trips"}
-			return target
-		}, allowed: 409},
-		{http.MethodPost, calendarEventsPath + "/{id}/response"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := calendarEventIsolationTarget(t, f)
-			// A local event has no invitation to answer, so Alice gets 409.
-			target.payload = map[string]string{"status": "accepted"}
-			return target
-		}, allowed: 409},
-		{http.MethodPost, "/api/v1/sync/oauth/authorizations"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := davIsolationTarget(t, f)
-			// A password connection cannot switch to OAuth, so Alice gets 409.
-			target.payload = map[string]string{"application_id": oauthAppIsolationTarget(t, f).id, "connection_id": target.id}
-			return target
-		}, allowed: 409},
-		{http.MethodPut, "/api/v1/admin/sync/oauth-applications/{id}"}:    {target: oauthAppIsolationTarget, adminOnly: true, allowed: 200},
-		{http.MethodDelete, "/api/v1/admin/sync/oauth-applications/{id}"}: {target: oauthAppIsolationTarget, adminOnly: true, allowed: 204},
-		{http.MethodPost, calendarImportsPath + "/preview"}:               {target: calendarImportIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarImportsPath}:                            {target: calendarImportIsolationTarget, allowed: http.StatusAccepted},
-		{http.MethodGet, calendarsPath + "/{id}/export"}:                  {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodGet, calendarEventsPath + "/{id}/export"}:             {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodGet, calendarsPath + "/{id}"}:                         {target: calendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarsPath + "/{id}"}:                       {target: renameCalendarIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath}:                             {target: calendarEventCreateIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodGet, calendarEventsPath + "/{id}"}:                    {target: calendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPatch, calendarEventsPath + "/{id}"}:                  {target: editCalendarEventIsolationTarget, allowed: http.StatusOK},
-		{http.MethodPost, calendarEventsPath + "/{id}/duplicate"}:         {target: duplicateCalendarEventIsolationTarget, allowed: http.StatusCreated},
-		{http.MethodDelete, calendarEventsPath + "/{id}"}:                 {target: calendarEventIsolationTarget, allowed: http.StatusNoContent},
-		{http.MethodGet, calendarSearchPath}:                              {target: calendarIsolationTarget, queryID: "calendar_id", allowed: http.StatusOK},
-		{http.MethodGet, calendarEventsPath + "/{id}/occurrence"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				cal := createCalendarHTTP(t, f)
-				event := createCalendarEventHTTP(t, f, map[string]string{"calendar_id": cal.ID, "icalendar": searchSeries}, "")
-				return isolationTarget{id: event.ID, query: url.Values{
-					"date": {"2027-03-20"}, "recurrence_id": {"2027-03-10T23:30:00Z"},
-				}}
-			}, allowed: http.StatusOK,
-		},
+// isolationRegistry holds the cross-Workspace case for each authenticated
+// operation that takes a resource ID. Each feature registers its cases from
+// init in its own isolation_<feature>_test.go file.
+type isolationRegistry map[isolationOperation]idIsolationCase
 
-		{"GET", contactSearchPath}: {
-			target: contactIsolationTarget(false), queryID: "address_book_id", allowed: 200,
-		},
-		{"GET", addressBooksPath + "/{id}/contacts"}:              {target: contactIsolationTarget(false), allowed: 200},
-		{"POST", addressBooksPath + "/{id}/contacts"}:             {target: contactIsolationTarget(false), allowed: 201},
-		{"POST", addressBooksPath + "/{id}" + contactMergeSuffix}: {target: mergeContactIsolationTarget, allowed: 200},
-		{"GET", contactsPath + "/{id}"}:                           {target: contactIsolationTarget(true), allowed: 200},
-		{"GET", contactsPath + "/{id}/vcard"}:                     {target: contactIsolationTarget(true), allowed: 200},
-		{"GET", contactsPath + "/{id}/photo"}:                     {target: contactPhotoIsolationTarget, allowed: 200},
-		{"PATCH", contactsPath + "/{id}"}:                         {target: contactIsolationTarget(true), allowed: 200},
-		{"DELETE", contactsPath + "/{id}"}:                        {target: contactIsolationTarget(true), allowed: 204},
-		{"GET", contactsPath + "/{id}/groups"}:                    {target: contactIsolationTarget(true), allowed: 200},
-		{"GET", addressBooksPath + "/{id}/groups"}:                {target: contactGroupIsolationTarget(false), allowed: 200},
-		{"POST", addressBooksPath + "/{id}/groups"}:               {target: contactGroupIsolationTarget(false), allowed: 201},
-		{"GET", contactGroupsPath + "/{id}"}:                      {target: contactGroupIsolationTarget(true), allowed: 200},
-		{"PATCH", contactGroupsPath + "/{id}"}:                    {target: contactGroupIsolationTarget(true), allowed: 200},
-		{"DELETE", contactGroupsPath + "/{id}"}:                   {target: contactGroupIsolationTarget(true), allowed: 204},
+var isolationCases = isolationRegistry{}
 
-		{"POST", addressBooksPath + "/{id}/contacts/bulk"}: {target: bulkContactIsolationTarget, allowed: 200},
-		{"GET", addressBooksPath + "/{id}/export"}:         {target: contactIsolationTarget(false), allowed: 200},
-		{"POST", addressBooksPath + "/{id}/dav-exposure"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := contactIsolationTarget(false)(t, f)
-			target.payload = map[string]bool{"dav_exposed": false}
-			return target
-		}, allowed: 200},
-		{"GET", contactsPath + "/{id}/export"}:      {target: contactIsolationTarget(true), allowed: 200},
-		{"GET", contactGroupsPath + "/{id}/export"}: {target: contactGroupIsolationTarget(true), allowed: 200},
+func registerIsolationCases(cases map[isolationOperation]idIsolationCase) {
+	isolationCases.register(cases)
+}
 
-		{"POST", contactsPath + "/import/preview"}: {target: contactImportIsolationTarget, allowed: 200},
-		{"POST", contactsPath + "/import"}:         {target: contactImportIsolationTarget, allowed: 202},
-		{"POST", contactsPath + "/export"}: {target: func(t *testing.T, f isolationFixture) isolationTarget {
-			target := contactIsolationTarget(true)(t, f)
-			target.payload = map[string][]string{"contact_ids": {target.id}}
-			return target
-		}, allowed: 200},
-
-		{http.MethodGet, "/api/v1/jobs/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
-					WorkspaceID: f.alice.WorkspaceID,
-					Kind:        "test.isolation",
-					RunAt:       f.ti.Clock.Now().Add(time.Hour),
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return isolationTarget{id: job.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPost, "/api/v1/drive/jobs/{id}/retry"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				job, err := f.ti.Jobs.Enqueue(t.Context(), jobs.EnqueueInput{
-					WorkspaceID: f.alice.WorkspaceID, Kind: "drive.s3_mutation",
-					RunAt: f.ti.Clock.Now().Add(time.Hour),
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return isolationTarget{id: job.ID}
-			},
-			allowed: http.StatusConflict, // The fixture Workspace is currently local.
-		},
-		{http.MethodGet, driveItemsPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-				return isolationTarget{id: folder.ID}
-			},
-			queryID: "parent_id",
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, driveSearchPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-				return isolationTarget{id: folder.ID, query: url.Values{"q": {"Files"}}}
-			},
-			queryID: "folder_id",
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, driveItemsPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-				return isolationTarget{id: folder.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPut, driveItemsPath + "/{id}/layout"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-				return isolationTarget{id: folder.ID, payload: map[string]string{"layout": "grid"}}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodGet, driveItemsPath + "/{id}/download"}: {
-			target:  driveDownloadIsolationTarget,
-			allowed: http.StatusOK,
-		},
-		{http.MethodHead, driveItemsPath + "/{id}/download"}: {
-			target:  driveDownloadIsolationTarget,
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, driveItemsPath + "/{id}/metadata"}: {
-			target:  driveDownloadIsolationTarget,
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, driveItemsPath + "/{id}/thumbnail"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: seedPreviewBytes(t, f, "isolation.png", makeTestPNG(t, 20, 10)).ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, driveItemsPath + "/{id}/preview"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				data := append(makeTestPNG(t, 24, 12), make([]byte, 10_000_001)...)
-				return isolationTarget{id: seedPreviewBytes(t, f, "isolation-large.png", data).ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, driveItemsPath + "/{id}/content"}: {
-			target:  driveDownloadIsolationTarget,
-			allowed: http.StatusOK,
-		},
-		{http.MethodHead, driveItemsPath + "/{id}/content"}: {
-			target:  driveDownloadIsolationTarget,
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, "/api/v1/drive/downloads"}: {
-			target:  driveDownloadIsolationTarget,
-			queryID: "item_id",
-			allowed: http.StatusOK,
-		},
-		{http.MethodPatch, driveItemsPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveCreateFolder(t, f, "", "Private folder", nil)
-				return isolationTarget{
-					id: folder.ID, payload: map[string]string{"name": "Renamed folder"},
-					assertUnchanged: func(t *testing.T) {
-						current := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, folder.Name)
-						if current.ID != folder.ID {
-							t.Fatalf("denied request changed Drive item identity: %+v", current)
-						}
-					},
-				}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPost, driveItemsPath + "/transfer"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Transfer selection.txt", "private")
-				folder := driveCreateFolder(t, f, "", "Transfer destination", nil)
-				return isolationTarget{id: file.ID, payload: map[string]any{
-					"item_ids": []string{file.ID}, "destination_id": folder.ID, "operation": "move",
-				}}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPut, driveItemsPath + "/stars"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Star selection.txt", "private")
-				return isolationTarget{id: file.ID, payload: map[string]any{"item_ids": []string{file.ID}, "starred": true}}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodPost, driveTrashPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Trash selection.txt", "private")
-				return isolationTarget{id: file.ID, payload: trashSelection(file.ID)}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodPost, driveTrashPath + "/impact"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Trash impact.txt", "private")
-				return isolationTarget{id: file.ID, payload: trashSelection(file.ID)}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPost, sharesAPIPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Share create.txt", "private")
-				return isolationTarget{id: file.ID, payload: map[string]string{"item_id": file.ID, "label": "Private share"}}
-			},
-			allowed: http.StatusCreated,
-		},
-		{http.MethodGet, sharesAPIPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Share list.txt", "private")
-				return isolationTarget{id: file.ID}
-			},
-			queryID: "item_id",
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, sharesAPIPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share get.txt", "private").ID, "Get share")
-				return isolationTarget{id: link.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPost, sharesAPIPath + "/{id}/password/reveal"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Share password.txt", "private")
-				res, raw := doJSONReq(t, f.ti, http.MethodPost, sharesAPIPath, map[string]string{
-					"item_id": file.ID, "password": "an owner-only password",
-				}, f.aliceCookie, sameOriginHeaders(f.ti))
-				assertAccountStatus(t, res, raw, http.StatusCreated, "")
-				return isolationTarget{id: decodeIsolation[shares.ShareLink](t, raw).ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPatch, sharesAPIPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share patch.txt", "private").ID, "Before edit")
-				return isolationTarget{
-					id:      link.ID,
-					payload: map[string]string{"label": "After edit", "password": "an owner-only password"},
-					assertUnchanged: func(t *testing.T) {
-						got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
-						if got.Label != "Before edit" || got.PasswordProtected {
-							t.Fatalf("denied PATCH modified Alice's Share Link: %+v", got)
-						}
-					},
-				}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodDelete, sharesAPIPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				link := createShareLinkForTest(t, f, seedDownloadFile(t, f, "Share revoke.txt", "private").ID, "Before revoke")
-				return isolationTarget{
-					id: link.ID,
-					assertUnchanged: func(t *testing.T) {
-						got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
-						if got.Status != shares.StatusActive {
-							t.Fatalf("denied DELETE revoked Alice's Share Link: %+v", got)
-						}
-					},
-				}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodPost, driveTrashPath + "/{id}/restore"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Restore selection.txt", "private")
-				trashDriveSelection(t, f, file.ID)
-				return isolationTarget{id: file.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodDelete, driveTrashPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				file := seedDownloadFile(t, f, "Purge selection.txt", "private")
-				trashDriveSelection(t, f, file.ID)
-				return isolationTarget{id: file.ID}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodPost, driveUploadPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveItemNamed(t, listDrive(t, f.ti, f.aliceCookie, "").Items, "Files")
-				return isolationTarget{
-					id: folder.ID, query: url.Values{"name": {"private-upload.txt"}},
-					payload: rawRequestBody{contentType: "application/octet-stream", bytes: []byte("private bytes")},
-					assertUnchanged: func(t *testing.T) {
-						if items := listDrive(t, f.ti, f.aliceCookie, "?parent_id="+folder.ID).Items; len(items) != 0 {
-							t.Fatalf("denied uploads changed the private folder: %+v", items)
-						}
-					},
-				}
-			},
-			queryID: "parent_id",
-			allowed: http.StatusCreated,
-		},
-		{http.MethodHead, tusUploadsPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				id := createTUSUploadID(t, f, f.aliceCookie, "", "head-iso.bin", 16, "", "")
-				return isolationTarget{
-					id:      id,
-					headers: map[string]string{"Tus-Resumable": "1.0.0"},
-				}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPatch, tusUploadsPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				id := createTUSUploadID(t, f, f.aliceCookie, "", "patch-iso.bin", 16, "", "")
-				return isolationTarget{
-					id:      id,
-					payload: rawRequestBody{contentType: "application/offset+octet-stream", bytes: []byte("part")},
-					headers: map[string]string{"Tus-Resumable": "1.0.0", "Upload-Offset": "0"},
-					assertUnchanged: func(t *testing.T) {
-						resp, _ := doJSONReq(t, f.ti, http.MethodHead, tusUploadsPath+"/"+id, nil, f.aliceCookie, map[string]string{"Tus-Resumable": "1.0.0"})
-						if resp.StatusCode != http.StatusOK || resp.Header.Get("Upload-Offset") != "0" {
-							t.Fatalf("denied PATCH modified upload offset: status=%d offset=%q", resp.StatusCode, resp.Header.Get("Upload-Offset"))
-						}
-					},
-				}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodDelete, tusUploadsPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				id := createTUSUploadID(t, f, f.aliceCookie, "", "delete-iso.bin", 16, "", "")
-				return isolationTarget{
-					id:      id,
-					headers: map[string]string{"Tus-Resumable": "1.0.0"},
-					assertUnchanged: func(t *testing.T) {
-						resp, _ := doJSONReq(t, f.ti, http.MethodHead, tusUploadsPath+"/"+id, nil, f.aliceCookie, map[string]string{"Tus-Resumable": "1.0.0"})
-						if resp.StatusCode != http.StatusOK {
-							t.Fatalf("denied DELETE removed Alice's upload: status=%d", resp.StatusCode)
-						}
-					},
-				}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodGet, notesSearchPath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
-				return isolationTarget{id: folder.ID, query: url.Values{"q": {"example"}}}
-			},
-			queryID: "folder_id",
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, notesBasePath}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				notes := defaultNoteFolder(t, f.ti, f.aliceCookie)
-				return isolationTarget{id: notes.ID}
-			},
-			queryID: "parent_id",
-			allowed: http.StatusOK,
-		},
-		{http.MethodPut, notesBasePath + "/{id}/pin"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Pin.md"}, nil)
-				return isolationTarget{id: note.ID, payload: map[string]bool{"pinned": true}}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodGet, notesBasePath + "/{id}/metadata"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Metadata.md", "content": "# Private heading"}, nil)
-				return isolationTarget{id: note.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, notesBasePath + "/{id}/related"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Links.md", "content": "[[Private target]]"}, nil)
-				return isolationTarget{id: note.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, notesBasePath + "/{id}/wikilink"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Resolve.md"}, nil)
-				return isolationTarget{id: note.ID, query: url.Values{"target": {"#Private"}}}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, notesBasePath + "/{id}/wikilink-suggestions"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Suggest.md"}, nil)
-				return isolationTarget{id: note.ID, query: url.Values{"q": {"Isolation"}}}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPost, notesBasePath + "/{id}/wikilink"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Create From Link.md"}, nil)
-				return isolationTarget{id: note.ID, payload: map[string]string{"target": "Isolation Created"}}
-			},
-			allowed: http.StatusCreated,
-		},
-		{http.MethodGet, notesBasePath + "/{id}/attachment"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Attachment.md"}, nil)
-				file := successfulUpload(t, f, "", "attachment.txt", []byte("private"), nil)
-				return isolationTarget{id: note.ID, query: url.Values{"item_id": {file.ID}}}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPatch, "/api/v1/me/preferences"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := driveCreateFolder(t, f, "", "Attachment destination", nil)
-				return isolationTarget{id: folder.ID, payload: map[string]any{
-					"notes_attachment_destination": map[string]string{"location": "custom", "folder_id": folder.ID},
-				}}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodGet, notesBasePath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Read.md", "content": "# Secret\n"}, nil)
-				return isolationTarget{id: note.ID}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPost, notesBasePath + "/{id}/template"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				folder := defaultNoteFolder(t, f.ti, f.aliceCookie)
-				templates := driveCreateFolder(t, f, folder.ID, "Isolation Templates", nil)
-				template := createNoteHTTP(t, f, map[string]any{"parent_id": templates.ID, "name": "Template.md", "content": "# {{title}}"}, nil)
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Target.md"}, nil)
-				patchNoteTemplatePreferences(t, f, map[string]string{"notes_templates_folder_id": templates.ID})
-				return isolationTarget{id: note.ID, payload: map[string]string{"template_id": template.ID}}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPut, notesBasePath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Write.md", "content": "original\n"}, nil)
-				return isolationTarget{
-					id:      note.ID,
-					payload: map[string]string{"content": "updated\n"},
-					headers: map[string]string{"If-Match": note.ETag},
-					assertUnchanged: func(t *testing.T) {
-						got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID)
-						if got.Content != "original\n" {
-							t.Fatalf("denied note save mutated bytes: %q", got.Content)
-						}
-					},
-				}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodPatch, notesBasePath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				note := createNoteHTTP(t, f, map[string]any{"name": "Isolation Rename.md", "content": "untouched\n"}, nil)
-				return isolationTarget{
-					id:      note.ID,
-					payload: map[string]string{"name": "Isolation Renamed.md"},
-					headers: map[string]string{"If-Match": note.ETag},
-					assertUnchanged: func(t *testing.T) {
-						got := getNoteHTTP(t, f.ti, f.aliceCookie, note.ID)
-						if got.Name != "Isolation Rename.md" || got.Content != "untouched\n" {
-							t.Fatalf("denied note rename mutated note: %+v", got)
-						}
-					},
-				}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodDelete, sessionPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				cookie, id := f.loginAlice(t)
-				return isolationTarget{id: id, assertUnchanged: func(t *testing.T) {
-					resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me", nil, cookie, nil)
-					assertAccountStatus(t, resp, body, http.StatusOK, "")
-				}}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodPatch, appPasswordPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				credential, _ := f.createAppPassword(t, f.aliceCookie, "before rename", "")
-				return isolationTarget{
-					id: credential.ID, payload: map[string]string{"label": "after rename"},
-					assertUnchanged: func(t *testing.T) { f.assertAppPasswordUnchanged(t, credential.AppPassword) },
-				}
-			},
-			allowed: http.StatusOK,
-		},
-		{http.MethodDelete, appPasswordPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				credential, _ := f.createAppPassword(t, f.aliceCookie, "before revoke", "")
-				return isolationTarget{
-					id:              credential.ID,
-					assertUnchanged: func(t *testing.T) { f.assertAppPasswordUnchanged(t, credential.AppPassword) },
-				}
-			},
-			allowed: http.StatusNoContent,
-		},
-		{http.MethodDelete, adminInvitePath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				res, body := doJSONReq(t, f.ti, http.MethodPost, adminInvitePath,
-					map[string]string{"email": "invite@example.test"}, f.adminCookie, sameOriginHeaders(f.ti))
-				assertAccountStatus(t, res, body, http.StatusCreated, "")
-				return isolationTarget{id: decodeIsolation[auth.Invite](t, body).ID}
-			},
-			adminOnly: true,
-			allowed:   http.StatusNoContent,
-		},
-		{http.MethodPatch, adminUserPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.alice.ID, payload: map[string]string{"status": "active"}}
-			},
-			adminOnly: true,
-			allowed:   http.StatusOK,
-		},
-		{http.MethodGet, adminUserPath + "/{id}/storage"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.alice.ID}
-			},
-			adminOnly: true,
-			allowed:   http.StatusOK,
-		},
-		{http.MethodPut, adminUserPath + "/{id}/storage"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				user := f.createUser(t, "storage-case")
-				return isolationTarget{id: user.ID, payload: map[string]string{"local_root": attachment}}
-			},
-			adminOnly: true,
-			allowed:   http.StatusOK,
-		},
-		{http.MethodGet, adminUserPath + "/{id}/storage/usage"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.alice.ID}
-			},
-			adminOnly: true,
-			allowed:   http.StatusOK,
-		},
-		{http.MethodPatch, adminUserPath + "/{id}/storage/usage"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.alice.ID, payload: map[string]int64{"threshold_bytes": 20}}
-			},
-			adminOnly: true,
-			allowed:   http.StatusOK,
-		},
-		{http.MethodDelete, adminUserPath + "/{id}"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.createUser(t, "spare").ID}
-			},
-			adminOnly: true,
-			allowed:   http.StatusNoContent,
-		},
-		{http.MethodPost, adminUserPath + "/{id}/reset-links"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.alice.ID, payload: map[string]string{"kind": "password"}}
-			},
-			adminOnly: true,
-			allowed:   http.StatusCreated,
-		},
-		{http.MethodPost, adminUserPath + "/{id}/share-links/revoke"}: {
-			target: func(t *testing.T, f isolationFixture) isolationTarget {
-				return isolationTarget{id: f.alice.ID}
-			},
-			adminOnly: true,
-			allowed:   http.StatusNoContent,
-		},
+// register panics on an operation that already has a case, so two features
+// cannot both claim one operation and silently drop a case.
+func (r isolationRegistry) register(cases map[isolationOperation]idIsolationCase) {
+	for operation, test := range cases {
+		if _, ok := r[operation]; ok {
+			panic(fmt.Sprintf("duplicate isolation case for %s %s", operation.method, operation.path))
+		}
+		r[operation] = test
 	}
+}
 
+// isolationCoverageProblems names every discovered operation with no case
+// and every case whose operation is no longer in the contract.
+func isolationCoverageProblems(discovered map[isolationOperation]bool, cases isolationRegistry) []string {
+	var problems []string
 	for operation := range discovered {
 		if _, ok := cases[operation]; !ok {
-			t.Errorf("%s %s needs a cross-Workspace isolation case", operation.method, operation.path)
+			problems = append(problems, fmt.Sprintf("%s %s needs a cross-Workspace isolation case", operation.method, operation.path))
 		}
 	}
 	for operation := range cases {
 		if !discovered[operation] {
-			t.Errorf("stale isolation case for %s %s", operation.method, operation.path)
+			problems = append(problems, fmt.Sprintf("stale isolation case for %s %s", operation.method, operation.path))
 		}
+	}
+	slices.Sort(problems)
+	return problems
+}
+
+func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
+	t.Parallel()
+	discovered := authenticatedIDOperations(t)
+	cases := isolationCases
+	t.Logf("isolation registry: %d operations, %d discovered", len(cases), len(discovered))
+	for _, problem := range isolationCoverageProblems(discovered, cases) {
+		t.Error(problem)
 	}
 	if t.Failed() {
 		t.FailNow()
 	}
 
+	// Made before the fixture, so it is removed after the Instance shuts down.
+	localRoot := t.TempDir()
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(outbound.Network{
 		LookupIP: func(context.Context, string, string) ([]netip.Addr, error) { return nil, nil },
 	}))
+	f.localRoot = localRoot
 	createOrdinaryDriveFolders(t, f)
 	for operation, test := range cases {
 		t.Run(operation.method+" "+operation.path, func(t *testing.T) {
@@ -763,69 +158,48 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 	}
 }
 
-func subscriptionIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	job := submitSubscription(t, f, "https://fixture.example.test/feed", "")
-	doneFeedJob(t, f, job, "failed")
-	for _, connection := range listConnections(t, f, f.aliceCookie) {
-		if connection.JobID == job {
-			return isolationTarget{id: connection.ID, payload: map[string]int{"expected_events": 0}}
+func TestIsolationRegistryRejectsDuplicateOperation(t *testing.T) {
+	t.Parallel()
+	operation := isolationOperation{http.MethodGet, "/api/v1/things/{id}"}
+	registry := isolationRegistry{}
+	registry.register(map[isolationOperation]idIsolationCase{operation: {allowed: http.StatusOK}})
+	defer func() {
+		if got, want := recover(), "duplicate isolation case for GET /api/v1/things/{id}"; got != want {
+			t.Fatalf("second registration: got panic %v, want %q", got, want)
 		}
-	}
-	t.Fatal("subscription not listed")
-	return isolationTarget{}
+		if registry[operation].allowed != http.StatusOK {
+			t.Fatalf("the duplicate replaced the first case: %+v", registry[operation])
+		}
+	}()
+	registry.register(map[isolationOperation]idIsolationCase{operation: {allowed: http.StatusNoContent}})
 }
 
-// davIsolationTarget connects Alice to a CalDAV account. Its first sync fails
-// because the fixture network resolves nothing, which leaves the rows intact.
-func davIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, connectionsPath+"/caldav", map[string]any{
-		"provider": "generic", "server_url": "https://dav.example.test/", "username": "alice@provider.test", "password": "secret",
-		"calendars": []map[string]string{{"href": "https://dav.example.test/calendars/home/", "name": "Home"}},
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	job := jobOf(t, resp, body)
-	awaitSyncJob(t, f, job, "failed")
-	for _, connection := range listConnections(t, f, f.aliceCookie) {
-		if connection.JobID == job {
-			return isolationTarget{id: connection.ID, payload: map[string]int{"expected_events": 0}}
-		}
+func TestIsolationCoverageNamesMissingAndStaleCases(t *testing.T) {
+	t.Parallel()
+	covered := isolationOperation{http.MethodGet, "/api/v1/things/{id}"}
+	missing := isolationOperation{http.MethodDelete, "/api/v1/things/{id}"}
+	stale := isolationOperation{http.MethodPut, "/api/v1/gone/{id}"}
+	registry := isolationRegistry{covered: {}, stale: {}}
+	got := isolationCoverageProblems(map[isolationOperation]bool{covered: true, missing: true}, registry)
+	want := []string{
+		"DELETE /api/v1/things/{id} needs a cross-Workspace isolation case",
+		"stale isolation case for PUT /api/v1/gone/{id}",
 	}
-	t.Fatal("CalDAV connection not listed")
-	return isolationTarget{}
-}
-
-func davCollectionIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	connection := davIsolationTarget(t, f)
-	for _, candidate := range listConnections(t, f, f.aliceCookie) {
-		if candidate.ID == connection.id && len(candidate.Collections) == 1 {
-			return isolationTarget{id: candidate.Collections[0].ID, payload: map[string]int{"expected_events": 0}}
-		}
+	if !slices.Equal(got, want) {
+		t.Fatalf("coverage problems = %q, want %q", got, want)
 	}
-	t.Fatal("CalDAV collection not listed")
-	return isolationTarget{}
-}
-
-func oauthAppIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
-	app := map[string]any{
-		"provider": "fastmail", "name": "Fastmail", "authorization_url": "https://login.example.test/authorize",
-		"token_url": "https://login.example.test/token", "client_id": "outpost", "scopes": "caldav",
+	if problems := isolationCoverageProblems(map[isolationOperation]bool{covered: true}, isolationRegistry{covered: {}}); len(problems) != 0 {
+		t.Fatalf("a fully covered contract reported problems: %q", problems)
 	}
-	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/admin/sync/oauth-applications", app, f.adminCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, 201, "")
-	created := decodeIsolation[httpapi.SyncOAuthApplication](t, body)
-	return isolationTarget{id: created.ID, payload: app, headers: map[string]string{"If-Match": created.ETag}}
 }
 
 func authenticatedIDOperations(t *testing.T) map[isolationOperation]bool {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "go", "run", "../../cmd/outpost", "openapi", "dump")
-	raw, err := cmd.Output()
+	// make check-openapi keeps this committed contract equal to what the
+	// binary serves, so the test reads it instead of building the binary.
+	raw, err := os.ReadFile("../../api/openapi.json")
 	if err != nil {
-		t.Fatalf("outpost openapi dump: %v", err)
+		t.Fatalf("read OpenAPI contract: %v", err)
 	}
 	type securityRequirements []map[string][]string
 	type operation struct {
@@ -1107,6 +481,9 @@ type isolationFixture struct {
 	aliceCookie *http.Cookie
 	bobCookie   *http.Cookie
 	adminCookie *http.Cookie
+	// localRoot is an empty directory that an admin case can attach as a
+	// User's local storage. Only TestOpenAPIWorkspaceIDIsolation sets it.
+	localRoot string
 }
 
 func newIsolationFixture(t *testing.T, opts ...testutil.Option) isolationFixture {
@@ -1184,10 +561,4 @@ func decodeIsolation[T any](t *testing.T, body []byte) T {
 		t.Fatalf("decode %T: %v", value, err)
 	}
 	return value
-}
-
-func calendarImportIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
-	t.Helper()
-	cal := createCalendarHTTP(t, f)
-	return isolationTarget{id: cal.ID, payload: map[string]string{"calendar_id": cal.ID, "icalendar": gardenEvent}}
 }
