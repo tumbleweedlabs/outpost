@@ -36,7 +36,7 @@ func (c *s3Client) putObject(ctx context.Context, key string, src io.ReaderAt, s
 	if size > s3MaxPutSize {
 		return c.putMultipart(ctx, key, src, size, match, headers)
 	}
-	body, hash, err := hashS3Upload(ctx, src, 0, size)
+	_, hash, err := hashS3Upload(ctx, src, 0, size)
 	if err != nil {
 		return err
 	}
@@ -55,11 +55,15 @@ func (c *s3Client) putObject(ctx context.Context, key string, src io.ReaderAt, s
 	} else {
 		setS3WriteCondition(headers, match)
 	}
-	req, err := c.signRequest(ctx, http.MethodPut, key, nil, headers, body, size, hash)
+	uncertain, err := c.doWrite(ctx, "put", func() (*http.Request, error) {
+		return c.signRequest(ctx, http.MethodPut, key, nil, headers, s3UploadBody(src, 0, size), size, hash)
+	}, http.StatusOK)
 	if err != nil {
-		return err
-	}
-	if err := c.doWrite(req, http.StatusOK); err != nil {
+		// A try that failed may still have been stored, so a later try's 412
+		// can describe this write itself. Its mutation token tells the two apart.
+		if uncertain && errors.Is(err, errS3Condition) && mutation != "" && c.confirmMutation(ctx, key, mutation) == nil {
+			return nil
+		}
 		return err
 	}
 	if fallback {
@@ -95,7 +99,15 @@ func hashS3Upload(ctx context.Context, src io.ReaderAt, offset, size int64) (io.
 	if n, err := io.Copy(digest, cancelableCopy{ctx: ctx, input: reader}); err != nil || n != size {
 		return nil, "", errors.Join(err, io.ErrUnexpectedEOF)
 	}
-	return io.NewSectionReader(src, offset, size), hex.EncodeToString(digest.Sum(nil)), nil
+	return s3UploadBody(src, offset, size), hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// s3UploadBody returns an unread request body for each try of an upload.
+func s3UploadBody(src io.ReaderAt, offset, size int64) io.Reader {
+	if size == 0 {
+		return nil
+	}
+	return io.NewSectionReader(src, offset, size)
 }
 
 func (c *s3Client) deleteObject(ctx context.Context, key, match string) error {
@@ -112,11 +124,16 @@ func (c *s3Client) deleteObject(ctx context.Context, key, match string) error {
 	} else {
 		headers.Set("If-Match", quoteS3ETag(match))
 	}
-	req, err := c.newSignedRequest(ctx, http.MethodDelete, key, nil, headers)
-	if err != nil {
-		return err
+	uncertain, err := c.doWrite(ctx, "delete", func() (*http.Request, error) {
+		return c.newSignedRequest(ctx, http.MethodDelete, key, nil, headers)
+	}, http.StatusNoContent)
+	if err != nil && uncertain && (errors.Is(err, ErrNotFound) || errors.Is(err, errS3Condition)) {
+		// An earlier try may have deleted the object already.
+		if _, headErr := c.HeadObject(ctx, key); errors.Is(headErr, ErrNotFound) {
+			return nil
+		}
 	}
-	return c.doWrite(req, http.StatusNoContent)
+	return err
 }
 
 // fallbackWrites reports whether the assignment's last write check found a
@@ -171,19 +188,21 @@ func (c *s3Client) confirmMutation(ctx context.Context, key, mutation string) er
 	return nil
 }
 
-func (c *s3Client) doWrite(req *http.Request, status int) error {
-	resp, err := c.httpClient.Do(req)
+// doWrite sends a write, retrying it as send does. uncertain reports that an
+// earlier try may have been applied, so a refusal can describe that try.
+func (c *s3Client) doWrite(ctx context.Context, op string, build func() (*http.Request, error), status int) (uncertain bool, err error) {
+	resp, uncertain, err := c.send(ctx, op, s3MaxAttempts, build)
 	if err != nil {
-		return errors.Join(ErrUnavailable, err)
+		return uncertain, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == status {
-		return nil
+		return uncertain, nil
 	}
 	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
-		return errS3Condition
+		return uncertain, errS3Condition
 	}
-	return parseS3Error(resp)
+	return uncertain, parseS3Error(resp)
 }
 
 type s3Mutation struct {

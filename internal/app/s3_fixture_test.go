@@ -36,6 +36,7 @@ type fakeS3Server struct {
 	listFail              int
 	beforeWrite           map[string]func()
 	writeFailure          map[string]int
+	writeFailOnce         map[string]int
 	ignoreWriteConditions bool
 	refuseConditions      bool
 	conditionalRefusals   int
@@ -152,6 +153,18 @@ func (f *fakeS3Server) FailWrite(method, key string, status int) {
 		f.writeFailure = make(map[string]int)
 	}
 	f.writeFailure[method+" "+key] = status
+}
+
+// FailWriteOnce answers the next matching write that reaches storage (not one
+// refused by RefuseConditionalWrites) with status, then serves writes again.
+// key "*" matches any key.
+func (f *fakeS3Server) FailWriteOnce(method, key string, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.writeFailOnce == nil {
+		f.writeFailOnce = make(map[string]int)
+	}
+	f.writeFailOnce[method+" "+key] = status
 }
 
 func (f *fakeS3Server) BeforeWrite(method, key string, run func()) {
@@ -453,6 +466,12 @@ func (f *fakeS3Server) serveWrite(w http.ResponseWriter, r *http.Request, bucket
 		f.conditionalRefusals++
 	} else {
 		delete(f.beforeWrite, requestKey)
+		for _, once := range []string{requestKey, r.Method + " *"} {
+			if status := f.writeFailOnce[once]; status != 0 && failure == 0 {
+				failure = status
+				delete(f.writeFailOnce, once)
+			}
+		}
 	}
 	f.mu.Unlock()
 	if refuse {

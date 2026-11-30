@@ -34,15 +34,15 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 	// Decide before staging parts, so a write check that finishes during the
 	// upload can't switch how this upload completes.
 	fallback := c.fallbackWrites()
-	start, err := c.newSignedRequest(ctx, http.MethodPost, key, url.Values{"uploads": {""}}, headers)
-	if err != nil {
-		return err
-	}
 	var initiated struct {
 		XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`
 		UploadID string   `xml:"UploadId"`
 	}
-	if err := c.readMultipartResponse(start, &initiated); err != nil {
+	// Starting an upload is sent once: a retry after a lost answer would
+	// leave an upload behind that nothing aborts.
+	if _, err := c.readMultipartResponse(ctx, "start multipart", 1, func() (*http.Request, error) {
+		return c.newSignedRequest(ctx, http.MethodPost, key, url.Values{"uploads": {""}}, headers)
+	}, &initiated); err != nil {
 		return err
 	}
 	if initiated.UploadID == "" {
@@ -56,23 +56,26 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 		}
 		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		req, err := c.newSignedRequest(abortCtx, http.MethodDelete, key, query, nil)
-		if err == nil {
-			_ = c.doWrite(req, http.StatusNoContent)
-		}
+		_, _ = c.doWrite(abortCtx, "abort multipart", func() (*http.Request, error) {
+			return c.newSignedRequest(abortCtx, http.MethodDelete, key, query, nil)
+		}, http.StatusNoContent)
 	}()
 
 	parts := make([]s3CompletedPart, 0, (size-1)/partSize+1)
 	for offset := int64(0); offset < size; offset += partSize {
 		part := int64(len(parts) + 1)
 		partQuery := url.Values{"uploadId": {initiated.UploadID}, "partNumber": {strconv.FormatInt(part, 10)}}
-		req, err := c.signedUpload(ctx, http.MethodPut, key, partQuery, nil, src, offset, min(partSize, size-offset))
+		length := min(partSize, size-offset)
+		_, hash, err := hashS3Upload(ctx, src, offset, length)
 		if err != nil {
 			return err
 		}
-		resp, err := c.httpClient.Do(req)
+		// Sending a part again replaces it with the same bytes.
+		resp, _, err := c.send(ctx, "upload part", s3MaxAttempts, func() (*http.Request, error) {
+			return c.signRequest(ctx, http.MethodPut, key, partQuery, nil, s3UploadBody(src, offset, length), length, hash)
+		})
 		if err != nil {
-			return errors.Join(ErrUnavailable, err)
+			return err
 		}
 		if resp.StatusCode != http.StatusOK {
 			err = parseS3Error(resp)
@@ -109,15 +112,22 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 	} else {
 		setS3WriteCondition(completeHeaders, match)
 	}
-	request, err := c.signedUpload(ctx, http.MethodPost, key, query, completeHeaders, bytes.NewReader(body), 0, int64(len(body)))
-	if err != nil {
-		return err
-	}
 	var complete struct {
 		ETag    string   `xml:"ETag"`
 		XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
 	}
-	if err := c.readMultipartResponse(request, &complete); err != nil {
+	uncertain, err := c.readMultipartResponse(ctx, "complete multipart", s3MaxAttempts, func() (*http.Request, error) {
+		return c.signedUpload(ctx, http.MethodPost, key, query, completeHeaders, bytes.NewReader(body), 0, int64(len(body)))
+	}, &complete)
+	if err != nil {
+		// A try that failed may have completed the upload, so a later try sees
+		// NoSuchUpload or the condition refusing this write's own object.
+		mutation := headers.Get("X-Amz-Meta-Outpost-Mutation")
+		if uncertain && mutation != "" && (errors.Is(err, ErrNotFound) || errors.Is(err, errS3Condition)) &&
+			c.confirmMutation(ctx, key, mutation) == nil {
+			published = true
+			return nil
+		}
 		return err
 	}
 	published = complete.ETag != ""
@@ -130,24 +140,24 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 	return nil
 }
 
-func (c *s3Client) readMultipartResponse(req *http.Request, result any) error {
-	resp, err := c.httpClient.Do(req)
+func (c *s3Client) readMultipartResponse(ctx context.Context, op string, attempts int, build func() (*http.Request, error), result any) (uncertain bool, err error) {
+	resp, uncertain, err := c.send(ctx, op, attempts, build)
 	if err != nil {
-		return errors.Join(ErrUnavailable, err)
+		return uncertain, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict {
-		return errS3Condition
+		return uncertain, errS3Condition
 	}
 	if resp.StatusCode != http.StatusOK {
-		return parseS3Error(resp)
+		return uncertain, parseS3Error(resp)
 	}
 	// S3 may return HTTP 200 before it detects a completion error. Validate
 	// the XML root and result rather than relying on the status code alone.
 	if err := xml.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(result); err != nil {
-		return errors.Join(ErrUnavailable, err)
+		return uncertain, errors.Join(ErrUnavailable, err)
 	}
-	return nil
+	return uncertain, nil
 }
 
 // Compatible services can honor object PUT conditions while ignoring them
