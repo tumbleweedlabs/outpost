@@ -88,7 +88,14 @@ func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *davS
 			current = stored != nil && card(stored).ETag == push.BaseEtag
 		}
 		if !known {
-			found, err := landedGoogleCreate(ctx, q, client, collection, push)
+			found, err := landedGoogleCreate(ctx, q, collection, push, itemContact,
+				func(href string) (string, bool) { return providersync.GoogleResourceName(people, href) },
+				func(resource, etag string) *providersync.GoogleContact {
+					return &providersync.GoogleContact{ResourceName: resource, ETag: etag}
+				},
+				func() (*providersync.GoogleContact, error) {
+					return client.FindContact(ctx, providersync.CardUID(push.Ical))
+				})
 			if errors.Is(err, errPushMoved) {
 				// Sent next as an edit of the copy the sync attached.
 				result.href, result.etag = people+found.ResourceName, found.ETag
@@ -213,12 +220,8 @@ func createGoogleContact(ctx context.Context, deps Dependencies, client *provide
 	if err != nil {
 		return providersync.RejectedError{Message: err.Error()}
 	}
-	if !push.CreateSent {
-		if err := deps.Store().WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			return q.MarkDAVPushCreateSent(ctx, sqlcgen.MarkDAVPushCreateSentParams{CollectionID: collection.ID, Href: push.Href})
-		}); err != nil {
-			return err
-		}
+	if err := markGoogleCreateSent(ctx, deps, collection, push); err != nil {
+		return err
 	}
 	person, err := client.CreateContact(ctx, body)
 	if err != nil {
@@ -227,27 +230,41 @@ func createGoogleContact(ctx context.Context, deps Dependencies, client *provide
 	return done(person)
 }
 
-// landedGoogleCreate finds a Contact a lost create already put on Google. A
-// sync may have attached it by UID, which moves the change there; otherwise,
-// once a create was sent, Google's contacts are searched for the one
-// carrying the Contact's UID.
-func landedGoogleCreate(ctx context.Context, q *sqlcgen.Queries, client *providersync.GoogleClient, collection sqlcgen.DavCollection,
-	push sqlcgen.DavPush) (*providersync.GoogleContact, error) {
-	stored, err := q.GetDAVCardForItem(ctx, sqlcgen.GetDAVCardForItemParams{
-		CollectionID: collection.ID, Kind: itemContact, ItemID: sql.NullString{String: push.EventID, Valid: true},
+// markGoogleCreateSent records, before a create goes to Google, that it was
+// sent, so that if the answer is lost the next attempt looks for what it
+// created instead of creating it twice.
+func markGoogleCreateSent(ctx context.Context, deps Dependencies, collection sqlcgen.DavCollection, push sqlcgen.DavPush) error {
+	if push.CreateSent {
+		return nil
+	}
+	return deps.Store().WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.MarkDAVPushCreateSent(ctx, sqlcgen.MarkDAVPushCreateSentParams{CollectionID: collection.ID, Href: push.Href})
 	})
-	if err == nil && stored.Href != push.Href {
-		if resource, ok := providersync.GoogleResourceName(client.PeopleBase(), stored.Href); ok {
-			// ETag carries the attached card's version, not Google's.
-			return &providersync.GoogleContact{ResourceName: resource, ETag: stored.Etag}, errPushMoved
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+}
+
+// landedGoogleCreate finds a Contact or Contact Group of kind that a lost
+// create already put on Google. A sync may have attached it by UID at another
+// Google resource, which moves the change there: it returns attached(resource,
+// etag) with errPushMoved, where etag is the attached card's version, not
+// Google's. Otherwise, once a create was sent, find searches Google for the
+// one carrying the card's UID.
+func landedGoogleCreate[T any](ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, push sqlcgen.DavPush, kind string,
+	resourceName func(href string) (string, bool), attached func(resource, etag string) *T, find func() (*T, error)) (*T, error) {
+	stored, err := q.GetDAVCardForItem(ctx, sqlcgen.GetDAVCardForItemParams{
+		CollectionID: collection.ID, Kind: kind, ItemID: sql.NullString{String: push.EventID, Valid: true},
+	})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if err == nil && stored.Href != push.Href {
+		if resource, ok := resourceName(stored.Href); ok {
+			return attached(resource, stored.Etag), errPushMoved
+		}
 	}
 	if !push.CreateSent {
 		return nil, nil
 	}
-	return client.FindContact(ctx, providersync.CardUID(push.Ical))
+	return find()
 }
 
 // deleteGoogleContact deletes a contact Google still has as Outpost last

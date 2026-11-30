@@ -150,8 +150,9 @@ the provider.
 - [ ] The Google label shows as a Contact Group. Creating, renaming and
       deleting a group, and adding or removing a member, in Outpost shows in
       Google, and the other way round. Deleting the group keeps its contacts.
-- [ ] Adding a photo to a Google contact in Outpost is refused, and the
-      contact keeps its Google photo.
+- [ ] Adding or changing the photo of a Google contact, in Outpost or from
+      a native app over CardDAV, is refused, and the contact keeps its Google
+      photo.
 - [ ] Turning on the read-only switch for the account stops Outpost edits
       from reaching Google, and Outpost says why.
 - [ ] Revoking Outpost's access in the Google account makes the connection

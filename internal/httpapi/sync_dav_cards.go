@@ -24,6 +24,12 @@ const (
 	itemGroup   = "group"
 )
 
+// isCard reports whether a queued change carries a Contact or Contact Group
+// card rather than an event, which an older change names with no kind.
+func isCard(kind string) bool {
+	return kind != itemEvent && kind != ""
+}
+
 // cardTarget is the followed collection behind a synced Address Book, whose
 // card changes go to its provider.
 func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.DavCollection, bool, error) {
@@ -239,7 +245,7 @@ func sameRemote(kind, remote, sent string) bool {
 	if kind == itemEvent {
 		return calendar.SameRemote(remote, sent)
 	}
-	if kind == itemGroup && strings.Contains(remote, "\nX-GOOGLE-RESOURCE:contactGroups/") {
+	if kind == itemGroup && strings.HasPrefix(providersync.GoogleCardResource(remote), "contactGroups/") {
 		return sameGoogleGroup(remote, sent)
 	}
 	return contacts.SameRemote(remote, sent)

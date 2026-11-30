@@ -107,17 +107,18 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const activeBook = card?.address_book_id || bookID ||
     (contactID && detail.isPending ? '' : addressBooks[0]?.id || '');
   const groupScope = { userID, bookID: activeBook };
-  const writableSource = addressBooks.find(({ id }) => id === activeBook)?.writable;
+  const sourceBook = addressBooks.find(({ id }) => id === activeBook);
+  const cardBook = card && addressBooks.find(({ id }) => id === card.address_book_id);
+  const writableSource = sourceBook?.writable;
   // A read-only Address Book's Contacts can only be copied out.
   const readOnlySource = writableSource === false;
   // Changes to a synced Address Book also reach its provider.
-  const syncedSource = !!addressBooks.find(({ id }) => id === activeBook)?.sync_connection_id;
-  const readOnlyCard = addressBooks.find(({ id }) => id === card?.address_book_id)?.writable === false;
-  const syncedCard = !!addressBooks.find(({ id }) => id === card?.address_book_id)?.sync_connection_id;
+  const syncedSource = !!sourceBook?.sync_connection_id;
+  const readOnlyCard = cardBook?.writable === false;
+  const syncedCard = !!cardBook?.sync_connection_id;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
-  // Google Contacts takes Contact edits from Outpost, but not yet group or photo changes.
-  const groupsWritable = (bookID?: string) => !!addressBooks.find(({ id }) => id === bookID)?.groups_writable;
-  const photosWritable = (bookID?: string) => !!addressBooks.find(({ id }) => id === bookID)?.photos_writable;
+  // Google Contacts takes Contact and group changes from Outpost, but not yet photo changes.
+  const photosWritable = !!(mode === 'new' ? sourceBook : cardBook)?.photos_writable;
   const selectedIDs = selection.map(({ id }) => id);
   const list = useInfiniteQuery({
     queryKey: [...root, 'list', activeBook, sort, groupID],
@@ -315,7 +316,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 {' '}Show {book.name} to DAV clients
               </label>}
               {book.id === activeBook && exposure.error && <p role="alert">{exposure.error.message}</p>}
-              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.groups_writable}
+              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.writable}
                 synced={!!book.sync_connection_id} select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>
           ))}
@@ -380,7 +381,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {(selection.length > 0 || assignmentGroupID) && (
                 <div className="contact-bulk-assignment">
                   <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
-                  {groupsWritable(activeBook) && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
+                  {writableSource && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
                     initialGroupID={assignmentGroupID} complete={(assigned) => {
                       setSelection((current) => current.filter(({ id }) => !assigned.includes(id)));
                       setAssignmentGroupID('');
@@ -438,7 +439,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             {mode === 'new' || (mode === 'edit' && card) ? (
               <ContactForm key={mode + contactID + ':' + formRevision} card={mode === 'new' ? undefined : card}
                 etag={detail.data?.etag ?? ''} pending={busy} changed={changed}
-                photos={photosWritable(mode === 'new' ? activeBook : card?.address_book_id)}
+                photos={photosWritable}
                 cancel={() => { save.reset(); setMode(undefined); }}
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
             ) : card && (
@@ -450,7 +451,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
                 {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id}
-                  readOnly={!groupsWritable(card.address_book_id)} />}
+                  readOnly={!cardBook?.writable} />}
                 <dl>{card.details?.map((d) => (
                   <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
                     <dd>{d.address
