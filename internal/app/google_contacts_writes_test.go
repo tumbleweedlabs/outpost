@@ -338,8 +338,8 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 }
 
 // TestGoogleContactsBulkImportAndLimitsHTTP sends imports, moves, a merge and
-// a bulk delete on a Google Address Book to Google, and refuses the changes Outpost cannot send to
-// Google yet: Contact Groups and photos.
+// a bulk delete on a Google Address Book to Google, and refuses a photo,
+// which Outpost cannot send to Google yet.
 func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleContactsWriteFixture(t)
@@ -347,17 +347,9 @@ func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 	listed := f.contacts(t)
 	ada, bob := listed["Ada Lovelace"], listed["Bob Byron"]
 
-	// Contact Groups and photos stay as Google has them.
-	resp, body := f.post(t, addressBooksPath+"/"+f.bookID+"/groups", map[string]any{"name": "Locals"})
-	assertAccountStatus(t, resp, body, 409, "contact_groups_read_only")
-	club := bookGroups(t, f.isolationFixture, f.bookID)[0]
-	w.change(t, http.MethodPatch, contactGroupsPath+"/"+club.ID, club.ETag, map[string]string{"name": "Readers"}, 409, "contact_groups_read_only")
-	w.change(t, http.MethodDelete, contactGroupsPath+"/"+club.ID, club.ETag, nil, 409, "contact_groups_read_only")
+	// Photos stay as Google has them.
 	photo := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 	w.change(t, http.MethodPatch, contactsPath+"/"+ada.ID, ada.ETag, map[string]string{"photo": photo}, 409, "contact_photo_read_only")
-	group := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:imported-group\r\nFN:Imported group\r\nN:Imported group;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n"
-	resp, body = f.post(t, contactsPath+"/import/preview", map[string]string{"address_book_id": f.bookID, "vcard": group})
-	assertAccountStatus(t, resp, body, 409, "contact_groups_read_only")
 	if writes := f.peopleWrites(""); len(writes) != 0 {
 		t.Fatalf("a refused change reached Google: %+v", writes)
 	}
@@ -365,7 +357,7 @@ func TestGoogleContactsBulkImportAndLimitsHTTP(t *testing.T) {
 	// An import of Contacts creates them on Google.
 	file := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:import-katherine\r\nFN:Katherine Johnson\r\nN:Johnson;Katherine;;;\r\nTEL;TYPE=WORK:555 010 0300\r\nEND:VCARD\r\n" +
 		"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:import-dorothy\r\nFN:Dorothy Vaughan\r\nN:Vaughan;Dorothy;;;\r\nNOTE:Fortran\r\nEND:VCARD\r\n"
-	resp, body = f.post(t, contactsPath+"/import", map[string]string{"address_book_id": f.bookID, "vcard": file})
+	resp, body := f.post(t, contactsPath+"/import", map[string]string{"address_book_id": f.bookID, "vcard": file})
 	assertAccountStatus(t, resp, body, 202, "")
 	job := decodeIsolation[struct {
 		JobID string `json:"job_id"`
@@ -577,7 +569,7 @@ func TestGoogleContactsReadOnlyAndDetachHTTP(t *testing.T) {
 // create's answer was lost, a contact Google renames, and one Google deleted
 // that the User keeps. It also covers a delete after a change Outpost does
 // not show, an import that names no groups and carries a property Google has
-// no field for, and Contact Groups written over CardDAV.
+// no field for, and a Contact Group written over CardDAV.
 func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	t.Parallel()
 	f := newGoogleContactsWriteFixture(t)
@@ -734,14 +726,17 @@ func TestGoogleContactsRecoveryHTTP(t *testing.T) {
 	card, _ = rawContactVCard(t, f.isolationFixture, ada.ID)
 	assertCardLines(t, "Ada", card, "NICKNAME:Countess", "NOTE:Imported note", "X-SHOE-SIZE:38")
 
-	// Contact Groups stay read-only over CardDAV too.
+	// A Contact Group written over CardDAV reaches Google too.
 	resp, body = f.post(t, addressBooksPath+"/"+f.bookID+"/dav-exposure", map[string]bool{"dav_exposed": true})
 	assertAccountStatus(t, resp, body, 200, "")
 	native := newCardDAVClient(t, f.isolationFixture, f.aliceCookie, "")
 	book := native.contacts + listAddressBooks(t, f.davConnectFixture)[f.bookID].Slug + "/"
 	group := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:native-group\r\nFN:Locals\r\nN:Locals;;;;\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nEND:VCARD\r\n"
-	native.put(t, book+"native-group.vcf", group, map[string]string{"If-None-Match": "*"}, http.StatusForbidden)
-	if writes := f.peopleWrites("contactGroups"); len(writes) != 0 || len(bookGroups(t, f.isolationFixture, f.bookID)) != 1 {
-		t.Fatalf("a CardDAV group write was kept: %+v", writes)
+	native.put(t, book+"native-group.vcf", group, map[string]string{"If-None-Match": "*"}, http.StatusCreated)
+	w.awaitIdle(t)
+	if writes := f.peopleWrites("contactGroups"); len(writes) != 1 || !strings.Contains(jsonOf(writes[0].Body), "native-group") ||
+		f.google.groupByName("Locals") == nil || len(bookGroups(t, f.isolationFixture, f.bookID)) != 2 {
+		t.Fatalf("a CardDAV group write did not reach Google: %+v", writes)
 	}
+	settled(t, "the CardDAV group")
 }

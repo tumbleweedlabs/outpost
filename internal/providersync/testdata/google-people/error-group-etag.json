@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": 400,
+    "message": "Request contact_group.etag is different than the current contact_group.etag. Clear local cache and get the latest contact group.",
+    "status": "FAILED_PRECONDITION"
+  }
+}

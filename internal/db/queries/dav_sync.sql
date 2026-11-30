@@ -269,9 +269,11 @@ ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, 
     summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
+-- Contacts go before Contact Groups, so a group's new members exist on the
+-- provider when the group reaches it.
 -- name: NextDuePush :one
 SELECT * FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
-ORDER BY updated_at, collection_id, href LIMIT 1;
+ORDER BY item_kind = 'group', updated_at, collection_id, href LIMIT 1;
 
 -- name: ListDueDAVPushes :many
 SELECT * FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?;

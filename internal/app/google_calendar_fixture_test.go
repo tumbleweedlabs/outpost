@@ -69,6 +69,7 @@ type googleProvider struct {
 	peopleFailures []googleFailure
 	loseAnswers    int
 	createdPeople  int
+	createdGroups  int
 	// lagFrom, when set, hides writes after that version from sync
 	// listings, as Google can for minutes.
 	lagFrom int
@@ -152,8 +153,13 @@ func (p *googleProvider) removePerson(resourceName string) {
 func (p *googleProvider) setGroups(groups ...map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.version++
 	p.groups = groups
+	for _, group := range groups {
+		if _, ok := group["etag"]; !ok {
+			p.stampGroup(group)
+		}
+	}
+	p.version++
 }
 
 func (p *googleProvider) calendar(id string) *googleFakeCalendar {
@@ -428,10 +434,14 @@ func googleProblem(w http.ResponseWriter, code int, status, reason, message stri
 	}})
 }
 
-// peopleAPI serves people.connections.list and contactGroups.list.
+// peopleAPI serves people.connections.list, people.get, people.batchGet,
+// contactGroups.list and contactGroups.get.
 func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, rest string) {
 	if !p.contactsGranted {
 		googleProblem(w, http.StatusForbidden, "PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes.")
+		return
+	}
+	if p.groupRead(w, req, rest) {
 		return
 	}
 	query := req.URL.Query()
@@ -1068,8 +1078,8 @@ func (p *googleProvider) stampPerson(resourceName string, person *googleFakeCont
 var googlePersonWritable = []string{"addresses", "biographies", "birthdays", "clientData", "emailAddresses", "events", "imClients",
 	"memberships", "names", "nicknames", "organizations", "phoneNumbers", "relations", "urls"}
 
-// peopleWrite serves createContact, updateContact and deleteContact. Called
-// with p.mu held.
+// peopleWrite serves createContact, updateContact and deleteContact, and
+// the contact group writes. Called with p.mu held.
 func (p *googleProvider) peopleWrite(w http.ResponseWriter, req *http.Request, rest string, body map[string]any) {
 	if !p.contactsGranted {
 		googleProblem(w, http.StatusForbidden, "PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes.")
@@ -1160,6 +1170,8 @@ func (p *googleProvider) peopleWrite(w http.ResponseWriter, req *http.Request, r
 		person.deleted, person.version = true, p.version
 		answer(map[string]any{})
 	default:
-		googleError(w, http.StatusNotFound, "Not Found")
+		if !p.groupWrite(w, req, rest, body, answer) {
+			googleError(w, http.StatusNotFound, "Not Found")
+		}
 	}
 }

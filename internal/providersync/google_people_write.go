@@ -145,6 +145,8 @@ func googlePeopleWriteStatus(status int, deleting bool, rejection googleRejectio
 		return ErrPrecondition
 	case status == http.StatusForbidden && rejection.has("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"):
 		return RejectedError{Status: status, Message: "Google only lets Outpost read this account's contacts. Choose Reauthorize in Settings, Sync & DAV, and allow Outpost to change your contacts."}
+	case status == http.StatusConflict && rejection.Error.Status == "ALREADY_EXISTS":
+		return RejectedError{Status: status, Message: "Google Contacts already has a group with this name."}
 	case status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooManyRequests ||
 		status >= 500 || (status == http.StatusForbidden && limited):
 		// 409 is Google's answer to two changes of one account at once.

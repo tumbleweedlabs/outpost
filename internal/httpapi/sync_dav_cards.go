@@ -24,9 +24,9 @@ const (
 	itemGroup   = "group"
 )
 
-// cardTarget is the followed collection behind a synced Address Book, when a
-// change to a card of kind goes to its provider.
-func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, kind string) (sqlcgen.DavCollection, bool, error) {
+// cardTarget is the followed collection behind a synced Address Book, whose
+// card changes go to its provider.
+func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.DavCollection, bool, error) {
 	if off, _ := ctx.Value(davPushOff{}).(bool); off {
 		return sqlcgen.DavCollection{}, false, nil
 	}
@@ -39,14 +39,7 @@ func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, kind
 	if err != nil {
 		return collection, false, err
 	}
-	provider, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: collection.ConnectionID})
-	if err != nil {
-		return collection, false, err
-	}
-	// Google Contact Groups are not sent to Google yet: Outpost refuses
-	// changes to them, and the ones a Contact change implies, such as a
-	// removed member, follow from Google's own copy on the next sync.
-	return collection, provider != googleKind || kind == itemContact, nil
+	return collection, true, nil
 }
 
 // davCard is one Contact or Contact Group as the queue sees it.
@@ -93,7 +86,7 @@ func cardObjectFor(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.D
 // noteCardPut records, in the transaction of a local change, that a card
 // must be uploaded to its provider.
 func noteCardPut(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, item davCard) error {
-	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID, item.kind)
+	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID)
 	if !ok || err != nil {
 		return err
 	}
@@ -111,7 +104,7 @@ func noteCardPut(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, ite
 // stored provider member still points at it. A card that never reached the
 // provider is simply forgotten.
 func noteCardDelete(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, item davCard) error {
-	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID, item.kind)
+	collection, ok, err := cardTarget(ctx, q, item.workspace, item.bookID)
 	if !ok || err != nil {
 		return err
 	}
@@ -155,11 +148,7 @@ func loadCard(ctx context.Context, q *sqlcgen.Queries, item davCard) (string, er
 // some, such as iCloud, require. It is empty for an Address Book that is not
 // synced, whose cards keep their own version.
 func nativeCardVersion(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string, group bool) (string, error) {
-	kind := itemContact
-	if group {
-		kind = itemGroup
-	}
-	if _, ok, err := cardTarget(ctx, q, workspace, bookID, kind); !ok || err != nil {
+	if _, ok, err := cardTarget(ctx, q, workspace, bookID); !ok || err != nil {
 		return "", err
 	}
 	params := sqlcgen.SampleAddressBookCardHeadParams{WorkspaceID: workspace, AddressBookID: bookID}
@@ -249,6 +238,9 @@ func cardSummary(raw string) string {
 func sameRemote(kind, remote, sent string) bool {
 	if kind == itemEvent {
 		return calendar.SameRemote(remote, sent)
+	}
+	if kind == itemGroup && strings.Contains(remote, "\nX-GOOGLE-RESOURCE:contactGroups/") {
+		return sameGoogleGroup(remote, sent)
 	}
 	return contacts.SameRemote(remote, sent)
 }

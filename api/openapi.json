@@ -43,7 +43,7 @@
             "type": "boolean"
           },
           "groups_writable": {
-            "description": "Whether its Contact Groups accept changes. False when writable is false, and for Google Contacts, whose groups Outpost does not change yet.",
+            "description": "Whether its Contact Groups accept changes. False when writable is false.",
             "type": "boolean"
           },
           "id": {

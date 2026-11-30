@@ -396,8 +396,8 @@ func TestGoogleContactsReadOnlyOnWritableAccountHTTP(t *testing.T) {
 	if book = f.collection(t, googleContactsBook); !book.Writable || !book.RemoteWritable {
 		t.Fatalf("full Contacts access should make Google Contacts writable: %+v", book)
 	}
-	if listed := listAddressBooks(t, f.davConnectFixture)[book.AddressBookID]; !listed.Writable || listed.GroupsWritable || listed.PhotosWritable {
-		t.Fatalf("the mirror should take Contact edits but not group or photo changes yet: %+v", listed)
+	if listed := listAddressBooks(t, f.davConnectFixture)[book.AddressBookID]; !listed.Writable || !listed.GroupsWritable || listed.PhotosWritable {
+		t.Fatalf("the mirror should take Contact and group edits but not photo changes yet: %+v", listed)
 	}
 }
 
