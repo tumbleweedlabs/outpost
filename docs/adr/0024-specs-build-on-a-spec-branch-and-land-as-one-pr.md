@@ -36,7 +36,6 @@ So a spec's tickets integrate on a shared branch as they finish, and CI runs whe
 - **Requiring a PR to be up to date with `master`** (the ruleset's strict setting). Every push to `master`, a docs push included, put each open PR behind, and someone had to merge `master` in and pay for another 24-minute pass. Automating that refresh is what the landing queue was for. With one PR per spec, the collision the rule prevents is rare. Turn it back on if `master` breaks from two PRs that passed alone.
 - **GitHub's merge queue.** Not available for this private repository.
 - **The same weight for every ticket** (until Nov 29). Each note from the user became its own ticket, each ticket went to a fresh worker and through the critic, and workers ran whole packages to check a small change. A button change paid for a worker reading the repository, a second model's review and an 11-minute `internal/app` run. The critic stays where it finds real bugs: ten on #293 and seven on #235, both scripts and backend code.
-- **Any number of tickets in parallel, whatever they edit.** #233 was cut before #232 split `web/e2e/smoke.e2e.ts` into one file per feature, so its browser scenarios were written into a file the spec branch no longer has, and merging it means moving them by hand.
 
 ## Consequences
 
