@@ -1,0 +1,546 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { admin, blockExternalRequests, driveMenuItem, expect, post, previewPDF, regularUser, test } from './instance';
+import type { components } from '../src/api/schema';
+
+test.describe('Read-only Share Links', () => {
+  test.use({ driveSeed: admin });
+
+  test('Admin caps and revokes another User’s Share Links without viewing their files', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await post(context, origin, '/admin/users', regularUser);
+    await page.goto('/admin/general');
+    const hours = page.getByLabel('Maximum Share Link lifetime (hours)', { exact: true });
+    await expect(hours).toBeVisible();
+    await hours.fill('2');
+    await page.getByRole('button', { name: 'Save general settings' }).click();
+    await expect(page.getByText('General settings saved.')).toBeVisible();
+
+    const ownerContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      await post(ownerContext, origin, '/auth/login', { identifier: regularUser.email, password: regularUser.password });
+      const owner = await ownerContext.newPage();
+      await owner.goto('/drive');
+      await owner.getByLabel('Files to upload').setInputFiles({
+        name: 'Private governance note.md',
+        mimeType: 'text/markdown',
+        buffer: Buffer.from('# Private governance title\n\nPrivate governance contents'),
+      });
+      const list = owner.getByRole('table', { name: 'Drive list' });
+      await list.getByRole('checkbox', { name: 'Select Private governance note.md', exact: true }).check();
+      await owner.getByRole('button', { name: 'Share', exact: true }).click();
+      const shareDialog = owner.getByTestId('drive-share-dialog');
+      await expect(shareDialog.getByLabel('Expiration')).toHaveValue('never');
+      await expect(shareDialog.getByRole('option', { name: 'Instance maximum (2 hours)' })).toBeAttached();
+      await shareDialog.getByLabel('Link name (optional)').fill('Owner-only link label');
+      await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+      const shareRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Owner-only link label' });
+      await expect(shareRow).toContainText('Expires');
+      const url = new URL((await shareRow.locator('code').textContent())!.trim());
+      const download = '/api/v1/public/shares/' + url.pathname.slice(3) + '/download';
+      expect((await page.request.get(download)).status()).toBe(200);
+
+      await page.goto('/admin');
+      const user = page.getByTestId('admin-user-row').filter({ hasText: regularUser.email });
+      await user.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
+      const confirmation = page.getByRole('dialog', { name: 'Revoke all Share Links?' });
+      await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+      await confirmation.getByRole('button', { name: 'Revoke all Share Links', exact: true }).click();
+      await expect(user.getByRole('status')).toHaveText('Share Links revoked.');
+      expect((await page.request.get(download)).status()).toBe(404);
+      await expect(shareRow).toContainText('Revoked');
+      await expect(page.locator('main')).not.toContainText(/Private governance|Owner-only link label/);
+      await expect(page.locator('main')).not.toContainText(url.pathname);
+    } finally {
+      await ownerContext.close();
+    }
+  });
+
+  test('recipients read an isolated Note and preview shared PDF and video over byte ranges', async ({ context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    const note = [
+      '# Field notes',
+      '',
+      'Shared **read-only** text.',
+      '',
+      '[Other note](Sibling.md) and [[Sibling|Related note]].',
+      '',
+      '![Private picture](private-card.png)',
+      '',
+      '![[private-card.png]]',
+      '',
+      '![External picture](https://example.test/remote.png)',
+      '',
+      '<script>document.body.dataset.rawMarkdown = "executed"</script>',
+      '',
+      '<img src="private-card.png" alt="Raw HTML image">',
+    ].join('\n');
+    await writeFile(join(root, 'Notes', 'Shared.md'), note);
+    const pdf = previewPDF();
+    await writeFile(join(root, 'Notes', 'Shared.pdf'), pdf);
+    await writeFile(join(root, 'Notes', 'Shared.webm'), await readFile(new URL('../../testdata/previews/seek.webm', import.meta.url)));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
+    await writeFile(join(root, 'Notes', 'Shared.png'), Buffer.concat([png, Buffer.alloc(10_000_001)]));
+
+    async function driveItems(parent?: string): Promise<components['schemas']['Item'][]> {
+      const res = await context.request.get(origin + '/api/v1/drive/items' + (parent ? '?parent_id=' + parent : ''));
+      await expect(res).toBeOK();
+      return (await res.json()).items;
+    }
+    const folder = (await driveItems()).find((item) => item.name === 'Notes')!;
+    await expect.poll(async () => (await driveItems(folder.id)).map(({ name }) => name)).toEqual(expect.arrayContaining(['Shared.md', 'Shared.pdf', 'Shared.webm', 'Shared.png']));
+    const items = await driveItems(folder.id);
+    const password = 'private note passphrase';
+    const shareNote = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.md')!.id, password,
+    });
+    const sharePDF = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.pdf')!.id,
+    });
+
+    const shareVideo = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.webm')!.id,
+    });
+
+    const sharePhoto = await post<components['schemas']['ShareLink']>(context, origin, '/shares', {
+      item_id: items.find((item) => item.name === 'Shared.png')!.id,
+    });
+
+    const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const externalRequests = await blockExternalRequests(anon, origin);
+      const recipient = await anon.newPage();
+      const requests: string[] = [];
+      recipient.on('request', (req) => requests.push(new URL(req.url()).pathname));
+      const notePage = new URL(shareNote.url!).pathname;
+      const noteAPI = '/api/v1/public/shares/' + notePage.slice(3);
+      const shell = await recipient.goto(notePage);
+      expect(await shell?.text()).not.toContain('Field notes');
+      await expect(recipient.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
+      expect(requests.filter((path) => path.startsWith(noteAPI + '/'))).toEqual([]);
+      await recipient.getByLabel('Password', { exact: true }).fill(password);
+      await recipient.getByRole('button', { name: 'Unlock' }).click();
+      const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
+      await expect(rendered.getByRole('heading', { name: 'Field notes', exact: true })).toBeVisible();
+      await expect(rendered.locator('strong')).toHaveText('read-only');
+      await expect(rendered.getByText('Other note', { exact: true })).toBeVisible();
+      await expect(rendered.getByText('Related note', { exact: true })).toBeVisible();
+      await expect(rendered.getByText(/Attachment unavailable/)).toHaveCount(3);
+      await expect(rendered.locator('a[href], img, script, iframe, [contenteditable]')).toHaveCount(0);
+      await expect(recipient.locator('body')).not.toHaveAttribute('data-raw-markdown');
+      expect(requests.filter((path) => /private-card|Sibling|\/api\/v1\/drive/.test(path))).toEqual([]);
+      expect(externalRequests).toEqual([]);
+
+      const revoked = await context.request.delete(origin + '/api/v1/shares/' + shareNote.id, { headers: { Origin: origin } });
+      expect(revoked.status()).toBe(204);
+      expect((await anon.request.get(noteAPI + '/content')).status()).toBe(404);
+      await recipient.reload();
+      await expect(recipient.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      await expect(rendered).toHaveCount(0);
+
+      const pdfPage = new URL(sharePDF.url!).pathname;
+      const range = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + pdfPage.slice(3) + '/content') && res.status() === 206);
+      await recipient.goto(pdfPage);
+      expect(Number((await range).headers()['content-length'])).toBeLessThan(pdf.length);
+      await expect(recipient.getByRole('img', { name: 'PDF page 1', exact: true })).toBeVisible();
+      await recipient.getByRole('button', { name: 'Next page' }).click();
+      await expect(recipient.getByText('Page 2 of 2', { exact: true })).toBeVisible();
+
+      const videoPage = new URL(shareVideo.url!).pathname;
+      const videoRange = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + videoPage.slice(3) + '/content') && res.status() === 206);
+      await recipient.goto(videoPage);
+      const videoBytes = await videoRange;
+      expect(new URL(videoBytes.url()).searchParams.get('version')).toBe(videoBytes.headers()['etag']);
+      const player = recipient.getByLabel('Video player for Shared.webm');
+      await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
+      expect(await player.evaluate(async (el: HTMLMediaElement) => {
+        const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
+        el.currentTime = 4;
+        await sought;
+        return el.currentTime;
+      })).toBeCloseTo(4);
+
+      const photoPage = new URL(sharePhoto.url!).pathname;
+      const display = recipient.waitForResponse((res) => res.url().includes('/public/shares/' + photoPage.slice(3) + '/preview') && res.status() === 200);
+      await recipient.goto(photoPage);
+      expect((await display).headers()['content-type']).toBe('image/webp');
+      const image = recipient.getByRole('img', { name: 'Shared.png', exact: true });
+      await expect(image).toHaveAttribute('src', /^blob:/);
+      await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(3);
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test('recipient browses a protected folder and resolves only scoped Note assets', async ({ page, context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    const root = join(dataDir, 'storage', 'users', 'drive-smoke');
+    await mkdir(join(root, 'Notes', 'Field trip'));
+    await mkdir(join(root, 'Notes', 'Attachments'));
+    await writeFile(join(root, 'Notes', 'Field trip', 'Journal.md'), [
+      '# A shared journal',
+      '![Permit](../Attachments/permit.png)',
+      '![[PERMIT.PNG|Permit wiki embed]]',
+      '[Travel plan](../Plan.md)',
+      '[[Plan|Wiki itinerary]]',
+      '[[Meeting 2024.01.05]]',
+      '[Missing](../missing.md)',
+      '![Outside image](../../Files/private.png)',
+      '![Hidden image](../.hidden.png)',
+      '![Remote](https://example.test/remote.png)',
+    ].join('\n\n'));
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU/8AAAAASUVORK5CYII=', 'base64');
+    await writeFile(join(root, 'Notes', 'Attachments', 'permit.png'), png);
+    const largePhoto = 'Large & bright.png';
+    const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGMQb7sIQQxwFgBRgAiV5c0rZAAAAABJRU5ErkJggg==', 'base64');
+    await writeFile(join(root, 'Notes', largePhoto), Buffer.concat([photo, Buffer.alloc(10_000_001)]));
+    await writeFile(join(root, 'Notes', '.hidden.png'), png);
+    await writeFile(join(root, 'Files', 'private.png'), png);
+    await writeFile(join(root, 'Notes', 'Plan.md'), '# Route plan');
+    await writeFile(join(root, 'Notes', 'Meeting 2024.01.05.md'), '# Meeting');
+    await writeFile(join(root, 'Notes', 'Supplies.txt'), 'Pack water');
+    await writeFile(join(root, 'Notes', 'Équipement Straße.txt'), 'Pack water');
+
+    await page.goto('/drive');
+    await page.getByRole('checkbox', { name: 'Select Notes', exact: true }).check();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Share Notes' });
+    await dialog.getByLabel('Password (optional)', { exact: true }).fill('folder recipient password');
+    await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const link = dialog.getByTestId('share-link-row').locator('code');
+    await expect(link).toHaveText(/\/s\/[A-Za-z0-9_-]{22}$/);
+
+    const anon = await browser.newContext({ baseURL: origin, serviceWorkers: 'block', acceptDownloads: true });
+    try {
+      const externalRequests = await blockExternalRequests(anon, origin);
+      const listingRequests: URL[] = [];
+      await anon.route(/\/entries(?:\?|$)/, async (route) => {
+        const url = new URL(route.request().url());
+        listingRequests.push(new URL(route.request().url()));
+        url.searchParams.set('limit', '2');
+        await route.continue({ url: url.href });
+      });
+      const recipient = await anon.newPage();
+      await recipient.goto(new URL((await link.textContent())!.trim()).pathname);
+      await recipient.getByLabel('Password', { exact: true }).fill('folder recipient password');
+      await recipient.getByRole('button', { name: 'Unlock' }).click();
+
+      const filter = recipient.getByLabel('Filter by filename');
+      const loadMore = recipient.getByRole('button', { name: 'Load more' });
+      await expect(loadMore).toBeVisible();
+      const initialRequests = listingRequests.length;
+      await filter.fill('e\u0301QUIPEMENT STRASSE');
+      await expect(recipient.getByText('No filenames match in loaded entries. Load more to keep searching.')).toBeVisible();
+      expect(listingRequests).toHaveLength(initialRequests);
+      const match = recipient.getByRole('link', { name: 'Équipement Straße.txt', exact: true });
+      while (await loadMore.isVisible()) {
+        const nextPage = recipient.waitForResponse((response) => new URL(response.url()).searchParams.has('cursor'));
+        await loadMore.click();
+        await nextPage;
+        await expect(loadMore.and(recipient.locator(':disabled'))).toHaveCount(0);
+      }
+      await expect(match).toBeVisible();
+      await expect(recipient.getByRole('link', { name: 'Plan.md', exact: true })).toHaveCount(0);
+      const pagedRequests = listingRequests.length;
+      await filter.clear();
+      await expect(recipient.getByRole('link', { name: 'Supplies.txt', exact: true })).toBeVisible();
+      expect(listingRequests).toHaveLength(pagedRequests);
+      expect(listingRequests.every((url) => !url.searchParams.has('filter'))).toBe(true);
+      await anon.unroute(/\/entries(?:\?|$)/);
+      await recipient.getByRole('link', { name: 'Field trip', exact: true }).click();
+      await recipient.getByRole('link', { name: 'Journal.md', exact: true }).click();
+      const rendered = recipient.getByRole('article', { name: 'Shared Markdown' });
+      await expect(rendered.getByRole('heading', { name: 'A shared journal' })).toBeVisible();
+      await expect(rendered.getByRole('img', { name: 'Permit', exact: true })).toBeVisible();
+      await expect(rendered.getByRole('img', { name: 'Permit wiki embed', exact: true })).toBeVisible();
+      await expect.poll(() => rendered.getByRole('img', { name: 'Permit', exact: true }).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+      await expect(rendered.getByRole('link', { name: 'Wiki itinerary' })).toBeVisible();
+      await expect(rendered.getByRole('link', { name: 'Meeting 2024.01.05' })).toBeVisible();
+      await expect(rendered.getByText('Missing', { exact: true })).toBeVisible();
+      await expect(rendered.getByRole('link', { name: 'Missing' })).toHaveCount(0);
+      await expect(rendered.getByText(/Attachment unavailable/)).toHaveCount(3);
+      expect(externalRequests).toEqual([]);
+
+      await rendered.getByRole('link', { name: 'Travel plan' }).click();
+      await expect(recipient.getByRole('heading', { name: 'Route plan' })).toBeVisible();
+      const fileDownload = recipient.waitForEvent('download');
+      await recipient.getByRole('link', { name: 'Download file' }).click();
+      const downloaded = await fileDownload;
+      expect(downloaded.suggestedFilename()).toBe('Plan.md');
+      expect(await readFile((await downloaded.path())!, 'utf8')).toBe('# Route plan');
+      await recipient.getByRole('navigation', { name: 'Shared folder path' }).getByRole('link', { name: 'Notes', exact: true }).click();
+      const zip = recipient.waitForEvent('download');
+      await recipient.getByRole('button', { name: 'Download ZIP' }).click();
+      expect((await zip).suggestedFilename()).toBe('Notes.zip');
+
+      const display = recipient.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname.endsWith('/preview') && url.searchParams.get('path') === largePhoto && response.status() === 200;
+      });
+      await recipient.getByRole('link', { name: largePhoto, exact: true }).click();
+      const derived = await display;
+      expect(new URL(derived.url()).searchParams.get('version')).toBeTruthy();
+      expect(derived.headers()['content-type']).toBe('image/webp');
+      await expect(recipient.getByRole('img', { name: largePhoto, exact: true })).toHaveAttribute('src', /^blob:/);
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test('unnamed Share Links follow renames and expire into the read-only Archive', async ({ page, context, browser, origin }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+    await page.goto('/drive');
+    await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Original.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Archive fixture'),
+    });
+    await page.getByRole('checkbox', { name: 'Select Original.txt', exact: true }).check();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    const dialog = page.getByTestId('drive-share-dialog');
+    await dialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const row = dialog.getByTestId('share-link-row');
+    await row.getByRole('button', { name: 'Edit Original.txt', exact: true }).click();
+    const form = dialog.getByRole('form', { name: 'Edit Original.txt', exact: true });
+    await expect(form.getByLabel('Link name', { exact: true })).toHaveValue('');
+    await form.getByLabel('Expiration', { exact: true }).selectOption('1h');
+    await form.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(row).toContainText('Expires');
+    await page.keyboard.press('Escape');
+
+    const response = await context.request.get(origin + '/api/v1/shares?lifecycle=current');
+    await expect(response).toBeOK();
+    const { items: [link] } = await response.json() as { items: components['schemas']['ShareLink'][] };
+    if (!link?.url) throw new Error('Expected a current Share Link with a URL');
+    const ownerURL = origin + '/api/v1/shares/' + link.id;
+    const headers = { Origin: origin };
+    await expect(await context.request.patch(origin + '/api/v1/drive/items/' + link.item_id, {
+      headers, data: { name: 'Renamed.txt' },
+    })).toBeOK();
+    await page.getByRole('link', { name: 'Shared', exact: true }).click();
+    const current = page.getByRole('list', { name: 'Current Share Links' });
+    await expect(current.getByRole('button', { name: 'Copy link for Renamed.txt' })).toBeVisible();
+
+    const recipientPath = new URL(link.url).pathname;
+    const recipient = await browser.newContext({ baseURL: origin });
+    try {
+      expect((await recipient.request.get(recipientPath)).status()).toBe(200);
+      const deadline = new Date(Math.ceil(Date.now() / 1000) * 1000 + 6_000).toISOString().replace('.000Z', 'Z');
+      await expect(await context.request.patch(ownerURL, { headers, data: { expires_at: deadline } })).toBeOK();
+
+      const archive = page.getByRole('region', { name: 'Archive', exact: true });
+      const expired = archive.getByTestId('share-link-row');
+      await expect(expired).toContainText('Renamed.txt', { timeout: 15_000 });
+      await expect(expired).toContainText('Expired');
+      await expect(expired.locator('time').first()).toHaveAttribute('datetime', deadline);
+      await expect(expired.getByRole('button')).toHaveCount(0);
+      await expect(current.getByTestId('share-link-row')).toHaveCount(0);
+      expect((await recipient.request.get(recipientPath)).status()).toBe(404);
+      const revive = await context.request.patch(ownerURL, { headers, data: { clear_expiration: true } });
+      expect(revive.status()).toBe(409);
+      expect((await recipient.request.get(recipientPath)).status()).toBe(404);
+
+      // A later revocation records both events and preserves the original expiry date.
+      expect((await context.request.delete(ownerURL, { headers })).status()).toBe(204);
+      await expect(expired.locator('time')).toHaveCount(2, { timeout: 10_000 });
+      await expect(expired.locator('time').first()).toHaveAttribute('datetime', deadline);
+      await expect(expired).toContainText(/Expired .* · Revoked /);
+    } finally {
+      await recipient.close();
+    }
+  });
+
+  test('owner manages Share Links, recipient unlocks and downloads, and policy and Trash gate access', async ({ page, context, browser, origin, dataDir }) => {
+    await post(context, origin, '/auth/login', { identifier: admin.email, password: admin.password });
+
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await page.goto('/drive');
+    const filesTable = page.getByRole('table', { name: 'Drive list' });
+    await filesTable.getByRole('link', { name: 'Files', exact: true }).dblclick();
+    await page.getByLabel('Files to upload').setInputFiles({
+      name: 'Release notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Share Link v1 payload'),
+    });
+    const list = page.getByRole('table', { name: 'Files list' });
+    await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toBeVisible();
+    const trayToggle = page.getByRole('button', { name: 'Activity & Uploads' });
+    if (await trayToggle.getAttribute('aria-expanded') === 'true') {
+      await trayToggle.click();
+    }
+
+    // Select the file and create the first named link via the Share dialog.
+    await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
+    const shareDialog = page.getByTestId('drive-share-dialog');
+    await expect(shareDialog).toBeVisible();
+    await shareDialog.getByLabel('Link name (optional)').fill('Partner link');
+    const passwordInput = shareDialog.getByLabel('Password (optional)', { exact: true });
+    await shareDialog.getByRole('button', { name: 'Generate password', exact: true }).click();
+    await expect(passwordInput).toHaveValue(/^[0-9a-f]{32}$/);
+    const generated = await passwordInput.inputValue();
+    await shareDialog.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const firstRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner link' });
+    await expect(firstRow).toBeVisible();
+    const firstURL = (await firstRow.locator('code').textContent())?.trim() ?? '';
+    expect(firstURL).toMatch(/\/s\/[A-Za-z0-9_-]{22}$/);
+
+    const created = shareDialog.getByRole('group', { name: 'New Share Link' });
+    await created.getByRole('button', { name: 'Copy link for Partner link' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await created.getByRole('button', { name: 'Copy password for Partner link' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
+    await created.getByRole('button', { name: 'Done' }).click();
+    await firstRow.getByRole('button', { name: 'Copy link for Partner link' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await firstRow.getByRole('button', { name: 'Reveal password', exact: true }).click();
+    await expect(firstRow.locator('code').filter({ hasText: generated })).toBeVisible();
+    await firstRow.getByRole('button', { name: 'Copy password for Partner link' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
+
+    // Age the session while the password is still revealed.
+    const database = new DatabaseSync(join(dataDir, 'outpost.db'));
+    try {
+      database.exec('PRAGMA busy_timeout = 5000');
+      database.prepare('UPDATE sessions SET step_up_at = ?').run(new Date(Date.now() - 16 * 60_000).toISOString());
+    } finally {
+      database.close();
+    }
+    await firstRow.getByRole('button', { name: 'Copy link for Partner link' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await firstRow.getByRole('button', { name: 'Copy password for Partner link' }).click();
+    const verification = page.getByTestId('step-up-dialog');
+    await expect(verification).toBeVisible();
+    await expect(firstRow.getByText(generated, { exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(firstURL);
+    await verification.getByLabel('Current password').fill(admin.password);
+    await verification.getByRole('button', { name: 'Verify and continue' }).click();
+    await expect(firstRow.getByText(generated, { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
+    await firstRow.getByRole('button', { name: 'Hide password', exact: true }).click();
+    await expect(firstRow.getByText(generated, { exact: true })).toHaveCount(0);
+
+    // Edit the first link in place without rotating its URL.
+    await firstRow.getByRole('button', { name: 'Edit Partner link' }).click();
+    await shareDialog.getByLabel('Link name', { exact: true }).fill('Partner review');
+    await shareDialog.getByLabel('Password protection').selectOption('change');
+    await shareDialog.getByLabel('New password', { exact: true }).fill('partner access password');
+    await shareDialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+    const editedRow = shareDialog.getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+    await expect(editedRow).toBeVisible();
+    await expect(editedRow.locator('code')).toHaveText(firstURL);
+    await page.keyboard.press('Escape');
+
+    // Create a second independent link directly from the Details inspector.
+    await page.getByRole('button', { name: 'Details', exact: true }).click();
+    const details = page.getByRole('complementary', { name: 'Details', exact: true });
+    await details.getByRole('button', { name: 'Create Share Link', exact: true }).click();
+    const secondRow = details.getByTestId('share-link-row').filter({ has: page.getByRole('button', { name: 'Copy link for Release notes.txt' }) });
+    await expect(secondRow).toBeVisible();
+    const secondURL = (await secondRow.locator('code').textContent())?.trim() ?? '';
+    expect(secondURL).not.toBe(firstURL);
+
+    // Anonymous recipient opens the first Share Link without an account and downloads bytes.
+    const anonContext = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+    try {
+      const externalRequests = await blockExternalRequests(anonContext, origin);
+      const recipientPage = await anonContext.newPage();
+      const firstPath = new URL(firstURL).pathname;
+      const secondPath = new URL(secondURL).pathname;
+
+      const response = await recipientPage.goto(firstPath);
+      expect(response?.status()).toBe(200);
+      await expect(recipientPage.getByRole('heading', { name: 'Unlock Share Link' })).toBeVisible();
+      await recipientPage.getByLabel('Password', { exact: true }).fill('wrong password');
+      await recipientPage.getByRole('button', { name: 'Unlock' }).click();
+      await expect(recipientPage.getByRole('alert')).toHaveText('Enter the correct password to unlock this Share Link');
+      await recipientPage.getByLabel('Password', { exact: true }).fill('partner access password');
+      await recipientPage.getByRole('button', { name: 'Unlock' }).click();
+      await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      await recipientPage.reload();
+      await expect(recipientPage.getByRole('heading', { name: 'Release notes.txt', exact: true })).toBeVisible();
+      await recipientPage.evaluate(() => {
+        window.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('offline'));
+        window.dispatchEvent(new Event('online'));
+      });
+      const downloadPromise = recipientPage.waitForEvent('download');
+      await recipientPage.getByRole('link', { name: 'Download file' }).click();
+      const download = await downloadPromise;
+      expect(download.suggestedFilename()).toBe('Release notes.txt');
+      const dlResponse = await anonContext.request.get(origin + '/api/v1/public/shares/' + firstPath.slice(3) + '/download');
+      expect(dlResponse.status()).toBe(200);
+      expect(await dlResponse.text()).toBe('Share Link v1 payload');
+
+      // Revoke only the first link; second link continues working.
+      await details.getByRole('button', { name: 'Revoke Partner review' }).click();
+      const currentLinks = details.getByRole('list', { name: 'Current Share Links' });
+      await expect(currentLinks.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toHaveCount(0);
+      const detailsArchive = details.getByRole('region', { name: 'Archive', exact: true });
+      await expect(detailsArchive.getByTestId('share-link-row').filter({ hasText: 'Partner review' })).toContainText('Revoked');
+      await page.getByRole('link', { name: 'Shared', exact: true }).click();
+      const revokedRow = page.getByRole('region', { name: 'Archive', exact: true }).getByTestId('share-link-row').filter({ hasText: 'Partner review' });
+      await expect(revokedRow).toContainText('Revoked');
+      await expect(revokedRow.locator('time').first()).toHaveAttribute('datetime', /T.*Z$/);
+      await expect(revokedRow.getByRole('button')).toHaveCount(0);
+      await expect(revokedRow).toContainText('2 views · 2 downloads', { timeout: 12_000 });
+      await expect(revokedRow).toContainText('Last access');
+      const revokedResponse = await recipientPage.goto(firstPath);
+      expect(revokedResponse?.status()).toBe(404);
+      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      const stillActive = await recipientPage.goto(secondPath);
+      expect(stillActive?.status()).toBe(200);
+
+      // Admin pauses sharing Instance-wide via General settings; recipient sees generic 404.
+      await page.goto('/admin/general');
+      const adminGeneral = page.getByTestId('admin-general');
+      await adminGeneral.getByLabel('Share Links').selectOption('paused');
+      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
+      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      const pausedResponse = await recipientPage.goto(secondPath);
+      expect(pausedResponse?.status()).toBe(404);
+      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+
+      // Admin resumes sharing; second link serves again.
+      await adminGeneral.getByLabel('Share Links').selectOption('enabled');
+      await adminGeneral.getByRole('button', { name: 'Save general settings' }).click();
+      await expect(adminGeneral.getByRole('status')).toHaveText(/General settings saved/);
+      const resumedResponse = await recipientPage.goto(secondPath);
+      expect(resumedResponse?.status()).toBe(200);
+
+      // Owner moves file to Trash -> sees Share Link revocation warning -> confirms -> link revoked permanently.
+      await page.goto('/drive');
+      await page.getByRole('table', { name: 'Drive list' }).getByRole('link', { name: 'Files', exact: true }).dblclick();
+      await list.getByRole('checkbox', { name: 'Select Release notes.txt', exact: true }).check();
+      await (await driveMenuItem(page, 'More', 'Move to Trash')).click();
+      const warning = page.getByTestId('drive-trash-share-warning');
+      await expect(warning).toBeVisible();
+      await expect(warning).toContainText(/permanently revoke 1 active Share Link/i);
+      await expect(warning.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+      await warning.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+      await expect(warning).toHaveCount(0);
+      await expect(list.getByRole('cell', { name: 'Release notes.txt', exact: true })).toHaveCount(0);
+
+      // The unnamed archived link falls back when its target is in Trash.
+      await page.getByRole('link', { name: 'Shared', exact: true }).click();
+      const archive = page.getByRole('region', { name: 'Archive', exact: true });
+      await expect(archive.getByText('Unavailable item', { exact: true })).toBeVisible();
+
+      // Restore from Trash: file returns private and old link stays unavailable.
+      await page.getByRole('link', { name: 'Trash', exact: true }).click();
+      await page.getByRole('button', { name: 'Restore', exact: true }).click();
+      await expect(page.getByText(/Restored to/i)).toBeVisible();
+      const afterRestore = await recipientPage.goto(secondPath);
+      expect(afterRestore?.status()).toBe(404);
+      await expect(recipientPage.getByRole('heading', { name: 'This link is no longer available' })).toBeVisible();
+      expect(externalRequests).toEqual([]);
+    } finally {
+      await anonContext.close();
+    }
+  });
+});
