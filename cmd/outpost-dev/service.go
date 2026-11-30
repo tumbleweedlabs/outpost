@@ -21,7 +21,7 @@ import (
 // serviceLabel names the macOS login service that keeps the live Instance up.
 const serviceLabel = "com.tumbleweedlabs.outpost-dev"
 
-// How long a stopped service gets to let go of the dev data.
+// How long a stopped service gets to shut its backend down and exit.
 const serviceStopTimeout = 20 * time.Second
 
 func servicePlistPath() (string, error) {
@@ -144,15 +144,18 @@ func startService(plistPath string) error {
 	return nil
 }
 
-// stopService unloads the service and waits until its backend has let go of
-// the dev data, which launchctl does not wait for.
+// stopService unloads the service and waits until its runner has gone, which
+// launchctl does not wait for. The runner stops its backend before it lets go
+// of its own lock, so after this the service no longer has the dev data open.
+// Another Outpost may still have it open, and the caller finds that out when
+// it takes the data lock itself.
 func stopService(cfg settings) error {
 	// bootout reports an error when the service is already on its way out.
 	_ = exec.Command("launchctl", "bootout", serviceDomain()+"/"+serviceLabel).Run()
 	deadline := time.Now().Add(serviceStopTimeout)
 	for {
 		if !serviceLoaded() {
-			if lock, err := db.LockDataDir(cfg.DataDir); err == nil {
+			if lock, err := db.LockDataDir(cfg.stateDir()); err == nil {
 				return lock.Close()
 			}
 		}
