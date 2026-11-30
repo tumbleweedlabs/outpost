@@ -48,8 +48,9 @@ func ensureCertificate(cfg settings, host string, now time.Time) (time.Time, err
 		return time.Time{}, err
 	}
 	names := serverNames(host)
-	if current := loadServerCert(cfg); current != nil && serverCertUsable(current, authority, names, now) {
-		return current.NotAfter.Add(-serverCertRenewBefore), nil
+	if current := loadServerCert(cfg); current != nil && now.Before(renewalDue(current, authority)) &&
+		verifyServerCert(current, authority, names, now) == nil {
+		return renewalDue(current, authority), nil
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -78,6 +79,15 @@ func ensureCertificate(cfg settings, host string, now time.Time) (time.Time, err
 	if err != nil {
 		return time.Time{}, fmt.Errorf("issue the server certificate: %w", err)
 	}
+	issued, err := x509.ParseCertificate(der)
+	if err != nil {
+		return time.Time{}, err
+	}
+	// Check the new certificate the way a browser will before Vite is handed
+	// it. An authority that cannot sign for a server fails here, by name.
+	if err := verifyServerCert(issued, authority, names, now); err != nil {
+		return time.Time{}, fmt.Errorf("the certificate authority in %s cannot issue a certificate that browsers accept: %w", cfg.tlsDir(), err)
+	}
 	keyPEM, err := encodeKey(key)
 	if err != nil {
 		return time.Time{}, err
@@ -91,7 +101,17 @@ func ensureCertificate(cfg settings, host string, now time.Time) (time.Time, err
 	if err := writeFileAtomic(cfg.serverCertPath(), chain, 0o644); err != nil {
 		return time.Time{}, err
 	}
-	return template.NotAfter.Add(-serverCertRenewBefore), nil
+	return renewalDue(issued, authority), nil
+}
+
+// renewalDue is when a server certificate is issued again: a while before it
+// expires. A certificate that already lasts as long as its authority is kept
+// to the end, because a new one could last no longer.
+func renewalDue(cert, authority *x509.Certificate) time.Time {
+	if !cert.NotAfter.Before(authority.NotAfter) {
+		return cert.NotAfter
+	}
+	return cert.NotAfter.Add(-serverCertRenewBefore)
 }
 
 // serverNames lists what the server certificate has to cover: the host in the
@@ -135,6 +155,12 @@ func loadOrCreateAuthority(cfg settings, now time.Time) (*x509.Certificate, cryp
 	}
 	if !cert.IsCA {
 		return nil, nil, broken("has a ca.crt that is not a certificate authority")
+	}
+	if cert.KeyUsage != 0 && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, nil, broken("has a ca.crt that is not allowed to sign certificates")
+	}
+	if now.Before(cert.NotBefore) {
+		return nil, nil, broken("is not valid until " + cert.NotBefore.Format("2006-01-02"))
 	}
 	if !now.Before(cert.NotAfter) {
 		return nil, nil, broken("expired on " + cert.NotAfter.Format("2006-01-02"))
@@ -211,19 +237,23 @@ func loadServerCert(cfg settings) *x509.Certificate {
 	return cert
 }
 
-func serverCertUsable(cert, authority *x509.Certificate, names []string, now time.Time) bool {
-	if cert.CheckSignatureFrom(authority) != nil {
-		return false
-	}
-	if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter.Add(-serverCertRenewBefore)) {
-		return false
-	}
+// verifyServerCert checks a server certificate the way a browser that trusts
+// the authority does: the chain, the dates, its use for a server, each name.
+func verifyServerCert(cert, authority *x509.Certificate, names []string, now time.Time) error {
+	roots := x509.NewCertPool()
+	roots.AddCert(authority)
 	for _, name := range names {
-		if cert.VerifyHostname(name) != nil {
-			return false
+		_, err := cert.Verify(x509.VerifyOptions{
+			Roots:       roots,
+			DNSName:     name,
+			CurrentTime: now,
+			KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		})
+		if err != nil {
+			return err
 		}
 	}
-	return true
+	return nil
 }
 
 func publicKeysEqual(a, b crypto.PublicKey) bool {

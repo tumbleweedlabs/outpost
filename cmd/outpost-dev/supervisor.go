@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +58,8 @@ type supervisor struct {
 	// certRenewAt is when the server certificate Vite was started with is due
 	// to be issued again.
 	certRenewAt time.Time
+	// certProblem is the last renewal failure logged, so it is logged once.
+	certProblem string
 }
 
 func newSupervisor(cfg settings, out io.Writer) *supervisor {
@@ -143,7 +146,17 @@ func (s *supervisor) run(ctx context.Context) error {
 				continue
 			}
 			// Vite reads the certificate when it starts, and the certificate
-			// names the address, so a new one of either starts Vite again.
+			// names the address, so a new one of either starts Vite again. The
+			// certificate is made ready first: when that fails, the Instance
+			// stays up as it is and the next check tries again.
+			if _, err := ensureCertificate(s.cfg, host, time.Now()); err != nil {
+				if problem := err.Error(); problem != s.certProblem {
+					s.certProblem = problem
+					s.logf("cannot renew the HTTPS certificate, so the web dev server keeps the one it has: %v", err)
+				}
+				continue
+			}
+			s.certProblem = ""
 			moved := host != s.host
 			s.host = host
 			s.stopVite()
@@ -306,6 +319,8 @@ func (s *supervisor) startVite(ctx context.Context) error {
 	bind := "0.0.0.0"
 	if s.cfg.Host == "localhost" {
 		bind = "localhost"
+	} else if ip := net.ParseIP(s.cfg.Host); ip != nil && ip.To4() == nil {
+		bind = "::"
 	}
 	cmd := exec.Command("node", filepath.Join("node_modules", "vite", "bin", "vite.js"),
 		"--host", bind, "--port", fmt.Sprint(s.cfg.Port), "--strictPort")
@@ -359,7 +374,7 @@ func backendEnv(base []string, cfg settings, host string) []string {
 		switch name {
 		case envDataDir, envHost, envPort, envBackendPort, "OUTPOST_DEV_BACKEND",
 			"OUTPOST_DATA_DIR", "OUTPOST_LISTEN_ADDR", "OUTPOST_PUBLIC_URL",
-			"OUTPOST_TLS_CERT_FILE", "OUTPOST_TLS_KEY_FILE":
+			"OUTPOST_TLS_CERT_FILE", "OUTPOST_TLS_KEY_FILE", "OUTPOST_TRUSTED_PROXIES":
 			continue
 		}
 		env = append(env, entry)
@@ -368,6 +383,9 @@ func backendEnv(base []string, cfg settings, host string) []string {
 		"OUTPOST_DATA_DIR="+cfg.DataDir,
 		"OUTPOST_LISTEN_ADDR="+cfg.backendAddr(),
 		"OUTPOST_PUBLIC_URL="+cfg.publicURL(host),
+		// Vite is the only client of the loopback backend. It says which
+		// requests arrived over HTTPS and from where (web/vite.config.ts).
+		"OUTPOST_TRUSTED_PROXIES=127.0.0.1,::1",
 	)
 }
 
