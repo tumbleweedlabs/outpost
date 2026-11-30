@@ -77,6 +77,7 @@ type Service struct {
 	workspaceRoots sync.Map // Workspace ID -> SQLite-backed localDirectory
 	workspaceS3    sync.Map // Workspace ID -> SQLite-backed s3WorkspaceTarget
 	s3WriteChecks  sync.Map // s3WorkspaceTarget -> *s3WriteCheck
+	s3Locks        s3KeyLocks
 
 	storageUpdates   sync.Mutex // Serialize attachment overlap checks and binding publication.
 	mutationLocksMu  sync.Mutex

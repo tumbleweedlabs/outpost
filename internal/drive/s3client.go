@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -27,6 +28,11 @@ type s3Client struct {
 	cfg        config.S3Settings
 	httpClient *http.Client
 	clock      clock.Clock
+	// mode points at the assignment's write-check result. When it carries
+	// s3NoConditionalWrites, writes take a per-key lock, compare with
+	// HeadObject and then write without If-Match or If-None-Match.
+	mode  *atomic.Uint32
+	locks *s3KeyLocks
 }
 
 type s3Object struct {
