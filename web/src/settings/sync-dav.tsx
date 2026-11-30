@@ -293,7 +293,10 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
         disconnected(`Disconnected ${connection.name}. ` +
           (keep ? `Kept ${affected} as ${local}.` : `Removed the synced copies of ${affected}.`));
       }))}>
-      {count.data && <fieldset disabled={action.pending || count.isFetching}>
+      {/* A background refresh of the count leaves the choice open: the backend
+          refuses a Disconnect whose counts are out of date, and the refetch
+          after that refusal runs inside the pending action. */}
+      {count.data && <fieldset disabled={action.pending}>
         <legend>{affectedItems(count.data.events, count.data.contacts, follows)} affected</legend>
         <label><input type="radio" name="copies" value="remove" defaultChecked /> Remove synced copies from Outpost</label>
         <label><input type="radio" name="copies" value="keep" /> Keep as {local}</label>
@@ -304,7 +307,7 @@ function DisconnectDialog({ connection, userID, close, disconnected }: {
       {action.pending && <p role="status">Disconnecting…</p>}
       <div className="calendar-event-actions">
         <button className="secondary-button" type="button" autoFocus disabled={action.pending} onClick={() => dialog.current?.close()}>Cancel</button>
-        <button className="primary-button" type="submit" disabled={action.pending || count.isFetching || !count.data}>Disconnect</button>
+        <button className="primary-button" type="submit" disabled={action.pending || !count.data}>Disconnect</button>
       </div>
     </form>
   </dialog>;

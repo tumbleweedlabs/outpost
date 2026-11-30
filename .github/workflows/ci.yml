@@ -34,7 +34,8 @@ jobs:
 
   contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # make ci-contract takes 8-9 minutes on GitHub's runners (#298).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
