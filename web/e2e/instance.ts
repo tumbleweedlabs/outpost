@@ -9,11 +9,15 @@ import { createInterface } from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, test as base, type BrowserContext } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
+import type { components } from '../src/api/schema';
 
 const binary = fileURLToPath(new URL('../../outpost', import.meta.url));
 
 type DriveSeed = { email: string; password: string };
+
+export const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
+export const regularUser = { email: 'user@example.test', password: 'outpost smoke user password' };
 
 export const test = base.extend<{
   origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null;
@@ -204,4 +208,37 @@ export async function post<Result = unknown>(context: BrowserContext, origin: st
   });
   await expect(response).toBeOK();
   return response.json();
+}
+
+export async function profile(page: Page) {
+  const response = await page.request.get('/api/v1/me');
+  await expect(response).toBeOK();
+  return response.json() as Promise<components['schemas']['UserProfileResponse']>;
+}
+
+export async function driveMenuItem(page: Page, menu: string, name: string) {
+  await page.getByRole('button', { name: menu, exact: true }).click();
+  return page.getByRole('menuitem', { name, exact: true });
+}
+
+export function previewPDF(): Buffer {
+  const page = (contents: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 120] /Resources << /Font << /F1 8 0 R >> >> /Contents ${contents} 0 R >>`;
+  const stream = (commands: string) => `<< /Length ${commands.length} >>\nstream\n${commands}\nendstream`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
+    page(5), page(7),
+    stream('0 0 1 rg 0 0 160 120 re f 1 1 1 rg BT /F1 14 Tf 40 40 Td (a) Tj ET'),
+    stream('% Padding keeps the cross-reference table outside the first byte range.\n'.repeat(7500)),
+    stream('1 0 0 rg 0 0 160 120 re f'),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>',
+  ];
+  let pdf = '%PDF-1.7\n';
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset.toString().padStart(10, '0') + ' 00000 n \n';
+  });
+  const size = objects.length + 1;
+  return Buffer.from(pdf + `xref\n0 ${size}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
 }
