@@ -3402,6 +3402,10 @@ test('crops, replaces, and removes a Contact photo', async ({ page, context, ori
   await expect(crop).toBeVisible();
   await crop.getByLabel('Horizontal position').press('Home');
   await page.keyboard.press('Escape');
+  // Picking again at once opens a fresh crop dialog.
+  await detail.getByLabel('Replace photo').setInputFiles(newPhoto);
+  await expect(crop).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(crop).toBeHidden();
   await checkPixel(portrait, [0, 0, 255]);
 
