@@ -249,6 +249,9 @@ func TestDriveViewsUpgradeFromReconciliation(t *testing.T) {
 	}
 
 	ti := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir))
+	// The file is moved away and back below; it must still count as missing,
+	// not deleted, when it returns.
+	ti.Instance.Drive().SetLocalMissingGrace(driveMissingHeld)
 	item := driveItemNamed(t, listDrive(t, ti, cookie, "").Items, name)
 	if item.ID != existingID {
 		t.Fatalf("views migration changed item ID: %q, want %q", item.ID, existingID)

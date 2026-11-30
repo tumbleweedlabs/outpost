@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -87,6 +88,8 @@ type Service struct {
 	unavailable      sync.Map // Workspace ID -> failed scan
 	notesUnavailable sync.Map // Workspace ID -> Notes provisioning message
 	indexing         sync.Map // Workspace ID -> pending scan
+
+	localMissingGrace atomic.Int64 // Nanoseconds; zero means LocalMissingGrace.
 
 	scanMu             sync.Mutex
 	scanCtx            context.Context
