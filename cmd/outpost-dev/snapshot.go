@@ -25,6 +25,10 @@ const (
 	dbFileName   = "outpost.db"
 )
 
+// errDataIncomplete marks a restore that stopped after it had started to
+// replace the dev data. The Instance must not start on what is left.
+var errDataIncomplete = errors.New("the restore did not finish and the dev data is incomplete")
+
 // takeSnapshot copies the dev data into a new snapshot and returns its name.
 // It needs the data folder to itself, so the backend must be stopped.
 func takeSnapshot(cfg settings, reason string) (string, error) {
@@ -40,6 +44,13 @@ func takeSnapshot(cfg settings, reason string) (string, error) {
 // newest. It saves the current data as a "pre-restore" snapshot first, so
 // restoring again undoes it.
 func restoreSnapshot(cfg settings, name string) (string, error) {
+	// Lock first, so a snapshot taken elsewhere cannot delete the one chosen.
+	lock, err := lockData(cfg)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+
 	names, err := listSnapshots(cfg)
 	if err != nil {
 		return "", err
@@ -52,33 +63,55 @@ func restoreSnapshot(cfg settings, name string) (string, error) {
 	} else if !slices.Contains(names, name) {
 		return "", fmt.Errorf("no snapshot named %q; `make dev-snapshots` lists them", name)
 	}
-	lock, err := lockData(cfg)
+	source := filepath.Join(cfg.snapshotsDir(), name)
+	restored, err := os.ReadDir(filepath.Join(source, snapshotData))
 	if err != nil {
+		return "", fmt.Errorf("read snapshot %s: %w", name, err)
+	}
+	if len(restored) == 0 {
+		return "", fmt.Errorf("snapshot %s holds no data", name)
+	}
+
+	// Copy the snapshot next to the data first. The data in use is touched
+	// only once that copy is whole, and then only by renames.
+	staging := filepath.Join(cfg.stateDir(), "restore.partial")
+	if err := os.RemoveAll(staging); err != nil {
 		return "", err
 	}
-	defer lock.Close()
-
-	saved, err := snapshotLocked(cfg, "pre-restore", name, time.Now())
-	if err != nil {
-		return "", fmt.Errorf("save the current data before restoring: %w", err)
+	if err := os.MkdirAll(staging, 0o750); err != nil {
+		return "", err
 	}
+	defer os.RemoveAll(staging)
+	for _, entry := range restored {
+		if err := copyTree(filepath.Join(source, snapshotData, entry.Name()), filepath.Join(staging, entry.Name())); err != nil {
+			return "", fmt.Errorf("copy the snapshot (the data is unchanged): %w", err)
+		}
+	}
+
 	entries, err := dataEntries(cfg.DataDir)
 	if err != nil {
 		return "", err
 	}
-	for _, entry := range entries {
-		if err := os.RemoveAll(filepath.Join(cfg.DataDir, entry)); err != nil {
-			return "", fmt.Errorf("clear the data folder (the data from before is in snapshot %s): %w", saved, err)
+	saved := ""
+	if len(entries) > 0 {
+		if saved, err = snapshotLocked(cfg, "pre-restore", name, time.Now()); err != nil {
+			return "", fmt.Errorf("save the current data before restoring (the data is unchanged): %w", err)
 		}
 	}
-	source := filepath.Join(cfg.snapshotsDir(), name)
-	restored, err := dataEntries(filepath.Join(source, snapshotData))
-	if err != nil {
-		return "", err
+	incomplete := func(err error) error {
+		if saved == "" {
+			return fmt.Errorf("%w: %v", errDataIncomplete, err)
+		}
+		return fmt.Errorf("%w; `make dev-restore SNAPSHOT=%s` puts back what was there: %v", errDataIncomplete, saved, err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(cfg.DataDir, entry)); err != nil {
+			return "", incomplete(err)
+		}
 	}
 	for _, entry := range restored {
-		if err := copyTree(filepath.Join(source, snapshotData, entry), filepath.Join(cfg.DataDir, entry)); err != nil {
-			return "", fmt.Errorf("copy the snapshot back (the data from before is in snapshot %s): %w", saved, err)
+		if err := os.Rename(filepath.Join(staging, entry.Name()), filepath.Join(cfg.DataDir, entry.Name())); err != nil {
+			return "", incomplete(err)
 		}
 	}
 	// The snapshot remembers which migrations its data had seen, so the next
@@ -122,11 +155,9 @@ func listSnapshots(cfg settings) ([]string, error) {
 // has a migration this data has not been started with. Dev data is long-lived
 // and migrations only go forward, so the snapshot is the way back when a
 // migration is wrong or the checkout later moves to a branch without it.
-func snapshotBeforeNewMigrations(cfg settings, logf func(string, ...any)) error {
-	current, err := migrationNames(cfg.Repo)
-	if err != nil {
-		return err
-	}
+//
+// current is the migrations in the backend binary about to start.
+func snapshotBeforeNewMigrations(cfg settings, current []string, logf func(string, ...any)) error {
 	recorded, err := os.ReadFile(cfg.seenPath())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

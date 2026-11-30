@@ -67,7 +67,9 @@ func newWatcher(repo string, logf func(string, ...any)) (*watcher, error) {
 		return nil, err
 	}
 	w := &watcher{repo: repo, fs: fsw, changes: make(chan changeKind), done: make(chan struct{}), logf: logf}
-	for _, dir := range []string{repo, filepath.Join(repo, "web")} {
+	// cmd is watched so that cmd/outpost is picked up again after it is
+	// removed and recreated, as a branch switch can do.
+	for _, dir := range []string{repo, filepath.Join(repo, "cmd"), filepath.Join(repo, "web")} {
 		if err := fsw.Add(dir); err != nil {
 			fsw.Close()
 			return nil, err

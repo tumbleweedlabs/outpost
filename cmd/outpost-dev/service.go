@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ func installService(cfg settings, stdout io.Writer) error {
 	if output, err := build.CombinedOutput(); err != nil {
 		return fmt.Errorf("build the runner: %w\n%s", err, output)
 	}
-	plist := renderServicePlist(cfg, runner, os.Getenv("PATH"))
+	plist := renderServicePlist(cfg, runner, os.Environ())
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
 		return err
 	}
@@ -68,7 +69,11 @@ func installService(cfg settings, stdout io.Writer) error {
 			return err
 		}
 	}
-	if err := os.WriteFile(plistPath, plist, 0o644); err != nil {
+	// The file can hold secrets from the shell, such as a storage key.
+	if err := os.Remove(plistPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.WriteFile(plistPath, plist, 0o600); err != nil {
 		return err
 	}
 	if err := startService(plistPath); err != nil {
@@ -116,6 +121,10 @@ func withStoppedInstance(cfg settings, stdout io.Writer, fn func() error) (err e
 		return err
 	}
 	defer func() {
+		if errors.Is(err, errDataIncomplete) {
+			fmt.Fprintln(stdout, "leaving the live Instance stopped; restore the data, then `make dev-install` starts it again")
+			return
+		}
 		fmt.Fprintln(stdout, "starting the live Instance")
 		if startErr := startService(plistPath); startErr != nil && err == nil {
 			err = startErr
@@ -154,10 +163,32 @@ func stopService(cfg settings) error {
 	}
 }
 
-// renderServicePlist writes the launchd job. launchd starts jobs with a bare
-// PATH, so the PATH of the installing shell is recorded for go, node and the
-// media tools.
-func renderServicePlist(cfg settings, runner, path string) []byte {
+// serviceEnv picks what the login service remembers from the installing
+// shell. launchd starts jobs with a bare environment, so PATH is recorded for
+// go, node and the media tools, and every OUTPOST_ setting so the backend is
+// configured as it is under `make dev` in that shell. The runner's own
+// settings come from cfg.
+func serviceEnv(cfg settings, env []string) [][2]string {
+	var kept [][2]string
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		if name == "PATH" || (strings.HasPrefix(name, "OUTPOST_") && !strings.HasPrefix(name, "OUTPOST_DEV_")) {
+			kept = append(kept, [2]string{name, value})
+		}
+	}
+	kept = append(kept,
+		[2]string{envDataDir, cfg.DataDir},
+		[2]string{envHost, cfg.Host},
+		[2]string{envPort, strconv.Itoa(cfg.Port)},
+		[2]string{envBackendPort, strconv.Itoa(cfg.BackendPort)},
+	)
+	sort.Slice(kept, func(i, j int) bool { return kept[i][0] < kept[j][0] })
+	return kept
+}
+
+// renderServicePlist writes the launchd job. env is the environment of the
+// installing shell.
+func renderServicePlist(cfg settings, runner string, env []string) []byte {
 	var out bytes.Buffer
 	text := func(value string) string {
 		var escaped bytes.Buffer
@@ -181,13 +212,7 @@ func renderServicePlist(cfg settings, runner, path string) []byte {
 	str("\t", cfg.Repo)
 	key("\t", "EnvironmentVariables")
 	out.WriteString("\t<dict>\n")
-	for _, variable := range [][2]string{
-		{"PATH", path},
-		{envDataDir, cfg.DataDir},
-		{envHost, cfg.Host},
-		{envPort, strconv.Itoa(cfg.Port)},
-		{envBackendPort, strconv.Itoa(cfg.BackendPort)},
-	} {
+	for _, variable := range serviceEnv(cfg, env) {
 		key("\t\t", variable[0])
 		str("\t\t", variable[1])
 	}

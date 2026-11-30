@@ -46,7 +46,7 @@ check-licenses:
 # with no Docker. UI edits hot-reload and Go edits restart the backend. Its
 # settings are the OUTPOST_DEV_* variables (`go run ./cmd/outpost-dev help`).
 dev:
-	go run ./cmd/outpost-dev run
+	@go build -o bin/outpost-dev ./cmd/outpost-dev && exec bin/outpost-dev run
 
 # Copies of the dev data. `make dev-restore SNAPSHOT=<name>` picks one;
 # without a name it restores the newest.

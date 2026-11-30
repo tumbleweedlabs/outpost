@@ -76,6 +76,8 @@ export default defineConfig({
     allowedHosts: devHostName ? [devHostName] : undefined,
     // Everything the Go server answers outside the SPA goes to the backend, so
     // CalDAV and CardDAV clients and health checks work at the dev address.
-    proxy: Object.fromEntries(backendPaths.map((path) => [path, devBackend])),
+    // The Host header is passed on unchanged: the backend compares it with the
+    // absolute URLs that CalDAV and CardDAV clients send.
+    proxy: Object.fromEntries(backendPaths.map((path) => [path, { target: devBackend, changeOrigin: false }])),
   },
 });

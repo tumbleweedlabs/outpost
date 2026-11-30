@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
 )
 
 // testCheckout makes the smallest folder loadSettings accepts as a checkout.
@@ -196,6 +198,104 @@ func TestWatcherReportsSavedBackendFiles(t *testing.T) {
 	if kinds := <-watch.Changes(); kinds != changeWebDeps {
 		t.Fatalf("after a lock file change: %d", kinds)
 	}
+
+	// cmd/outpost is still watched after it is removed and made again, as a
+	// branch switch can do.
+	if err := os.RemoveAll(filepath.Join(repo, "cmd", "outpost")); err != nil {
+		t.Fatal(err)
+	}
+	if kinds := <-watch.Changes(); kinds != changeBackend {
+		t.Fatalf("after removing cmd/outpost: %d", kinds)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "cmd", "outpost"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if kinds := <-watch.Changes(); kinds != changeBackend {
+		t.Fatalf("after making cmd/outpost again: %d", kinds)
+	}
+	writeFile(t, filepath.Join(repo, "cmd", "outpost", "main.go"), "package main\n")
+	if kinds := <-watch.Changes(); kinds != changeBackend {
+		t.Fatalf("after an edit in the new cmd/outpost: %d", kinds)
+	}
+}
+
+func TestOneRunnerPerDataFolder(t *testing.T) {
+	cfg := testSettings(t, nil)
+	lock, err := db.LockDataDir(cfg.stateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	err = newSupervisor(cfg, io.Discard).run(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("second runner on the same data folder: %v", err)
+	}
+}
+
+func TestBackendRetryDelay(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		previous, uptime time.Duration
+		want             time.Duration
+	}{
+		{"first stop", 0, time.Second, backendRetryMin},
+		{"it had been running fine", 32 * time.Second, backendSettled, backendRetryMin},
+		{"it failed again at once", 4 * time.Second, time.Second, 8 * time.Second},
+		{"it keeps failing", backendRetryMax, 0, backendRetryMax},
+	} {
+		if got := nextRetryDelay(tc.previous, tc.uptime); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRestoreLeavesTheDataAloneWhenTheSnapshotIsBroken(t *testing.T) {
+	cfg := testSettings(t, nil)
+	writeFile(t, filepath.Join(cfg.DataDir, dbFileName), "first")
+	name, err := takeSnapshot(cfg, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(cfg.DataDir, dbFileName), "second")
+
+	// A snapshot folder that has lost its data restores nothing.
+	if err := os.RemoveAll(filepath.Join(cfg.snapshotsDir(), name, snapshotData)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoreSnapshot(cfg, name); err == nil || errors.Is(err, errDataIncomplete) {
+		t.Fatalf("restore of a snapshot with no data: %v", err)
+	}
+	if got := readFile(t, filepath.Join(cfg.DataDir, dbFileName)); got != "second" {
+		t.Fatalf("database after a failed restore = %q", got)
+	}
+	if err := os.Mkdir(filepath.Join(cfg.snapshotsDir(), name, snapshotData), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoreSnapshot(cfg, name); err == nil {
+		t.Fatal("restore of an empty snapshot: no error")
+	}
+	if got := readFile(t, filepath.Join(cfg.DataDir, dbFileName)); got != "second" {
+		t.Fatalf("database after a failed restore = %q", got)
+	}
+}
+
+func TestRestoreIntoAnEmptyDataFolder(t *testing.T) {
+	cfg := testSettings(t, nil)
+	writeFile(t, filepath.Join(cfg.DataDir, dbFileName), "first")
+	name, err := takeSnapshot(cfg, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a restore that stopped halfway leaves behind.
+	if err := os.Remove(filepath.Join(cfg.DataDir, dbFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoreSnapshot(cfg, name); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(cfg.DataDir, dbFileName)); got != "first" {
+		t.Fatalf("database after restore = %q", got)
+	}
 }
 
 func TestSnapshotAndRestore(t *testing.T) {
@@ -353,7 +453,7 @@ func TestSnapshotBeforeNewMigrations(t *testing.T) {
 	if err := os.MkdirAll(cfg.stateDir(), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := snapshotBeforeNewMigrations(cfg, logf); err != nil {
+	if err := snapshotBeforeNewMigrations(cfg, []string{"00001_a.sql"}, logf); err != nil {
 		t.Fatal(err)
 	}
 	if count() != 0 || readFile(t, cfg.seenPath()) != "00001_a.sql\n" {
@@ -362,16 +462,18 @@ func TestSnapshotBeforeNewMigrations(t *testing.T) {
 
 	// With data and nothing new, still no snapshot.
 	writeFile(t, filepath.Join(cfg.DataDir, dbFileName), "data")
-	if err := snapshotBeforeNewMigrations(cfg, logf); err != nil {
+	if err := snapshotBeforeNewMigrations(cfg, []string{"00001_a.sql"}, logf); err != nil {
 		t.Fatal(err)
 	}
 	if count() != 0 {
 		t.Fatalf("no new migration: %d snapshots", count())
 	}
 
-	// A new migration is saved from first.
-	writeFile(t, filepath.Join(migrations, "00002_b.sql"), "-- b\n")
-	if err := snapshotBeforeNewMigrations(cfg, logf); err != nil {
+	// A new migration is saved from first. What counts is the list the
+	// binary was built with, not what the checkout holds by now.
+	writeFile(t, filepath.Join(migrations, "00003_c.sql"), "-- not in the binary\n")
+	both := []string{"00001_a.sql", "00002_b.sql"}
+	if err := snapshotBeforeNewMigrations(cfg, both, logf); err != nil {
 		t.Fatal(err)
 	}
 	names, err := listSnapshots(cfg)
@@ -387,7 +489,7 @@ func TestSnapshotBeforeNewMigrations(t *testing.T) {
 	if got := readFile(t, cfg.seenPath()); got != "00001_a.sql\n00002_b.sql\n" {
 		t.Fatalf("seen migrations = %q", got)
 	}
-	if err := snapshotBeforeNewMigrations(cfg, logf); err != nil {
+	if err := snapshotBeforeNewMigrations(cfg, both, logf); err != nil {
 		t.Fatal(err)
 	}
 	if count() != 1 {
@@ -397,7 +499,12 @@ func TestSnapshotBeforeNewMigrations(t *testing.T) {
 
 func TestServicePlist(t *testing.T) {
 	cfg := testSettings(t, map[string]string{envDataDir: "/srv/dev & co", envHost: "localhost"})
-	plist := renderServicePlist(cfg, "/srv/dev & co/.dev/bin/outpost-dev", "/opt/homebrew/bin:/usr/bin")
+	plist := renderServicePlist(cfg, "/srv/dev & co/.dev/bin/outpost-dev", []string{
+		"PATH=/opt/homebrew/bin:/usr/bin",
+		"HOME=/Users/someone",
+		"OUTPOST_MASTER_KEY_FILE=/keys/dev.key",
+		"OUTPOST_DEV_PORT=9999",
+	})
 
 	// It is well-formed XML, with the awkward path escaped.
 	var values []string
@@ -425,15 +532,20 @@ func TestServicePlist(t *testing.T) {
 		"ProgramArguments": "/srv/dev & co/.dev/bin/outpost-dev",
 		"WorkingDirectory": cfg.Repo,
 		"PATH":             "/opt/homebrew/bin:/usr/bin",
-		envDataDir:         "/srv/dev & co",
-		envHost:            "localhost",
-		envPort:            "5173",
-		envBackendPort:     "18080",
-		"StandardOutPath":  "/srv/dev & co/.dev/dev.log",
+		// Backend settings from the installing shell are kept.
+		"OUTPOST_MASTER_KEY_FILE": "/keys/dev.key",
+		envDataDir:                "/srv/dev & co",
+		envHost:                   "localhost",
+		envPort:                   "5173",
+		envBackendPort:            "18080",
+		"StandardOutPath":         "/srv/dev & co/.dev/dev.log",
 	} {
 		if got := valueAfter(key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
+	}
+	if slices.Contains(values, "HOME") || slices.Contains(values, "9999") {
+		t.Errorf("the plist keeps more of the shell than it should: %v", values)
 	}
 }
 
