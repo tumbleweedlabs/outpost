@@ -101,7 +101,7 @@ func registerContactImport(api huma.API, deps Dependencies) {
 		var report contactImportPreview
 		err = store.ReadTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			if in.Body.AddressBookID != "" {
-				if err := writableAddressBook(ctx, q, p.WorkspaceID, in.Body.AddressBookID); err != nil {
+				if err := importWritable(ctx, q, p.WorkspaceID, in.Body.AddressBookID, entries); err != nil {
 					return err
 				}
 			}
@@ -138,7 +138,7 @@ func registerContactImport(api huma.API, deps Dependencies) {
 		bookID := in.Body.AddressBookID
 		if bookID == "" {
 			bookID = id.MustNew(id.PrefixAddressBook)
-		} else if err := writableAddressBook(ctx, q, p.WorkspaceID, bookID); err != nil {
+		} else if err := importWritable(ctx, q, p.WorkspaceID, bookID, entries); err != nil {
 			return nil, err
 		}
 		raw, err := json.Marshal(contactImportPayload{
@@ -287,7 +287,7 @@ func runContactImport(ctx context.Context, store *db.Store, deps Dependencies, r
 			}); err != nil {
 				return err
 			}
-		} else if err := writableAddressBook(ctx, q, workspace, input.AddressBookID); err != nil {
+		} else if err := importWritable(ctx, q, workspace, input.AddressBookID, entries); err != nil {
 			var p *Problem
 			if errors.As(err, &p) {
 				return errContactImportBook
@@ -451,4 +451,15 @@ func memberDifference(from, excluding []string) []string {
 		}
 	}
 	return remaining
+}
+
+// importWritable checks that an Address Book takes an import: its Contacts
+// and, when the file has any, its Contact Groups.
+func importWritable(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string, entries []contacts.ImportEntry) error {
+	for _, entry := range entries {
+		if entry.Group {
+			return writableGroups(ctx, q, workspace, bookID)
+		}
+	}
+	return writableAddressBook(ctx, q, workspace, bookID)
 }

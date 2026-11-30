@@ -65,6 +65,8 @@ type listedAddressBook struct {
 	Writable         bool
 	SyncConnectionID string `json:"sync_connection_id"`
 	DAVExposed       bool   `json:"dav_exposed"`
+	GroupsWritable   bool   `json:"groups_writable"`
+	PhotosWritable   bool   `json:"photos_writable"`
 }
 
 func listAddressBooks(t *testing.T, f davConnectFixture) map[string]listedAddressBook {

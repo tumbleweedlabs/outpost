@@ -115,6 +115,9 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
   const readOnlyCard = addressBooks.find(({ id }) => id === card?.address_book_id)?.writable === false;
   const syncedCard = !!addressBooks.find(({ id }) => id === card?.address_book_id)?.sync_connection_id;
   const destinations = addressBooks.filter(({ id, writable }) => writable && id !== activeBook);
+  // Google Contacts takes Contact edits from Outpost, but not yet group or photo changes.
+  const groupsWritable = (bookID?: string) => !!addressBooks.find(({ id }) => id === bookID)?.groups_writable;
+  const photosWritable = (bookID?: string) => !!addressBooks.find(({ id }) => id === bookID)?.photos_writable;
   const selectedIDs = selection.map(({ id }) => id);
   const list = useInfiniteQuery({
     queryKey: [...root, 'list', activeBook, sort, groupID],
@@ -312,7 +315,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 {' '}Show {book.name} to DAV clients
               </label>}
               {book.id === activeBook && exposure.error && <p role="alert">{exposure.error.message}</p>}
-              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.writable}
+              {book.id === activeBook && <ContactGroupSidebar scope={groupScope} groupID={groupID} disabled={busy} readOnly={!book.groups_writable}
                 synced={!!book.sync_connection_id} select={selectGroup} addMembers={(id) => { selectGroup(''); setAssignmentGroupID(id); }} />}
             </div>
           ))}
@@ -377,7 +380,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
               {(selection.length > 0 || assignmentGroupID) && (
                 <div className="contact-bulk-assignment">
                   <p role="status">{selection.length ? `${selection.length} selected` : 'Select Contacts to add to the Group.'}</p>
-                  {!readOnlySource && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
+                  {groupsWritable(activeBook) && <GroupAssignment key={assignmentGroupID} scope={groupScope} contactIDs={selectedIDs} bulk disabled={busy}
                     initialGroupID={assignmentGroupID} complete={(assigned) => {
                       setSelection((current) => current.filter(({ id }) => !assigned.includes(id)));
                       setAssignmentGroupID('');
@@ -435,6 +438,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
             {mode === 'new' || (mode === 'edit' && card) ? (
               <ContactForm key={mode + contactID + ':' + formRevision} card={mode === 'new' ? undefined : card}
                 etag={detail.data?.etag ?? ''} pending={busy} changed={changed}
+                photos={photosWritable(mode === 'new' ? activeBook : card?.address_book_id)}
                 cancel={() => { save.reset(); setMode(undefined); }}
                 save={(body, key, ifMatch) => save.mutate({ body, key, ifMatch })} />
             ) : card && (
@@ -446,7 +450,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                 {card.organization && card.organization !== displayName(card) && <p>{card.organization}</p>}
                 {card.department && <p>{card.department}</p>}
                 {mode !== 'delete' && <ContactGroupChips key={card.id} scope={{ userID, bookID: card.address_book_id }} contactID={card.id}
-                  readOnly={readOnlyCard} />}
+                  readOnly={!groupsWritable(card.address_book_id)} />}
                 <dl>{card.details?.map((d) => (
                   <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
                     <dd>{d.address
@@ -590,8 +594,9 @@ function ContactList({ rows, selected, disabled, selection, onToggle, onSelect }
   );
 }
 
-function ContactForm({ card, etag, pending, changed, save, cancel }: {
-  card?: Card; etag: string; pending: boolean; changed: boolean; save: (body: Edit, key: string, ifMatch: string) => void; cancel: () => void;
+function ContactForm({ card, etag, pending, changed, photos, save, cancel }: {
+  card?: Card; etag: string; pending: boolean; changed: boolean; photos: boolean;
+  save: (body: Edit, key: string, ifMatch: string) => void; cancel: () => void;
 }) {
   const [ifMatch] = useState(etag);
   const [originalCard] = useState(card);
@@ -632,8 +637,8 @@ function ContactForm({ card, etag, pending, changed, save, cancel }: {
     <form className="contact-edit" aria-labelledby="edit-contact-heading" onSubmit={submit}>
       <h2 id="edit-contact-heading">{card ? 'Edit Contact' : 'New Contact'}</h2>
       <fieldset disabled={pending}>
-        <ContactPhotoEditor src={photo ?? originalCard?.photo_url}
-          hasPhoto={photo === undefined ? !!originalCard?.has_photo : !!photo} onChange={setPhoto} />
+        {photos && <ContactPhotoEditor src={photo ?? originalCard?.photo_url}
+          hasPhoto={photo === undefined ? !!originalCard?.has_photo : !!photo} onChange={setPhoto} />}
         {identityFields.map(([field, label, autocomplete]) => (
           <div className="contact-identity-field" key={field}>
             <label htmlFor={'contact-' + field}>{label}</label>

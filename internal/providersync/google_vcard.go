@@ -45,7 +45,7 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 	members := make(map[string][]string)
 	objects := make([]Object, 0, len(contacts)+len(userGroups))
 	for _, contact := range contacts {
-		uid := GoogleUID(contact.ResourceName)
+		uid := contact.UID()
 		for _, membership := range contact.Memberships {
 			if _, ok := userGroups[membership.Group()]; ok && !slices.Contains(members[membership.Group()], uid) {
 				members[membership.Group()] = append(members[membership.Group()], uid)
@@ -62,6 +62,11 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 		objects = append(objects, googleCardObject(people+name, googleGroupCard(userGroups[name], members[name])))
 	}
 	return objects
+}
+
+// GoogleContactCard is the card of one contact, as GoogleCards builds it.
+func GoogleContactCard(people string, contact GoogleContact) Object {
+	return googleCardObject(people+contact.ResourceName, googleContactCard(contact, contact.UID()))
 }
 
 func googleCardObject(href, data string) Object {

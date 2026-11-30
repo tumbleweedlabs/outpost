@@ -266,6 +266,7 @@ type DavPush struct {
 	UpdatedAt     string `json:"updated_at"`
 	Overrides     int64  `json:"overrides"`
 	ItemKind      string `json:"item_kind"`
+	CreateSent    bool   `json:"create_sent"`
 }
 
 type DriveFolderLayout struct {

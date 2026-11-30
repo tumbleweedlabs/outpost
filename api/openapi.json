@@ -42,11 +42,19 @@
             "description": "Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden.",
             "type": "boolean"
           },
+          "groups_writable": {
+            "description": "Whether its Contact Groups accept changes. False when writable is false, and for Google Contacts, whose groups Outpost does not change yet.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "photos_writable": {
+            "description": "Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts.",
+            "type": "boolean"
           },
           "slug": {
             "type": "string"
@@ -65,7 +73,9 @@
           "name",
           "slug",
           "writable",
-          "dav_exposed"
+          "dav_exposed",
+          "groups_writable",
+          "photos_writable"
         ],
         "type": "object"
       },

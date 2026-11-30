@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
@@ -21,16 +22,41 @@ const googleSendUpdates = "all"
 type googleRejection struct {
 	Error struct {
 		Message string `json:"message"`
+		Status  string `json:"status"`
 		Errors  []struct {
 			Reason string `json:"reason"`
 		} `json:"errors"`
+		Details []struct {
+			Reason string `json:"reason"`
+		} `json:"details"`
 	} `json:"error"`
+}
+
+// has reports whether the error names one of reasons, in the legacy errors
+// list or the newer details.
+func (r googleRejection) has(reasons ...string) bool {
+	for _, e := range r.Error.Errors {
+		if slices.Contains(reasons, e.Reason) {
+			return true
+		}
+	}
+	for _, d := range r.Error.Details {
+		if slices.Contains(reasons, d.Reason) {
+			return true
+		}
+	}
+	return false
 }
 
 // write sends one Calendar API change. A JSON body is sent when body is not
 // nil; out receives the decoded answer when it is not nil. Deleting something
 // Google no longer has counts as done.
 func (c *GoogleClient) write(ctx context.Context, method, target string, query url.Values, ifMatch string, body, out any) error {
+	return c.send(ctx, googleCalendarService, method, target, query, ifMatch, body, out)
+}
+
+// send makes one change on service, which picks how a refusal reads.
+func (c *GoogleClient) send(ctx context.Context, service, method, target string, query url.Values, ifMatch string, body, out any) error {
 	u, err := url.Parse(target)
 	if err != nil || !c.scope.Allows(u) {
 		return ErrOutOfScope
@@ -77,12 +103,15 @@ func (c *GoogleClient) write(ctx context.Context, method, target string, query u
 			return nil
 		}
 		if err := json.Unmarshal(data, out); err != nil {
-			return errors.New("Google Calendar sent an unreadable response.")
+			return errors.New(service + " sent an unreadable response.")
 		}
 		return nil
 	}
 	var rejection googleRejection
 	_ = json.Unmarshal(data, &rejection)
+	if service == googleContactsService {
+		return googlePeopleWriteStatus(resp.StatusCode, method == http.MethodDelete, rejection)
+	}
 	return googleWriteStatus(resp.StatusCode, method == http.MethodDelete, rejection)
 }
 
