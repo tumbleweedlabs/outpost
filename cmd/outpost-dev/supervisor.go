@@ -54,6 +54,9 @@ type supervisor struct {
 
 	vite     *exec.Cmd
 	viteDone chan error
+	// certRenewAt is when the server certificate Vite was started with is due
+	// to be issued again.
+	certRenewAt time.Time
 }
 
 func newSupervisor(cfg settings, out io.Writer) *supervisor {
@@ -91,6 +94,7 @@ func (s *supervisor) run(ctx context.Context) error {
 
 	s.refreshBackend(ctx, true)
 	s.logf("live at %s (data in %s)", s.cfg.publicURL(s.host), s.cfg.DataDir)
+	s.logf("the address uses a self-signed certificate; trust %s once on a device to stop its browser warning", s.cfg.authorityCertPath())
 
 	hostCheck := time.NewTicker(hostCheckInterval)
 	defer hostCheck.Stop()
@@ -134,8 +138,19 @@ func (s *supervisor) run(ctx context.Context) error {
 				s.refreshBackend(ctx, true)
 			}
 		case <-hostCheck.C:
-			if host := s.cfg.resolveHost(); host != s.host {
-				s.host = host
+			host := s.cfg.resolveHost()
+			if host == s.host && time.Now().Before(s.certRenewAt) {
+				continue
+			}
+			// Vite reads the certificate when it starts, and the certificate
+			// names the address, so a new one of either starts Vite again.
+			moved := host != s.host
+			s.host = host
+			s.stopVite()
+			if err := s.startVite(ctx); err != nil {
+				return err
+			}
+			if moved {
 				s.logf("network address changed; now live at %s", s.cfg.publicURL(host))
 				// Only a backend that is running moves to the new address. One
 				// that is held back, or waiting to be retried, picks it up when
@@ -283,6 +298,11 @@ func (s *supervisor) startVite(ctx context.Context) error {
 			return fmt.Errorf("install web dependencies: %w", err)
 		}
 	}
+	renewAt, err := ensureCertificate(s.cfg, s.host, time.Now())
+	if err != nil {
+		return fmt.Errorf("prepare the HTTPS certificate: %w", err)
+	}
+	s.certRenewAt = renewAt
 	bind := "0.0.0.0"
 	if s.cfg.Host == "localhost" {
 		bind = "localhost"
@@ -293,6 +313,8 @@ func (s *supervisor) startVite(ctx context.Context) error {
 	cmd.Env = append(os.Environ(),
 		"OUTPOST_DEV_BACKEND="+s.cfg.backendURL(),
 		envHost+"="+s.host,
+		"OUTPOST_DEV_TLS_CERT="+s.cfg.serverCertPath(),
+		"OUTPOST_DEV_TLS_KEY="+s.cfg.serverKeyPath(),
 	)
 	cmd.Stdout = s.out.prefixed("[web] ")
 	cmd.Stderr = s.out.prefixed("[web] ")
@@ -327,15 +349,17 @@ func stopProcess(cmd *exec.Cmd, done <-chan error, timeout time.Duration) {
 }
 
 // backendEnv builds the backend's environment. The runner decides the data
-// folder and addresses; every other OUTPOST_ setting passes through, so storage
-// or log settings exported in the shell still apply.
+// folder and addresses, and Vite answers HTTPS in front of a plain-HTTP
+// backend; every other OUTPOST_ setting passes through, so storage or log
+// settings exported in the shell still apply.
 func backendEnv(base []string, cfg settings, host string) []string {
 	env := make([]string, 0, len(base)+3)
 	for _, entry := range base {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
 		case envDataDir, envHost, envPort, envBackendPort, "OUTPOST_DEV_BACKEND",
-			"OUTPOST_DATA_DIR", "OUTPOST_LISTEN_ADDR", "OUTPOST_PUBLIC_URL":
+			"OUTPOST_DATA_DIR", "OUTPOST_LISTEN_ADDR", "OUTPOST_PUBLIC_URL",
+			"OUTPOST_TLS_CERT_FILE", "OUTPOST_TLS_KEY_FILE":
 			continue
 		}
 		env = append(env, entry)

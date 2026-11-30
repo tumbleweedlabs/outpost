@@ -82,7 +82,7 @@ func TestLoadSettings(t *testing.T) {
 		if cfg.DataDir != "/srv/dev" || cfg.Host != "dev.example" || cfg.Port != 6000 || cfg.BackendPort != 6001 {
 			t.Fatalf("settings = %+v", cfg)
 		}
-		if got := cfg.publicURL(cfg.resolveHost()); got != "http://dev.example:6000" {
+		if got := cfg.publicURL(cfg.resolveHost()); got != "https://dev.example:6000" {
 			t.Fatalf("publicURL = %q", got)
 		}
 	})
@@ -128,6 +128,9 @@ func TestBackendEnv(t *testing.T) {
 		"OUTPOST_DATA_DIR=/elsewhere",
 		"OUTPOST_PUBLIC_URL=https://example.test",
 		"OUTPOST_LISTEN_ADDR=:9",
+		// Vite answers HTTPS; the backend behind it stays on plain HTTP.
+		"OUTPOST_TLS_CERT_FILE=/keys/tls.crt",
+		"OUTPOST_TLS_KEY_FILE=/keys/tls.key",
 		"OUTPOST_DEV_HOST=auto",
 		"OUTPOST_LOG_LEVEL=debug",
 	}, cfg, "10.0.0.5")
@@ -136,7 +139,7 @@ func TestBackendEnv(t *testing.T) {
 		"OUTPOST_LOG_LEVEL=debug",
 		"OUTPOST_DATA_DIR=/srv/dev",
 		"OUTPOST_LISTEN_ADDR=127.0.0.1:18080",
-		"OUTPOST_PUBLIC_URL=http://10.0.0.5:5173",
+		"OUTPOST_PUBLIC_URL=https://10.0.0.5:5173",
 	}
 	if !slices.Equal(env, want) {
 		t.Fatalf("backendEnv =\n%s\nwant\n%s", strings.Join(env, "\n"), strings.Join(want, "\n"))
@@ -308,6 +311,7 @@ func TestSnapshotAndRestore(t *testing.T) {
 	writeFile(t, filepath.Join(cfg.DataDir, "storage", "ab", "blob"), "blob one")
 	writeFile(t, cfg.seenPath(), "00001_a.sql\n")
 	writeFile(t, filepath.Join(cfg.binDir(), "outpost"), "binary")
+	writeFile(t, cfg.authorityCertPath(), "authority")
 
 	name, err := takeSnapshot(cfg, "manual")
 	if err != nil {
@@ -355,6 +359,9 @@ func TestSnapshotAndRestore(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(cfg.binDir(), "outpost")); got != "binary" {
 		t.Fatalf("the runner's own files changed: %q", got)
+	}
+	if got := readFile(t, cfg.authorityCertPath()); got != "authority" {
+		t.Fatalf("the certificate authority changed: %q", got)
 	}
 
 	// The restore saved what it replaced, so restoring that undoes it.

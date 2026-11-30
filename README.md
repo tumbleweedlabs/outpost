@@ -19,9 +19,9 @@ run without Node or generated assets.
 ### Live development
 
 `make dev` runs a live Instance with no Docker: the Go backend and the Vite
-dev server behind one address. It prints the address, which by default uses
-this machine's network IP on port 5173 so a phone or another computer can
-open it too. A UI edit shows in the browser as you save. A Go edit rebuilds
+dev server behind one HTTPS address. It prints the address, which by default
+uses this machine's network IP on port 5173 so a phone or another computer
+can open it too. A UI edit shows in the browser as you save. A Go edit rebuilds
 and restarts the backend in a few seconds; if the build fails, the previous
 backend keeps running and the error is printed. A backend that stops by
 itself is started again. It needs Go and Node. Previews use `ffmpeg`, `vips` and `pdftoppm` when they are installed.
@@ -32,6 +32,19 @@ seen, `make dev` saves a snapshot of the whole folder. `make dev-snapshot`
 saves one by hand, `make dev-snapshots` lists them, and `make dev-restore`
 puts the newest back (`SNAPSHOT=<name>` for another). The five newest are
 kept. Stop a `make dev` running in a terminal before you snapshot or restore.
+
+The address is always HTTPS, with a certificate `make dev` signs itself, so
+sessions, cookies and origin checks behave as they do on a real Instance.
+The first run makes a certificate authority in
+`~/outpost-dev-data/.dev/tls` (`ca.crt` and `ca.key`) and keeps it for good:
+restarts, restores and a new network address all reuse it, and only the
+server certificate is issued again. A browser warns about the address until
+its device trusts `ca.crt`. Trust it once per device: on macOS, add it to
+Keychain Access and set it to "Always Trust"; on iOS, install it as a
+profile, then turn it on under Settings → General → About → Certificate
+Trust Settings. To reuse an authority your devices already trust, put its
+`ca.crt` and `ca.key` in that folder before the first run. `make dev` uses
+an authority it finds there and never replaces one.
 
 On macOS, `make dev-install` starts the live Instance at login from the
 checkout it is run in and keeps it running. `make dev-logs` follows its log
@@ -49,13 +62,14 @@ service installed, `make dev` needs its own `OUTPOST_DEV_DATA_DIR` and ports.
 | `OUTPOST_DEV_BACKEND_PORT` | `18080`              | Loopback port the backend listens on behind Vite                      |
 
 Signing in with Google needs `OUTPOST_DEV_HOST=localhost` or a host name,
-because Google does not redirect to a bare IP address. Other `OUTPOST_*`
+because Google does not redirect to a bare IP address. Register the redirect
+with the `https://` address. Other `OUTPOST_*`
 settings in the environment reach the backend unchanged. Docker is for
 releases, and day-to-day work does not need the image.
 
 To run the two halves yourself, start `npm --prefix web run dev` alongside
-an Outpost API. Vite proxies API and DAV requests to `http://127.0.0.1:8080`,
-or to `OUTPOST_DEV_BACKEND`. Use the Vite origin as the API's
+an Outpost API. Started this way, Vite serves plain HTTP. It proxies API and
+DAV requests to `http://127.0.0.1:8080`, or to `OUTPOST_DEV_BACKEND`. Use the Vite origin as the API's
 `OUTPOST_PUBLIC_URL` so cookie-authenticated writes pass the origin check.
 Run `npm --prefix web test` for the frontend logic tests.
 

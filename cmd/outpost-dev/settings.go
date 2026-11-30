@@ -87,8 +87,10 @@ func (s settings) resolveHost() string {
 	return ip
 }
 
+// publicURL is the address of the live Instance. It is always HTTPS, with the
+// runner's own certificate (tls.go).
 func (s settings) publicURL(host string) string {
-	return "http://" + net.JoinHostPort(host, strconv.Itoa(s.Port))
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(s.Port))
 }
 
 func (s settings) backendURL() string {
