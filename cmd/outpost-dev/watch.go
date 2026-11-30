@@ -126,6 +126,11 @@ func (w *watcher) loop() {
 			if !ok {
 				return
 			}
+			// Spotlight, backups and virus scanners change file attributes
+			// without changing files.
+			if event.Op == fsnotify.Chmod {
+				continue
+			}
 			kind := classify(w.repo, event.Name)
 			if event.Has(fsnotify.Create) {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() && w.watchesUnder(event.Name) {
