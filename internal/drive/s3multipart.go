@@ -24,12 +24,16 @@ type s3CompletedPart struct {
 }
 
 // tus chunks are staged on disk. For objects larger than a single PUT, send
-// bounded sections to S3 and apply the condition to CompleteMultipartUpload.
+// bounded sections to S3 and apply the condition to CompleteMultipartUpload,
+// or, without conditional writes, the locked compare before it.
 func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt, size int64, match string, headers http.Header) error {
 	partSize := max(int64(s3PartSize), (size-1)/s3MaxPartCount+1)
 	if partSize > s3MaxPutSize {
 		return errors.New("object exceeds S3 multipart limits")
 	}
+	// Decide before staging parts, so a write check that finishes during the
+	// upload can't switch how this upload completes.
+	fallback := c.fallbackWrites()
 	start, err := c.newSignedRequest(ctx, http.MethodPost, key, url.Values{"uploads": {""}}, headers)
 	if err != nil {
 		return err
@@ -91,7 +95,20 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 		return err
 	}
 	completeHeaders := http.Header{"Content-Type": {"application/xml"}}
-	setS3WriteCondition(completeHeaders, match)
+	if fallback {
+		// Parts upload outside the lock. Only the compare and the publication
+		// step need to be serialized with other Outpost writes to the key.
+		unlock, err := c.lockKey(ctx, key)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := c.compareWriteState(ctx, key, match); err != nil {
+			return err
+		}
+	} else {
+		setS3WriteCondition(completeHeaders, match)
+	}
 	request, err := c.signedUpload(ctx, http.MethodPost, key, query, completeHeaders, bytes.NewReader(body), 0, int64(len(body)))
 	if err != nil {
 		return err
@@ -106,6 +123,9 @@ func (c *s3Client) putMultipart(ctx context.Context, key string, src io.ReaderAt
 	published = complete.ETag != ""
 	if !published {
 		return ErrUnavailable
+	}
+	if fallback {
+		return c.confirmMutation(ctx, key, headers.Get("X-Amz-Meta-Outpost-Mutation"))
 	}
 	return nil
 }

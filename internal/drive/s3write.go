@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,10 +15,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tumbleweedlabs/outpost/internal/config"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
 
 var errS3Condition = errors.New("S3 object changed before the write")
+
+// errS3MutationMismatch is errS3Condition found after an unconditional write:
+// the key no longer serves the version this write sent.
+var errS3MutationMismatch = fmt.Errorf("%w: the object does not carry this write's mutation header", errS3Condition)
 
 func (c *s3Client) putObject(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
 	headers := make(http.Header)
@@ -30,12 +36,36 @@ func (c *s3Client) putObject(ctx context.Context, key string, src io.ReaderAt, s
 	if size > s3MaxPutSize {
 		return c.putMultipart(ctx, key, src, size, match, headers)
 	}
-	setS3WriteCondition(headers, match)
-	req, err := c.signedUpload(ctx, http.MethodPut, key, nil, headers, src, 0, size)
+	body, hash, err := hashS3Upload(ctx, src, 0, size)
 	if err != nil {
 		return err
 	}
-	return c.doWrite(req, http.StatusOK)
+	// Read the mode once: a write check finishing mid-request must not change
+	// how this write is compared or confirmed.
+	fallback := c.fallbackWrites()
+	if fallback {
+		unlock, err := c.lockKey(ctx, key)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := c.compareWriteState(ctx, key, match); err != nil {
+			return err
+		}
+	} else {
+		setS3WriteCondition(headers, match)
+	}
+	req, err := c.signRequest(ctx, http.MethodPut, key, nil, headers, body, size, hash)
+	if err != nil {
+		return err
+	}
+	if err := c.doWrite(req, http.StatusOK); err != nil {
+		return err
+	}
+	if fallback {
+		return c.confirmMutation(ctx, key, mutation)
+	}
+	return nil
 }
 
 func setS3WriteCondition(headers http.Header, match string) {
@@ -47,28 +77,98 @@ func setS3WriteCondition(headers http.Header, match string) {
 }
 
 func (c *s3Client) signedUpload(ctx context.Context, method, key string, query url.Values, headers http.Header, src io.ReaderAt, offset, size int64) (*http.Request, error) {
-	var body io.Reader
-	hash := emptyPayloadSHA256
-	if size != 0 {
-		reader := io.NewSectionReader(src, offset, size)
-		digest := sha256.New()
-		if n, err := io.Copy(digest, cancelableCopy{ctx: ctx, input: reader}); err != nil || n != size {
-			return nil, errors.Join(err, io.ErrUnexpectedEOF)
-		}
-		hash = hex.EncodeToString(digest.Sum(nil))
-		body = io.NewSectionReader(src, offset, size)
+	body, hash, err := hashS3Upload(ctx, src, offset, size)
+	if err != nil {
+		return nil, err
 	}
 	return c.signRequest(ctx, method, key, query, headers, body, size, hash)
 }
 
+// hashS3Upload reads the section once for the SigV4 payload hash and returns
+// a fresh reader for the request body.
+func hashS3Upload(ctx context.Context, src io.ReaderAt, offset, size int64) (io.Reader, string, error) {
+	if size == 0 {
+		return nil, emptyPayloadSHA256, nil
+	}
+	reader := io.NewSectionReader(src, offset, size)
+	digest := sha256.New()
+	if n, err := io.Copy(digest, cancelableCopy{ctx: ctx, input: reader}); err != nil || n != size {
+		return nil, "", errors.Join(err, io.ErrUnexpectedEOF)
+	}
+	return io.NewSectionReader(src, offset, size), hex.EncodeToString(digest.Sum(nil)), nil
+}
+
 func (c *s3Client) deleteObject(ctx context.Context, key, match string) error {
 	headers := make(http.Header)
-	headers.Set("If-Match", quoteS3ETag(match))
+	if c.fallbackWrites() {
+		unlock, err := c.lockKey(ctx, key)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := c.compareWriteState(ctx, key, match); err != nil {
+			return err
+		}
+	} else {
+		headers.Set("If-Match", quoteS3ETag(match))
+	}
 	req, err := c.newSignedRequest(ctx, http.MethodDelete, key, nil, headers)
 	if err != nil {
 		return err
 	}
 	return c.doWrite(req, http.StatusNoContent)
+}
+
+// fallbackWrites reports whether the assignment's last write check found a
+// provider that refuses conditional writes with 501 NotImplemented.
+func (c *s3Client) fallbackWrites() bool {
+	return c.mode != nil && c.mode.Load()&s3NoConditionalWrites != 0
+}
+
+func (c *s3Client) lockKey(ctx context.Context, key string) (func(), error) {
+	if c.locks == nil {
+		return nil, errors.New("S3 fallback writes need a key lock")
+	}
+	return c.locks.lock(ctx, config.S3BucketIdentity(c.cfg.Endpoint, c.cfg.Bucket)+"\x00"+key)
+}
+
+// compareWriteState stands in for If-None-Match and If-Match. The caller holds
+// the key lock, so no other Outpost write can change the key before the write.
+func (c *s3Client) compareWriteState(ctx context.Context, key, match string) error {
+	meta, err := c.HeadObject(ctx, key)
+	if errors.Is(err, ErrNotFound) {
+		if match == "" {
+			return nil
+		}
+		return errS3Condition
+	}
+	if err != nil {
+		return err
+	}
+	if match == "" || meta.ETag == "" || meta.ETag != normalizeS3ETag(match) {
+		return errS3Condition
+	}
+	return nil
+}
+
+// confirmMutation checks that the write Outpost just sent is the version the
+// key now serves. Another writer can land between an unconditional write and
+// this read; callers treat that as a changed object.
+func (c *s3Client) confirmMutation(ctx context.Context, key, mutation string) error {
+	if mutation == "" {
+		return nil
+	}
+	meta, err := c.HeadObject(ctx, key)
+	if errors.Is(err, ErrNotFound) {
+		return errS3MutationMismatch
+	}
+	if err != nil {
+		return err
+	}
+	if meta.Mutation != mutation {
+		return errS3MutationMismatch
+	}
+	return nil
 }
 
 func (c *s3Client) doWrite(req *http.Request, status int) error {
@@ -338,7 +438,7 @@ func (m *s3Mutation) exactFileConflict(ctx context.Context, parent, name string,
 }
 
 func (m *s3Mutation) putFile(ctx context.Context, key string, src io.ReaderAt, size int64, match, mutation, contentType string) error {
-	if size > s3MaxPutSize {
+	if size > s3MaxPutSize && !m.client.fallbackWrites() {
 		cleanupEnabled := m.target.permissions != s3Write
 		probe := m.target.objectKey(".outpost/multipart-write")
 		if cleanupEnabled {

@@ -42,7 +42,7 @@ func (s *Service) runS3Seed(ctx context.Context, rc jobs.RunContext) error {
 		return nil
 	}
 	mutation := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{
-		target: target, client: s.newS3Client(target.cfg),
+		target: target, client: s.s3WriteClient(target),
 	}}
 	existing, err := mutation.createS3Folder(ctx, "", notesRoot, true)
 	if errors.Is(err, ErrNameTaken) {

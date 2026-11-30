@@ -399,14 +399,26 @@ through Admin encrypt both credentials in SQLite.
 
 Workspace assignments require **Read** (`s3:ListBucket` for the effective
 prefix and `s3:GetObject` under it). **Write** enables uploads and edits
-with conditional `s3:PutObject`. **Delete** requires Write and conditional
-`s3:DeleteObject`. Trash, restore, rename, and move require both Write
+with `s3:PutObject`. **Delete** requires Write and `s3:DeleteObject`. Trash, restore, rename, and move require both Write
 and Delete because they copy and remove the original object. Before saving,
 Outpost verifies the selected permissions against the proposed bucket and
 prefix. A failed check identifies the operation to fix and leaves the
-current assignment active. A blank override prefix selects the bucket root,
-subject to the same overlap checks. Backblaze B2 calls the access key ID
-`keyID` and the secret access key `applicationKey`.
+current assignment active. A 403 means the key is missing a permission,
+and the message names it. A blank override prefix selects the bucket root,
+subject to the same overlap checks.
+
+Backblaze B2 works for Read, Write and Delete. B2 calls the access key ID
+`keyID` and the secret access key `applicationKey`. B2 doesn't support
+conditional writes (`If-Match` and `If-None-Match`), so Outpost locks the
+object, checks its ETag with `HeadObject`, and then writes. That is safe
+against Outpost itself and its own clients: two saves to one file never both
+win, and an edit from a stale copy is still refused. It does not protect
+against another program writing the same key under the prefix at the same
+instant. On B2 the overwritten version stays in the bucket's version history,
+so it can be restored there. A permanent delete in Outpost removes the file
+from Drive, but B2 only hides it behind a delete marker and keeps its old
+versions until the bucket's lifecycle rules remove them. Providers that
+support conditional writes keep using them.
 
 The Workspace storage API accepts optional `s3.write` and `s3.delete` flags.
 New overrides with both flags omitted are Read-only. Omitting both on an
@@ -415,8 +427,8 @@ when the other is supplied, except disabling Write also clears Delete. Legacy, I
 config-managed assignments retain the existing combined PUT/DELETE checks
 for write access. Write-only assignments reuse reserved verification objects
 under `.outpost/` because their credentials may have no Delete access.
-Large uploads also require multipart upload permissions and conditional
-completion. A bucket lifecycle rule can abort incomplete multipart uploads.
+Large uploads also require multipart upload permissions, and a conditional
+completion where the provider supports it. A bucket lifecycle rule can abort incomplete multipart uploads.
 
 Drive infers folders from object keys and stores explicit empty folders as
 zero-byte trailing-slash markers. Uploads stage locally before publishing

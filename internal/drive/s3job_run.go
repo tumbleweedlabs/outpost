@@ -35,9 +35,9 @@ func (s *Service) runS3Mutation(ctx context.Context, rc jobs.RunContext) error {
 		return jobs.Permanent(errors.New("The Workspace storage changed"))
 	}
 	if !s.canRunS3Action(ctx, target, payload.Action) {
-		return errors.New("S3 storage could not verify conditional writes")
+		return errors.New("S3 storage could not verify writes")
 	}
-	m := &s3Mutation{target: target, client: s.newS3Client(target.cfg)}
+	m := &s3Mutation{target: target, client: s.s3WriteClient(target)}
 	err = s.applyS3Job(ctx, rc, m, &payload)
 	if err == nil {
 		return nil

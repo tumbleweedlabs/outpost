@@ -26,6 +26,11 @@ upgrade steps and checks.
   bucket allows what was chosen before it switches storage, and keeps the
   current storage when a check fails (ADR-0021). Existing assignments keep
   all three.
+- Backblaze B2 and other S3 providers without conditional writes can be used
+  for Write and Delete. Outpost locks the object and compares its ETag before
+  writing, so two Outpost saves to one file never both win (ADR-0006). A
+  failed write check names the step that failed, and tells a missing
+  permission (HTTP 403) apart from an unsupported request (HTTP 501).
 - Drive opens the Workspace root, adds range and toggle selection, and
   downloads a named folder as a ZIP. The Workspace root, or a selection of
   every top-level item, can't be downloaded as one ZIP. Rename dialogs keep

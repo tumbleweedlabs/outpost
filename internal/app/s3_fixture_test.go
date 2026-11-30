@@ -37,6 +37,8 @@ type fakeS3Server struct {
 	beforeWrite           map[string]func()
 	writeFailure          map[string]int
 	ignoreWriteConditions bool
+	refuseConditions      bool
+	conditionalRefusals   int
 	listStarted           chan struct{}
 	listRelease           chan struct{}
 	getStarted            chan struct{}
@@ -125,6 +127,22 @@ func (f *fakeS3Server) IgnoreWriteConditions() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ignoreWriteConditions = true
+}
+
+// RefuseConditionalWrites makes the server answer any PUT or DELETE that
+// carries If-Match or If-None-Match with 501 NotImplemented, as Backblaze B2
+// does. Unconditional writes and conditional reads still work.
+func (f *fakeS3Server) RefuseConditionalWrites() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuseConditions = true
+}
+
+// ConditionalRefusals counts writes refused by RefuseConditionalWrites.
+func (f *fakeS3Server) ConditionalRefusals() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conditionalRefusals
 }
 
 func (f *fakeS3Server) FailWrite(method, key string, status int) {
@@ -430,8 +448,18 @@ func (f *fakeS3Server) serveWrite(w http.ResponseWriter, r *http.Request, bucket
 	if failure == 0 {
 		failure = f.writeFailure[r.Method+" *"]
 	}
-	delete(f.beforeWrite, requestKey)
+	refuse := f.refuseConditions && (r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "")
+	if refuse {
+		f.conditionalRefusals++
+	} else {
+		delete(f.beforeWrite, requestKey)
+	}
 	f.mu.Unlock()
+	if refuse {
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = io.WriteString(w, "<Error><Code>NotImplemented</Code><Message>A header you provided implies functionality that is not implemented</Message></Error>")
+		return
+	}
 	if before != nil {
 		before()
 	}
