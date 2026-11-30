@@ -60,8 +60,10 @@ gh issue view <ticket> -R tumbleweedlabs/outpost --json blockedBy \
 gh issue view <blocker> -R tumbleweedlabs/outpost --json labels --jq '[.labels[].name]'
 ```
 
-Work on unblocked tickets in parallel freely. A ticket with a blocker that is
-not on the spec branch yet waits; it never starts from another ticket's branch.
+Unblocked tickets that edit different files run in parallel. Tickets that edit
+the same file run one after another, each cut once the one before it is on the
+spec branch (`AGENTS.md`). A ticket with a blocker that is not on the spec
+branch yet waits; it never starts from another ticket's branch.
 
 **Bring the spec branch up to `master`** before a wave of tickets starts: see
 [Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
@@ -77,15 +79,15 @@ git worktree add <path> -b feat/<ticket>-<slug> origin/<spec branch>
 
 Develop in the ticket worktree. A ticket that changes the UI is developed in
 the live checkout instead, so the user sees each save ([Live
-checkout](#live-checkout)). Run the closest Go package, real-HTTP test or
-Chromium scenario while iterating. Before review, verify each layer the ticket
+checkout](#live-checkout)). While iterating, run the tests that cover your
+change by name (`AGENTS.md`, "Checks match the size of the change"). Before review, verify each layer the ticket
 touches. Then run `make check-new-tests BASE=origin/<spec branch>`, which
 reruns the tests you added or changed until a flaky one shows itself. Nothing
 runs in CI until the spec PR, so a flake caught here costs minutes and one
 caught there costs the whole spec another 25-minute pass.
 
-Settle the one critic review (`AGENTS.md`), recheck the affected behavior and
-commit.
+Settle the one critic review (`AGENTS.md`; a UI-only ticket has none), recheck
+the affected behavior and commit.
 
 ## Put a ticket on the spec branch
 
@@ -135,7 +137,7 @@ worktrees](#clear-finished-worktrees) and settle the thread. None of this
 waits for the user to review or approve the work. Their feedback comes later, as a new ticket or as a request
 to rework this one. For a rework, remove the `on-spec-branch` label, build it
 on a fresh `feat/<ticket>-<slug>` branch and put it on the spec branch the
-same way. A reworked ticket has had its one critic review and gets no other.
+same way. A rework earns no second critic review.
 
 ## Live checkout
 
@@ -229,8 +231,9 @@ Open it when the user asks for it. Tickets finishing does not open it: the
 user reviews the work in the live Instance first and may add tickets.
 
 1. [Merge `master` into the spec branch](#merge-master-into-the-spec-branch).
-   Under `/implement-spec`, its `/code-review` of the whole spec branch runs
-   now, and its findings are fixed before the next step.
+   Then run the whole-spec `/code-review` against `origin/master`, unless it
+   already ran and no ticket has gone onto the branch since. Fix its findings
+   before the next step.
 2. Run the full [local preflight](../../README.md#local-verification) and
    `make check-new-tests BASE=origin/master`. A failure found here costs
    nothing; one found in CI costs a 25-minute pass on metered runners. And
