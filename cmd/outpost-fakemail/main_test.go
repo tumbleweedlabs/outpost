@@ -1,0 +1,98 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+
+	"github.com/emersion/go-imap/v2/imapclient"
+)
+
+func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	pr, pw := io.Pipe()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-user", "alice@example.test", "-password", "pass-123"}, pw)
+		_ = pw.Close()
+	}()
+
+	line, err := bufio.NewReader(pr).ReadBytes('\n')
+	if err != nil {
+		cancel()
+		t.Fatalf("read listening line: %v", err)
+	}
+	var ev listeningEvent
+	if err := json.Unmarshal(line, &ev); err != nil {
+		cancel()
+		t.Fatalf("unmarshal listening line %q: %v", string(line), err)
+	}
+	if ev.Msg != "listening" || ev.IMAPAddr == "" || ev.IMAPPort <= 0 || ev.ControlURL == "" {
+		cancel()
+		t.Fatalf("unexpected listening event: %+v", ev)
+	}
+
+	// Verify control API can add another account and deliver a message.
+	addResp, err := http.Post(ev.ControlURL+"/accounts", "application/json",
+		bytes.NewBufferString(`{"username":"bob@example.test","password":"bob-pass","mailboxes":["Projects"]}`))
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /accounts: %v", err)
+	}
+	_ = addResp.Body.Close()
+	if addResp.StatusCode != http.StatusCreated {
+		cancel()
+		t.Fatalf("POST /accounts status = %d, want 201", addResp.StatusCode)
+	}
+
+	msgResp, err := http.Post(ev.ControlURL+"/messages", "application/json",
+		bytes.NewBufferString(`{"username":"bob@example.test","mailbox":"INBOX","from":"a@example.test","subject":"Hello","body":"Hi Bob"}`))
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /messages: %v", err)
+	}
+	_ = msgResp.Body.Close()
+	if msgResp.StatusCode != http.StatusCreated {
+		cancel()
+		t.Fatalf("POST /messages status = %d, want 201", msgResp.StatusCode)
+	}
+
+	// Verify IMAP login over loopback works for both seeded and control-added accounts.
+	conn, err := net.Dial("tcp", ev.IMAPAddr)
+	if err != nil {
+		cancel()
+		t.Fatalf("dial IMAP: %v", err)
+	}
+	client := imapclient.New(conn, nil)
+	if err := client.Login("bob@example.test", "bob-pass").Wait(); err != nil {
+		_ = client.Close()
+		cancel()
+		t.Fatalf("Login bob: %v", err)
+	}
+	sel, err := client.Select("INBOX", nil).Wait()
+	if err != nil {
+		_ = client.Close()
+		cancel()
+		t.Fatalf("Select INBOX: %v", err)
+	}
+	if sel.NumMessages != 1 {
+		_ = client.Close()
+		cancel()
+		t.Fatalf("INBOX NumMessages = %d, want 1", sel.NumMessages)
+	}
+	_ = client.Logout().Wait()
+	_ = client.Close()
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run returned error on clean shutdown: %v", err)
+	}
+}

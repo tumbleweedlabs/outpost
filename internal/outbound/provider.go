@@ -5,6 +5,7 @@ package outbound
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -23,11 +24,13 @@ var ErrAddress = errors.New("Enter a valid host name or IP address and port.")
 
 var dnsName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// Network allows integration tests to supply deterministic DNS and a local
-// socket for a vetted address. Production always uses the system network.
+// Network allows integration tests to supply deterministic DNS, a local
+// socket, and optional test root CAs for a vetted address. Production always
+// uses the system network and system root CAs.
 type Network struct {
 	LookupIP func(context.Context, string, string) ([]netip.Addr, error)
 	Dial     func(context.Context, string, string) (net.Conn, error)
+	RootCAs  *x509.CertPool
 }
 
 func URL(raw string) (*url.URL, error) {
@@ -348,6 +351,27 @@ func (p Policy) DialContext(ctx context.Context, network, address string) (net.C
 	})
 }
 
+// TLSConfig returns a verified TLS client configuration for serverName bound to
+// the policy's Network root CAs when supplied by integration tests.
+func (p Policy) TLSConfig(serverName string, base *tls.Config) *tls.Config {
+	var cfg *tls.Config
+	if base != nil {
+		cfg = base.Clone()
+	} else {
+		cfg = &tls.Config{}
+	}
+	if cfg.MinVersion == 0 {
+		cfg.MinVersion = tls.VersionTLS12
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(serverName), "."))
+	}
+	if cfg.RootCAs == nil && p.Network.RootCAs != nil {
+		cfg.RootCAs = p.Network.RootCAs
+	}
+	return cfg
+}
+
 // DialTLSContext opens a TLS-over-TCP connection through the Instance outbound
 // policy and ProviderNetwork hook. Every resolved IP is vetted at dial time
 // while TLS verification keeps the original hostname as ServerName.
@@ -360,18 +384,7 @@ func (p Policy) DialTLSContext(ctx context.Context, network, address string, tls
 	if err != nil {
 		return nil, err
 	}
-	var cfg *tls.Config
-	if tlsConfig != nil {
-		cfg = tlsConfig.Clone()
-	} else {
-		cfg = &tls.Config{}
-	}
-	if cfg.MinVersion == 0 {
-		cfg.MinVersion = tls.VersionTLS12
-	}
-	if cfg.ServerName == "" {
-		cfg.ServerName = host
-	}
+	cfg := p.TLSConfig(host, tlsConfig)
 	tlsConn := tls.Client(conn, cfg)
 	handshakeCtx, cancel := context.WithTimeout(ctx, defaultTLSHandshakeTimeout)
 	defer cancel()
