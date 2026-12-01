@@ -1,11 +1,14 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net"
 	"slices"
 	"strings"
@@ -25,7 +28,6 @@ import (
 // the server; a narrower search finds them.
 const (
 	remoteSearchMaxMessages = 50
-	remoteSearchMaxBytes    = 128 << 20
 	// remoteSearchTimeout bounds the whole request, every account included.
 	remoteSearchTimeout = 2 * time.Minute
 	// remoteSearchMaxTerms caps the search keys sent to the server.
@@ -33,6 +35,18 @@ const (
 	// remoteSearchLookupChunk is how many matched UIDs are checked against
 	// the local cache per query.
 	remoteSearchLookupChunk = 500
+	// remoteSearchRepairTimeout bounds enqueueing a repair sync after a
+	// folder's UIDVALIDITY changed, so a slow DB writer cannot hang the request.
+	remoteSearchRepairTimeout = 5 * time.Second
+)
+
+// remoteSearchMaxBytes is the per-request byte cap for downloaded bodies.
+// Declared as a var so tests can exercise byte-budget exhaustion quickly.
+var remoteSearchMaxBytes int64 = 128 << 20
+
+var (
+	errRemoteSearchCommand  = errors.New("remote imap search")
+	errRemoteBudgetExceeded = errors.New("remote search byte budget exceeded")
 )
 
 // Per-account outcomes of a server search.
@@ -253,13 +267,19 @@ func (b *remoteSearchBudget) takeBytes(n int64) bool {
 	return true
 }
 
-func (b *remoteSearchBudget) deductBytes(n int64) {
-	b.mu.Lock()
-	b.bytes -= n
-	if b.bytes < 0 {
-		b.bytes = 0
+func (b *remoteSearchBudget) refundBytes(n int64) {
+	if n <= 0 {
+		return
 	}
+	b.mu.Lock()
+	b.bytes += n
 	b.mu.Unlock()
+}
+
+func (b *remoteSearchBudget) remainingBytes() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytes
 }
 
 func (b *remoteSearchBudget) markLimited() {
@@ -429,32 +449,111 @@ func (s *Service) searchAccountRemote(ctx context.Context, t remoteSearchTarget,
 		s.logger.Warn("mail server search could not connect", "account_id", acct.ID, "error", err)
 		return fail(RemoteSearchFailed, remoteSearchFailureMessage(ctx))
 	}
-	defer conn.close()
 
-	matches, needsSync, err := s.remoteSearchFolders(ctx, conn, acct, t.folders, criteria, &out)
-	if needsSync {
-		// A folder was renumbered on the server; sync replaces its messages.
-		if _, err := s.EnqueueAccountSync(context.WithoutCancel(ctx), acct.WorkspaceID, acct.UserID, acct.ID); err != nil {
-			s.logger.Warn("mail server search could not queue a sync", "account_id", acct.ID, "error", err)
+	var releases []func()
+	var needsSync bool
+	defer func() {
+		// Release the IMAP connection and command slot before bounded DB
+		// cleanup (repair sync enqueue and one cache trim pass).
+		conn.close()
+		if needsSync {
+			syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteSearchRepairTimeout)
+			if _, err := s.EnqueueAccountSync(syncCtx, acct.WorkspaceID, acct.UserID, acct.ID); err != nil {
+				s.logger.Warn("mail server search could not queue a sync", "account_id", acct.ID, "error", err)
+			}
+			cancel()
 		}
-	}
+		if len(releases) > 0 {
+			for _, release := range releases {
+				release()
+			}
+			s.enforceCacheLimitLogged(ctx, acct.WorkspaceID)
+		}
+	}()
+
+	matches, folderNeedsSync, err := s.remoteSearchFolders(ctx, conn, acct, t.folders, criteria, &out)
+	needsSync = folderNeedsSync
 	if err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Code == imap.ResponseCodeBadCharset {
-			return fail(RemoteSearchCharsetUnsupported, "This mail server can only search plain English letters and numbers.")
+		if status, msg, ok := remoteSearchIMAPError(criteria, err); ok {
+			if status == RemoteSearchFailed {
+				s.logger.Warn("mail server search refused non-ASCII query", "account_id", acct.ID, "error", err)
+			}
+			return fail(status, msg)
 		}
 		s.logger.Warn("mail server search failed", "account_id", acct.ID, "error", err)
 		return fail(RemoteSearchFailed, remoteSearchFailureMessage(ctx))
 	}
 	for _, m := range matches {
-		hydrated, err := s.hydrateRemoteMatches(ctx, conn, acct, m, budget)
+		hydrated, renumbered, err := s.hydrateRemoteMatches(ctx, conn, acct, m, budget, &releases)
 		out.account.Hydrated += hydrated
+		needsSync = needsSync || renumbered
+		if errors.Is(err, errRemoteBudgetExceeded) {
+			// Budget hit mid-fetch: close the socket without waiting to drain
+			// the rest of the server's response, keeping what was already stored.
+			conn.abort()
+			break
+		}
 		if err != nil {
 			s.logger.Warn("mail server search could not copy messages", "account_id", acct.ID, "folder_id", m.folder.ID, "error", err)
 			return fail(RemoteSearchFailed, remoteSearchFailureMessage(ctx))
 		}
 	}
 	return out
+}
+
+func remoteSearchIMAPError(criteria *imap.SearchCriteria, err error) (status, message string, ok bool) {
+	var imapErr *imap.Error
+	if !errors.As(err, &imapErr) {
+		return "", "", false
+	}
+	if imapErr.Code == imap.ResponseCodeBadCharset {
+		return RemoteSearchCharsetUnsupported, "This mail server can only search plain English letters and numbers.", true
+	}
+	if errors.Is(err, errRemoteSearchCommand) && criteriaHasNonASCII(criteria) &&
+		(imapErr.Type == imap.StatusResponseTypeNo || imapErr.Type == imap.StatusResponseTypeBad) {
+		return RemoteSearchFailed, "Could not search this account's mail server. If your search has accents or non-English letters, try plain English letters and numbers.", true
+	}
+	return "", "", false
+}
+
+func criteriaHasNonASCII(c *imap.SearchCriteria) bool {
+	if c == nil {
+		return false
+	}
+	hasNonASCII := func(s string) bool {
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x80 {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range c.Text {
+		if hasNonASCII(s) {
+			return true
+		}
+	}
+	for _, s := range c.Body {
+		if hasNonASCII(s) {
+			return true
+		}
+	}
+	for _, h := range c.Header {
+		if hasNonASCII(h.Key) || hasNonASCII(h.Value) {
+			return true
+		}
+	}
+	for _, sub := range c.Not {
+		if criteriaHasNonASCII(&sub) {
+			return true
+		}
+	}
+	for _, pair := range c.Or {
+		if criteriaHasNonASCII(&pair[0]) || criteriaHasNonASCII(&pair[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func remoteSearchFailureMessage(ctx context.Context) string {
@@ -470,6 +569,7 @@ type remoteSearchConn struct {
 	client *imapclient.Client
 	conn   net.Conn
 	close  func()
+	abort  func()
 }
 
 func (c *remoteSearchConn) deadline(d time.Duration) {
@@ -506,18 +606,26 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	}
 	stopWatch := cancelConnOnDone(ctx, conn)
 	c := &remoteSearchConn{client: client, conn: conn}
+	var closeOnce sync.Once
 	c.close = func() {
-		c.deadline(5 * time.Second)
-		_ = client.Logout().Wait()
-		_ = client.Close()
-		stopWatch()
-		unlock()
+		closeOnce.Do(func() {
+			c.deadline(5 * time.Second)
+			_ = client.Logout().Wait()
+			_ = client.Close()
+			stopWatch()
+			unlock()
+		})
+	}
+	c.abort = func() {
+		closeOnce.Do(func() {
+			_ = client.Close()
+			stopWatch()
+			unlock()
+		})
 	}
 	c.deadline(defaultIMAPConnectTimeout)
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		_ = client.Close()
-		stopWatch()
-		unlock()
+		c.abort()
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
 			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
@@ -528,10 +636,99 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	return c, nil
 }
 
+// normalizeUIDRanges merges overlapping or adjacent UID ranges from an IMAP
+// SEARCH response without expanding them into a slice, and returns the exact
+// number of unique UIDs (capped at math.MaxInt). Dynamic ranges (0) are
+// skipped rather than panicking.
+func normalizeUIDRanges(data *imap.SearchData) ([]imap.UIDRange, int) {
+	if data == nil {
+		return nil, 0
+	}
+	uidSet, ok := data.All.(imap.UIDSet)
+	if !ok || len(uidSet) == 0 {
+		return nil, 0
+	}
+	ranges := make([]imap.UIDRange, 0, len(uidSet))
+	for _, r := range uidSet {
+		if r.Start == 0 || r.Stop == 0 {
+			continue
+		}
+		if r.Start > r.Stop {
+			r.Start, r.Stop = r.Stop, r.Start
+		}
+		ranges = append(ranges, r)
+	}
+	if len(ranges) == 0 {
+		return nil, 0
+	}
+	slices.SortFunc(ranges, func(a, b imap.UIDRange) int {
+		if a.Start != b.Start {
+			return cmp.Compare(a.Start, b.Start)
+		}
+		return cmp.Compare(a.Stop, b.Stop)
+	})
+	merged := ranges[:1]
+	for _, r := range ranges[1:] {
+		last := &merged[len(merged)-1]
+		if uint64(r.Start) <= uint64(last.Stop)+1 {
+			if r.Stop > last.Stop {
+				last.Stop = r.Stop
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	var total uint64
+	for _, r := range merged {
+		span := uint64(r.Stop) - uint64(r.Start) + 1
+		if span > math.MaxInt-total {
+			total = math.MaxInt
+			break
+		}
+		total += span
+	}
+	return merged, int(total)
+}
+
+// forEachUIDChunkDesc walks normalized ascending UID ranges from highest UID
+// to lowest in bounded chunks without expanding the entire set in memory.
+func forEachUIDChunkDesc(ctx context.Context, ranges []imap.UIDRange, chunkSize int, fn func([]imap.UID) (stop bool, err error)) error {
+	chunk := make([]imap.UID, 0, chunkSize)
+	flush := func() (bool, error) {
+		if len(chunk) == 0 {
+			return false, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		stop, err := fn(chunk)
+		chunk = chunk[:0]
+		return stop, err
+	}
+	for i := len(ranges) - 1; i >= 0; i-- {
+		r := ranges[i]
+		for u := uint64(r.Stop); u >= uint64(r.Start); u-- {
+			chunk = append(chunk, imap.UID(u))
+			if len(chunk) == chunkSize {
+				stop, err := flush()
+				if err != nil || stop {
+					return err
+				}
+			}
+			if u == uint64(r.Start) {
+				break
+			}
+		}
+	}
+	_, err := flush()
+	return err
+}
+
 // remoteSearchFolders runs UID SEARCH in each folder and sorts the matches
 // into those Outpost holds in full and candidates to copy, newest first.
-// Each folder keeps at most the per-request message limit of candidates,
-// so a search that matches most of a mailbox stays small in memory.
+// Each folder keeps at most the per-request message limit of candidates and
+// walks UID ranges in bounded chunks, so a search that matches a large
+// mailbox stays small in memory.
 func (s *Service) remoteSearchFolders(
 	ctx context.Context,
 	c *remoteSearchConn,
@@ -566,22 +763,19 @@ func (s *Service) remoteSearchFolders(
 		}
 		data, err := c.client.UIDSearch(criteria, nil).Wait()
 		if err != nil {
-			return nil, needsSync, fmt.Errorf("search %s: %w", f.ImapName, err)
+			return nil, needsSync, fmt.Errorf("%w %s: %w", errRemoteSearchCommand, f.ImapName, err)
 		}
-		uids := data.AllUIDs()
-		slices.Sort(uids)
-		slices.Reverse(uids)
-		out.account.Matched += len(uids)
+		ranges, matched := normalizeUIDRanges(data)
+		if matched > math.MaxInt-out.account.Matched {
+			out.account.Matched = math.MaxInt
+		} else {
+			out.account.Matched += matched
+		}
 		m := remoteFolderMatches{folder: f, uidValidity: uidValidity}
-		for start := 0; start < len(uids); start += remoteSearchLookupChunk {
-			if m.more {
-				// Already confirmed there are older un-fetched matches beyond the limit.
-				break
-			}
-			chunk := uids[start:min(start+remoteSearchLookupChunk, len(uids))]
+		err = forEachUIDChunkDesc(ctx, ranges, remoteSearchLookupChunk, func(chunk []imap.UID) (bool, error) {
 			local, err := s.remoteSearchLocalState(ctx, acct.WorkspaceID, f.ID, uidValidity, chunk)
 			if err != nil {
-				return nil, needsSync, err
+				return true, err
 			}
 			for _, uid := range chunk {
 				row, ok := local[uid]
@@ -589,12 +783,22 @@ func (s *Service) remoteSearchFolders(
 					out.alreadyLocal++
 					continue
 				}
+				if ok && row.size > maxBlobDecompressedBytes {
+					// Known oversized message: skip so it never consumes a
+					// candidate slot or blocks smaller matches.
+					continue
+				}
 				if len(m.candidates) < remoteSearchMaxMessages {
 					m.candidates = append(m.candidates, remoteCandidate{uid: uid, messageID: row.id, size: row.size})
 				} else {
 					m.more = true
+					return true, nil
 				}
 			}
+			return false, nil
+		})
+		if err != nil {
+			return nil, needsSync, err
 		}
 		if len(m.candidates) > 0 {
 			matches = append(matches, m)
@@ -655,14 +859,16 @@ var noBodyCutoff = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 // far as the request's budget allows. Messages Outpost has not stored are
 // stored first with their headers, the way sync stores them; then each
 // body downloads and is stored on its message, which indexes it for
-// search. It returns how many messages it added or completed.
+// search. It returns how many messages it added or completed and whether the
+// folder was renumbered since the search.
 func (s *Service) hydrateRemoteMatches(
 	ctx context.Context,
 	c *remoteSearchConn,
 	acct sqlcgen.GetMailAccountForSyncRow,
 	m remoteFolderMatches,
 	budget *remoteSearchBudget,
-) (int, error) {
+	releases *[]func(),
+) (hydrated int, renumbered bool, err error) {
 	if m.more {
 		budget.markLimited()
 	}
@@ -674,20 +880,20 @@ func (s *Service) hydrateRemoteMatches(
 		take = append(take, cand)
 	}
 	if len(take) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// The folder was examined earlier; a later search moved off it.
 	c.deadline(defaultIMAPBatchTimeout)
 	sel, err := c.client.Select(m.folder.ImapName, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
-		return 0, fmt.Errorf("examine %s: %w", m.folder.ImapName, err)
+		return 0, false, fmt.Errorf("examine %s: %w", m.folder.ImapName, err)
 	}
 	if int64(sel.UIDValidity) != m.uidValidity {
-		// Renumbered between the search and now; the next sync sorts it out.
-		return 0, nil
+		// Renumbered between the search and now; queue a sync to sort it out.
+		return 0, true, nil
 	}
 
 	added := map[imap.UID]bool{}
@@ -700,15 +906,15 @@ func (s *Service) hydrateRemoteMatches(
 	if len(missing) > 0 {
 		bs, err := s.BlobStore()
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		c.deadline(defaultIMAPBatchTimeout)
 		staged, err := s.fetchMessageBatch(c.client, bs, acct.WorkspaceID, m.uidValidity, missing, noBodyCutoff)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if err := s.commitMessageBatch(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, false, staged); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 
@@ -718,13 +924,19 @@ func (s *Service) hydrateRemoteMatches(
 	}
 	local, err := s.remoteSearchLocalState(ctx, acct.WorkspaceID, m.folder.ID, m.uidValidity, uids)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var want []imap.UID
+	reserved := make(map[imap.UID]int64, len(take))
+	defer func() {
+		for _, n := range reserved {
+			budget.refundBytes(n)
+		}
+	}()
 	for _, cand := range take {
 		row, ok := local[cand.uid]
 		if !ok {
-			// Expunged on the server, or a duplicate sync skips.
+			// Expunged on the server, renumbered concurrently, or a duplicate sync skips.
 			continue
 		}
 		if cand.messageID == "" {
@@ -734,32 +946,28 @@ func (s *Service) hydrateRemoteMatches(
 			added[cand.uid] = true
 			continue
 		}
-		if row.size > maxBlobDecompressedBytes || !budget.takeBytes(max(row.size, 0)) {
+		if row.size > maxBlobDecompressedBytes {
 			continue
 		}
+		est := max(row.size, 0)
+		if !budget.takeBytes(est) {
+			continue
+		}
+		reserved[cand.uid] = est
 		want = append(want, cand.uid)
 	}
 	if len(want) == 0 {
-		return len(added), nil
+		return len(added), false, nil
 	}
 
-	var dones []func()
-	defer func() {
-		for _, d := range dones {
-			d()
-		}
-	}()
 	c.deadline(defaultIMAPBatchTimeout)
-	_, err = s.fetchBodies(c.client, want, func(uid imap.UID, raw []byte) error {
+	err = s.fetchRemoteBodies(c.client, c.conn, want, reserved, budget, func(uid imap.UID, raw []byte) error {
 		row := local[uid]
-		if extra := int64(len(raw)) - max(row.size, 0); extra > 0 {
-			budget.deductBytes(extra)
-		}
-		d, err := s.storeFetchedBodies(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, []fetchedBody{{
+		rel, err := s.storeFetchedBodiesHeld(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, []fetchedBody{{
 			messageID: row.id, uidValidity: m.uidValidity, uid: int64(uid), raw: raw,
 		}})
-		if d != nil {
-			dones = append(dones, d)
+		if rel != nil {
+			*releases = append(*releases, rel)
 		}
 		if err == nil {
 			added[uid] = true
@@ -767,5 +975,111 @@ func (s *Service) hydrateRemoteMatches(
 		}
 		return err
 	})
-	return len(added), err
+	return len(added), false, err
+}
+
+// fetchRemoteBodies UID FETCHes BODY.PEEK[] for uids while enforcing the
+// shared byte budget on actual bytes read from the wire, not just the
+// server's advertised RFC822.SIZE. When a body exceeds the remaining budget,
+// it stops reading without storing it and returns errRemoteBudgetExceeded.
+func (s *Service) fetchRemoteBodies(
+	client *imapclient.Client,
+	conn net.Conn,
+	uids []imap.UID,
+	reserved map[imap.UID]int64,
+	budget *remoteSearchBudget,
+	store func(uid imap.UID, raw []byte) error,
+) error {
+	var uidSet imap.UIDSet
+	for _, u := range uids {
+		uidSet.AddNum(u)
+	}
+	cmd := client.Fetch(uidSet, &imap.FetchOptions{
+		UID:         true,
+		BodySection: []*imap.FetchItemBodySection{{Peek: true}},
+	})
+	abortFetch := func() {
+		// Close the underlying socket before cmd.Close so go-imap's reader
+		// unblocks immediately instead of draining the remaining server stream.
+		if conn != nil {
+			_ = conn.Close()
+		}
+		_ = cmd.Close()
+	}
+	for {
+		msg := cmd.Next()
+		if msg == nil {
+			break
+		}
+		var (
+			uid imap.UID
+			raw []byte
+			ok  bool
+		)
+		for {
+			item := msg.Next()
+			if item == nil {
+				break
+			}
+			switch data := item.(type) {
+			case imapclient.FetchItemDataUID:
+				uid = data.UID
+			case imapclient.FetchItemDataBodySection:
+				if data.Literal == nil {
+					continue
+				}
+				var res int64
+				if uid != 0 {
+					res = reserved[uid]
+				} else {
+					for _, n := range reserved {
+						res = max(res, n)
+					}
+				}
+				readCap := min(int64(maxBlobDecompressedBytes), res+budget.remainingBytes())
+				b, err := io.ReadAll(io.LimitReader(data.Literal, readCap+1))
+				if err != nil {
+					_ = cmd.Close()
+					return fmt.Errorf("read fetched message body: %w", err)
+				}
+				if int64(len(b)) > readCap {
+					if readCap >= maxBlobDecompressedBytes {
+						// Single message over the per-blob cap: drain and skip.
+						_, _ = io.Copy(io.Discard, data.Literal)
+						continue
+					}
+					budget.markLimited()
+					abortFetch()
+					return errRemoteBudgetExceeded
+				}
+				raw, ok = b, true
+			}
+		}
+		if uid == 0 || !ok {
+			continue
+		}
+		res, known := reserved[uid]
+		if !known {
+			continue
+		}
+		delete(reserved, uid)
+		actual := int64(len(raw))
+		if actual > res {
+			if !budget.takeBytes(actual - res) {
+				budget.refundBytes(res)
+				abortFetch()
+				return errRemoteBudgetExceeded
+			}
+		} else if actual < res {
+			budget.refundBytes(res - actual)
+		}
+		if err := store(uid, raw); err != nil {
+			_ = cmd.Close()
+			return err
+		}
+	}
+	if err := cmd.Close(); err != nil {
+		return fmt.Errorf("imap fetch close: %w", err)
+	}
+	return nil
 }

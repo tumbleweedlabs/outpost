@@ -133,7 +133,7 @@ test('searches older mail on the server and adds what it finds to the results', 
 
   const server = results.getByTestId('mail-remote-search');
   await server.getByRole('button', { name: 'Search older mail on server' }).click();
-  await expect(server.getByRole('status')).toHaveText('The server found 1 match. Added 1 older message to these results.');
+  await expect(server.getByRole('status')).toHaveText('The server found 1 match. Downloaded 1 older message into Outpost.');
   await expect(results.getByRole('button', { name: /Coast walk/ })).toBeVisible();
   await expect(results.getByText('1 matching message', { exact: true })).toBeVisible();
 

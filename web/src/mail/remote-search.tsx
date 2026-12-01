@@ -22,14 +22,19 @@ function plural(n: number, one: string, many: string): string {
 /** The sentence under the button once a server search has finished. */
 function summary(result: RemoteSearchResult): string {
   if (result.matched === 0) return 'Nothing else on the server matches this search.';
-  const added = result.hydrated === 0
-    ? 'They were already here.'
-    : `Added ${plural(result.hydrated, 'older message', 'older messages')} to these results.`;
   const found = `The server found ${plural(result.matched, 'match', 'matches')}.`;
-  if (result.limited) {
-    return `${found} ${added} Each server search brings in at most ${result.limit}, newest first. Narrow the search to find the rest.`;
+  let detail: string;
+  if (result.hydrated > 0) {
+    detail = `Downloaded ${plural(result.hydrated, 'older message', 'older messages')} into Outpost.`;
+  } else if (result.already_local >= result.matched) {
+    detail = 'They were already here.';
+  } else {
+    detail = 'None of the other matches could be downloaded.';
   }
-  return `${found} ${added}`;
+  if (result.limited) {
+    return `${found} ${detail} Each server search brings in at most ${result.limit}, newest first. Narrow the search to find the rest.`;
+  }
+  return `${found} ${detail}`;
 }
 
 function accountProblem(account: RemoteSearchAccount): string | null {
