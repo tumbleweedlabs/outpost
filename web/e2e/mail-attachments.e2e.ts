@@ -14,8 +14,19 @@ const attachments: { name: string; type: string; data: Buffer }[] = [
   { name: 'splits.csv', type: 'text/csv', data: Buffer.from('Runner,Split\nAlice,5:01\nSamira,4:58\n') },
   { name: 'logo.svg', type: 'image/svg+xml', data: Buffer.from(unsafeSVG) },
   { name: 'page.html', type: 'text/html', data: Buffer.from(unsafeHTML) },
+  // Senders often send media as octet-stream: the bytes and name decide.
+  { name: 'seek.mp3', type: 'application/octet-stream', data: Buffer.alloc(0) },
+  { name: 'seek.webm', type: 'video/webm', data: Buffer.alloc(0) },
   { name: '../tools.bin', type: 'application/octet-stream', data: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]) },
 ];
+
+async function loadMedia() {
+  for (const attachment of attachments) {
+    if (attachment.name.startsWith('seek.')) {
+      attachment.data = await readFile(new URL(`../../testdata/previews/${attachment.name}`, import.meta.url));
+    }
+  }
+}
 
 function raceKit() {
   const parts = attachments.map(({ name, type, data }) => [
@@ -46,6 +57,7 @@ function raceKit() {
 
 test('lists attachments, previews them in the lightbox without running their scripts, and downloads one or all', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
+  await loadMedia();
   await fakeMail.deliverMessage({ subject: 'Race kit', body: '', raw: raceKit() });
   const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
   await post(context, origin, `/mail/accounts/${account.id}/sync`);
@@ -60,8 +72,8 @@ test('lists attachments, previews them in the lightbox without running their scr
   await page.goto('/mail');
   await page.getByTestId('mail-list-pane').getByRole('button', { name: /Race kit/ }).click();
   const list = page.getByTestId('mail-reading-pane').getByTestId('mail-attachments');
-  await expect(list.getByRole('heading', { name: '6 attachments', exact: true })).toBeVisible();
-  await expect(list.getByRole('listitem')).toHaveCount(6);
+  await expect(list.getByRole('heading', { name: '8 attachments', exact: true })).toBeVisible();
+  await expect(list.getByRole('listitem')).toHaveCount(8);
   await expect(list.getByRole('listitem').first()).toContainText('trail.png');
   // A type no viewer can show offers only Download.
   await expect(list.getByRole('button', { name: 'Preview ../tools.bin', exact: true })).toHaveCount(0);
@@ -70,7 +82,7 @@ test('lists attachments, previews them in the lightbox without running their scr
   await list.getByRole('button', { name: 'Preview trail.png', exact: true }).click();
   const lightbox = page.getByTestId('drive-lightbox');
   await expect(lightbox.getByRole('heading', { level: 1, name: 'trail.png', exact: true })).toBeVisible();
-  await expect(lightbox.getByText('1 of 5', { exact: true })).toBeVisible();
+  await expect(lightbox.getByText('1 of 7', { exact: true })).toBeVisible();
   const photo = lightbox.getByRole('img', { name: 'trail.png', exact: true });
   await expect.poll(() => photo.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
 
@@ -101,6 +113,26 @@ test('lists attachments, previews them in the lightbox without running their scr
   const fromLightbox = page.waitForEvent('download');
   await lightbox.getByRole('button', { name: 'Download original', exact: true }).first().click();
   expect((await fromLightbox).suggestedFilename()).toBe('page.html');
+
+  // Audio and video play from byte ranges and can seek.
+  for (const [name, selector, contentType] of [
+    ['seek.mp3', 'audio', 'audio/mpeg'],
+    ['seek.webm', 'video', 'video/webm'],
+  ] as const) {
+    const rangePromise = page.waitForResponse((response) =>
+      response.url().includes('/parts/') && response.status() === 206 && response.headers()['content-type'] === contentType);
+    await page.keyboard.press('ArrowRight');
+    await expect(lightbox.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+    await rangePromise;
+    const player = lightbox.locator(selector);
+    await expect.poll(() => player.evaluate((el: HTMLMediaElement) => el.seekable.length)).toBe(1);
+    expect(await player.evaluate(async (el: HTMLMediaElement) => {
+      const sought = new Promise<void>((resolve) => el.addEventListener('seeked', () => resolve(), { once: true }));
+      el.currentTime = 4;
+      await sought;
+      return el.currentTime;
+    })).toBeCloseTo(4);
+  }
   await page.keyboard.press('Escape');
   await expect(lightbox).toHaveCount(0);
 
@@ -109,7 +141,7 @@ test('lists attachments, previews them in the lightbox without running their scr
   await list.getByRole('button', { name: 'Download route.pdf', exact: true }).click();
   const pdf = await one;
   expect(pdf.suggestedFilename()).toBe('route.pdf');
-  expect((await readFile(await pdf.path())).equals(attachments[1].data)).toBe(true);
+  expect((await readFile(await pdf.path())).equals(previewPDF())).toBe(true);
 
   // Download all as one .zip with names that stay inside it.
   const all = page.waitForEvent('download');
@@ -118,7 +150,7 @@ test('lists attachments, previews them in the lightbox without running their scr
   expect(zip.suggestedFilename()).toBe('Race kit.zip');
   const bytes = await readFile(await zip.path());
   expect(bytes.subarray(0, 4).equals(Buffer.from('PK\x03\x04', 'latin1'))).toBe(true);
-  for (const name of ['trail.png', 'route.pdf', 'splits.csv', 'logo.svg', 'page.html', 'tools.bin']) {
+  for (const name of ['trail.png', 'route.pdf', 'splits.csv', 'logo.svg', 'page.html', 'seek.mp3', 'seek.webm', 'tools.bin']) {
     expect(bytes.includes(name)).toBe(true);
   }
   expect(bytes.includes('../')).toBe(false);

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -16,6 +15,8 @@ import (
 
 	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -25,6 +26,10 @@ import (
 // ErrNoAttachments is returned when a .zip is asked for a message with no
 // attachments.
 var ErrNoAttachments = errors.New("This message has no attachments.")
+
+// maxConcurrentArchives bounds how many .zip files are staged on disk at
+// once. Each holds up to about one message's attachments until it is sent.
+const maxConcurrentArchives = 2
 
 // maxArchiveNameBytes caps a .zip entry name, extension included, below
 // the 255-byte limit of common file systems.
@@ -61,6 +66,7 @@ type AttachmentsArchive struct {
 	Name    string // download name, ending in .zip
 	date    time.Time
 	entries []archiveEntry
+	release func()
 }
 
 type archiveEntry struct {
@@ -69,7 +75,7 @@ type archiveEntry struct {
 	path        string
 }
 
-// Close removes the archive's temporary files.
+// Close removes the archive's temporary files and frees its slot.
 func (a *AttachmentsArchive) Close() error {
 	if a == nil {
 		return nil
@@ -78,6 +84,32 @@ func (a *AttachmentsArchive) Close() error {
 		if e.path != "" {
 			_ = os.Remove(e.path)
 		}
+	}
+	if a.release != nil {
+		a.release()
+		a.release = nil
+	}
+	return nil
+}
+
+func (s *Service) archiveSlots() chan struct{} {
+	s.cache.archiveSlotsOnce.Do(func() { s.cache.archiveSlots = make(chan struct{}, maxConcurrentArchives) })
+	return s.cache.archiveSlots
+}
+
+// CheckAttachmentsArchive reports whether OpenAttachmentsArchive would have
+// something to send, downloading the message body first when it is not
+// stored. It stages nothing.
+func (s *Service) CheckAttachmentsArchive(ctx context.Context, workspaceID, messageID string) error {
+	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)
+	if err != nil {
+		return err
+	}
+	release()
+	var atts []MailAttachmentMeta
+	_ = json.Unmarshal([]byte(row.AttachmentsJson), &atts)
+	if len(atts) == 0 {
+		return ErrNoAttachments
 	}
 	return nil
 }
@@ -146,8 +178,24 @@ func alreadyCompressed(contentType string) bool {
 // OpenAttachmentsArchive decodes every attachment the message lists into
 // temporary files in one pass over the message, downloading the message
 // body first when it is not stored. The message's digest is checked before
-// the archive is returned.
+// the archive is returned. The archive keeps one of maxConcurrentArchives
+// slots until it is closed, so staged files stay bounded however slowly
+// they are sent.
 func (s *Service) OpenAttachmentsArchive(ctx context.Context, workspaceID, messageID string) (*AttachmentsArchive, error) {
+	archiveSlots := s.archiveSlots()
+	select {
+	case archiveSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	archive := &AttachmentsArchive{release: func() { <-archiveSlots }}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = archive.Close()
+		}
+	}()
+
 	slots := s.partSlots()
 	select {
 	case slots <- struct{}{}:
@@ -178,7 +226,7 @@ func (s *Service) OpenAttachmentsArchive(ctx context.Context, workspaceID, messa
 	defer func() { _ = src.Close() }()
 
 	names := archiveEntryNames(atts)
-	archive := &AttachmentsArchive{Name: archiveName(row.Subject), date: messageTime(row)}
+	archive.Name, archive.date = archiveName(row.Subject), messageTime(row)
 	byIndex := make(map[int]int, len(atts))
 	for i, att := range atts {
 		n, err := strconv.Atoi(att.PartID)
@@ -187,12 +235,6 @@ func (s *Service) OpenAttachmentsArchive(ctx context.Context, workspaceID, messa
 		}
 		byIndex[n] = i
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = archive.Close()
-		}
-	}()
 	if err := extractMIMEParts(src, byIndex, func(i int, body io.Reader) error {
 		f, err := bs.partTempFile()
 		if err != nil {
@@ -201,15 +243,11 @@ func (s *Service) OpenAttachmentsArchive(ctx context.Context, workspaceID, messa
 		archive.entries = append(archive.entries, archiveEntry{
 			name: names[i], contentType: strings.ToLower(atts[i].ContentType), path: f.Name(),
 		})
-		_, copyErr := io.Copy(f, io.LimitReader(body, maxBlobDecompressedBytes))
-		closeErr := f.Close()
-		if copyErr != nil {
-			if errors.Is(copyErr, ErrBlobCorrupt) {
-				return copyErr
-			}
-			return fmt.Errorf("decode mail part: %w", copyErr)
+		copyErr := copyPartBody(f, body)
+		if closeErr := f.Close(); copyErr == nil {
+			copyErr = closeErr
 		}
-		return closeErr
+		return copyErr
 	}); err != nil {
 		return nil, err
 	}
@@ -272,26 +310,41 @@ func archiveName(subject string) string {
 
 // archiveEntryNames gives each attachment a file name that stays inside the
 // archive on every common system: no folders, no characters Windows
-// refuses, no reserved device names, and no two names that differ only in
-// case.
+// refuses, no reserved device names, and no two names that a
+// case-insensitive or normalization-insensitive file system would treat as
+// one.
 func archiveEntryNames(atts []MailAttachmentMeta) []string {
 	names := make([]string, len(atts))
 	taken := make(map[string]bool, len(atts))
+	// next is the next number to try for a name already taken, so many
+	// copies of one name cost one step each.
+	next := make(map[string]int)
+	fold := cases.Fold()
 	for i, att := range atts {
 		name := cleanArchiveName(att.Filename, maxArchiveNameBytes)
 		if name == "" {
 			name = "attachment-" + strconv.Itoa(i+1)
 		}
-		ext := path.Ext(name)
-		if ext == name {
-			ext = ""
+		key := fold.String(name)
+		if taken[key] {
+			ext := path.Ext(name)
+			if ext == name {
+				ext = ""
+			}
+			stem := strings.TrimSuffix(name, ext)
+			n := max(next[key], 2)
+			for {
+				suffix := " (" + strconv.Itoa(n) + ")"
+				candidate := truncateUTF8(stem, maxArchiveNameBytes-len(suffix)-len(ext)) + suffix + ext
+				n++
+				if !taken[fold.String(candidate)] {
+					name = candidate
+					break
+				}
+			}
+			next[key] = n
 		}
-		stem := strings.TrimSuffix(name, ext)
-		for n := 2; taken[strings.ToLower(name)]; n++ {
-			suffix := " (" + strconv.Itoa(n) + ")"
-			name = truncateUTF8(stem, maxArchiveNameBytes-len(suffix)-len(ext)) + suffix + ext
-		}
-		taken[strings.ToLower(name)] = true
+		taken[fold.String(name)] = true
 		names[i] = name
 	}
 	return names
@@ -302,7 +355,7 @@ func archiveEntryNames(atts []MailAttachmentMeta) []string {
 // max bytes, keeping its extension. It returns "" when nothing usable is
 // left.
 func cleanArchiveName(name string, max int) string {
-	name = strings.ReplaceAll(name, `\`, "/")
+	name = norm.NFC.String(strings.ReplaceAll(name, `\`, "/"))
 	if i := strings.LastIndex(name, "/"); i >= 0 {
 		name = name[i+1:]
 	}
@@ -345,10 +398,19 @@ func reservedDeviceName(name string) bool {
 	case "CON", "PRN", "AUX", "NUL":
 		return true
 	}
-	if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
-		return true
+	if digit, ok := strings.CutPrefix(base, "COM"); ok {
+		return windowsPortDigit(digit)
+	}
+	if digit, ok := strings.CutPrefix(base, "LPT"); ok {
+		return windowsPortDigit(digit)
 	}
 	return false
+}
+
+// windowsPortDigit reports whether s numbers a COM or LPT device: 1 to 9,
+// or a superscript 1, 2 or 3.
+func windowsPortDigit(s string) bool {
+	return len(s) == 1 && s[0] >= '1' && s[0] <= '9' || s == "¹" || s == "²" || s == "³"
 }
 
 // truncateUTF8 cuts s to at most n bytes without splitting a character.

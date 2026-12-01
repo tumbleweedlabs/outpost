@@ -1733,7 +1733,7 @@ export interface paths {
         };
         /**
          * Download every attachment of a mail message as a .zip
-         * @description Streams a .zip of every attachment the message's attachments list names, decoded. Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, and with (2), (3) and so on added to names that would collide. When the message body is not stored on the Instance it is downloaded first, without marking the message read. With check=true it answers 204 once the archive is ready, without sending it. Returns 404 when the message has no attachments.
+         * @description Streams a .zip of every attachment the message's attachments list names, decoded. Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, and with (2), (3) and so on added to names that would collide. When the message body is not stored on the Instance it is downloaded first, without marking the message read. With check=true it answers 204 once the message body is stored and has attachments, without building the archive. Returns 404 when the message has no attachments.
          */
         get: operations["getMailMessageAttachmentsZip"];
         put?: never;
@@ -17825,6 +17825,15 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -65,6 +65,36 @@ func TestArchiveEntryNames(t *testing.T) {
 	}
 }
 
+// Names one file system would store as the same file get numbered, and
+// many copies of one name stay fast.
+func TestArchiveEntryNamesFoldUnicodeAndDevices(t *testing.T) {
+	atts := []MailAttachmentMeta{
+		{Filename: "Cafe\u0301.txt"}, // e + combining acute
+		{Filename: "Café.txt"},       // precomposed é
+		{Filename: "STRASSE.txt"},
+		{Filename: "straße.txt"},
+		{Filename: "COM¹.txt"},
+		{Filename: "lpt³"},
+		{Filename: "COM10.txt"},
+	}
+	got := archiveEntryNames(atts)
+	want := []string{"Café.txt", "Café (2).txt", "STRASSE.txt", "straße (2).txt", "_COM¹.txt", "_lpt³", "COM10.txt"}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("name %d (%q) = %q, want %q", i, atts[i].Filename, got[i], w)
+		}
+	}
+
+	many := make([]MailAttachmentMeta, 20000)
+	for i := range many {
+		many[i].Filename = "scan.pdf"
+	}
+	names := archiveEntryNames(many)
+	if names[0] != "scan.pdf" || names[1] != "scan (2).pdf" || names[len(names)-1] != "scan (20000).pdf" {
+		t.Fatalf("names = %q ... %q", names[:2], names[len(names)-1])
+	}
+}
+
 func TestArchiveName(t *testing.T) {
 	for subject, want := range map[string]string{
 		"Race kit":     "Race kit.zip",

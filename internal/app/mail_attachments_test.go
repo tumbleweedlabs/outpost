@@ -122,6 +122,7 @@ func TestMailAttachmentsPreviewAndDownloadHTTP(t *testing.T) {
 	fake, fakeAcct := seedFolderAccount(t, fakemail.Options{})
 	uidRecent := deliverRaw(t, fakeAcct, "INBOX", attachmentsRaw(t, "Race kit", localCopyRecent, fixtures), localCopyRecent)
 	uidOld := deliverRaw(t, fakeAcct, "INBOX", attachmentsRaw(t, "Old race kit", localCopyOld, fixtures[:2]), localCopyOld)
+	uidOldClip := deliverRaw(t, fakeAcct, "INBOX", attachmentsRaw(t, "Old clip", localCopyOld, fixtures[6:7]), localCopyOld)
 	deliverRaw(t, fakeAcct, "INBOX", localCopyRawLarge(t, "No attachments", localCopyRecent, 200), localCopyRecent)
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
@@ -130,8 +131,8 @@ func TestMailAttachmentsPreviewAndDownloadHTTP(t *testing.T) {
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
 	inbox := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
-	recent, old, plain := inbox["Race kit"], inbox["Old race kit"], inbox["No attachments"]
-	if recent.ID == "" || old.ID == "" || plain.ID == "" {
+	recent, old, oldClip, plain := inbox["Race kit"], inbox["Old race kit"], inbox["Old clip"], inbox["No attachments"]
+	if recent.ID == "" || old.ID == "" || oldClip.ID == "" || plain.ID == "" {
 		t.Fatalf("inbox = %v, want all three messages", inbox)
 	}
 
@@ -242,6 +243,29 @@ func TestMailAttachmentsPreviewAndDownloadHTTP(t *testing.T) {
 		t.Fatalf("old message after zip = %+v, want its body stored", row)
 	}
 	assertNotSeen(t, fakeAcct, "INBOX", uidOld)
+
+	// Previewing one attachment of old mail downloads the body the same way.
+	if row := localCopyMessageRow(t, f, oldClip.ID); row.bodyFetched {
+		t.Fatalf("old clip = %+v, want headers only", row)
+	}
+	clip := getMailMessageDetailHTTP(t, f, oldClip.ID).Attachments
+	if len(clip) != 1 {
+		t.Fatalf("old clip attachments = %+v", clip)
+	}
+	clipPath := partPath(oldClip.ID, clip[0].PartID)
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, clipPath+"/metadata", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if !bytes.Contains(body, []byte(`"handler":"video"`)) {
+		t.Fatalf("old clip metadata = %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, clipPath+"?disposition=inline", nil, f.aliceCookie, map[string]string{"Range": "bytes=4-11"})
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "ftypisom" || resp.Header.Get("Content-Type") != "video/mp4" {
+		t.Fatalf("old clip range: %d %q %v", resp.StatusCode, body, resp.Header)
+	}
+	if row := localCopyMessageRow(t, f, oldClip.ID); !row.bodyFetched {
+		t.Fatalf("old clip after preview = %+v, want its body stored", row)
+	}
+	assertNotSeen(t, fakeAcct, "INBOX", uidOldClip)
 	assertNotSeen(t, fakeAcct, "INBOX", uidRecent)
 
 	// Mistakes get a Problem, not an empty archive.
