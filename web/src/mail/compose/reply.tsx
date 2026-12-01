@@ -8,7 +8,7 @@ import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/regi
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { ComposeSheet } from './compose-sheet';
 import { fromAddress, getReplySeed } from './drafts';
-import { openCompose, useCompose, type ReplyKind } from './store';
+import { openCompose, registerInlineHost, useCompose, type ReplyKind } from './store';
 
 const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
   'email.reply': 'reply',
@@ -112,6 +112,7 @@ export function ReplyActions({
 
 // The reply being written to this conversation, inline at its top.
 export function InlineReply({ userID, threadID }: { userID: string; threadID: string }) {
+  useEffect(() => registerInlineHost(threadID), [threadID]);
   const session = useCompose((s) => s.session);
   if (session?.placement !== 'inline' || session.seed.reply?.threadID !== threadID) return null;
   return <ComposeSheet key={session.key} userID={userID} session={session} mode="inline" />;

@@ -36,6 +36,61 @@ export interface ComposeSeed {
   draft?: DraftRef;
 }
 
+// Where a reply was sent from, so Undo or reopening a failed send puts it
+// back in the same place when the user is still on that conversation.
+export interface ReplyOrigin {
+  placement: ComposePlacement;
+  threadID: string;
+}
+
+// Inline reply hosts currently on screen, counted per thread/message ID so
+// Undo and error reopen put an inline reply back in place only while its
+// conversation is still open.
+const inlineHosts = new Map<string, number>();
+
+export function registerInlineHost(threadID: string) {
+  inlineHosts.set(threadID, (inlineHosts.get(threadID) ?? 0) + 1);
+  return () => {
+    const next = (inlineHosts.get(threadID) ?? 1) - 1;
+    if (next <= 0) inlineHosts.delete(threadID);
+    else inlineHosts.set(threadID, next);
+  };
+}
+
+export function placementFor(origin?: ReplyOrigin): ComposePlacement {
+  return origin?.placement === 'inline' && origin.threadID !== '' && (inlineHosts.get(origin.threadID) ?? 0) > 0
+    ? 'inline'
+    : 'docked';
+}
+
+// What the send toast shows: a send still on its way to the server (Undo
+// pressed now waits for it), an Outbox entry it is following, or a send the
+// server never took, with the message to reopen.
+// `since` is when the send began in this tab, so the Undo countdown never
+// outlasts the server's hold.
+export type SendNotice =
+  | { kind: 'submitting'; sendID: string; undo: boolean; origin?: ReplyOrigin }
+  | { kind: 'outbox'; outboxID: string; since?: number; origin?: ReplyOrigin }
+  | { kind: 'error'; text: string; seed: ComposeSeed; origin?: ReplyOrigin };
+
+// The sends Undo was pressed on before the server answered. A send checks
+// for its own ID, so a newer send's toast never takes back an older one, and
+// a toast replaced meanwhile doesn't lose the Undo.
+const undoRequested = new Set<string>();
+
+export function requestUndo(sendID: string) {
+  undoRequested.add(sendID);
+  const notice = useCompose.getState().sending;
+  if (notice?.kind === 'submitting' && notice.sendID === sendID) {
+    useCompose.getState().setSending({ ...notice, undo: true });
+  }
+}
+
+// takeUndoRequest reports whether Undo was pressed on this send, and forgets it.
+export function takeUndoRequest(sendID: string) {
+  return undoRequested.delete(sendID);
+}
+
 export interface ComposeSession {
   // Changes every time a new message opens, so the sheet remounts cleanly.
   key: number;
@@ -49,8 +104,8 @@ interface ComposeState {
   // Saves the open message before the next one replaces it. The open sheet
   // registers this; it resolves once the draft is stored.
   flush: (() => Promise<void>) | null;
-  // The Outbox entry the last send created, shown until it is delivered.
-  sending: string | null;
+  // The last send, followed by the toast until it is delivered.
+  sending: SendNotice | null;
   open: (seed?: ComposeSeed, placement?: ComposePlacement) => Promise<void>;
   // Moves an inline reply to the docked sheet, carrying what was typed, when
   // the user leaves its conversation.
@@ -60,7 +115,7 @@ interface ComposeState {
   close: (key: number) => void;
   setView: (view: ComposeView) => void;
   setFlush: (flush: (() => Promise<void>) | null) => void;
-  setSending: (outboxID: string | null) => void;
+  setSending: (notice: SendNotice | null) => void;
 }
 
 let nextKey = 0;
@@ -105,13 +160,21 @@ export function openCompose(seed?: ComposeSeed, placement?: ComposePlacement) {
 
 // seedFromDraft reopens a stored draft with everything it holds, including
 // the message it answers.
-export function seedFromDraft(draft: MailDraft): ComposeSeed {
+export function seedFromDraft(draft: MailDraft, threadID = ''): ComposeSeed {
   const { source, ...fields } = fieldsFromDraft(draft);
   return {
     ...fields,
-    reply: source ? { messageID: source.messageID, kind: source.kind, threadID: '' } : undefined,
+    reply: source ? { messageID: source.messageID, kind: source.kind, threadID } : undefined,
     draft: { id: draft.id, etag: draft.etag },
   };
+}
+
+// reopenDraft opens a restored or saved draft as the same reply (inline when
+// its conversation is still on screen, docked otherwise).
+export function reopenDraft(draft: MailDraft, origin?: ReplyOrigin) {
+  const placement = placementFor(origin);
+  const threadID = placement === 'inline' ? origin!.threadID : '';
+  return openCompose(seedFromDraft(draft, threadID), placement);
 }
 
 // openDraft reopens a stored draft in the docked sheet.
@@ -120,7 +183,7 @@ export async function openDraft(id: string) {
 }
 
 // A popped-out window tells the tab that opened it when it sends, so the
-// sending notice shows where the user is.
+// send toast shows where the user is.
 const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
 
 export function announceSent(outboxID: string) {
@@ -128,5 +191,5 @@ export function announceSent(outboxID: string) {
 }
 
 sentChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
-  if (typeof event.data === 'string') useCompose.getState().setSending(event.data);
+  if (typeof event.data === 'string') useCompose.getState().setSending({ kind: 'outbox', outboxID: event.data });
 });

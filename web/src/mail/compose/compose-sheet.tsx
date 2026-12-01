@@ -1,18 +1,23 @@
-import { CheckCircle2, CircleAlert, ExternalLink, Loader2, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
+import { undoAndReopen } from '../outbox/outbox';
 import {
-  deleteDraft, getOutboxEntry, isBlank, saveDraft, sendDraft, type ComposeFields, type DraftRef,
+  deleteDraft, isBlank, saveDraft, sendDraft, type ComposeFields, type DraftRef,
 } from './drafts';
 import { ComposeEditor } from './editor';
 import { QuotedOriginal } from './quoted-original';
 import { isValidRecipient, RecipientField } from './recipient-field';
-import { announceSent, openCompose, useCompose, type ComposeSeed, type ComposeSession, type ReplyKind } from './store';
+import { SendToast } from './send-toast';
+import {
+  announceSent, openCompose, takeUndoRequest, useCompose,
+  type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
+} from './store';
 import './compose.css';
 
 export type { ComposeFields } from './drafts';
@@ -101,7 +106,9 @@ function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFiel
     keeper.ref = null;
   }, [keeper]);
 
-  return useMemo(() => ({ save, discard }), [save, discard]);
+  const currentRef = useCallback(() => keeper.ref, [keeper]);
+
+  return useMemo(() => ({ save, discard, currentRef }), [save, discard, currentRef]);
 }
 
 type Status = { text: string; error?: boolean } | null;
@@ -214,28 +221,74 @@ export function ComposeSheet({
     const message = latest.current;
     const recipients = [...message.to, ...message.cc, ...message.bcc];
     const invalid = recipients.find((entry) => !isValidRecipient(entry));
-    if (!message.accountID) return setStatus({ text: 'Add an account that can send mail in Settings → Mail.', error: true });
+    if (!account) {
+      return setStatus({
+        text: cannotSend
+          ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
+          : 'Add an account that can send mail in Settings → Mail.',
+        error: true,
+      });
+    }
     if (recipients.length === 0) return setStatus({ text: 'Add at least one recipient.', error: true });
     if (invalid) return setStatus({ text: `${invalid} is not an email address.`, error: true });
     sendingNow.current = true;
-    setBusy(true);
-    setStatus({ text: 'Sending…' });
+    // Docked or inline, the sheet closes at once and the toast takes over; a
+    // send the server never takes reopens the message from the toast.
+    const docked = mode !== 'window';
+    const origin: ReplyOrigin | undefined = mode === 'inline' && session.seed.reply?.threadID
+      ? { placement: 'inline', threadID: session.seed.reply.threadID }
+      : undefined;
+    const sendID = crypto.randomUUID();
+    const since = Date.now();
+    if (docked) {
+      setSending({ kind: 'submitting', sendID, undo: false, origin });
+      done();
+    } else {
+      setBusy(true);
+      setStatus({ text: 'Sending…' });
+    }
+    let saved: DraftRef | null = draft.currentRef();
     try {
-      const saved = await draft.save(message, true);
+      saved = await draft.save(message, true);
       if (!saved) throw new Error('This draft could not be saved.');
       const snapshot = JSON.stringify(message);
       if (sendKey.current?.snapshot !== snapshot) sendKey.current = { key: crypto.randomUUID(), snapshot };
       const entry = await sendDraft(saved, sendKey.current.key);
-      if (mode === 'window') announceSent(entry.id);
-      else setSending(entry.id);
-      done();
+      if (!docked) {
+        announceSent(entry.id);
+        done();
+        return;
+      }
+      const notice = useCompose.getState().sending;
+      const ours = notice?.kind === 'submitting' && notice.sendID === sendID;
+      if (takeUndoRequest(sendID)) {
+        if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since, origin });
+        await undoAndReopen(entry.id, origin).then(
+          () => { if (ours) setSending(null); },
+          // Too late to take back: show where the message is instead.
+          () => setSending({ kind: 'outbox', outboxID: entry.id, since, origin }),
+        );
+        return;
+      }
+      // A newer send's toast stays up; this one is in the Outbox if it fails.
+      if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since, origin });
     } catch (error) {
-      setStatus({ text: errorText(error), error: true });
+      takeUndoRequest(sendID);
+      if (docked) {
+        setSending({
+          kind: 'error',
+          text: errorText(error),
+          seed: { ...seedFromFields(message, session), draft: saved ?? undefined },
+          origin,
+        });
+      } else {
+        setStatus({ text: errorText(error), error: true });
+      }
     } finally {
       sendingNow.current = false;
-      setBusy(false);
+      if (!docked) setBusy(false);
     }
-  }, [done, draft, mode, setSending]);
+  }, [account, cannotSend, done, draft, mode, session, setSending]);
 
   const close = useCallback(async () => {
     try {
@@ -426,47 +479,6 @@ export function ComposeSheet({
   );
 }
 
-// SendingNotice follows the last message sent until the Outbox hands it to
-// the mail server, then says whether it went. Undo Send (#317) builds on it.
-function SendingNotice({ outboxID }: { outboxID: string }) {
-  const setSending = useCompose((s) => s.setSending);
-  const { data, error } = useQuery({
-    queryKey: ['mail', 'outbox', outboxID],
-    queryFn: () => getOutboxEntry(outboxID),
-    refetchInterval: (query) => {
-      const state = query.state.data?.status;
-      return state === 'sent' || state === 'failed' ? false : 1000;
-    },
-  });
-  const state = error ? 'failed' : data?.status;
-  useEffect(() => {
-    if (state !== 'sent') return undefined;
-    const timer = window.setTimeout(() => setSending(null), 6000);
-    return () => window.clearTimeout(timer);
-  }, [setSending, state]);
-
-  let icon: ReactNode = <Loader2 size={15} className="compose-notice-spin" aria-hidden="true" />;
-  let text = 'Sending…';
-  if (state === 'sent') {
-    icon = <CheckCircle2 size={15} aria-hidden="true" />;
-    text = 'Message sent';
-  } else if (state === 'failed') {
-    icon = <CircleAlert size={15} aria-hidden="true" />;
-    text = `Couldn't send this message. ${data?.last_error ?? errorText(error)}`;
-  } else if (data?.last_error) {
-    text = 'Sending… The mail server is not answering yet, so Outpost will keep trying.';
-  }
-  return (
-    <div className="compose-notice" role="status" data-state={state ?? 'queued'} data-testid="compose-notice">
-      {icon}
-      <span className="compose-notice-text">{text}</span>
-      <button type="button" className="icon-button" aria-label="Dismiss" title="Dismiss" onClick={() => setSending(null)}>
-        <X size={14} aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
-
 // ComposeHost lives in the workspace shell. It owns the C shortcut (Email
 // scope) and renders the open message when it is docked. An inline reply is
 // rendered by its conversation (reply.tsx).
@@ -485,7 +497,7 @@ export function ComposeHost({ userID }: { userID: string }) {
   return (
     <>
       {session?.placement === 'docked' && <ComposeSheet key={session.key} userID={userID} session={session} />}
-      {sending && <SendingNotice key={sending} outboxID={sending} />}
+      {sending && <SendToast key={sending.kind === 'outbox' ? sending.outboxID : sending.kind === 'submitting' ? sending.sendID : 'error'} userID={userID} notice={sending} />}
     </>
   );
 }
