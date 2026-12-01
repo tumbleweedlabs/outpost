@@ -29,9 +29,6 @@ const (
 
 	moveJobMaxAttempts = 10
 	triageJobBudget    = 2 * time.Minute
-	// maxFlagStoreRounds bounds how often a conditional STORE is retried when
-	// the message changed on the server in a way that does not conflict.
-	maxFlagStoreRounds = 4
 )
 
 // moveJobItem is one message a move job carries: where it was on the server,
@@ -528,9 +525,17 @@ func (s *Service) settleMove(
 				}
 			}
 		}
-		if resync && s.jobs != nil {
-			if _, err := s.enqueueSyncAccountTx(ctx, q, ws, p.AccountID); err != nil {
+		if resync {
+			if err := q.ResetMailFolderSyncState(ctx, sqlcgen.ResetMailFolderSyncStateParams{
+				WorkspaceID: ws,
+				ID:          p.SourceFolderID,
+			}); err != nil {
 				return err
+			}
+			if s.jobs != nil {
+				if _, err := s.enqueueSyncAccountTx(ctx, q, ws, p.AccountID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := refreshTouchedFolders(ctx, q, s.clock, ws, nowStr, touched, func(ch wsync.Change) { last = ch }); err != nil {
@@ -556,7 +561,18 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 	if err := json.Unmarshal(rc.Job.Payload, &p); err != nil || p.AccountID == "" || p.FolderID == "" || len(p.Items) == 0 {
 		return jobs.Permanent(errors.New("invalid delete job payload"))
 	}
-	ws := rc.Job.WorkspaceID
+	err := s.deleteMessages(ctx, rc.Job.WorkspaceID, p)
+	if err != nil && rc.Job.Attempts >= rc.Job.MaxAttempts {
+		// The delete never reached the server: reset the folder's sync point so
+		// sync restores any message the server still holds.
+		if rerr := s.reconcileFolders(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p.AccountID, []string{p.FolderID}); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+	}
+	return err
+}
+
+func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayload) error {
 	f, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.FolderID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -567,7 +583,7 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 	if !hiddenRole(f.Role) {
 		// Deleting for good happens only in Trash and Spam. The folder's role
 		// changed since: leave the server alone and let sync restore the mail.
-		return s.resyncAccount(ctx, ws, p.AccountID)
+		return s.reconcileFolders(ctx, ws, p.AccountID, []string{p.FolderID})
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
@@ -584,8 +600,9 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 		return fmt.Errorf("select %s: %w", f.ImapName, err)
 	}
 	if int64(sel.UIDValidity) != p.UIDValidity {
-		// The UIDs no longer name these messages; never delete by them.
-		return nil
+		// The UIDs no longer name these messages; never delete by them, and
+		// reconcile the folder so sync restores what the server still holds.
+		return s.reconcileFolders(ctx, ws, p.AccountID, []string{p.FolderID})
 	}
 	uids := make([]imap.UID, len(p.Items))
 	for i, it := range p.Items {
@@ -610,11 +627,21 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 	return expungeOwn(c, set)
 }
 
-func (s *Service) resyncAccount(ctx context.Context, ws, accountID string) error {
-	if s.jobs == nil {
-		return nil
-	}
+// reconcileFolders clears the named folders' sync checkpoints and queues an
+// account sync so local rows and flags match the server again.
+func (s *Service) reconcileFolders(ctx context.Context, ws, accountID string, folderIDs []string) error {
 	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		for _, fid := range folderIDs {
+			if err := q.ResetMailFolderSyncState(ctx, sqlcgen.ResetMailFolderSyncStateParams{
+				WorkspaceID: ws,
+				ID:          fid,
+			}); err != nil {
+				return err
+			}
+		}
+		if s.jobs == nil {
+			return nil
+		}
 		_, err := s.enqueueSyncAccountTx(ctx, q, ws, accountID)
 		return err
 	})
@@ -690,10 +717,12 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 
 	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
 	defer cancel()
+	var runErr error
 	for _, accountID := range sortedKeys(keysOf(byAccount)) {
 		sess, closeFn, err := s.openTriageSession(ctx, ws, accountID)
 		if err != nil {
-			return err
+			runErr = err
+			break
 		}
 		if sess == nil {
 			continue
@@ -701,13 +730,23 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		err = s.storeAccountFlags(ctx, sess, byAccount[accountID])
 		closeFn()
 		if err != nil {
-			return err
+			runErr = err
+			break
 		}
 	}
-	if moving {
-		return errors.New("a message is still being moved; its flags are written once the move finishes")
+	if runErr == nil && moving {
+		runErr = errors.New("a message is still being moved; its flags are written once the move finishes")
 	}
-	return nil
+	if runErr != nil && rc.Job.Attempts >= rc.Job.MaxAttempts {
+		// The flag write never reached the server: reset each affected folder's
+		// sync point so the next sync restores the server's flags.
+		for _, accountID := range sortedKeys(keysOf(byAccount)) {
+			if rerr := s.reconcileFolders(context.WithoutCancel(ctx), ws, accountID, sortedKeys(keysOf(byAccount[accountID]))); rerr != nil {
+				runErr = errors.Join(runErr, rerr)
+			}
+		}
+	}
+	return runErr
 }
 
 func keysOf[V any](m map[string]V) map[string]bool {
@@ -830,15 +869,16 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		base = uint64(t.item.BaseModSeq)
 	}
 	if base == 0 {
-		server, _, found, err := fetchFlags(c, uid, false)
+		server, modseq, found, err := fetchFlags(c, uid, condstore)
 		if err != nil || !found {
 			return err
 		}
 		done, conflict := settled(server)
 		if conflict {
-			return s.applyServerFlags(ctx, acct, f, t.row, server)
+			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
 		}
 		if done {
+			s.recordMessageModSeq(t.row.ID, f.ID, modseq)
 			return nil
 		}
 		if len(add) > 0 {
@@ -847,43 +887,102 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 			}
 		}
 		if len(del) > 0 {
-			return storeFlag(c, uid, imap.StoreFlagsDel, del, 0)
+			if err := storeFlag(c, uid, imap.StoreFlagsDel, del, 0); err != nil {
+				return err
+			}
+		}
+		if condstore {
+			if _, afterModSeq, found, err := fetchFlags(c, uid, true); err == nil && found {
+				s.recordMessageModSeq(t.row.ID, f.ID, afterModSeq)
+			}
 		}
 		return nil
 	}
 
 	// Store only if the message is unchanged since the User's change was
-	// based on it, then read back what the server holds.
-	for round := 0; round < maxFlagStoreRounds; round++ {
-		if len(add) > 0 {
-			if err := storeFlag(c, uid, imap.StoreFlagsAdd, add, base); err != nil {
-				return err
+	// based on it. If the server refuses UNCHANGEDSINCE (because another
+	// device changed the message since, even back to the old flag value),
+	// the server wins and Outpost takes the server's state.
+	hasAll := func(sp flagPair, flags []imap.Flag) bool {
+		for _, fl := range flags {
+			if (fl == imap.FlagSeen && !sp.seen) || (fl == imap.FlagFlagged && !sp.flagged) {
+				return false
 			}
-		} else if err := storeFlag(c, uid, imap.StoreFlagsDel, del, base); err != nil {
+		}
+		return true
+	}
+	hasNone := func(sp flagPair, flags []imap.Flag) bool {
+		for _, fl := range flags {
+			if (fl == imap.FlagSeen && sp.seen) || (fl == imap.FlagFlagged && sp.flagged) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(add) > 0 {
+		if err := storeFlag(c, uid, imap.StoreFlagsAdd, add, base); err != nil {
 			return err
 		}
 		server, modseq, found, err := fetchFlags(c, uid, true)
 		if err != nil || !found {
 			return err
 		}
-		done, conflict := settled(server)
-		if conflict {
-			return s.applyServerFlags(ctx, acct, f, t.row, server)
+		sp := flagPairOf(server)
+		_, conflict := settled(server)
+		if conflict || !hasAll(sp, add) {
+			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
 		}
-		if done {
-			return nil
-		}
-		// Refused for a change that does not touch the User's flags, or one
-		// half of an add-and-remove is through: go again from here.
-		add, del = needed(flagPairOf(server))
+		s.recordMessageModSeq(t.row.ID, f.ID, modseq)
 		base = modseq
 	}
-	return fmt.Errorf("flags for uid %d kept changing on the server", uid)
+	if len(del) > 0 {
+		if err := storeFlag(c, uid, imap.StoreFlagsDel, del, base); err != nil {
+			return err
+		}
+		server, modseq, found, err := fetchFlags(c, uid, true)
+		if err != nil || !found {
+			return err
+		}
+		sp := flagPairOf(server)
+		_, conflict := settled(server)
+		if conflict || !hasNone(sp, del) {
+			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
+		}
+		s.recordMessageModSeq(t.row.ID, f.ID, modseq)
+	}
+	return nil
+}
+
+const maxCachedFlagModSeqs = 4096
+
+func (s *Service) messageModSeq(messageID, folderID string) int64 {
+	s.flagModSeqMu.Lock()
+	defer s.flagModSeqMu.Unlock()
+	if entry, ok := s.flagModSeqs[messageID]; ok && entry.folderID == folderID {
+		return entry.modseq
+	}
+	return 0
+}
+
+func (s *Service) recordMessageModSeq(messageID, folderID string, modseq uint64) {
+	if modseq == 0 {
+		return
+	}
+	s.flagModSeqMu.Lock()
+	defer s.flagModSeqMu.Unlock()
+	if s.flagModSeqs == nil || len(s.flagModSeqs) >= maxCachedFlagModSeqs {
+		s.flagModSeqs = make(map[string]flagModSeqEntry)
+	}
+	cur := s.flagModSeqs[messageID]
+	if cur.folderID != folderID || int64(modseq) > cur.modseq {
+		s.flagModSeqs[messageID] = flagModSeqEntry{folderID: folderID, modseq: int64(modseq)}
+	}
 }
 
 // applyServerFlags takes the server's flags for a message whose flag change
 // lost to a newer change made on another device.
-func (s *Service) applyServerFlags(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, f sqlcgen.MailFolder, row sqlcgen.MailMessage, server []imap.Flag) error {
+func (s *Service) applyServerFlags(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, f sqlcgen.MailFolder, row sqlcgen.MailMessage, server []imap.Flag, modseq uint64) error {
+	s.recordMessageModSeq(row.ID, f.ID, modseq)
 	ws := acct.WorkspaceID
 	strs, read, flagged, answered, draft := flagFields(server)
 	nowStr := db.FormatTime(s.clock.Now().UTC())

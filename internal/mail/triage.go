@@ -365,6 +365,11 @@ func (r *triageRun) destination(ctx context.Context, p MessageActionParams, acco
 }
 
 func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []triageRow, sc triageScope) error {
+	if p.Action == ActionMove {
+		if _, err := r.folder(ctx, p.DestinationFolderID); err != nil {
+			return err
+		}
+	}
 	dests := map[string]sqlcgen.MailFolder{}
 	groups := map[string]*moveJobPayload{}
 	var order []string
@@ -569,7 +574,7 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 			if err != nil {
 				return err
 			}
-			base = f.HighestModseq
+			base = max(r.s.messageModSeq(m.ID, m.FolderID), f.HighestModseq)
 		}
 		pl, ok := jobsByAccount[m.MailAccountID]
 		if !ok {

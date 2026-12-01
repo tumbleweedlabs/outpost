@@ -68,3 +68,14 @@ FROM jobs
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND kind = 'mail.store_flags'
   AND status IN ('queued', 'running');
+
+-- name: ResetMailFolderSyncState :exec
+-- Clears a folder's sync checkpoint so the next sync reconciles every message
+-- and flag against the server.
+UPDATE mail_folders
+SET uidvalidity = 0,
+    highest_modseq = 0,
+    last_synced_uid = 0,
+    status_fingerprint = ''
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id);

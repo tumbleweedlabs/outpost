@@ -584,11 +584,15 @@ func (a *Account) SetFlags(mailbox string, uids []imap.UID, op imap.StoreFlagsOp
 	for _, u := range uids {
 		uidSet.AddNum(u)
 	}
-	return sess.Store(nil, uidSet, &imap.StoreFlags{
+	if err := sess.Store(nil, uidSet, &imap.StoreFlags{
 		Op:     op,
 		Silent: true,
 		Flags:  flags,
-	}, nil)
+	}, nil); err != nil {
+		return err
+	}
+	_, _ = a.observe(mailbox)
+	return nil
 }
 
 // Expunge permanently removes messages marked \Deleted from mailbox (optionally

@@ -285,6 +285,28 @@ func (q *Queries) NextMailPlaceholderUID(ctx context.Context, arg NextMailPlaceh
 	return min_uid, err
 }
 
+const resetMailFolderSyncState = `-- name: ResetMailFolderSyncState :exec
+UPDATE mail_folders
+SET uidvalidity = 0,
+    highest_modseq = 0,
+    last_synced_uid = 0,
+    status_fingerprint = ''
+WHERE workspace_id = ?1
+  AND id = ?2
+`
+
+type ResetMailFolderSyncStateParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+// Clears a folder's sync checkpoint so the next sync reconciles every message
+// and flag against the server.
+func (q *Queries) ResetMailFolderSyncState(ctx context.Context, arg ResetMailFolderSyncStateParams) error {
+	_, err := q.db.ExecContext(ctx, resetMailFolderSyncState, arg.WorkspaceID, arg.ID)
+	return err
+}
+
 const setMailMessageLocation = `-- name: SetMailMessageLocation :execrows
 UPDATE mail_messages
 SET folder_id = ?1,

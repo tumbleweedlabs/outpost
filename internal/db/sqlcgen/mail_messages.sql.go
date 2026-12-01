@@ -30,6 +30,7 @@ const deleteMailMessagesForOldUIDValidity = `-- name: DeleteMailMessagesForOldUI
 DELETE FROM mail_messages
 WHERE workspace_id = ?1
   AND folder_id = ?2
+  AND uidvalidity <> 0
   AND uidvalidity <> ?3
 `
 
