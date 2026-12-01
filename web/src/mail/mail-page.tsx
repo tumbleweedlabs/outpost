@@ -35,6 +35,7 @@ import {
 } from './api';
 import { useMailShellSlots } from './shell-slots';
 import { MailFolderTree, folderLabel } from './folder-tree';
+import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
@@ -103,12 +104,6 @@ function formatFullDate(iso: string): string {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function MailPage({ userID }: { userID: string }) {
@@ -645,18 +640,6 @@ export function MailPage({ userID }: { userID: string }) {
                           </div>
                         </header>
 
-                        {(activeMessage.attachments?.length ?? 0) > 0 && (
-                          <ul className="mail-attachment-strip" aria-label="Attachments">
-                            {(activeMessage.attachments ?? []).map((att) => (
-                              <li key={att.id} className="mail-attachment-chip">
-                                <Paperclip size={14} aria-hidden="true" />
-                                <span>{att.filename || att.content_type}</span>
-                                <small>{formatBytes(att.size_bytes)}</small>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
                         {activeMessage.has_html ? (
                           <MailHTMLBody
                             userID={userID}
@@ -673,6 +656,7 @@ export function MailPage({ userID }: { userID: string }) {
                             (Empty message body)
                           </div>
                         )}
+                        <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
                       </div>
                     )}
                   </article>

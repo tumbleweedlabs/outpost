@@ -1,0 +1,152 @@
+import {
+  Download, Eye, File, FileArchive, FileImage, FileMusic, FileSpreadsheet, FileText, FileType, FileVideoCamera,
+} from 'lucide-react';
+import { useId, useMemo, useState } from 'react';
+import { apiClient } from '../api/client';
+import { requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { useDriveDownload } from '../drive/download';
+import { DriveLightbox, type LightboxItem, type LightboxSource } from '../drive/lightbox';
+import { formatSize } from '../drive/views';
+import './attachments.css';
+
+export type MailAttachment = components['schemas']['MailAttachmentMeta'];
+
+export function mailPartURL(messageID: string, partID: string) {
+  return '/api/v1/mail/messages/' + encodeURIComponent(messageID) + '/parts/' + encodeURIComponent(partID);
+}
+
+export function mailAttachmentsZipURL(messageID: string) {
+  return '/api/v1/mail/messages/' + encodeURIComponent(messageID) + '/attachments.zip';
+}
+
+// Previews read the part through the Drive preview pipeline: the server
+// inspects the bytes and serves only the safe inline types it names.
+function mailLightboxSource(userID: string, messageID: string): LightboxSource {
+  const contentURL = (item: LightboxItem) => mailPartURL(messageID, item.id) + '?disposition=inline';
+  return {
+    queryKey: (kind) => ['mail', userID, 'attachment-' + kind, messageID],
+    metadata: async (item, signal) => requireData(await apiClient.GET('/api/v1/mail/messages/{id}/parts/{part_id}/metadata', {
+      signal,
+      params: { path: { id: messageID, part_id: item.id } },
+    })),
+    contentURL,
+    // A part's bytes never change, so the plain URL is already pinned.
+    mediaURL: (item) => contentURL(item),
+    downloadURL: (item) => mailPartURL(messageID, item.id),
+  };
+}
+
+// Senders often label files application/octet-stream, so the name counts too.
+const previewExtensions = new Set([
+  'csv', 'tsv', 'txt', 'md', 'log', 'json', 'xml', 'yaml', 'yml', 'ics', 'vcf', 'pdf',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'heic', 'heif', 'tif', 'tiff', 'svg',
+  'mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac',
+  'mp4', 'm4v', 'mov', 'webm', 'ogv',
+]);
+
+function extension(name: string) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+/** Whether the declared type or name suggests a viewer can show the part. The server decides from the bytes. */
+export function canPreviewAttachment(att: MailAttachment) {
+  const type = att.content_type.toLowerCase();
+  return type.startsWith('image/') || type.startsWith('text/') || type.startsWith('audio/') ||
+    type.startsWith('video/') || type === 'application/pdf' || previewExtensions.has(extension(att.filename));
+}
+
+function AttachmentIcon({ att }: { att: MailAttachment }) {
+  const type = att.content_type.toLowerCase();
+  const ext = extension(att.filename);
+  const props = { size: 18, 'aria-hidden': true } as const;
+  if (type.startsWith('image/')) return <FileImage {...props} />;
+  if (type.startsWith('audio/')) return <FileMusic {...props} />;
+  if (type.startsWith('video/')) return <FileVideoCamera {...props} />;
+  if (type === 'application/pdf' || ext === 'pdf') return <FileType {...props} />;
+  if (type === 'text/csv' || ext === 'csv' || ext === 'tsv' || type.includes('spreadsheet') || type.includes('excel')) {
+    return <FileSpreadsheet {...props} />;
+  }
+  if (type.includes('zip') || type.includes('compressed') || ['zip', 'gz', 'tgz', '7z', 'rar'].includes(ext)) {
+    return <FileArchive {...props} />;
+  }
+  if (type.startsWith('text/')) return <FileText {...props} />;
+  return <File {...props} />;
+}
+
+function attachmentName(att: MailAttachment) {
+  return att.filename || 'Untitled attachment';
+}
+
+/**
+ * The attachments of one message: each with its type, size, Preview and
+ * Download, plus Download all as a .zip. The reader mounts it once per
+ * message. A later action, such as Save to Drive, goes beside Download in
+ * the row's actions.
+ */
+export function MailAttachments({ userID, messageID, attachments }: {
+  userID: string;
+  messageID: string;
+  attachments: MailAttachment[] | null | undefined;
+}) {
+  const listID = useId();
+  const [notice, setNotice] = useState('');
+  const [previewPartID, setPreviewPartID] = useState<string>();
+  const { start, checking } = useDriveDownload(setNotice);
+  const items = attachments ?? [];
+  const source = useMemo(() => mailLightboxSource(userID, messageID), [userID, messageID]);
+  const previewable = useMemo<LightboxItem[]>(() => items.filter(canPreviewAttachment).map((att) => ({
+    id: att.part_id,
+    name: attachmentName(att),
+    size_bytes: att.size_bytes,
+  })), [items]);
+  const active = previewable.find((item) => item.id === previewPartID);
+
+  if (items.length === 0) return null;
+
+  return (
+    <section className="mail-attachments" aria-labelledby={listID} data-testid="mail-attachments">
+      <header className="mail-attachments-header">
+        <h3 id={listID}>
+          {items.length === 1 ? '1 attachment' : `${items.length} attachments`}
+        </h3>
+        {items.length > 1 && (
+          <button type="button" className="secondary-button" aria-disabled={checking}
+            onClick={() => void start(mailAttachmentsZipURL(messageID))}>
+            <Download size={15} aria-hidden="true" />Download all
+          </button>
+        )}
+      </header>
+      {notice && <p className="inline-error" role="alert">{notice}</p>}
+      <ul className="mail-attachment-list">
+        {items.map((att) => {
+          const name = attachmentName(att);
+          return (
+            <li key={att.id} className="mail-attachment-row">
+              <span className="mail-attachment-icon"><AttachmentIcon att={att} /></span>
+              <span className="mail-attachment-name"><bdi>{name}</bdi></span>
+              <span className="mail-attachment-size">{formatSize(att.size_bytes)}</span>
+              <span className="mail-attachment-actions">
+                {canPreviewAttachment(att) && (
+                  <button type="button" className="icon-button" aria-label={`Preview ${name}`} title="Preview"
+                    onClick={() => setPreviewPartID(att.part_id)}>
+                    <Eye size={16} aria-hidden="true" />
+                  </button>
+                )}
+                <button type="button" className="icon-button" aria-label={`Download ${name}`} title="Download"
+                  aria-disabled={checking} onClick={() => void start(mailPartURL(messageID, att.part_id))}>
+                  <Download size={16} aria-hidden="true" />
+                </button>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {active && (
+        <DriveLightbox userID={userID} items={previewable} active={active} source={source}
+          onSelect={setPreviewPartID} close={() => setPreviewPartID(undefined)} />
+      )}
+    </section>
+  );
+}

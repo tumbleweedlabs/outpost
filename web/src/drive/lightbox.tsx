@@ -17,7 +17,51 @@ import { fetchBoundedText } from './preview-text';
 import { derivedImageURL, useDerivedImage } from './thumbnails';
 import { formatSize, modifiedTime } from './views';
 
-type PreviewMetadata = components['schemas']['PreviewMetadata'];
+type PreviewMetadata = components['schemas']['PreviewDetails'] & { path?: string };
+
+/** The fields of a file the lightbox shows before its metadata loads. */
+export type LightboxItem = Pick<Item, 'id' | 'name' | 'size_bytes'> & {
+  path?: string;
+  modified_at?: string;
+  hidden?: boolean;
+};
+
+/**
+ * Where the lightbox reads a file's preview metadata and bytes. Drive is the
+ * default; another pillar passes its own source to preview its files with the
+ * same viewers. contentURL must answer Range and If-Match, and serve only
+ * the safe inline types PreviewDetails.handler names.
+ */
+export interface LightboxSource {
+  /** Query key prefix for one kind of cached preview data from this source. */
+  queryKey(kind: 'preview-metadata' | 'preview-content' | 'preview' | 'thumbnail'): readonly unknown[];
+  metadata(item: LightboxItem, signal: AbortSignal): Promise<PreviewMetadata>;
+  contentURL(item: LightboxItem): string;
+  /** URL a media element plays, pinned to the inspected version. */
+  mediaURL(item: LightboxItem, etag: string): string;
+  /** Download URL; it answers ?check=true with 204 before the transfer. */
+  downloadURL(item: LightboxItem): string;
+  /** Generated thumbnail or display preview, when the source makes them. */
+  derivedImageURL?(item: LightboxItem, variant: 'thumbnail' | 'preview', etag: string): string;
+}
+
+function withQuery(url: string, name: string, value: string) {
+  return url + (url.includes('?') ? '&' : '?') + name + '=' + encodeURIComponent(value);
+}
+
+export function driveLightboxSource(userID: string): LightboxSource {
+  return {
+    queryKey: (kind) => ['drive', kind, userID],
+    metadata: async (item, signal) => requireData(await apiClient.GET('/api/v1/drive/items/{id}/metadata', {
+      signal,
+      params: { path: { id: item.id }, query: item.hidden ? { show_hidden: true } : undefined },
+    })),
+    contentURL: (item) => contentItemURL(item.id, item.hidden),
+    mediaURL: (item, etag) => withQuery(contentItemURL(item.id, item.hidden), 'version', etag),
+    downloadURL: (item) => downloadItemURL(item.id, item.hidden),
+    derivedImageURL: (item, variant, etag) => derivedImageURL(item.id, !!item.hidden, variant, etag),
+  };
+}
 
 function isEditableElement(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (
@@ -69,13 +113,15 @@ function fallbackCopy(meta: PreviewMetadata): { heading: string; detail: string;
   }
 }
 
-export function DriveLightbox({ userID, items, active, onSelect, close }: {
+export function DriveLightbox({ userID, items, active, onSelect, close, source: givenSource }: {
   userID: string;
-  items: Item[];
-  active: Item;
+  items: LightboxItem[];
+  active: LightboxItem;
   onSelect: (id: string) => void;
   close: () => void;
+  source?: LightboxSource;
 }) {
+  const source = useMemo(() => givenSource ?? driveLightboxSource(userID), [givenSource, userID]);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef(close);
@@ -141,30 +187,27 @@ export function DriveLightbox({ userID, items, active, onSelect, close }: {
     setDownloadNotice('');
   }, [active.id]);
 
-  const metadataKey = ['drive', 'preview-metadata', userID, active.id, active.hidden];
+  const metadataKey = [...source.queryKey('preview-metadata'), active.id, active.hidden];
   const metaQuery = useQuery<PreviewMetadata>({
     queryKey: metadataKey,
     retry: 0,
     refetchInterval: ({ state }) => state.data?.video_metadata_pending ? 1000 : false,
-    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/drive/items/{id}/metadata', {
-      signal,
-      params: { path: { id: active.id }, query: active.hidden ? { show_hidden: true } : undefined },
-    })),
+    queryFn: ({ signal }) => source.metadata(active, signal),
   });
 
   const meta = metaQuery.data;
   const display = useDerivedImage(
-    ['drive', 'preview', userID, active.id, meta?.etag],
-    meta?.display_preview_supported && !meta.preserve_animation ? derivedImageURL(active.id, active.hidden, 'preview', meta.etag) : undefined,
+    [...source.queryKey('preview'), active.id, meta?.etag],
+    meta?.display_preview_supported && !meta.preserve_animation ? source.derivedImageURL?.(active, 'preview', meta.etag) : undefined,
   );
   const poster = useDerivedImage(
-    ['drive', 'thumbnail', userID, active.id, meta?.etag],
-    meta?.handler === 'video' && meta.thumbnail_supported ? derivedImageURL(active.id, active.hidden, 'thumbnail', meta.etag) : undefined,
+    [...source.queryKey('thumbnail'), active.id, meta?.etag],
+    meta?.handler === 'video' && meta.thumbnail_supported ? source.derivedImageURL?.(active, 'thumbnail', meta.etag) : undefined,
   );
   const needsTextFetch = !!meta && (meta.handler === 'text' || meta.handler === 'table');
 
   const textQuery = useQuery({
-    queryKey: ['drive', 'preview-content', active.id, meta?.etag, active.hidden],
+    queryKey: [...source.queryKey('preview-content'), active.id, meta?.etag, active.hidden],
     enabled: needsTextFetch,
     retry: (failureCount, error) => {
       if (error instanceof APIError && error.status === 412) {
@@ -173,7 +216,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close }: {
       }
       return failureCount < 1;
     },
-    queryFn: ({ signal }) => fetchBoundedText(contentItemURL(active.id, active.hidden), meta!, signal),
+    queryFn: ({ signal }) => fetchBoundedText(source.contentURL(active), meta!, signal),
   });
 
   const parsedTable = useMemo(() => {
@@ -204,7 +247,7 @@ export function DriveLightbox({ userID, items, active, onSelect, close }: {
     else close();
   }
 
-  function step(target?: Item) {
+  function step(target?: LightboxItem) {
     if (target) onSelect(target.id);
   }
 
@@ -228,13 +271,9 @@ export function DriveLightbox({ userID, items, active, onSelect, close }: {
     }
   }
 
-  const downloadHref = downloadItemURL(active.id, active.hidden);
-  const contentHref = meta
-    ? contentItemURL(active.id, active.hidden) + (active.hidden ? '&' : '?') + 'v=' + encodeURIComponent(meta.etag)
-    : contentItemURL(active.id, active.hidden);
-  const mediaHref = meta
-    ? contentItemURL(active.id, active.hidden) + (active.hidden ? '&' : '?') + 'version=' + encodeURIComponent(meta.etag)
-    : contentHref;
+  const downloadHref = source.downloadURL(active);
+  const contentHref = meta ? withQuery(source.contentURL(active), 'v', meta.etag) : source.contentURL(active);
+  const mediaHref = meta ? source.mediaURL(active, meta.etag) : contentHref;
   const previewKey = active.id + ':' + meta?.etag;
   const canReloadPreview = meta?.handler === 'pdf' || meta?.handler === 'audio' || meta?.handler === 'video' || meta?.display_preview_supported;
   const fallback = meta && (
@@ -543,10 +582,10 @@ export function DriveLightbox({ userID, items, active, onSelect, close }: {
             </header>
             <dl>
               <div><dt>Name</dt><dd><bdi>{meta?.name ?? active.name}</bdi></dd></div>
-              <div><dt>Path</dt><dd><bdi>/{meta?.path ?? active.path}</bdi></dd></div>
+              {(meta?.path ?? active.path) !== undefined && <div><dt>Path</dt><dd><bdi>/{meta?.path ?? active.path}</bdi></dd></div>}
               <div><dt>Detected type</dt><dd>{meta?.media_type ?? 'Inspecting…'}</dd></div>
               <div><dt>Size</dt><dd>{formatSize(meta?.size_bytes ?? active.size_bytes)}</dd></div>
-              <div><dt>Modified</dt><dd>{modifiedTime(meta?.modified_at ?? active.modified_at)}</dd></div>
+              {(meta?.modified_at ?? active.modified_at) && <div><dt>Modified</dt><dd>{modifiedTime(meta?.modified_at ?? active.modified_at)}</dd></div>}
               {displayWidth !== undefined && displayHeight !== undefined && (
                 <div><dt>Dimensions</dt><dd>{displayWidth} × {displayHeight} px</dd></div>
               )}
@@ -624,7 +663,7 @@ function PreviewFallback({ meta, href, setNotice, versionCheckURL, reload }: {
       <p>{changed ? 'Reload the preview to open the latest version.' : copy.detail}</p>
       <dl className="drive-lightbox-fallback-meta">
         <div><dt>File</dt><dd><bdi>{meta.name}</bdi></dd></div>
-        <div><dt>Path</dt><dd><bdi>/{meta.path}</bdi></dd></div>
+        {meta.path !== undefined && <div><dt>Path</dt><dd><bdi>/{meta.path}</bdi></dd></div>}
         <div><dt>Type</dt><dd>{meta.media_type}</dd></div>
         <div><dt>Size</dt><dd>{formatSize(meta.size_bytes)}</dd></div>
         <div><dt>Modified</dt><dd>{modifiedTime(meta.modified_at)}</dd></div>
