@@ -104,7 +104,7 @@ Email search backfills every synced message in migration `mail_search`.
 After that, SQL triggers on `mail_messages` own the projection, as for Calendar:
 
 - Inserting a message, or changing its subject, sender, recipients, attachment names or text body, replaces its row. Sync batches and POP3 downloads index inside the batch that writes them, and a body stored when a message is prefetched or opened is indexed in that same transaction.
-- Headers are indexed for all synced mail. The body is indexed once Outpost holds it, capped at 256 KiB.
+- Headers are indexed for all synced mail. The text body is indexed once Outpost holds it, capped at 256 KiB. The HTML part is not stored in the database, so a message with no text part is indexed by its preview, which is taken from the HTML; indexing the whole HTML text needs a stored search text and a re-parse of mail already held.
 - Deleting a message cascades to its index entry and removes its FTS row. Folder, Mail Account and Workspace deletes cascade the same way.
 - Flags, folder, Mail Account and dates are not in the index. They are joined at query time, so marking a message read or moving it rewrites nothing in FTS.
 
@@ -112,6 +112,6 @@ After that, SQL triggers on `mail_messages` own the projection, as for Calendar:
 Operators: `from:`, `to:`, `has:attachment`, `is:unread`, `is:read`, `is:flagged`, `account:` (ID, address or name), `folder:` (ID or name), `in:<folder role>`, `in:anywhere`, and `before:`/`after:` dates in the viewer's timezone; each can be negated with `-`.
 An operator value it does not understand is searched as text. Trash and Spam stay out unless the query names a folder, a role or `in:anywhere`.
 Ranking is BM25 weighted subject 10, sender 5, attachments 4, recipients 3, body 1, times a recency boost of up to 25% that fades over about a month. With no words, only operators, the newest mail comes first.
-The cursor is bound to the authenticated Workspace, query and timezone, and keeps the first page's reference time so the recency boost does not shift between pages.
+The cursor is bound to the authenticated Workspace, query and timezone, and keeps the first page's reference time so the recency boost does not shift between pages. Like Contacts and Calendar, it tracks live BM25 rank, which can shift when the shared index changes.
 Unified search and the `mail:` prefix return up to five hits and read dates in UTC. Results open `/mail?q=<query>&message=<ID>`.
 The on-demand server search (`POST /api/v1/mail/search/remote`) is not built yet.

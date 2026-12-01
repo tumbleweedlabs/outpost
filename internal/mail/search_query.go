@@ -186,12 +186,23 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 }
 
 // parseSearchDate reads 2026-11-30 or 2026/11/30 as the start of that day in
-// the searcher's timezone.
+// the searcher's timezone. Where a clock change skips midnight, Go places the
+// missing midnight in the day before, so step forward to the day's first
+// moment that exists.
 func parseSearchDate(value string, loc *time.Location) (time.Time, bool) {
 	for _, layout := range []string{"2006-01-02", "2006/01/02"} {
-		if day, err := time.ParseInLocation(layout, strings.TrimSpace(value), loc); err == nil {
-			return day, true
+		named, err := time.Parse(layout, strings.TrimSpace(value))
+		if err != nil {
+			continue
 		}
+		y, m, d := named.Date()
+		day := time.Date(y, m, d, 0, 0, 0, 0, loc)
+		for start := day; start.Sub(day) <= 3*time.Hour; start = start.Add(15 * time.Minute) {
+			if sy, sm, sd := start.Date(); sy == y && sm == m && sd == d {
+				return start, true
+			}
+		}
+		return day, true
 	}
 	return time.Time{}, false
 }

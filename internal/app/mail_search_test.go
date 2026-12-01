@@ -11,6 +11,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/fts"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
@@ -74,6 +75,17 @@ func TestMailSearchFindsSyncedMailHTTP(t *testing.T) {
 	deliverRaw(t, fakeAcct, "INBOX", localCopyRawWithAttachment(t, "Recent trail notes", localCopyRecent), localCopyRecent)
 	deliverRaw(t, fakeAcct, "INBOX", localCopyRawWithAttachment(t, "Old ledger", localCopyOld), localCopyOld)
 	deliverSubject(t, fakeAcct, "Archive", "Quarterly harvest")
+	deliverRaw(t, fakeAcct, "INBOX", []byte(strings.Join([]string{
+		"From: News <news@example.test>",
+		"To: alice@example.test",
+		"Subject: Weekly digest",
+		"Date: " + localCopyRecent.Format(time.RFC1123Z),
+		"MIME-Version: 1.0",
+		"Content-Type: text/html; charset=utf-8",
+		"",
+		"<html><body><p>The <b>marmot</b> census opens this week.</p></body></html>",
+		"",
+	}, "\r\n")), localCopyRecent)
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
 	stream := openMailSSE(t, f, f.aliceCookie)
@@ -93,6 +105,8 @@ func TestMailSearchFindsSyncedMailHTTP(t *testing.T) {
 	}
 
 	assertSearchSubjects(t, f, f.aliceCookie, "harvest", "Quarterly harvest")
+	// Mail with only an HTML part is found by the text of its preview.
+	assertSearchSubjects(t, f, f.aliceCookie, "marmot", "Weekly digest")
 	assertSearchSubjects(t, f, f.aliceCookie, "samira", "Recent trail notes", "Old ledger", "Quarterly harvest")
 	assertSearchSubjects(t, f, f.aliceCookie, "studio.example", "Recent trail notes", "Old ledger", "Quarterly harvest")
 	assertSearchSubjects(t, f, f.aliceCookie, `"map.png"`, "Recent trail notes", "Old ledger")
@@ -307,6 +321,36 @@ func mailSearchRows(t *testing.T, f isolationFixture, workspaceID string) (docs,
 	return docs, messages
 }
 
+// resyncMailMessage writes a stored message again through the upsert sync
+// uses, with a new subject, as when the server reports new headers for a UID
+// Outpost already holds.
+func resyncMailMessage(t *testing.T, f isolationFixture, wsID, subject, newSubject string) {
+	t.Helper()
+	var id string
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+		`SELECT id FROM mail_messages WHERE workspace_id = ? AND subject = ?`, wsID, subject).Scan(&id); err != nil {
+		t.Fatalf("find %q: %v", subject, err)
+	}
+	m, err := sqlcgen.New(f.ti.DB.Reader()).GetMailMessage(t.Context(), sqlcgen.GetMailMessageParams{WorkspaceID: wsID, ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlcgen.New(f.ti.DB.Writer()).UpsertMailMessage(t.Context(), sqlcgen.UpsertMailMessageParams{
+		ID: id + "-resync", WorkspaceID: m.WorkspaceID, MailAccountID: m.MailAccountID, FolderID: m.FolderID,
+		Uidvalidity: m.Uidvalidity, Uid: m.Uid, ThreadID: m.ThreadID, MessageIDHeader: m.MessageIDHeader,
+		InReplyTo: m.InReplyTo, ReferencesJson: m.ReferencesJson, Subject: newSubject,
+		FromName: m.FromName, FromAddress: m.FromAddress, FromJson: m.FromJson, ToJson: m.ToJson,
+		CcJson: m.CcJson, BccJson: m.BccJson, ReplyToJson: m.ReplyToJson, SentAt: m.SentAt,
+		ReceivedAt: m.ReceivedAt, SizeBytes: m.SizeBytes, FlagsJson: m.FlagsJson, IsRead: m.IsRead,
+		IsFlagged: m.IsFlagged, IsAnswered: m.IsAnswered, IsDraft: m.IsDraft, HasAttachments: m.HasAttachments,
+		BodyStructureJson: m.BodyStructureJson, AttachmentsJson: m.AttachmentsJson, Snippet: m.Snippet,
+		TextBody: m.TextBody, HasHtml: m.HasHtml, RawBlobSha256: m.RawBlobSha256, BodyFetched: m.BodyFetched,
+		CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt,
+	}); err != nil {
+		t.Fatalf("re-sync %q: %v", subject, err)
+	}
+}
+
 // Search follows the mailbox: a flag change, a move and an expunge on the
 // server show up after the next sync with no stale results, and removing the
 // Mail Account removes its search rows.
@@ -343,6 +387,12 @@ func TestMailSearchFollowsChangesHTTP(t *testing.T) {
 	sync()
 	assertSearchSubjects(t, f, f.aliceCookie, "glacier is:unread")
 	assertSearchSubjects(t, f, f.aliceCookie, "glacier is:read", "Glacier route")
+
+	// Sync writing new headers over a stored message reindexes it.
+	resyncMailMessage(t, f, wsID, "Desert route", "Desert crossing")
+	assertSearchSubjects(t, f, f.aliceCookie, "crossing", "Desert crossing")
+	resyncMailMessage(t, f, wsID, "Desert crossing", "Desert route")
+	assertNoStaleRows()
 
 	archived, err := fakeAcct.Move("INBOX", "Archive", uid)
 	if err != nil {

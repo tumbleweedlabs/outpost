@@ -189,9 +189,8 @@ WHERE m.workspace_id = ?`
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		q := sqlcgen.New(tx)
 		for i := range ranked {
-			msg, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: workspaceID, ID: ranked[i].hit.ID})
+			msg, err := loadSearchSummaryRow(ctx, tx, workspaceID, ranked[i].hit.ID)
 			if err != nil {
 				return fmt.Errorf("load mail search hit: %w", err)
 			}
@@ -211,6 +210,22 @@ WHERE m.workspace_id = ?`
 		return nil
 	})
 	return result, err
+}
+
+// loadSearchSummaryRow reads only the columns a result summary shows. The
+// stored body and MIME structure stay in the database, so a page of large
+// messages costs no more than a page of small ones.
+func loadSearchSummaryRow(ctx context.Context, tx *sql.Tx, workspaceID, messageID string) (sqlcgen.MailMessage, error) {
+	var m sqlcgen.MailMessage
+	err := tx.QueryRowContext(ctx, `
+SELECT id, mail_account_id, folder_id, uid, subject, from_name, from_address, to_json, snippet,
+    sent_at, received_at, is_read, is_flagged, is_answered, is_draft, has_attachments, has_html,
+    size_bytes, version
+FROM mail_messages WHERE workspace_id = ? AND id = ?`, workspaceID, messageID).Scan(
+		&m.ID, &m.MailAccountID, &m.FolderID, &m.Uid, &m.Subject, &m.FromName, &m.FromAddress, &m.ToJson, &m.Snippet,
+		&m.SentAt, &m.ReceivedAt, &m.IsRead, &m.IsFlagged, &m.IsAnswered, &m.IsDraft, &m.HasAttachments, &m.HasHtml,
+		&m.SizeBytes, &m.Version)
+	return m, err
 }
 
 // searchCursor is where the next page starts. It keeps the time the first
