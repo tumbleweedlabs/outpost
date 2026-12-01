@@ -106,6 +106,9 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 	if err := s.registerSyncJobs(mgr); err != nil {
 		return err
 	}
+	if err := s.registerComposeJobs(mgr); err != nil {
+		return err
+	}
 	return s.registerThreadJobs(mgr)
 }
 
