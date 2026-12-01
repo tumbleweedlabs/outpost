@@ -2,7 +2,9 @@ package mail
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
@@ -124,7 +126,8 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 	if !id.IsValid(id.PrefixThread, threadID) {
 		return MailConversation{}, ErrConversationNotFound
 	}
-	rows, err := s.store.Queries().ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
+	q := s.store.Queries()
+	rows, err := q.ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
 		WorkspaceID:   workspaceID,
 		ThreadIds:     []string{threadID},
 		IncludeHidden: boolToInt64(includeTrash),
@@ -133,7 +136,29 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		return MailConversation{}, err
 	}
 	if len(rows) == 0 {
-		return MailConversation{}, ErrConversationNotFound
+		// The conversation may have merged into another one since the link
+		// was made; its old ID then names the one it joined.
+		target, err := q.GetMailThreadAlias(ctx, sqlcgen.GetMailThreadAliasParams{
+			WorkspaceID: workspaceID, OldThreadID: threadID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && target == threadID) {
+			return MailConversation{}, ErrConversationNotFound
+		}
+		if err != nil {
+			return MailConversation{}, err
+		}
+		threadID = target
+		rows, err = q.ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
+			WorkspaceID:   workspaceID,
+			ThreadIds:     []string{threadID},
+			IncludeHidden: boolToInt64(includeTrash),
+		})
+		if err != nil {
+			return MailConversation{}, err
+		}
+		if len(rows) == 0 {
+			return MailConversation{}, ErrConversationNotFound
+		}
 	}
 
 	type group struct {
@@ -161,6 +186,15 @@ func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID str
 		g.unread = g.unread || m.IsRead == 0
 		g.flagged = g.flagged || m.IsFlagged != 0
 	}
+	// Newest first by the copy each message shows, so the time on screen and
+	// the order agree even when a newer copy sits in another folder.
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := groups[order[i]].best, groups[order[j]].best
+		if a.ReceivedAt != b.ReceivedAt {
+			return a.ReceivedAt > b.ReceivedAt
+		}
+		return a.ID > b.ID
+	})
 	conv := MailConversation{
 		ID:        threadID,
 		AccountID: rows[0].MailMessage.MailAccountID,

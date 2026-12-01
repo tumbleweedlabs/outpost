@@ -616,6 +616,13 @@ type MailRemoteImageSender struct {
 	CreatedAt   string `json:"created_at"`
 }
 
+type MailThreadAlias struct {
+	WorkspaceID   string `json:"workspace_id"`
+	OldThreadID   string `json:"old_thread_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ThreadID      string `json:"thread_id"`
+}
+
 type MailThreadBackfill struct {
 	MailAccountID string `json:"mail_account_id"`
 	WorkspaceID   string `json:"workspace_id"`

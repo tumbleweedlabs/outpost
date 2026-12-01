@@ -58,13 +58,22 @@
     "threads": [["a", "b"]]
   },
   {
-    "name": "In-Reply-To missing from References still links",
+    "name": "References wins over In-Reply-To, and the reply still joins through the root",
     "messages": [
       {"id": "root", "message_id": "<root@x>"},
       {"id": "mid", "message_id": "<mid@x>", "references": ["<root@x>"]},
       {"id": "leaf", "message_id": "<leaf@x>", "in_reply_to": "<mid@x>", "references": ["<root@x>"]}
     ],
     "threads": [["root", "mid", "leaf"]]
+  },
+  {
+    "name": "In-Reply-To that disagrees with References does not join a second conversation",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>"},
+      {"id": "b", "message_id": "<b@x>"},
+      {"id": "r", "message_id": "<r@x>", "in_reply_to": "<b@x>", "references": ["<a@x>"]}
+    ],
+    "threads": [["a", "r"], ["b"]]
   },
   {
     "name": "messages without a Message-ID never merge with each other",

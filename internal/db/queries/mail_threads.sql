@@ -5,12 +5,27 @@ INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref)
 VALUES (sqlc.arg(message_id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id), sqlc.arg(ref))
 ON CONFLICT DO NOTHING;
 
--- name: ListMailMessageIDsByRefs :many
-SELECT DISTINCT message_id
+-- name: ListMailMessageIDsByRef :many
+-- Capped by row_limit, so a header ID that thousands of messages name costs no
+-- more than the cap.
+SELECT message_id
 FROM mail_message_refs
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND mail_account_id = sqlc.arg(mail_account_id)
-  AND ref IN (sqlc.slice(refs));
+  AND ref = sqlc.arg(ref)
+LIMIT sqlc.arg(row_limit);
+
+-- name: FindMailThreadByRef :many
+-- The conversation of any message that links through ref, for threading one
+-- new message into a conversation too big to regroup.
+SELECT m.thread_id
+FROM mail_message_refs r
+JOIN mail_messages m ON m.id = r.message_id AND m.workspace_id = r.workspace_id
+WHERE r.workspace_id = sqlc.arg(workspace_id)
+  AND r.mail_account_id = sqlc.arg(mail_account_id)
+  AND r.ref = sqlc.arg(ref)
+  AND m.thread_id <> ''
+LIMIT 1;
 
 -- name: ListMailThreadingRowsByIDs :many
 SELECT id, thread_id, message_id_header, in_reply_to, references_json, received_at
@@ -48,6 +63,30 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
   AND thread_id <> sqlc.arg(thread_id);
 
+-- name: UpsertMailThreadAlias :exec
+INSERT INTO mail_thread_aliases (workspace_id, old_thread_id, mail_account_id, thread_id)
+VALUES (sqlc.arg(workspace_id), sqlc.arg(old_thread_id), sqlc.arg(mail_account_id), sqlc.arg(thread_id))
+ON CONFLICT (workspace_id, old_thread_id) DO UPDATE SET thread_id = excluded.thread_id;
+
+-- name: RepointMailThreadAliases :exec
+-- Aliases that pointed at a conversation that has just merged into another
+-- now point at that one, so every alias resolves in one step.
+UPDATE mail_thread_aliases
+SET thread_id = sqlc.arg(new_thread_id)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND thread_id = sqlc.arg(old_thread_id);
+
+-- name: GetMailThreadAlias :one
+SELECT thread_id
+FROM mail_thread_aliases
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND old_thread_id = sqlc.arg(old_thread_id);
+
+-- name: ListMailThreadBackfill :many
+SELECT workspace_id, mail_account_id
+FROM mail_thread_backfill
+ORDER BY mail_account_id;
+
 -- name: MailThreadBackfillPending :one
 SELECT EXISTS (
     SELECT 1 FROM mail_thread_backfill
@@ -70,7 +109,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND (
       sqlc.arg(view_filter) = ''
       OR (sqlc.arg(view_filter) = 'all_inboxes' AND f.role = 'inbox')
-      OR (sqlc.arg(view_filter) = 'flagged' AND m.is_flagged = 1)
+      OR (sqlc.arg(view_filter) = 'flagged' AND m.is_flagged = 1 AND f.role NOT IN ('trash', 'spam'))
       OR (sqlc.arg(view_filter) = 'all_mail' AND f.role NOT IN ('trash', 'spam'))
   )
   AND (
@@ -91,7 +130,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
         AND (
             sqlc.arg(view_filter) = ''
             OR (sqlc.arg(view_filter) = 'all_inboxes' AND nf.role = 'inbox')
-            OR (sqlc.arg(view_filter) = 'flagged' AND n.is_flagged = 1)
+            OR (sqlc.arg(view_filter) = 'flagged' AND n.is_flagged = 1 AND nf.role NOT IN ('trash', 'spam'))
             OR (sqlc.arg(view_filter) = 'all_mail' AND nf.role NOT IN ('trash', 'spam'))
         )
   )

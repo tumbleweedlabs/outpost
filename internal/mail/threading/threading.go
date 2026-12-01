@@ -44,9 +44,9 @@ type Thread struct {
 }
 
 // Keys returns the normalized header IDs a message links through: its own
-// Message-ID first (empty when it has none), then its capped References with
-// In-Reply-To appended when the References list does not end with it. Callers
-// store these to find which existing messages a new one can join.
+// Message-ID first (empty when it has none), then its capped References, or
+// its In-Reply-To when References names no valid ID (RFC 5256 section 3).
+// Callers store these to find which existing messages a new one can join.
 func Keys(m Message) (own string, refs []string) {
 	return Normalize(m.MessageID), referenceKeys(m)
 }
@@ -82,18 +82,10 @@ func referenceKeys(m Message) []string {
 	for _, r := range m.References {
 		add(r)
 	}
-	if irt := Normalize(m.InReplyTo); irt != "" && irt != own {
-		if _, dup := seen[irt]; dup {
-			// Keep the parent last: In-Reply-To names it directly.
-			for i, k := range out {
-				if k == irt {
-					out = append(out[:i], out[i+1:]...)
-					break
-				}
-			}
-			delete(seen, irt)
-		}
-		add(irt)
+	if len(out) == 0 {
+		// In-Reply-To counts only when References gives nothing: a message
+		// whose two headers disagree must not join two unrelated conversations.
+		add(m.InReplyTo)
 	}
 	if len(out) > MaxReferences {
 		capped := make([]string, 0, MaxReferences)
@@ -104,10 +96,14 @@ func referenceKeys(m Message) []string {
 	return out
 }
 
+// container is one node of the tree. Its children form a doubly linked list,
+// so a node leaves its parent in constant time however many siblings it has.
 type container struct {
-	messages []int // indexes into the input, in input order
-	parent   *container
-	children []*container
+	messages   []int // indexes into the input, in input order
+	parent     *container
+	firstChild *container
+	lastChild  *container
+	prev, next *container // siblings
 }
 
 // Group threads msgs and returns the conversations ordered by the input index
@@ -142,7 +138,9 @@ func Group(msgs []Message) []Thread {
 			c := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			idx = append(idx, c.messages...)
-			stack = append(stack, c.children...)
+			for k := c.firstChild; k != nil; k = k.next {
+				stack = append(stack, k)
+			}
 		}
 		if len(idx) == 0 {
 			continue // an empty container nobody's message hangs under (JWZ step 4)
@@ -238,16 +236,20 @@ func (t *threader) add(i int, m Message) {
 
 // wouldLoop reports whether making child a child of parent would make a loop,
 // which happens when parent is child itself or inside child's subtree. It walks
-// up from parent and through child's subtree in turns and stops when either
-// ends, so a check costs the smaller of the two. When the shared step budget
-// is spent it answers true, which refuses the link instead of risking
-// unbounded work on hostile input.
+// up from parent and through child's subtree in turns, one node per step, and
+// stops when either ends, so a check costs the smaller of the two. Every step
+// spends the shared budget; when it is spent the answer is true, which refuses
+// the link instead of risking unbounded work on hostile input.
 func (t *threader) wouldLoop(parent, child *container) bool {
 	if parent == child {
 		return true
 	}
 	up := parent.parent
-	down := append([]*container(nil), child.children...)
+	// down holds the next unvisited sibling at each depth of child's subtree.
+	var down []*container
+	if child.firstChild != nil {
+		down = append(down, child.firstChild)
+	}
 	for {
 		if up == nil || len(down) == 0 {
 			// One side ended without meeting the other: either child is not
@@ -267,22 +269,37 @@ func (t *threader) wouldLoop(parent, child *container) bool {
 		if next == parent {
 			return true
 		}
-		down = append(down, next.children...)
+		if next.next != nil {
+			down = append(down, next.next)
+		}
+		if next.firstChild != nil {
+			down = append(down, next.firstChild)
+		}
 	}
 }
 
 func link(parent, child *container) {
 	child.parent = parent
-	parent.children = append(parent.children, child)
+	child.prev, child.next = parent.lastChild, nil
+	if parent.lastChild != nil {
+		parent.lastChild.next = child
+	} else {
+		parent.firstChild = child
+	}
+	parent.lastChild = child
 }
 
 func unlink(child *container) {
 	p := child.parent
-	child.parent = nil
-	for i, c := range p.children {
-		if c == child {
-			p.children = append(p.children[:i], p.children[i+1:]...)
-			return
-		}
+	if child.prev != nil {
+		child.prev.next = child.next
+	} else {
+		p.firstChild = child.next
 	}
+	if child.next != nil {
+		child.next.prev = child.prev
+	} else {
+		p.lastChild = child.prev
+	}
+	child.parent, child.prev, child.next = nil, nil, nil
 }
