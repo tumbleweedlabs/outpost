@@ -574,7 +574,7 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 			if err != nil {
 				return err
 			}
-			base = max(r.s.messageModSeq(m.ID, m.FolderID), f.HighestModseq)
+			base = max(m.Modseq, f.HighestModseq)
 		}
 		pl, ok := jobsByAccount[m.MailAccountID]
 		if !ok {

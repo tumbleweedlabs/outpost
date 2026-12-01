@@ -68,15 +68,8 @@ type Service struct {
 	blobs         *BlobStore
 	testInFlight  sync.Map
 	flagSyncLocks sync.Map
-	flagModSeqMu  sync.Mutex
-	flagModSeqs   map[string]flagModSeqEntry
 	// cache keeps blob eviction away from blobs in use.
 	cache blobCache
-}
-
-type flagModSeqEntry struct {
-	folderID string
-	modseq   int64
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.
