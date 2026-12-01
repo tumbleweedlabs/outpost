@@ -86,7 +86,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one
 SELECT
-    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.oauth_application_id, m.credential_generation,
+    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.plain_text_default, m.smtp_max_message_bytes, m.oauth_application_id, m.credential_generation,
     u.id AS user_id,
     u.status AS user_status,
     CAST(coalesce(s.poll_interval_minutes, 15) AS INTEGER) AS poll_interval_minutes,
@@ -133,6 +133,8 @@ type GetMailAccountForSyncRow struct {
 	TlsPinnedCertSha256  string         `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow      string         `json:"local_copy_window"`
 	IncludeInAllInboxes  bool           `json:"include_in_all_inboxes"`
+	PlainTextDefault     bool           `json:"plain_text_default"`
+	SmtpMaxMessageBytes  int64          `json:"smtp_max_message_bytes"`
 	OauthApplicationID   sql.NullString `json:"oauth_application_id"`
 	CredentialGeneration int64          `json:"credential_generation"`
 	UserID               string         `json:"user_id"`
@@ -174,6 +176,8 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 		&i.TlsPinnedCertSha256,
 		&i.LocalCopyWindow,
 		&i.IncludeInAllInboxes,
+		&i.PlainTextDefault,
+		&i.SmtpMaxMessageBytes,
 		&i.OauthApplicationID,
 		&i.CredentialGeneration,
 		&i.UserID,
@@ -263,7 +267,7 @@ func (q *Queries) GetMailFolderByIMAPName(ctx context.Context, arg GetMailFolder
 }
 
 const getMailMessage = `-- name: GetMailMessage :one
-SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
+SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at
 FROM mail_messages
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -315,6 +319,8 @@ func (q *Queries) GetMailMessage(ctx context.Context, arg GetMailMessageParams) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Modseq,
+		&i.ResurfacedAt,
+		&i.SortAt,
 	)
 	return i, err
 }
@@ -514,7 +520,7 @@ func (q *Queries) ListMailFolders(ctx context.Context, arg ListMailFoldersParams
 }
 
 const listMailMessages = `-- name: ListMailMessages :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -528,21 +534,21 @@ WHERE m.workspace_id = ?1
   )
   AND (
       ?5 = ''
-      OR m.received_at < ?5
-      OR (m.received_at = ?5 AND m.id < ?6)
+      OR m.sort_at < ?5
+      OR (m.sort_at = ?5 AND m.id < ?6)
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?7
 `
 
 type ListMailMessagesParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	AccountID        interface{} `json:"account_id"`
-	FolderID         interface{} `json:"folder_id"`
-	ViewFilter       interface{} `json:"view_filter"`
-	CursorReceivedAt interface{} `json:"cursor_received_at"`
-	CursorID         string      `json:"cursor_id"`
-	PageSize         int64       `json:"page_size"`
+	WorkspaceID  string      `json:"workspace_id"`
+	AccountID    interface{} `json:"account_id"`
+	FolderID     interface{} `json:"folder_id"`
+	ViewFilter   interface{} `json:"view_filter"`
+	CursorSortAt interface{} `json:"cursor_sort_at"`
+	CursorID     string      `json:"cursor_id"`
+	PageSize     int64       `json:"page_size"`
 }
 
 func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesParams) ([]MailMessage, error) {
@@ -551,7 +557,7 @@ func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesPara
 		arg.AccountID,
 		arg.FolderID,
 		arg.ViewFilter,
-		arg.CursorReceivedAt,
+		arg.CursorSortAt,
 		arg.CursorID,
 		arg.PageSize,
 	)
@@ -601,6 +607,8 @@ func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesPara
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -760,7 +768,7 @@ SET is_read = ?1,
     version = version + 1,
     updated_at = ?3
 WHERE workspace_id = ?4 AND id = ?5
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at
 `
 
 type UpdateMailMessageReadStateParams struct {
@@ -819,6 +827,8 @@ func (q *Queries) UpdateMailMessageReadState(ctx context.Context, arg UpdateMail
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Modseq,
+		&i.ResurfacedAt,
+		&i.SortAt,
 	)
 	return i, err
 }
@@ -997,7 +1007,7 @@ INSERT INTO mail_messages (
     sent_at, received_at, size_bytes, flags_json,
     is_read, is_flagged, is_answered, is_draft, has_attachments,
     body_structure_json, attachments_json, snippet, text_body, has_html,
-    raw_blob_sha256, body_fetched, version, created_at, updated_at
+    raw_blob_sha256, body_fetched, version, created_at, updated_at, sort_at
 ) VALUES (
     ?1, ?2, ?3, ?4,
     ?5, ?6, ?7,
@@ -1007,7 +1017,7 @@ INSERT INTO mail_messages (
     ?19, ?20, ?21, ?22,
     ?23, ?24, ?25, ?26, ?27,
     ?28, ?29, ?30, ?31, ?32,
-    ?33, ?34, 1, ?35, ?36
+    ?33, ?34, 1, ?35, ?36, ?20
 )
 ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     message_id_header = excluded.message_id_header,
@@ -1023,6 +1033,8 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     reply_to_json = excluded.reply_to_json,
     sent_at = excluded.sent_at,
     received_at = excluded.received_at,
+    -- Mail that came back from Snooze keeps its place at the top.
+    sort_at = max(excluded.received_at, mail_messages.resurfaced_at),
     size_bytes = excluded.size_bytes,
     flags_json = excluded.flags_json,
     is_read = excluded.is_read,
@@ -1040,7 +1052,7 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
     version = version + 1,
     updated_at = excluded.updated_at
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at
 `
 
 type UpsertMailMessageParams struct {
@@ -1161,6 +1173,8 @@ func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessagePa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Modseq,
+		&i.ResurfacedAt,
+		&i.SortAt,
 	)
 	return i, err
 }

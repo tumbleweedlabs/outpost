@@ -99,7 +99,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_
 
 -- name: ListMailConversationHeads :many
 -- One row per conversation in a folder or view: the conversation's newest
--- message there. Keyset pagination runs over (received_at, id) of that message.
+-- message there. Keyset pagination runs over (sort_at, id) of that message.
 SELECT m.*
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
@@ -113,9 +113,9 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
       OR (sqlc.arg(view_filter) = 'all_mail' AND f.role NOT IN ('trash', 'spam'))
   )
   AND (
-      sqlc.arg(cursor_received_at) = ''
-      OR m.received_at < sqlc.arg(cursor_received_at)
-      OR (m.received_at = sqlc.arg(cursor_received_at) AND m.id < sqlc.arg(cursor_id))
+      sqlc.arg(cursor_sort_at) = ''
+      OR m.sort_at < sqlc.arg(cursor_sort_at)
+      OR (m.sort_at = sqlc.arg(cursor_sort_at) AND m.id < sqlc.arg(cursor_id))
   )
   AND NOT EXISTS (
       SELECT 1
@@ -124,7 +124,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
       WHERE n.workspace_id = m.workspace_id
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
-        AND (n.received_at > m.received_at OR (n.received_at = m.received_at AND n.id > m.id))
+        AND (n.sort_at > m.sort_at OR (n.sort_at = m.sort_at AND n.id > m.id))
         AND (sqlc.arg(account_id) = '' OR n.mail_account_id = sqlc.arg(account_id))
         AND (sqlc.arg(folder_id) = '' OR n.folder_id = sqlc.arg(folder_id))
         AND (
@@ -134,7 +134,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
             OR (sqlc.arg(view_filter) = 'all_mail' AND nf.role NOT IN ('trash', 'spam'))
         )
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailConversationMessages :many

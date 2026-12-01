@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
-import { deleteDraft, fieldsFromDraft, getDraft, isBlank, saveDraft, type ComposeFields, type DraftRef } from './drafts';
+import type { MailIdentity } from '../identities';
+import { deleteDraft, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
 
 // How often the draft saves by itself while it is being changed.
 export const autosaveDelayMs = 2000;
@@ -44,7 +45,11 @@ const keepers = new Map<number, DraftKeeper>();
 // Every save carries the version it last saw. When another tab or device
 // saved in between, the save fails instead of overwriting, and the sheet asks
 // which copy to keep.
-export function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields) {
+// signature is the From identity's signature while the message carries it:
+// left untouched, it does not count as something typed.
+export function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields, signature?: MailIdentity) {
+  const signatureRef = useRef(signature);
+  signatureRef.current = signature;
   const [keeper] = useState(() => {
     const existing = keepers.get(sessionKey);
     if (existing) return existing;
@@ -73,7 +78,7 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
       if (keeper.discarded) return null;
       const snapshot = JSON.stringify(fields);
       if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
-      const untouched = isBlank(fields) || snapshot === keeper.openedWith;
+      const untouched = isBlank(fields, signatureRef.current) || snapshot === keeper.openedWith;
       if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
       setState({ kind: 'saving' });
       try {
@@ -118,23 +123,27 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper]);
 
   // keepMine saves the sheet's copy over the newer one, after the User chose
-  // to. A draft deleted elsewhere is stored again as a new draft.
-  const keepMine = useCallback(async (fields: ComposeFields) => {
+  // to, and returns what it saved. A draft deleted elsewhere is stored again
+  // as a new draft. Files removed elsewhere stay removed (keptFiles).
+  const keepMine = useCallback(async (fields: ComposeFields): Promise<ComposeFields> => {
     await keeper.queue;
+    let theirs: MailDraft | null = null;
     if (keeper.state.kind === 'conflict' && keeper.state.gone) {
       keeper.ref = null;
     } else if (keeper.ref) {
       try {
-        const theirs = await getDraft(keeper.ref.id);
+        theirs = await getDraft(keeper.ref.id);
         keeper.ref = { id: theirs.id, etag: theirs.etag };
       } catch (error) {
         if (error instanceof APIError && error.status === 404) keeper.ref = null;
         else throw error;
       }
     }
+    const kept = keptFiles(fields, theirs);
     keeper.savedFields = '';
     setState({ kind: 'idle' });
-    return save(fields, true);
+    await save(kept, true);
+    return kept;
   }, [keeper, save, setState]);
 
   // loadTheirs drops the sheet's copy and returns the stored one.

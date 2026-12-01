@@ -1,5 +1,6 @@
 import { Placeholder } from '@tiptap/extensions';
 import { EditorContent, Extension, useEditor, useEditorState, type Editor } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import {
   Bold,
@@ -14,7 +15,9 @@ import {
   Underline,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { InlineImage } from './inline-image';
+import { Signature } from './signature-node';
 
 const allowedLink = /^(?:https?:\/\/|mailto:)/iu;
 
@@ -33,12 +36,19 @@ export function messageFormatting() {
   });
 }
 
+// Image files in a paste or drop. Anything else is left to the editor.
+function imageFiles(data: DataTransfer | null): File[] {
+  return Array.from(data?.files ?? []).filter((file) => file.type.startsWith('image/'));
+}
+
 // Rich text only: StarterKit carries the Markdown input rules the ticket asks
 // for (**bold**, "- ", "> ", "# ", backticks), so typing Markdown formats as
 // you go and there is no raw-source mode.
 function extensions(onSubmit: () => void) {
   return [
     messageFormatting(),
+    InlineImage,
+    Signature,
     Placeholder.configure({ placeholder: 'Write your message' }),
     // Mod-Enter is a hard break in StarterKit; here it sends.
     Extension.create({
@@ -58,22 +68,30 @@ export function ComposeEditor({
   initialHTML,
   onChange,
   onSubmit,
+  onImages,
+  onReady,
   labelledBy,
   autoFocus = false,
 }: {
   initialHTML: string;
   onChange: (html: string) => void;
   onSubmit: () => void;
+  // Images pasted or dropped into the body. The sheet stores each on the
+  // draft and puts it back in the body with insertInlineImage.
+  onImages?: (files: File[]) => void;
+  onReady?: (editor: Editor | null) => void;
   labelledBy: string;
   // A reply starts with the cursor in the body, above the quote.
   autoFocus?: boolean;
 }) {
   const onChangeRef = useRef(onChange);
   const onSubmitRef = useRef(onSubmit);
+  const onImagesRef = useRef(onImages);
   useEffect(() => {
     onChangeRef.current = onChange;
     onSubmitRef.current = onSubmit;
-  }, [onChange, onSubmit]);
+    onImagesRef.current = onImages;
+  }, [onChange, onSubmit, onImages]);
 
   const editor = useEditor({
     extensions: extensions(() => onSubmitRef.current()),
@@ -88,9 +106,33 @@ export function ComposeEditor({
         'aria-labelledby': labelledBy,
         'data-testid': 'compose-body',
       },
+      handlePaste: (_view, event) => {
+        const files = imageFiles(event.clipboardData);
+        if (files.length === 0 || !onImagesRef.current) return false;
+        event.preventDefault();
+        onImagesRef.current(files);
+        return true;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        const files = moved ? [] : imageFiles(event.dataTransfer);
+        if (files.length === 0 || !onImagesRef.current) return false;
+        event.preventDefault();
+        // The images land where they were dropped.
+        const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        if (at) view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(at.pos))));
+        onImagesRef.current(files);
+        return true;
+      },
     },
     onUpdate: ({ editor: current }) => onChangeRef.current(current.isEmpty ? '' : current.getHTML()),
   });
+
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    onReadyRef.current?.(editor);
+    return () => onReadyRef.current?.(null);
+  }, [editor]);
 
   return (
     <div className="compose-editor">
@@ -120,7 +162,7 @@ const buttons: readonly MarkButton[] = [
   { name: 'code', label: 'Code', icon: Code, run: (e) => e.chain().focus().toggleCode().run(), active: (e) => e.isActive('code') },
 ];
 
-function Toolbar({ editor }: { editor: Editor }) {
+export function Toolbar({ editor }: { editor: Editor }) {
   const active = useEditorState({
     editor,
     selector: ({ editor: current }) => ({
@@ -131,8 +173,7 @@ function Toolbar({ editor }: { editor: Editor }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState('');
 
-  function applyLink(event: FormEvent) {
-    event.preventDefault();
+  function applyLink() {
     const value = href.trim();
     const url = value && !/^[a-z][a-z0-9+.-]*:/iu.test(value) ? `https://${value}` : value;
     if (url && allowedLink.test(url)) {
@@ -159,12 +200,17 @@ function Toolbar({ editor }: { editor: Editor }) {
         <Link2 size={15} aria-hidden="true" />
       </button>
       {linkOpen && (
-        <form className="compose-link-form" onSubmit={applyLink}>
+        // Not a <form>: this toolbar also sits inside the Settings signature
+        // form, and a nested form would submit the page.
+        <div className="compose-link-form" role="group" aria-label="Add a link">
           <input type="url" aria-label="Link address" placeholder="https://" autoFocus value={href}
             onChange={(event) => setHref(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setLinkOpen(false); } }} />
-          <button type="submit" className="secondary-button">Add</button>
-        </form>
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') { event.stopPropagation(); setLinkOpen(false); }
+              if (event.key === 'Enter') { event.preventDefault(); applyLink(); }
+            }} />
+          <button type="button" className="secondary-button" onClick={applyLink}>Add</button>
+        </div>
       )}
     </div>
   );

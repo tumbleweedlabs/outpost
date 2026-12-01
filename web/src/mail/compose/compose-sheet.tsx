@@ -1,16 +1,26 @@
 import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { apiClient } from '../../api/client';
 import { preferencesQuery } from '../../api/queries';
+import { requireData } from '../../api/result';
+import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
-import { sendDraft, type ComposeFields, type DraftRef } from './drafts';
+import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
+import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
+import { chosenIdentity, FromPicker, type FromChoice } from './from-picker';
+import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
+import { pinCursor } from './inline-image';
+import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
+import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
+import { signatureOf, swapSignatureHTML, swapSignatureText } from './signature';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
 import {
@@ -25,6 +35,7 @@ function initialFields(session: ComposeSession): ComposeFields {
   const { seed } = session;
   return {
     accountID: seed.accountID ?? '',
+    identityID: seed.identityID ?? '',
     to: seed.to ?? [],
     cc: seed.cc ?? [],
     bcc: seed.bcc ?? [],
@@ -32,8 +43,15 @@ function initialFields(session: ComposeSession): ComposeFields {
     bodyHTML: seed.bodyHTML ?? '',
     quoteHTML: seed.quoteHTML ?? '',
     source: seed.reply ? { messageID: seed.reply.messageID, kind: seed.reply.kind } : null,
+    attachments: seed.attachments ?? [],
+    inlineImages: seed.inlineImages ?? [],
+    plainText: seed.plainText ?? null,
+    bodyText: seed.bodyText ?? '',
   };
 }
+
+// The images a message can show in its body. Other images attach as files.
+const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
 // What an inline reply hands the docked sheet when the user leaves its
 // conversation, so nothing typed is lost.
@@ -86,19 +104,39 @@ export function ComposeSheet({
   const [editorKey, setEditorKey] = useState(0);
   const sendingNow = useRef(false);
   const closeFailed = useRef(false);
+  const editorRef = useRef<Editor | null>(null);
+  const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  const uploading = useRef(0);
+  const capabilities = useQuery({
+    queryKey: ['capabilities', userID],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
+  }).data;
+  const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
+  // Set while the User is asked to confirm that plain text drops formatting.
+  const [plainWarning, setPlainWarning] = useState<{ images: boolean } | null>(null);
   // A reply or reopened draft keeps the account it started from. If that
   // account cannot send or is no longer connected, it stays chosen and the
   // User picks another one themselves, so a message never goes out from an
   // address they did not pick.
-  const cannotSend = (accounts ?? []).find(({ id, has_smtp }) => id === fields.accountID && !has_smtp);
+  const identities = useMailIdentities(userID).data;
+  const ownName = useOwnName();
+  // A paused account (waiting to be reconnected) cannot send either.
+  const cannotSend = (accounts ?? []).find((option) => option.id === fields.accountID && cannotSendReason(option) !== '');
   const missingAccount = accounts !== undefined && fields.accountID !== '' && !accounts.some(({ id }) => id === fields.accountID);
   const accountID = fields.accountID !== ''
     ? fields.accountID
-    : sendable[0]?.id ?? '';
-  const account = sendable.find(({ id }) => id === accountID);
+    : sendable.find((option) => cannotSendReason(option) === '')?.id ?? sendable[0]?.id ?? '';
+  const chosenAccount = (accounts ?? []).find(({ id }) => id === accountID);
+  const account = chosenAccount && cannotSendReason(chosenAccount) === '' ? chosenAccount : undefined;
+  // Until the User switches, a message starts in its account's default.
+  const plain = fields.plainText ?? chosenAccount?.plain_text_default ?? false;
+  const plainRef = useRef(plain);
+  plainRef.current = plain;
   const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
   const accountNote = cannotSend
-    ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
+    ? cannotSend.has_smtp
+      ? `${cannotSend.name} is paused until you reconnect it in Settings → Mail. Choose another address to send from.`
+      : `${cannotSend.name} cannot send mail. Choose the account to send from.`
     : missingAccount
       ? 'The original account is no longer available. Choose the account to send from.'
       : '';
@@ -107,7 +145,7 @@ export function ComposeSheet({
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
   latest.current = current;
-  const draft = useDraft(session.key, session.seed.draft, fields);
+  const draft = useDraft(session.key, session.seed.draft, fields, signatureOf(chosenIdentity(identities, current), current.source !== null));
   useAutosave(current, draft.autosave);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
@@ -162,6 +200,42 @@ export function ComposeSheet({
     setStatus((value) => (value?.error ? null : value));
   }, []);
 
+  // A new message starts with its identity's signature, once the identities
+  // are known. A reply's comes from the server, and a reopened draft keeps
+  // what it holds.
+  const signed = useRef(session.seed.draft !== undefined || session.seed.reply !== undefined);
+  useEffect(() => {
+    if (signed.current || identities === undefined || accounts === undefined) return;
+    signed.current = true;
+    const value = latest.current;
+    const signature = signatureOf(chosenIdentity(identities, value), false);
+    if (!signature) return;
+    setFields((current) => ({
+      ...current,
+      bodyHTML: swapSignatureHTML(current.bodyHTML, undefined, signature),
+      bodyText: swapSignatureText(current.bodyText, undefined, signature),
+    }));
+    setEditorKey((key) => key + 1);
+  }, [identities, accounts]);
+
+  // Changing From keeps everything typed and the plain/HTML mode, and swaps
+  // the old identity's signature for the new one's while the User has not
+  // edited it (signature.ts).
+  const changeFrom = useCallback((next: FromChoice) => {
+    const value = latest.current;
+    const reply = value.source !== null;
+    const before = signatureOf(chosenIdentity(identities, value), reply);
+    const after = signatureOf(chosenIdentity(identities, next), reply);
+    const patch: Partial<ComposeFields> = { accountID: next.accountID, identityID: next.identityID, plainText: plainRef.current };
+    if (plainRef.current) {
+      patch.bodyText = swapSignatureText(value.bodyText, before, after);
+    } else {
+      patch.bodyHTML = swapSignatureHTML(value.bodyHTML, before, after);
+      if (patch.bodyHTML !== value.bodyHTML) setEditorKey((key) => key + 1);
+    }
+    update(patch);
+  }, [identities, update]);
+
   const send = useCallback(async () => {
     if (sendingNow.current || draft.state.kind === 'conflict') return;
     const message = latest.current;
@@ -174,6 +248,7 @@ export function ComposeSheet({
       });
     }
     if (recipients.length === 0) return setStatus({ text: 'Add at least one recipient.', error: true });
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     if (invalid) return setStatus({ text: `${invalid} is not an email address.`, error: true });
     sendingNow.current = true;
     // Docked or inline, the sheet closes at once and the toast takes over; a
@@ -235,6 +310,8 @@ export function ComposeSheet({
   }, [account, accountNote, done, draft, mode, session, setSending]);
 
   const close = useCallback(async () => {
+    // A file still uploading is added to this sheet only, so it waits.
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     try {
       await draft.save(latest.current);
       done();
@@ -259,6 +336,7 @@ export function ComposeSheet({
   }, [draft, setView]);
 
   const popOut = useCallback(async () => {
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     // Open the window inside the click so the browser allows it, then point it
     // at the draft once that is stored.
     const popup = window.open('', `outpost-compose-${session.key}`, 'popup,width=760,height=720');
@@ -282,10 +360,107 @@ export function ComposeSheet({
     }
   }
 
+  // upload stores files on the draft, saving it first if it is new. A file
+  // becomes a chip, or an image in the body, once the server has it.
+  const upload = useCallback(async (files: File[], inline: boolean) => {
+    const items = files.map((file) => ({ file, key: crypto.randomUUID() }));
+    const tooBig = (file: File) => maxFileBytes > 0 && file.size > maxFileBytes;
+    const setUpload = (key: string, patch: Partial<PendingUpload>) =>
+      setUploads((list) => list.map((item) => (item.key === key ? { ...item, ...patch } : item)));
+    setUploads((list) => [...list, ...items.map(({ file, key }) => ({
+      key, filename: file.name, sizeBytes: file.size, loaded: 0,
+      error: tooBig(file) ? `Larger than the ${formatSize(maxFileBytes)} a file can be.` : undefined,
+    }))]);
+    const sending = items.filter(({ file }) => !tooBig(file));
+    if (sending.length === 0) return;
+    uploading.current += sending.length;
+    // Pasted or dropped images go where the cursor is now, in order, once
+    // all of them are stored.
+    const insert = inline && editorRef.current ? pinCursor(editorRef.current) : null;
+    const images: ({ src: string; alt: string } | null)[] = sending.map(() => null);
+    let waiting = sending.length;
+    const settle = () => {
+      waiting -= 1;
+      if (waiting === 0) insert?.(editorRef.current, images.filter((image) => image !== null));
+    };
+    let ref: DraftRef | null = null;
+    try {
+      ref = await draft.save(latest.current, true);
+      if (!ref) throw new Error('Choose an account that can send mail first.');
+    } catch (error) {
+      uploading.current -= sending.length;
+      for (const { key } of sending) setUpload(key, { error: errorText(error) });
+      insert?.(null, []);
+      return;
+    }
+    const draftID = ref.id;
+    sending.forEach(({ file, key }, index) => {
+      uploadAttachment(draftID, file, inline, (loaded) => setUpload(key, { loaded }), (outcome) => {
+        uploading.current -= 1;
+        if (outcome.kind === 'error') {
+          setUpload(key, { error: outcome.detail });
+          settle();
+          return;
+        }
+        setUploads((list) => list.filter((item) => item.key !== key));
+        const stored = outcome.attachment;
+        if (inline) {
+          setFields((value) => ({
+            ...value, inlineImages: [...value.inlineImages, { url: stored.content_url, sizeBytes: stored.size_bytes }],
+          }));
+          images[index] = { src: stored.content_url, alt: stored.filename };
+          settle();
+        } else {
+          setFields((value) => ({ ...value, attachments: [...value.attachments, attachmentFromDraft(stored)] }));
+        }
+      });
+    });
+  }, [draft, maxFileBytes]);
+  const addFiles = useCallback((files: File[]) => void upload(files, false), [upload]);
+  const addImages = useCallback((files: File[]) => {
+    const showable = files.filter((file) => !plainRef.current && inlineImageTypes.has(file.type));
+    const others = files.filter((file) => !showable.includes(file));
+    if (showable.length > 0) void upload(showable, true);
+    if (others.length > 0) void upload(others, false);
+  }, [upload]);
+  const drop = useFileDrop(addFiles);
+
+  const removeAttachment = useCallback((index: number) => {
+    setFields((value) => ({ ...value, attachments: value.attachments.filter((_, i) => i !== index) }));
+  }, []);
+
+  const setPlainText = useCallback((next: boolean, confirmed = false) => {
+    const value = latest.current;
+    if (next === plainRef.current) return;
+    if (next && !confirmed && hasFormatting(value.bodyHTML)) {
+      setPlainWarning({ images: /<img\b/u.test(value.bodyHTML) });
+      return;
+    }
+    setPlainWarning(null);
+    setFields((current) => (next
+      ? { ...current, plainText: true, bodyText: htmlToPlainText(current.bodyHTML), bodyHTML: '' }
+      : { ...current, plainText: false, bodyHTML: plainTextToHTML(current.bodyText), bodyText: '' }));
+    if (!next) setEditorKey((key) => key + 1);
+  }, []);
+
+  const shownImages = plain ? [] : fields.inlineImages.filter((image) => fields.bodyHTML.includes(image.url));
+  const messageBytes = [...fields.attachments, ...shownImages, ...uploads.filter((item) => !item.error)]
+    .reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0) +
+    (plain ? fields.bodyText.length : fields.bodyHTML.length * 2) + fields.quoteHTML.length * 2;
+  const limitBytes = messageLimit(account?.smtp_max_message_bytes, maxFileBytes);
+
+  // In plain text the quote joins the text, its quoted lines marked "> ".
   const quoteInline = useCallback(() => {
+    if (plain) {
+      setFields((value) => ({
+        ...value, quoteHTML: '',
+        bodyText: [value.bodyText.trimEnd(), htmlToPlainText(value.quoteHTML)].filter(Boolean).join('\n\n'),
+      }));
+      return;
+    }
     setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML || '<p></p>'}${value.quoteHTML}`, quoteHTML: '' }));
     setEditorKey((value) => value + 1);
-  }, []);
+  }, [plain]);
 
   const replyKind = session.seed.reply?.kind;
   const title = mode === 'inline' && replyKind ? replyTitles[replyKind] : fields.subject.trim() || 'New message';
@@ -328,26 +503,13 @@ export function ComposeSheet({
   );
 
   const form = (
-    <div className="compose-form" hidden={minimized}>
+    <div className="compose-form" hidden={minimized} {...drop.handlers}>
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
-        {sendable.length > 1 || needsAccountChoice ? (
-          <select id={`${titleID}-from`} className="compose-from" value={accountID}
-            aria-describedby={needsAccountChoice ? `${titleID}-from-note` : undefined}
-            onChange={(event) => update({ accountID: event.target.value })}>
-            {cannotSend && (
-              <option value={cannotSend.id} disabled>{cannotSend.name} &lt;{cannotSend.email}&gt; (cannot send)</option>
-            )}
-            {missingAccount && (
-              <option value={accountID} disabled>Original account (unavailable)</option>
-            )}
-            {sendable.map((option) => <option key={option.id} value={option.id}>{option.name} &lt;{option.email}&gt;</option>)}
-          </select>
-        ) : (
-          <output id={`${titleID}-from`} className="compose-from">
-            {account ? `${account.name} <${account.email}>` : 'No account can send mail yet'}
-          </output>
-        )}
+        <FromPicker id={`${titleID}-from`} accounts={accounts ?? []} identities={identities} ownName={ownName}
+          choice={{ accountID, identityID: fields.identityID }} cannotSend={cannotSend} missingAccount={missingAccount}
+          describedBy={needsAccountChoice ? `${titleID}-from-note` : undefined}
+          onChange={changeFrom} />
       </div>
       {needsAccountChoice && (
         <p id={`${titleID}-from-note`} className="compose-from-note">
@@ -377,7 +539,9 @@ export function ComposeSheet({
       <span id={bodyLabelID} className="sr-only">Message</span>
       {draft.state.kind === 'conflict' && (
         <SaveConflict gone={draft.state.gone}
-          onKeepMine={() => void draft.keepMine(latest.current).then(() => {
+          onKeepMine={() => void draft.keepMine(latest.current).then((kept) => {
+            setFields((value) => ({ ...value, attachments: kept.attachments, inlineImages: kept.inlineImages, bodyHTML: kept.bodyHTML }));
+            if (kept.bodyHTML !== latest.current.bodyHTML) setEditorKey((k) => k + 1);
             closeFailed.current = false;
             setStatus(null);
           }, (error) => setStatus({ text: errorText(error), error: true }))}
@@ -391,17 +555,33 @@ export function ComposeSheet({
             setStatus(null);
           }, (error) => setStatus({ text: errorText(error), error: true }))} />
       )}
-      <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
-        autoFocus={replyKind !== undefined && fields.to.length > 0}
-        onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
+      {plainWarning && (
+        <PlainTextWarning images={plainWarning.images} onConfirm={() => setPlainText(true, true)}
+          onCancel={() => setPlainWarning(null)} />
+      )}
+      {plain ? (
+        <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
+          autoFocus={replyKind !== undefined && fields.to.length > 0}
+          onChange={(bodyText) => update({ bodyText })} onSubmit={() => void send()} />
+      ) : (
+        <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
+          autoFocus={replyKind !== undefined && fields.to.length > 0}
+          onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()}
+          onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
+      )}
       {fields.quoteHTML && (
         <QuotedOriginal html={fields.quoteHTML} forward={replyKind === 'forward'} onQuoteInline={quoteInline}
           onRemove={() => update({ quoteHTML: '' })} />
       )}
+      <AttachmentChips attachments={fields.attachments} uploads={uploads} onRemove={removeAttachment}
+        onDismissUpload={(key) => setUploads((list) => list.filter((upload) => upload.key !== key))} />
+      <SizeWarning messageBytes={messageBytes} limitBytes={limitBytes} />
       <footer className="compose-footer">
         <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
         </button>
+        <AttachButton onFiles={addFiles} disabled={busy} />
+        <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
           {status?.text ?? <SaveStatus state={draft.state} />}
         </span>
@@ -415,7 +595,7 @@ export function ComposeSheet({
 
   if (mode === 'window') {
     return (
-      <main className="compose-sheet" data-view="window" data-testid="compose-sheet" aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <main className="compose-sheet" data-view="window" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </main>
@@ -423,7 +603,7 @@ export function ComposeSheet({
   }
   if (mode === 'inline') {
     return (
-      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </section>
@@ -436,6 +616,7 @@ export function ComposeSheet({
       className="compose-sheet"
       data-view={view}
       data-testid="compose-sheet"
+      data-dropping={drop.over ? '' : undefined}
       aria-labelledby={titleID}
       onKeyDown={onKeyDown}
     >

@@ -68,12 +68,23 @@ const composeBodyStyle = `font-family:system-ui,-apple-system,'Segoe UI',Roboto,
 // composeBody cleans the editor's HTML and returns the HTML part's document
 // and the text/plain alternative derived from the same cleaned tree.
 func composeBody(raw string) (htmlDoc, text string) {
+	return composeBodyWithImages(raw, nil)
+}
+
+// composeImageStyle keeps an inline image inside the reader's window.
+const composeImageStyle = "display:block;max-width:100%;height:auto;margin:0 0 12px"
+
+// composeBodyWithImages is composeBody for a message that carries inline
+// images. image maps an <img> src in the editor's HTML to the Content-ID of
+// the part that holds it; an image it does not know is dropped, so a sent
+// message never points at an outside address or at the draft's own URL.
+func composeBodyWithImages(raw string, image func(src string) (cid string, ok bool)) (htmlDoc, text string) {
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
 	context := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	nodes, err := html.ParseFragment(strings.NewReader(raw), context)
 	if err == nil {
 		for _, n := range nodes {
-			copyComposeNode(n, root, 0)
+			copyComposeNodeStyled(n, root, 0, true, image)
 		}
 	}
 	text = strings.TrimSpace(composeText(root))
@@ -88,13 +99,10 @@ func composeBody(raw string) (htmlDoc, text string) {
 	return buf.String(), text
 }
 
-func copyComposeNode(src, dst *html.Node, depth int) {
-	copyComposeNodeStyled(src, dst, depth, true)
-}
-
 // copyComposeNodeStyled copies src's allowed elements into dst. Without
 // styled, the copies carry no inlined style, as a quote kept in a draft does.
-func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool) {
+// image, when set, keeps the inline images it knows (composeBodyWithImages).
+func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image func(string) (string, bool)) {
 	switch src.Type {
 	case html.TextNode:
 		dst.AppendChild(&html.Node{Type: html.TextNode, Data: src.Data})
@@ -103,10 +111,29 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool) {
 	default:
 		return // comments, doctypes
 	}
-	if depth >= composeMaxDepth || src.Namespace != "" || composeDropped[src.DataAtom] {
+	if depth >= composeMaxDepth || src.Namespace != "" {
+		return
+	}
+	if src.DataAtom == atom.Img && src.Namespace == "" && image != nil {
+		if cid, ok := image(strings.TrimSpace(htmlAttr(src, "src"))); ok {
+			el := &html.Node{Type: html.ElementNode, Data: "img", DataAtom: atom.Img, Attr: []html.Attribute{
+				{Key: "src", Val: "cid:" + cid},
+				{Key: "alt", Val: cleanHeaderText(htmlAttr(src, "alt"))},
+				{Key: "style", Val: composeImageStyle},
+			}}
+			dst.AppendChild(el)
+		}
+		return
+	}
+	if composeDropped[src.DataAtom] {
 		return
 	}
 	target, kept := composeElements[src.DataAtom]
+	if src.DataAtom == atom.Div && htmlHasAttr(src, "data-signature") {
+		// A Sending Identity's signature block: its paragraphs are kept as
+		// they are, not wrapped in another one.
+		kept = false
+	}
 	var href string
 	if kept && target == atom.A {
 		href = strings.TrimSpace(htmlAttr(src, "href"))
@@ -116,7 +143,7 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool) {
 	}
 	if !kept {
 		for c := src.FirstChild; c != nil; c = c.NextSibling {
-			copyComposeNodeStyled(c, dst, depth+1, styled)
+			copyComposeNodeStyled(c, dst, depth+1, styled, image)
 		}
 		return
 	}
@@ -129,8 +156,17 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool) {
 	}
 	dst.AppendChild(el)
 	for c := src.FirstChild; c != nil; c = c.NextSibling {
-		copyComposeNodeStyled(c, el, depth+1, styled)
+		copyComposeNodeStyled(c, el, depth+1, styled, image)
 	}
+}
+
+func htmlHasAttr(n *html.Node, key string) bool {
+	for _, a := range n.Attr {
+		if a.Namespace == "" && strings.EqualFold(a.Key, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func htmlAttr(n *html.Node, key string) string {

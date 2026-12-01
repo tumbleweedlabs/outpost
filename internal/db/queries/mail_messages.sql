@@ -204,7 +204,7 @@ INSERT INTO mail_messages (
     sent_at, received_at, size_bytes, flags_json,
     is_read, is_flagged, is_answered, is_draft, has_attachments,
     body_structure_json, attachments_json, snippet, text_body, has_html,
-    raw_blob_sha256, body_fetched, version, created_at, updated_at
+    raw_blob_sha256, body_fetched, version, created_at, updated_at, sort_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id), sqlc.arg(folder_id),
     sqlc.arg(uidvalidity), sqlc.arg(uid), sqlc.arg(thread_id),
@@ -214,7 +214,7 @@ INSERT INTO mail_messages (
     sqlc.arg(sent_at), sqlc.arg(received_at), sqlc.arg(size_bytes), sqlc.arg(flags_json),
     sqlc.arg(is_read), sqlc.arg(is_flagged), sqlc.arg(is_answered), sqlc.arg(is_draft), sqlc.arg(has_attachments),
     sqlc.arg(body_structure_json), sqlc.arg(attachments_json), sqlc.arg(snippet), sqlc.arg(text_body), sqlc.arg(has_html),
-    sqlc.arg(raw_blob_sha256), sqlc.arg(body_fetched), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(raw_blob_sha256), sqlc.arg(body_fetched), 1, sqlc.arg(created_at), sqlc.arg(updated_at), sqlc.arg(received_at)
 )
 ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     message_id_header = excluded.message_id_header,
@@ -230,6 +230,8 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     reply_to_json = excluded.reply_to_json,
     sent_at = excluded.sent_at,
     received_at = excluded.received_at,
+    -- Mail that came back from Snooze keeps its place at the top.
+    sort_at = max(excluded.received_at, mail_messages.resurfaced_at),
     size_bytes = excluded.size_bytes,
     flags_json = excluded.flags_json,
     is_read = excluded.is_read,
@@ -268,11 +270,11 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
       OR (sqlc.arg(view_filter) = 'all_mail' AND f.role NOT IN ('trash', 'spam'))
   )
   AND (
-      sqlc.arg(cursor_received_at) = ''
-      OR m.received_at < sqlc.arg(cursor_received_at)
-      OR (m.received_at = sqlc.arg(cursor_received_at) AND m.id < sqlc.arg(cursor_id))
+      sqlc.arg(cursor_sort_at) = ''
+      OR m.sort_at < sqlc.arg(cursor_sort_at)
+      OR (m.sort_at = sqlc.arg(cursor_sort_at) AND m.id < sqlc.arg(cursor_id))
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: UpdateMailMessageReadState :one

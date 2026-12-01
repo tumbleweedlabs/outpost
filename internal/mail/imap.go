@@ -300,6 +300,7 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	if err != nil {
 		return IMAPTestResult{}, err
 	}
+	s.recordSMTPMaxMessageBytes(ctx, workspaceID, accountID, int64(smtpRes.MaxMessageBytes))
 	res.SMTP = &smtpRes
 	return res, nil
 }

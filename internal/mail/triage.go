@@ -61,6 +61,8 @@ func folderRoleTitle(role string) string {
 		return "Spam"
 	case RoleInbox:
 		return "Inbox"
+	case RoleSnoozed:
+		return "Snoozed"
 	default:
 		return role
 	}
@@ -101,6 +103,8 @@ func (sc triageScope) holds(m sqlcgen.MailMessage, role string) bool {
 		return role == RoleDrafts
 	case ViewSent:
 		return role == RoleSent
+	case ViewSnoozed:
+		return role == RoleSnoozed
 	default:
 		return !hiddenRole(role)
 	}
@@ -128,6 +132,9 @@ type triageRun struct {
 	folders  map[string]sqlcgen.MailFolder
 	resyncs  map[string]bool
 	accounts map[string]bool
+	// unseen names messages a move brings back unread, so the move job
+	// clears their read flag on the server too.
+	unseen map[string]bool
 }
 
 // ActOnMessages applies an action locally at once, records the change and
@@ -312,6 +319,10 @@ func moveSourceAllowed(action, role string) bool {
 		return role != RoleSpam && role != RoleSent && role != RoleDrafts
 	case ActionNotSpam:
 		return role == RoleSpam
+	case actionSnooze:
+		return role != RoleSnoozed && role != RoleSent && role != RoleDrafts && !hiddenRole(role)
+	case actionUnsnooze:
+		return role == RoleSnoozed
 	default:
 		return true
 	}
@@ -325,8 +336,10 @@ func moveDestinationRole(action string) string {
 		return RoleTrash
 	case ActionSpam:
 		return RoleSpam
-	case ActionNotSpam:
+	case ActionNotSpam, actionUnsnooze:
 		return RoleInbox
+	case actionSnooze:
+		return RoleSnoozed
 	default:
 		return ""
 	}
@@ -343,7 +356,8 @@ func (r *triageRun) destination(ctx context.Context, p MessageActionParams, acco
 		if err != nil {
 			return sqlcgen.MailFolder{}, err
 		}
-		if f.MailAccountID != accountID || !f.Selectable {
+		// Mail goes into Snoozed only by snoozing it, which sets its wake time.
+		if f.MailAccountID != accountID || !f.Selectable || f.Role == RoleSnoozed {
 			return sqlcgen.MailFolder{}, ErrActionNotAllowed
 		}
 		dest = f
@@ -433,6 +447,7 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 			UID:             m.Uid,
 			MessageIDHeader: m.MessageIDHeader,
 			PlaceholderUID:  placeholder,
+			Unseen:          r.unseen[m.ID],
 		})
 		r.touch(m.MailAccountID, m.FolderID, dest.ID)
 		if err := r.record(ctx, m.ID, dest.ID, m.Version+1, wsync.OpUpsert); err != nil {

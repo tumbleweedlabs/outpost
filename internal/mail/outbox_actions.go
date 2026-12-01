@@ -178,7 +178,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			return nil, err
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
-		bodyText, snippet := draftTextAndSnippet(saved.BodyHTML)
+		bodyText, snippet := draftBodyText(saved.PlainText, saved.BodyHTML, saved.BodyText)
 		restoredVersion := saved.DraftVersion + 1
 		syncedVersion := saved.SyncedVersion
 		needsSync := true
@@ -215,6 +215,8 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			// An append that may have landed while the message sat in the
 			// Outbox: the next sync deletes it before appending a new copy.
 			PendingSyncMessageID: row.RemoteDraftPendingMessageID,
+			PlainText:            saved.PlainText,
+			IdentityID:           saved.IdentityID,
 			Version:              restoredVersion,
 			CreatedAt:            orNow(saved.CreatedAt, now),
 			UpdatedAt:            now,
@@ -227,7 +229,9 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 				return nil, err
 			}
 		}
-		out = draftFromRow(draft)
+		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(draft)); err != nil {
+			return nil, err
+		}
 		change, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, out.ETag, wsync.OpUpsert)
 		if err != nil {
 			return nil, err
@@ -275,7 +279,7 @@ func (s *Service) DiscardOutbox(ctx context.Context, workspaceID, userID, outbox
 }
 
 // removeOutbox deletes an entry the mail server does not have and cancels
-// its queued job, then runs then in the same transaction. The delete is conditional,
+// its queued job, and runs then in the same transaction. The delete is conditional,
 // so it and the send job's own status change never both win: either the
 // entry goes and the job finds nothing to send, or the job marked it sending
 // first and this returns ErrOutboxAlreadySent.
@@ -291,8 +295,18 @@ func (s *Service) removeOutbox(
 	}
 	var changes []wsync.Change
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		if _, err := outboxForActionTx(ctx, q, workspaceID, userID, outboxID); err != nil {
+		current, err := outboxForActionTx(ctx, q, workspaceID, userID, outboxID)
+		if err != nil {
 			return err
+		}
+		// then runs first, so a draft Undo brings back exists before the
+		// entry goes and the draft's stored files are kept. If the delete
+		// below loses to the send job, the whole transaction rolls back.
+		var more []wsync.Change
+		if then != nil {
+			if more, err = then(ctx, q, current); err != nil {
+				return err
+			}
 		}
 		row, err := q.DeleteUnsentMailOutbox(ctx, sqlcgen.DeleteUnsentMailOutboxParams{WorkspaceID: workspaceID, ID: outboxID})
 		if errors.Is(err, sql.ErrNoRows) {
@@ -310,14 +324,7 @@ func (s *Service) removeOutbox(
 		if err != nil {
 			return err
 		}
-		changes = []wsync.Change{change}
-		if then != nil {
-			more, err := then(ctx, q, row)
-			if err != nil {
-				return err
-			}
-			changes = append(changes, more...)
-		}
+		changes = append([]wsync.Change{change}, more...)
 		return nil
 	})
 	if err != nil {

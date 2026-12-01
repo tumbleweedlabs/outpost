@@ -533,6 +533,8 @@ type MailAccount struct {
 	TlsPinnedCertSha256  string         `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow      string         `json:"local_copy_window"`
 	IncludeInAllInboxes  bool           `json:"include_in_all_inboxes"`
+	PlainTextDefault     bool           `json:"plain_text_default"`
+	SmtpMaxMessageBytes  int64          `json:"smtp_max_message_bytes"`
 	OauthApplicationID   sql.NullString `json:"oauth_application_id"`
 	CredentialGeneration int64          `json:"credential_generation"`
 }
@@ -600,6 +602,24 @@ type MailDraft struct {
 	RemoteMessageID      string `json:"remote_message_id"`
 	PendingSyncVersion   int64  `json:"pending_sync_version"`
 	PendingSyncMessageID string `json:"pending_sync_message_id"`
+	PlainText            bool   `json:"plain_text"`
+	IdentityID           string `json:"identity_id"`
+}
+
+type MailDraftAttachment struct {
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	DraftID         string `json:"draft_id"`
+	Position        int64  `json:"position"`
+	Attached        bool   `json:"attached"`
+	Inline          bool   `json:"inline"`
+	Filename        string `json:"filename"`
+	ContentType     string `json:"content_type"`
+	SizeBytes       int64  `json:"size_bytes"`
+	Data            []byte `json:"data"`
+	SourceMessageID string `json:"source_message_id"`
+	SourcePartID    string `json:"source_part_id"`
+	CreatedAt       string `json:"created_at"`
 }
 
 type MailDraftFtsEntry struct {
@@ -667,6 +687,22 @@ type MailFtsEntry struct {
 	MessageID string `json:"message_id"`
 }
 
+type MailIdentity struct {
+	ID                 string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	MailAccountID      string `json:"mail_account_id"`
+	IsPrimary          bool   `json:"is_primary"`
+	Email              string `json:"email"`
+	DisplayName        string `json:"display_name"`
+	ReplyTo            string `json:"reply_to"`
+	SignatureHtml      string `json:"signature_html"`
+	SignatureText      string `json:"signature_text"`
+	SignatureOnReplies bool   `json:"signature_on_replies"`
+	Version            int64  `json:"version"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
 type MailMessage struct {
 	ID                string `json:"id"`
 	WorkspaceID       string `json:"workspace_id"`
@@ -706,6 +742,8 @@ type MailMessage struct {
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
 	Modseq            int64  `json:"modseq"`
+	ResurfacedAt      string `json:"resurfaced_at"`
+	SortAt            string `json:"sort_at"`
 }
 
 type MailMessageRef struct {
@@ -753,6 +791,16 @@ type MailRemoteImageSender struct {
 
 type MailSearchUpdate struct {
 	ID string `json:"id"`
+}
+
+type MailSnooze struct {
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ThreadID      string `json:"thread_id"`
+	WakeAt        string `json:"wake_at"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 type MailThreadAlias struct {

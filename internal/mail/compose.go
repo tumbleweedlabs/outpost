@@ -61,35 +61,52 @@ const (
 
 // MailDraftResource is the public JSON representation of a draft.
 type MailDraftResource struct {
-	ID        string        `json:"id" doc:"Draft identifier (drf_...)."`
-	AccountID string        `json:"account_id" doc:"Mail Account the draft sends from (mac_...)."`
-	To        []MailAddress `json:"to"`
-	Cc        []MailAddress `json:"cc"`
-	Bcc       []MailAddress `json:"bcc"`
-	Subject   string        `json:"subject"`
-	BodyHTML  string        `json:"body_html" doc:"The composer's HTML. It is cleaned when the message is sent."`
-	QuoteHTML string        `json:"quote_html" doc:"The quoted original of a reply or forward, sent below body_html. Empty when there is none."`
+	ID        string `json:"id" doc:"Draft identifier (drf_...)."`
+	AccountID string `json:"account_id" doc:"Mail Account the draft sends from (mac_...)."`
+	// IdentityID is empty when the draft sends as its account's own address.
+	IdentityID string        `json:"identity_id" doc:"The Sending Identity the draft sends as (sid_...). Empty, or one removed since, sends as the account's own address."`
+	To         []MailAddress `json:"to"`
+	Cc         []MailAddress `json:"cc"`
+	Bcc        []MailAddress `json:"bcc"`
+	Subject    string        `json:"subject"`
+	BodyHTML   string        `json:"body_html" doc:"The composer's HTML. It is cleaned when the message is sent."`
+	QuoteHTML  string        `json:"quote_html" doc:"The quoted original of a reply or forward, sent below body_html. Empty when there is none."`
 	// The message a reply or forward answers. Both are empty for a new message.
 	SourceMessageID string `json:"source_message_id" doc:"The message this draft replies to or forwards (msg_...), or empty."`
 	SourceKind      string `json:"source_kind" enum:",reply,reply_all,forward" doc:"reply, reply_all or forward, or empty for a new message."`
-	ETag            string `json:"etag"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	// The files the draft sends, inline images its body shows included.
+	Attachments []MailDraftAttachment `json:"attachments" nullable:"false" doc:"Files sent with the message, and the inline images body_html shows, in order."`
+	PlainText   bool                  `json:"plain_text" doc:"The message is plain text: body_text is sent as text/plain only, and body_html is not used."`
+	BodyText    string                `json:"body_text,omitempty" doc:"The plain-text body. Set only when plain_text is true."`
+	ETag        string                `json:"etag"`
+	CreatedAt   string                `json:"created_at"`
+	UpdatedAt   string                `json:"updated_at"`
 }
 
 // DraftParams are the fields the composer saves.
 type DraftParams struct {
 	AccountID string
-	To        []MailAddress
-	Cc        []MailAddress
-	Bcc       []MailAddress
-	Subject   string
-	BodyHTML  string
-	QuoteHTML string
+	// IdentityID is the Sending Identity on AccountID to send as, or empty
+	// for the account's own address.
+	IdentityID string
+	To         []MailAddress
+	Cc         []MailAddress
+	Bcc        []MailAddress
+	Subject    string
+	BodyHTML   string
+	QuoteHTML  string
 	// SourceMessageID and SourceKind are read when the draft is created and
 	// cannot change after.
 	SourceMessageID string
 	SourceKind      string
+	// Attachments lists the files to send, in order. nil keeps the draft's
+	// files as they are; an empty list removes them all.
+	Attachments *[]DraftAttachmentRef
+	// PlainText nil keeps the draft's mode, or on a new draft takes the
+	// account's plain-text default.
+	PlainText *bool
+	// BodyText is the body in plain-text mode.
+	BodyText string
 }
 
 // MailOutboxResource is the public JSON representation of an Outbox entry.
@@ -121,21 +138,43 @@ func mailDraftETag(draftID string, version int64) string {
 
 func draftFromRow(r sqlcgen.MailDraft) MailDraftResource {
 	return MailDraftResource{
-		ID:        r.ID,
-		AccountID: r.MailAccountID,
-		To:        decodeAddressList(r.ToJson),
-		Cc:        decodeAddressList(r.CcJson),
-		Bcc:       decodeAddressList(r.BccJson),
-		Subject:   r.Subject,
-		BodyHTML:  r.BodyHtml,
-		QuoteHTML: r.QuoteHtml,
+		ID:         r.ID,
+		AccountID:  r.MailAccountID,
+		IdentityID: r.IdentityID,
+		To:         decodeAddressList(r.ToJson),
+		Cc:         decodeAddressList(r.CcJson),
+		Bcc:        decodeAddressList(r.BccJson),
+		Subject:    r.Subject,
+		BodyHTML:   r.BodyHtml,
+		QuoteHTML:  r.QuoteHtml,
 
 		SourceMessageID: r.SourceMessageID,
 		SourceKind:      r.SourceKind,
+		Attachments:     []MailDraftAttachment{},
+		PlainText:       r.PlainText,
+		BodyText:        plainBodyText(r),
 		ETag:            mailDraftETag(r.ID, r.Version),
 		CreatedAt:       r.CreatedAt,
 		UpdatedAt:       r.UpdatedAt,
 	}
+}
+
+// plainBodyText is a plain-text draft's body. In HTML mode body_text only
+// holds text derived for the snippet and drafts sync, so it is not returned.
+func plainBodyText(r sqlcgen.MailDraft) string {
+	if !r.PlainText {
+		return ""
+	}
+	return r.BodyText
+}
+
+// draftBodyText returns what a save stores as the draft's text and snippet.
+func draftBodyText(plainText bool, bodyHTML, bodyText string) (text, snippet string) {
+	if plainText {
+		text = strings.TrimRight(strings.ReplaceAll(strings.ReplaceAll(bodyText, "\r\n", "\n"), "\r", "\n"), " \t\n")
+		return text, makeSnippet(text)
+	}
+	return draftTextAndSnippet(bodyHTML)
 }
 
 func outboxFromRow(r sqlcgen.MailOutbox) MailOutboxResource {
@@ -199,15 +238,25 @@ func normalizeDraft(in DraftParams) (DraftParams, error) {
 	if len(in.Subject) > maxComposeSubject {
 		return in, fmt.Errorf("%w: the subject is too long", ErrInvalidDraft)
 	}
-	if len(in.BodyHTML)+len(in.QuoteHTML) > maxDraftBodyBytes {
+	if len(in.BodyHTML)+len(in.QuoteHTML) > maxDraftBodyBytes || len(in.BodyText) > maxDraftBodyBytes {
 		return in, fmt.Errorf("%w: the message is too long", ErrInvalidDraft)
 	}
-	if !utf8.ValidString(in.Subject) || !utf8.ValidString(in.BodyHTML) || !utf8.ValidString(in.QuoteHTML) {
+	if !utf8.ValidString(in.Subject) || !utf8.ValidString(in.BodyHTML) || !utf8.ValidString(in.QuoteHTML) || !utf8.ValidString(in.BodyText) {
 		return in, fmt.Errorf("%w: the text is not valid UTF-8", ErrInvalidDraft)
 	}
 	if in.SourceMessageID != "" || in.SourceKind != "" {
 		if !validReplyKind(in.SourceKind) || !id.IsValid(id.PrefixMessage, in.SourceMessageID) {
 			return in, fmt.Errorf("%w: the message this answers is not in this Workspace", ErrInvalidDraft)
+		}
+	}
+	if in.Attachments != nil {
+		if len(*in.Attachments) > maxDraftAttachments {
+			return in, fmt.Errorf("%w: a message can hold at most %d files", ErrInvalidDraft, maxDraftAttachments)
+		}
+		for _, ref := range *in.Attachments {
+			if (ref.ID == "") == (ref.SourcePartID == "") || (ref.ID != "" && !id.IsValid(id.PrefixMailAttachment, ref.ID)) {
+				return in, fmt.Errorf("%w: an attachment is not on this draft", ErrInvalidDraft)
+			}
 		}
 	}
 	// The quote is shown in the composer, so it is cleaned when saved, not
@@ -260,6 +309,10 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 	if err != nil {
 		return MailDraftResource{}, err
 	}
+	forwarded, err := s.forwardedPartsFor(ctx, workspaceID, "", in.AccountID, in.SourceMessageID, in.SourceKind, in.Attachments)
+	if err != nil {
+		return MailDraftResource{}, err
+	}
 	var (
 		out    MailDraftResource
 		change wsync.Change
@@ -268,7 +321,16 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
 			return err
 		}
-		if _, err := requireAccountTx(ctx, q, workspaceID, in.AccountID); err != nil {
+		acct, err := requireAccountTx(ctx, q, workspaceID, in.AccountID)
+		if err != nil {
+			return err
+		}
+		plainText := acct.PlainTextDefault
+		if in.PlainText != nil {
+			plainText = *in.PlainText
+		}
+		identityID, err := draftIdentityTx(ctx, q, workspaceID, acct.ID, in.IdentityID)
+		if err != nil {
 			return err
 		}
 		inReplyTo, references := "", []string{}
@@ -286,7 +348,7 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			return err
 		}
 		nowStr := db.FormatTime(s.clock.Now().UTC())
-		bodyText, snippet := draftTextAndSnippet(in.BodyHTML)
+		bodyText, snippet := draftBodyText(plainText, in.BodyHTML, in.BodyText)
 		row, err := q.CreateMailDraft(ctx, sqlcgen.CreateMailDraftParams{
 			ID:             draftID,
 			WorkspaceID:    workspaceID,
@@ -304,16 +366,23 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			SourceMessageID: in.SourceMessageID,
 			SourceKind:      in.SourceKind,
 			QuoteHtml:       in.QuoteHTML,
+			PlainText:       plainText,
+			IdentityID:      identityID,
 			CreatedAt:       nowStr,
 			UpdatedAt:       nowStr,
 		})
 		if err != nil {
 			return err
 		}
+		if err := s.placeAttachmentsTx(ctx, q, workspaceID, row, acct, in.Attachments, forwarded); err != nil {
+			return err
+		}
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
-		out = draftFromRow(row)
+		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
+			return err
+		}
 		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
 		return err
 	})
@@ -336,7 +405,7 @@ func (s *Service) GetDraft(ctx context.Context, workspaceID, draftID string) (Ma
 	if err != nil {
 		return MailDraftResource{}, err
 	}
-	return draftFromRow(row), nil
+	return withAttachmentsTx(ctx, s.store.Queries(), workspaceID, draftFromRow(row))
 }
 
 // ListDrafts returns the Workspace's drafts, most recently saved first.
@@ -350,7 +419,9 @@ func (s *Service) ListDrafts(ctx context.Context, workspaceID string, limit int)
 	}
 	out := make([]MailDraftResource, len(rows))
 	for i, r := range rows {
-		out[i] = draftFromRow(r)
+		if out[i], err = withAttachmentsTx(ctx, s.store.Queries(), workspaceID, draftFromRow(r)); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -365,6 +436,10 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		return MailDraftResource{}, ErrIfMatchRequired
 	}
 	in, err := normalizeDraft(in)
+	if err != nil {
+		return MailDraftResource{}, err
+	}
+	forwarded, err := s.forwardedPartsFor(ctx, workspaceID, draftID, in.AccountID, "", "", in.Attachments)
 	if err != nil {
 		return MailDraftResource{}, err
 	}
@@ -387,10 +462,19 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if !etagMatches(ifMatch, currentETag) {
 			return &VersionConflictError{CurrentETag: currentETag}
 		}
+		acct, err := requireAccountTx(ctx, q, workspaceID, in.AccountID)
+		if err != nil {
+			return err
+		}
+		plainText := current.PlainText
+		if in.PlainText != nil {
+			plainText = *in.PlainText
+		}
+		identityID, err := draftIdentityTx(ctx, q, workspaceID, acct.ID, in.IdentityID)
+		if err != nil {
+			return err
+		}
 		if in.AccountID != current.MailAccountID {
-			if _, err := requireAccountTx(ctx, q, workspaceID, in.AccountID); err != nil {
-				return err
-			}
 			// A copy may have been uploaded to the old account's Drafts without
 			// being recorded. The sync job now works on the new account and
 			// would never look for it there, so queue its removal here.
@@ -407,7 +491,7 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 				}
 			}
 		}
-		bodyText, snippet := draftTextAndSnippet(in.BodyHTML)
+		bodyText, snippet := draftBodyText(plainText, in.BodyHTML, in.BodyText)
 		row, err := q.UpdateMailDraft(ctx, sqlcgen.UpdateMailDraftParams{
 			MailAccountID: in.AccountID,
 			ToJson:        encodeAddressList(in.To),
@@ -418,6 +502,8 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 			BodyText:      bodyText,
 			Snippet:       snippet,
 			QuoteHtml:     in.QuoteHTML,
+			PlainText:     plainText,
+			IdentityID:    identityID,
 			UpdatedAt:     db.FormatTime(s.clock.Now().UTC()),
 			WorkspaceID:   workspaceID,
 			ID:            draftID,
@@ -429,10 +515,15 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if err != nil {
 			return err
 		}
+		if err := s.placeAttachmentsTx(ctx, q, workspaceID, row, acct, in.Attachments, forwarded); err != nil {
+			return err
+		}
 		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
-		out = draftFromRow(row)
+		if out, err = withAttachmentsTx(ctx, q, workspaceID, draftFromRow(row)); err != nil {
+			return err
+		}
 		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, row.ID, out.ETag, wsync.OpUpsert)
 		return err
 	})
@@ -569,19 +660,42 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		now := s.clock.Now().UTC()
 		var refs []string
 		_ = json.Unmarshal([]byte(draft.ReferencesJson), &refs)
+		files, inline, err := outgoingPartsTx(ctx, q, workspaceID, draft.ID)
+		if err != nil {
+			return err
+		}
+		if draftRes, err = withAttachmentsTx(ctx, q, workspaceID, draftRes); err != nil {
+			return err
+		}
+		identity, err := sendingIdentityTx(ctx, q, workspaceID, acct.ID, draft.IdentityID)
+		if err != nil {
+			return err
+		}
+		if draft.IdentityID != "" && identity.ID != draft.IdentityID {
+			return ErrIdentityRemoved
+		}
+		from, replyTo := senderFor(identity, user.DisplayName)
 		built, err := BuildMessage(OutgoingMessage{
-			From:       MailAddress{Name: user.DisplayName, Address: acct.Email},
-			To:         draftRes.To,
-			Cc:         draftRes.Cc,
-			Bcc:        draftRes.Bcc,
-			Subject:    draft.Subject,
-			HTML:       draft.BodyHtml + draft.QuoteHtml,
-			Date:       now,
-			InReplyTo:  draft.InReplyTo,
-			References: refs,
+			From:        from,
+			ReplyTo:     replyTo,
+			To:          draftRes.To,
+			Cc:          draftRes.Cc,
+			Bcc:         draftRes.Bcc,
+			Subject:     draft.Subject,
+			HTML:        draft.BodyHtml + draft.QuoteHtml,
+			PlainText:   draft.PlainText,
+			Text:        draftSendText(draft),
+			Attachments: files,
+			Inline:      inline,
+			Date:        now,
+			InReplyTo:   draft.InReplyTo,
+			References:  refs,
 		})
 		if err != nil {
 			return err
+		}
+		if int64(len(built.Raw)) > s.messageLimit(acct.SmtpMaxMessageBytes) {
+			return ErrMessageTooLarge
 		}
 		outboxID, err := id.New(id.PrefixMailOutbox)
 		if err != nil {
@@ -616,7 +730,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			IdempotencyKey:              idemKey,
 			MessageIDHeader:             built.MessageID,
 			Subject:                     cleanHeaderText(draft.Subject),
-			EnvelopeFrom:                acct.Email,
+			EnvelopeFrom:                identity.Email,
 			RecipientsJson:              string(rcptJSON),
 			RawMessage:                  built.Raw,
 			DraftJson:                   string(draftJSON),
@@ -631,6 +745,10 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			UpdatedAt:                   nowStr,
 		})
 		if err != nil {
+			return err
+		}
+		// Uploads no save listed are not sent and can't come back with Undo.
+		if err := q.DeleteStagedMailDraftAttachments(ctx, sqlcgen.DeleteStagedMailDraftAttachmentsParams{WorkspaceID: workspaceID, DraftID: draft.ID}); err != nil {
 			return err
 		}
 		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {

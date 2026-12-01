@@ -1,7 +1,6 @@
 package mail
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
@@ -26,7 +25,9 @@ const (
 
 // OutgoingMessage is what BuildMessage turns into RFC 5322 bytes.
 type OutgoingMessage struct {
-	From    MailAddress
+	From MailAddress
+	// ReplyTo, when set, is written as the Reply-To header.
+	ReplyTo []MailAddress
 	To      []MailAddress
 	Cc      []MailAddress
 	Bcc     []MailAddress
@@ -45,6 +46,15 @@ type OutgoingMessage struct {
 	// parameter, so the recipient's calendar reads it (iMIP, RFC 6047).
 	Calendar       []byte
 	CalendarMethod string
+	// PlainText sends Text as the only body: text/plain, no HTML part, and
+	// no inline images. HTML is ignored.
+	PlainText bool
+	Text      string
+	// Attachments are the files sent with the message. Inline are images
+	// the HTML shows, matched by their Source; any it does not show are left
+	// out.
+	Attachments []OutgoingPart
+	Inline      []OutgoingPart
 }
 
 // BuiltMessage is a message ready to hand to SMTP and to append to Sent.
@@ -117,8 +127,8 @@ func cleanHeaderText(s string) string {
 }
 
 // BuildMessage cleans the HTML, derives the text/plain alternative, and writes
-// a multipart/alternative message. Attachments, when they come, wrap this in
-// multipart/mixed.
+// the message: multipart/alternative, with inline images in
+// multipart/related and files in multipart/mixed (composeMIMEBody).
 func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 	from, err := checkAddress(m.From)
 	if err != nil {
@@ -161,9 +171,17 @@ func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 		return BuiltMessage{}, err
 	}
 
+	replyTo, err := checkReplyTo(m.ReplyTo)
+	if err != nil {
+		return BuiltMessage{}, err
+	}
+
 	var h gomail.Header
 	h.SetDate(m.Date)
 	h.SetAddressList("From", toGoAddresses([]MailAddress{from}))
+	if len(replyTo) > 0 {
+		h.SetAddressList("Reply-To", toGoAddresses(replyTo))
+	}
 	if len(m.To) > 0 {
 		h.SetAddressList("To", toGoAddresses(m.To))
 	}
@@ -193,40 +211,28 @@ func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 	}
 	h.Set("MIME-Version", "1.0")
 
-	htmlDoc, text := composeBody(m.HTML)
-
-	var buf bytes.Buffer
-	w, err := gomail.CreateInlineWriter(&buf, h)
+	body, text, err := composeMIMEBody(m, from.Address)
 	if err != nil {
 		return BuiltMessage{}, err
 	}
-	for _, part := range []struct{ contentType, body string }{
-		{"text/plain", text + "\r\n"},
-		{"text/html", htmlDoc + "\r\n"},
-	} {
-		var ph gomail.InlineHeader
-		ph.SetContentType(part.contentType, map[string]string{"charset": "utf-8"})
-		ph.Set("Content-Transfer-Encoding", "quoted-printable")
-		pw, err := w.CreatePart(ph)
-		if err != nil {
-			return BuiltMessage{}, err
-		}
-		if _, err := pw.Write([]byte(strings.ReplaceAll(part.body, "\n", "\r\n"))); err != nil {
-			return BuiltMessage{}, err
-		}
-		if err := pw.Close(); err != nil {
-			return BuiltMessage{}, err
-		}
-	}
-	if len(m.Calendar) > 0 {
-		if err := writeCalendarPart(w, m.Calendar, m.CalendarMethod); err != nil {
-			return BuiltMessage{}, err
-		}
-	}
-	if err := w.Close(); err != nil {
+	raw, err := writeComposedMessage(h, body)
+	if err != nil {
 		return BuiltMessage{}, err
 	}
-	return BuiltMessage{Raw: buf.Bytes(), MessageID: messageID, Recipients: recipients, Text: text}, nil
+	return BuiltMessage{Raw: raw, MessageID: messageID, Recipients: recipients, Text: text}, nil
+}
+
+// checkReplyTo checks each Reply-To address like a recipient's.
+func checkReplyTo(in []MailAddress) ([]MailAddress, error) {
+	out := make([]MailAddress, 0, len(in))
+	for _, a := range in {
+		checked, err := checkAddress(a)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, checked)
+	}
+	return out, nil
 }
 
 func toGoAddresses(in []MailAddress) []*gomail.Address {
@@ -275,24 +281,4 @@ func newMessageID(from string) string {
 	var b [20]byte
 	_, _ = rand.Read(b[:])
 	return strings.ToLower(messageIDEncoding.EncodeToString(b[:])) + "@" + domain
-}
-
-// writeCalendarPart adds the iMIP text/calendar part. The iCalendar bytes
-// already use CRLF line ends.
-func writeCalendarPart(w *gomail.InlineWriter, calendar []byte, method string) error {
-	method = strings.ToUpper(strings.TrimSpace(method))
-	if method == "" || strings.ContainsFunc(method, func(r rune) bool { return r < 'A' || r > 'Z' }) {
-		return fmt.Errorf("%w: invalid calendar method", ErrInvalidCompose)
-	}
-	var ph gomail.InlineHeader
-	ph.SetContentType("text/calendar", map[string]string{"charset": "utf-8", "method": method})
-	ph.Set("Content-Transfer-Encoding", "quoted-printable")
-	pw, err := w.CreatePart(ph)
-	if err != nil {
-		return err
-	}
-	if _, err := pw.Write(calendar); err != nil {
-		return err
-	}
-	return pw.Close()
 }

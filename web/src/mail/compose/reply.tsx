@@ -28,10 +28,18 @@ export async function openReply(message: ReplySource, kind: ReplyKind, threadID:
   const seed = await getReplySeed(message.id, kind);
   return openCompose({
     accountID: seed.account_id,
+    identityID: seed.identity_id,
+    // The identity's signature, above the quote, when it adds one to replies.
+    bodyHTML: seed.body_html,
+    bodyText: seed.body_text,
     to: (seed.to ?? []).map(fromAddress),
     cc: (seed.cc ?? []).map(fromAddress),
     subject: seed.subject,
     quoteHTML: seed.quote_html,
+    // A forward starts with the original's files, which the User can remove.
+    attachments: (seed.attachments ?? []).map((file) => ({
+      id: '', sourcePartID: file.part_id, filename: file.filename, contentType: file.content_type, sizeBytes: file.size_bytes,
+    })),
     reply: { messageID: seed.source_message_id, kind, threadID },
   }, stillHere() ? 'inline' : 'docked');
 }
