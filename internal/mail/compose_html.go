@@ -89,6 +89,12 @@ func composeBody(raw string) (htmlDoc, text string) {
 }
 
 func copyComposeNode(src, dst *html.Node, depth int) {
+	copyComposeNodeStyled(src, dst, depth, true)
+}
+
+// copyComposeNodeStyled copies src's allowed elements into dst. Without
+// styled, the copies carry no inlined style, as a quote kept in a draft does.
+func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool) {
 	switch src.Type {
 	case html.TextNode:
 		dst.AppendChild(&html.Node{Type: html.TextNode, Data: src.Data})
@@ -110,7 +116,7 @@ func copyComposeNode(src, dst *html.Node, depth int) {
 	}
 	if !kept {
 		for c := src.FirstChild; c != nil; c = c.NextSibling {
-			copyComposeNode(c, dst, depth+1)
+			copyComposeNodeStyled(c, dst, depth+1, styled)
 		}
 		return
 	}
@@ -118,12 +124,12 @@ func copyComposeNode(src, dst *html.Node, depth int) {
 	if href != "" {
 		el.Attr = append(el.Attr, html.Attribute{Key: "href", Val: href})
 	}
-	if style := composeStyles[target]; style != "" {
+	if style := composeStyles[target]; styled && style != "" {
 		el.Attr = append(el.Attr, html.Attribute{Key: "style", Val: style})
 	}
 	dst.AppendChild(el)
 	for c := src.FirstChild; c != nil; c = c.NextSibling {
-		copyComposeNode(c, el, depth+1)
+		copyComposeNodeStyled(c, el, depth+1, styled)
 	}
 }
 
