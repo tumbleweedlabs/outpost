@@ -300,6 +300,7 @@ func RegisterRoutes(deps RouteDeps) {
 
 	registerAccountExtraRoutes(deps)
 	registerMessageRoutes(deps)
+	registerFolderRoutes(deps)
 	registerHTMLRoutes(deps)
 	registerRemoteImageRoutes(deps)
 }

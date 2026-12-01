@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { endSession } from '../api/queries';
+import { applyMailCounts, mailFoldersKey, type MailFolder } from '../mail/api';
 import { connectEvents, startEventStream, type ConnectionStatus } from './events';
 import { notifyNoteRefresh } from './note-refresh';
 
@@ -108,6 +109,14 @@ export function useWorkspaceEvents(userID: string) {
             }
           } catch {
             // Retry-After polling also covers a missing or malformed notification.
+          }
+        }
+        if (event === 'mail.counts_updated') {
+          try {
+            const update = JSON.parse(data);
+            queryClient.setQueryData<MailFolder[]>(mailFoldersKey(userID), (folders) => applyMailCounts(folders, update));
+          } catch {
+            // The next folder refetch carries the counts.
           }
         }
         if (event === 'item.changed' || event === 'sync.status') {

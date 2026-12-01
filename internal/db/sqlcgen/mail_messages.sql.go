@@ -53,6 +53,10 @@ WHERE workspace_id = ?1
   AND message_id_header <> ''
   AND message_id_header = ?4
   AND raw_blob_sha256 = ?5
+  -- Only a row from the old UIDVALIDITY hands on its ID. A row already
+  -- stored under the new one is a different server message, even when it is
+  -- a byte-identical copy.
+  AND uidvalidity <> ?6
 LIMIT 1
 `
 
@@ -62,6 +66,7 @@ type FindMailMessageIDByMatchParams struct {
 	FolderID        string `json:"folder_id"`
 	MessageIDHeader string `json:"message_id_header"`
 	RawBlobSha256   string `json:"raw_blob_sha256"`
+	Uidvalidity     int64  `json:"uidvalidity"`
 }
 
 func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMessageIDByMatchParams) (string, error) {
@@ -71,6 +76,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 		arg.FolderID,
 		arg.MessageIDHeader,
 		arg.RawBlobSha256,
+		arg.Uidvalidity,
 	)
 	var id string
 	err := row.Scan(&id)
@@ -171,7 +177,7 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 }
 
 const getMailFolder = `-- name: GetMailFolder :one
-SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at, detected_role, selectable, status_fingerprint
 FROM mail_folders
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -200,12 +206,15 @@ func (q *Queries) GetMailFolder(ctx context.Context, arg GetMailFolderParams) (M
 		&i.LastSyncedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DetectedRole,
+		&i.Selectable,
+		&i.StatusFingerprint,
 	)
 	return i, err
 }
 
 const getMailFolderByIMAPName = `-- name: GetMailFolderByIMAPName :one
-SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at, detected_role, selectable, status_fingerprint
 FROM mail_folders
 WHERE workspace_id = ?1
   AND mail_account_id = ?2
@@ -237,6 +246,9 @@ func (q *Queries) GetMailFolderByIMAPName(ctx context.Context, arg GetMailFolder
 		&i.LastSyncedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DetectedRole,
+		&i.Selectable,
+		&i.StatusFingerprint,
 	)
 	return i, err
 }
@@ -430,7 +442,7 @@ func (q *Queries) ListDueMailAccounts(ctx context.Context) ([]ListDueMailAccount
 }
 
 const listMailFolders = `-- name: ListMailFolders :many
-SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at, detected_role, selectable, status_fingerprint
 FROM mail_folders
 WHERE workspace_id = ?1
   AND (?2 = '' OR mail_account_id = ?2)
@@ -480,6 +492,9 @@ func (q *Queries) ListMailFolders(ctx context.Context, arg ListMailFoldersParams
 			&i.LastSyncedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.DetectedRole,
+			&i.Selectable,
+			&i.StatusFingerprint,
 		); err != nil {
 			return nil, err
 		}
@@ -901,7 +916,7 @@ ON CONFLICT(mail_account_id, imap_name) DO UPDATE SET
     delimiter = excluded.delimiter,
     role = excluded.role,
     updated_at = excluded.updated_at
-RETURNING id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at
+RETURNING id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at, detected_role, selectable, status_fingerprint
 `
 
 type UpsertMailFolderParams struct {
@@ -957,6 +972,9 @@ func (q *Queries) UpsertMailFolder(ctx context.Context, arg UpsertMailFolderPara
 		&i.LastSyncedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.DetectedRole,
+		&i.Selectable,
+		&i.StatusFingerprint,
 	)
 	return i, err
 }

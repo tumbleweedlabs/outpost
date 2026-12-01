@@ -25,7 +25,10 @@ import (
 )
 
 const (
-	// KindSyncInbox syncs a single Mail Account's INBOX on jobs.PoolIO.
+	// KindSyncAccount syncs every folder of one Mail Account on jobs.PoolIO.
+	KindSyncAccount = "mail.sync_account"
+	// KindSyncInbox is the INBOX-only sync kind from before #306. Jobs queued
+	// under it before an upgrade run the account-wide sync.
 	KindSyncInbox = "mail.sync_inbox"
 	// KindPollAccounts checks due Mail Accounts on the Instance clock and enqueues sync jobs.
 	KindPollAccounts = "maintenance.poll_mail_accounts"
@@ -51,14 +54,17 @@ type storeFlagsPayload struct {
 	MessageID string `json:"message_id"`
 }
 
-// registerSyncJobs binds Mail's INBOX sync, flag write-back, and periodic
-// polling handlers onto mgr. Later Mail tickets add multi-folder sync, IDLE,
-// drafts, Outbox, and Snooze jobs alongside these.
+// registerSyncJobs binds Mail's account sync, flag write-back, and periodic
+// polling handlers onto mgr. Later Mail tickets add IDLE, drafts, Outbox, and
+// Snooze jobs alongside these.
 func (s *Service) registerSyncJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return nil
 	}
-	if err := mgr.Register(KindSyncInbox, jobs.PoolIO, s.runSyncInboxJob); err != nil {
+	if err := mgr.Register(KindSyncAccount, jobs.PoolIO, s.runSyncAccountJob); err != nil {
+		return err
+	}
+	if err := mgr.Register(KindSyncInbox, jobs.PoolIO, s.runSyncAccountJob); err != nil {
 		return err
 	}
 	if err := mgr.Register(KindStoreFlags, jobs.PoolIO, s.runStoreFlagsJob); err != nil {
@@ -76,7 +82,7 @@ func (s *Service) registerSyncJobs(mgr *jobs.Manager) error {
 	})
 }
 
-// EnqueueAccountSync validates ownership and enqueues an immediate INBOX sync job
+// EnqueueAccountSync validates ownership and enqueues an immediate account sync job
 // for accountID in workspaceID.
 func (s *Service) EnqueueAccountSync(ctx context.Context, workspaceID, userID, accountID string) (jobs.Job, error) {
 	if !id.IsValid(id.PrefixMailAccount, accountID) {
@@ -99,7 +105,7 @@ func (s *Service) EnqueueAccountSync(ctx context.Context, workspaceID, userID, a
 			return err
 		}
 		var err error
-		job, err = s.enqueueSyncInboxTx(ctx, q, workspaceID, accountID)
+		job, err = s.enqueueSyncAccountTx(ctx, q, workspaceID, accountID)
 		return err
 	})
 	if err != nil {
@@ -108,7 +114,7 @@ func (s *Service) EnqueueAccountSync(ctx context.Context, workspaceID, userID, a
 	return job, nil
 }
 
-func (s *Service) enqueueSyncInboxTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string) (jobs.Job, error) {
+func (s *Service) enqueueSyncAccountTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string) (jobs.Job, error) {
 	payload, err := json.Marshal(syncInboxPayload{AccountID: accountID})
 	if err != nil {
 		return jobs.Job{}, err
@@ -116,8 +122,8 @@ func (s *Service) enqueueSyncInboxTx(ctx context.Context, q *sqlcgen.Queries, wo
 	job, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
 		WorkspaceID: workspaceID,
 		Pool:        jobs.PoolIO,
-		Kind:        KindSyncInbox,
-		DedupeKey:   KindSyncInbox + ":" + accountID,
+		Kind:        KindSyncAccount,
+		DedupeKey:   KindSyncAccount + ":" + accountID,
 		Payload:     payload,
 		MaxAttempts: 1,
 	})
@@ -136,6 +142,9 @@ func (s *Service) enqueueSyncInboxTx(ctx context.Context, q *sqlcgen.Queries, wo
 	return job, nil
 }
 
+// runPollAccountsJob enqueues a sync for every account that is due: every
+// activePollInterval while someone in the Workspace has Outpost open, every
+// poll interval (DefaultPollInterval unless set) otherwise.
 func (s *Service) runPollAccountsJob(ctx context.Context, _ jobs.RunContext) error {
 	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		rows, err := q.ListDueMailAccounts(ctx)
@@ -144,15 +153,18 @@ func (s *Service) runPollAccountsJob(ctx context.Context, _ jobs.RunContext) err
 		}
 		now := s.clock.Now().UTC()
 		for _, row := range rows {
-			intervalMins := row.PollIntervalMinutes
-			if intervalMins <= 0 {
-				intervalMins = int64(DefaultPollInterval / time.Minute)
+			interval := time.Duration(row.PollIntervalMinutes) * time.Minute
+			if interval <= 0 {
+				interval = DefaultPollInterval
 			}
-			dueBefore := db.FormatTime(now.Add(-time.Duration(intervalMins) * time.Minute))
+			if s.sse != nil && s.sse.WorkspaceConnected(row.WorkspaceID) {
+				interval = min(interval, activePollInterval)
+			}
+			dueBefore := db.FormatTime(now.Add(-interval))
 			if row.LastAttemptAt != "" && row.LastAttemptAt > dueBefore {
 				continue
 			}
-			if _, err := s.enqueueSyncInboxTx(ctx, q, row.WorkspaceID, row.ID); err != nil {
+			if _, err := s.enqueueSyncAccountTx(ctx, q, row.WorkspaceID, row.ID); err != nil {
 				return err
 			}
 		}
@@ -160,7 +172,8 @@ func (s *Service) runPollAccountsJob(ctx context.Context, _ jobs.RunContext) err
 	})
 }
 
-func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error {
+// runSyncAccountJob syncs every folder of one Mail Account.
+func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) error {
 	var payload syncInboxPayload
 	if err := json.Unmarshal(rc.Job.Payload, &payload); err != nil || payload.AccountID == "" {
 		return jobs.Permanent(errors.New("invalid mail sync job payload"))
@@ -230,12 +243,7 @@ func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error
 		return classified
 	}
 
-	syncResult, err := s.syncAccountMailbox(ctx, client, conn, acct, mailboxSyncSpec{
-		IMAPName:    "INBOX",
-		DisplayName: "Inbox",
-		Delimiter:   "/",
-		Role:        "inbox",
-	})
+	syncResult, err := s.syncAccountFolders(ctx, client, conn, acct)
 	if err != nil {
 		if syncResult.progressMade {
 			// Made forward progress before hitting a transient error or budget;
@@ -307,7 +315,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 					return err
 				}
 			}
-			if _, err := s.enqueueSyncInboxTx(ctx, q, acct.WorkspaceID, acct.ID); err != nil {
+			if _, err := s.enqueueSyncAccountTx(ctx, q, acct.WorkspaceID, acct.ID); err != nil {
 				return err
 			}
 		}
@@ -331,15 +339,6 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		})
 	}
 	return nil
-}
-
-// mailboxSyncSpec names one IMAP mailbox synced by syncAccountMailbox.
-// Ticket #306 extends sync to loop over discovered folders using this same helper.
-type mailboxSyncSpec struct {
-	IMAPName    string
-	DisplayName string
-	Delimiter   string
-	Role        string
 }
 
 type mailboxSyncResult struct {
@@ -372,26 +371,20 @@ type stagedMessage struct {
 	envelopeInReply string
 }
 
+// syncAccountMailbox downloads a selected folder in full: the first time,
+// and again after its UIDVALIDITY changes, keeping msg_ IDs for messages
+// whose Message-ID and content match.
 func (s *Service) syncAccountMailbox(
 	ctx context.Context,
 	client *imapclient.Client,
 	conn net.Conn,
 	acct sqlcgen.GetMailAccountForSyncRow,
-	spec mailboxSyncSpec,
+	folder sqlcgen.MailFolder,
+	selectData *imap.SelectData,
+	runStart time.Time,
 ) (mailboxSyncResult, error) {
 	var res mailboxSyncResult
-
-	_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
-	selectData, err := client.Select(spec.IMAPName, nil).Wait()
-	if err != nil {
-		return res, fmt.Errorf("select %s: %w", spec.IMAPName, err)
-	}
 	uidValidity := int64(selectData.UIDValidity)
-
-	folder, err := s.ensureMailFolder(ctx, acct.WorkspaceID, acct.ID, spec)
-	if err != nil {
-		return res, err
-	}
 
 	uidValidityChanged := folder.Uidvalidity != 0 && folder.Uidvalidity != uidValidity
 	lastSyncedUID := folder.LastSyncedUid
@@ -422,7 +415,7 @@ func (s *Service) syncAccountMailbox(
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 		searchData, err := client.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 		if err != nil {
-			return res, fmt.Errorf("uid search %s: %w", spec.IMAPName, err)
+			return res, fmt.Errorf("uid search %s: %w", folder.ImapName, err)
 		}
 		allUIDs := searchData.AllUIDs()
 		slices.Sort(allUIDs)
@@ -446,7 +439,6 @@ func (s *Service) syncAccountMailbox(
 		return res, err
 	}
 
-	runStart := time.Now()
 	for start := 0; start < len(uidsToFetch); start += syncBatchSize {
 		if start > 0 && time.Since(runStart) >= defaultSyncRunBudget {
 			res.hasMore = true
@@ -469,6 +461,15 @@ func (s *Service) syncAccountMailbox(
 			return res, err
 		}
 		res.progressMade = true
+	}
+
+	// A resumed sync skipped the messages an earlier run stored, and the
+	// server may have changed or expunged them since. Bring those up to date
+	// before the folder's checkpoint moves past them.
+	if len(existingUIDs) > 0 {
+		if err := s.reconcileStoredMessages(ctx, client, conn, acct, folder, uidValidity, selectData, maxServerUID); err != nil {
+			return res, err
+		}
 	}
 
 	// All batches succeeded: atomically purge old-generation rows (if UIDVALIDITY changed)
@@ -532,46 +533,6 @@ func (s *Service) syncAccountMailbox(
 		s.syncSvc.NotifyChange(folderChange)
 	}
 	return res, nil
-}
-
-func (s *Service) ensureMailFolder(ctx context.Context, workspaceID, accountID string, spec mailboxSyncSpec) (sqlcgen.MailFolder, error) {
-	existing, err := s.store.Queries().GetMailFolderByIMAPName(ctx, sqlcgen.GetMailFolderByIMAPNameParams{
-		WorkspaceID:   workspaceID,
-		MailAccountID: accountID,
-		ImapName:      spec.IMAPName,
-	})
-	if err == nil {
-		return existing, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return sqlcgen.MailFolder{}, err
-	}
-
-	folderID, err := id.New(id.PrefixMailFolder)
-	if err != nil {
-		return sqlcgen.MailFolder{}, err
-	}
-	nowStr := db.FormatTime(s.clock.Now().UTC())
-	var created sqlcgen.MailFolder
-	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		row, err := q.UpsertMailFolder(ctx, sqlcgen.UpsertMailFolderParams{
-			ID:            folderID,
-			WorkspaceID:   workspaceID,
-			MailAccountID: accountID,
-			ImapName:      spec.IMAPName,
-			DisplayName:   spec.DisplayName,
-			Delimiter:     spec.Delimiter,
-			Role:          spec.Role,
-			CreatedAt:     nowStr,
-			UpdatedAt:     nowStr,
-		})
-		if err != nil {
-			return err
-		}
-		created = row
-		return nil
-	})
-	return created, err
 }
 
 func (s *Service) fetchMessageBatch(
@@ -668,23 +629,7 @@ func (s *Service) fetchMessageBatch(
 			bodyFetched = true
 		}
 
-		flagStrs := make([]string, 0, len(flags))
-		var isRead, isFlagged, isAnswered, isDraft bool
-		for _, f := range flags {
-			fs := string(f)
-			flagStrs = append(flagStrs, fs)
-			switch {
-			case strings.EqualFold(fs, string(imap.FlagSeen)):
-				isRead = true
-			case strings.EqualFold(fs, string(imap.FlagFlagged)):
-				isFlagged = true
-			case strings.EqualFold(fs, string(imap.FlagAnswered)):
-				isAnswered = true
-			case strings.EqualFold(fs, string(imap.FlagDraft)):
-				isDraft = true
-			}
-		}
-		slices.Sort(flagStrs)
+		flagStrs, isRead, isFlagged, isAnswered, isDraft := flagFields(flags)
 
 		receivedTime := internalDate.UTC()
 		if receivedTime.IsZero() && !parsed.Date.IsZero() {
@@ -796,6 +741,7 @@ func (s *Service) commitMessageBatch(
 					FolderID:        folderID,
 					MessageIDHeader: msgIDHeader,
 					RawBlobSha256:   m.blob.SHA256,
+					Uidvalidity:     m.uidValidity,
 				})
 				if findErr == nil && foundID != "" {
 					// Remove the old-UIDVALIDITY row in this transaction so the
