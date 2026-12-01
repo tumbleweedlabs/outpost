@@ -526,11 +526,25 @@ func TestMailIdentitiesUpgradeAddsPrimaries(t *testing.T) {
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_identities")))
 	_, cookie := setupAdminHTTP(t, older, "identities-upgrade@example.test", "identities-upgrade", isolationPassword)
+	// Today's account code reads mail_accounts.oauth_application_id and
+	// credential_generation, which the mail_oauth migration after
+	// mail_identities adds. The older schema has the columns for this create
+	// only, and loses them before the upgrade adds them for real.
+	alterOlder := func(stmt string) {
+		t.Helper()
+		if _, err := older.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN oauth_application_id TEXT`)
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 0`)
 	acct := createMailAccountHTTP(t, isolationFixture{ti: older}, cookie, map[string]any{
 		"name": "Old", "email": "old@example.test",
 		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
 		"imap_username": "old@example.test", "imap_password": "old-password-1",
 	})
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN oauth_application_id`)
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN credential_generation`)
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
