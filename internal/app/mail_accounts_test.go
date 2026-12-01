@@ -397,8 +397,8 @@ func TestMailProviderPresetsHTTP(t *testing.T) {
 	if byID[mail.ProviderICloud].SavesSentMail || byID[mail.ProviderGeneric].SavesSentMail {
 		t.Fatalf("expected iCloud and Generic to set saves_sent_mail=false")
 	}
-	if byID[mail.ProviderPOP3].Enabled {
-		t.Fatalf("expected POP3 preset to remain disabled until its own ticket")
+	if !byID[mail.ProviderPOP3].Enabled || byID[mail.ProviderPOP3].Protocol != "pop3" {
+		t.Fatalf("expected the POP3 preset to be enabled with protocol pop3: %+v", byID[mail.ProviderPOP3])
 	}
 	if !byID[mail.ProviderFastmail].AppPasswordRequired || !byID[mail.ProviderICloud].AppPasswordRequired {
 		t.Fatalf("expected Fastmail and iCloud to flag app_password_required=true")
@@ -435,8 +435,8 @@ func TestMailProviderPresetsHTTP(t *testing.T) {
 		}
 	}
 
-	// Disabled POP3 preset cannot be created yet.
-	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, map[string]any{
+	// The POP3 preset creates a POP3 account that does not save sent mail on the server.
+	pop := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "POP3 Test",
 		"email":         "pop@example.test",
 		"provider":      mail.ProviderPOP3,
@@ -445,8 +445,10 @@ func TestMailProviderPresetsHTTP(t *testing.T) {
 		"imap_security": "tls",
 		"imap_username": "pop@example.test",
 		"imap_password": "secret",
-	}, f.aliceCookie, sameOriginHeaders(f.ti))
-	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+	})
+	if pop.Provider != mail.ProviderPOP3 || pop.Protocol != "pop3" || pop.SavesSentMail {
+		t.Fatalf("created POP3 account: provider=%q protocol=%q saves_sent_mail=%v", pop.Provider, pop.Protocol, pop.SavesSentMail)
+	}
 }
 
 func TestMailAccountPinnedCertificateHTTP(t *testing.T) {

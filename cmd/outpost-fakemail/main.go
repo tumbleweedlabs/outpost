@@ -33,6 +33,9 @@ type listeningEvent struct {
 	SMTPAddr   string `json:"smtp_addr"`
 	SMTPHost   string `json:"smtp_host"`
 	SMTPPort   int    `json:"smtp_port"`
+	POP3Addr   string `json:"pop3_addr"`
+	POP3Host   string `json:"pop3_host"`
+	POP3Port   int    `json:"pop3_port"`
 	ControlURL string `json:"control_url"`
 }
 
@@ -47,6 +50,7 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("outpost-fakemail", flag.ContinueOnError)
 	imapAddr := fs.String("imap-addr", "127.0.0.1:0", "loopback TCP address for plain IMAP (Local bridge)")
 	smtpAddr := fs.String("smtp-addr", "127.0.0.1:0", "loopback TCP address for plain SMTP (Local bridge)")
+	pop3Addr := fs.String("pop3-addr", "127.0.0.1:0", "loopback TCP address for plain POP3 (Local bridge)")
 	controlAddr := fs.String("control-addr", "127.0.0.1:0", "loopback HTTP address for test seeding control API")
 	seedUser := fs.String("user", "alice@example.test", "initial seeded IMAP username (empty to skip)")
 	seedPass := fs.String("password", "test-app-password", "initial seeded IMAP password")
@@ -60,6 +64,9 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	if err := requireLoopbackListenAddr(*smtpAddr); err != nil {
 		return fmt.Errorf("-smtp-addr: %w", err)
 	}
+	if err := requireLoopbackListenAddr(*pop3Addr); err != nil {
+		return fmt.Errorf("-pop3-addr: %w", err)
+	}
 	if err := requireLoopbackListenAddr(*controlAddr); err != nil {
 		return fmt.Errorf("-control-addr: %w", err)
 	}
@@ -68,6 +75,7 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		EnablePlain:         true,
 		ListenAddr:          *imapAddr,
 		SMTPListenAddr:      *smtpAddr,
+		POP3ListenAddr:      *pop3Addr,
 		SMTPMaxMessageBytes: *smtpMax,
 	})
 	if err != nil {
@@ -119,6 +127,11 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
+	pop3Host, pop3Port, err := splitAddr(srv.POP3PlainAddr())
+	if err != nil {
+		return err
+	}
+
 	ev := listeningEvent{
 		Msg:        "listening",
 		IMAPAddr:   srv.PlainAddr(),
@@ -127,6 +140,9 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 		SMTPAddr:   srv.SMTPPlainAddr(),
 		SMTPHost:   smtpHost,
 		SMTPPort:   smtpPort,
+		POP3Addr:   srv.POP3PlainAddr(),
+		POP3Host:   pop3Host,
+		POP3Port:   pop3Port,
 		ControlURL: "http://" + controlLn.Addr().String(),
 	}
 	if err := json.NewEncoder(stdout).Encode(ev); err != nil {
@@ -330,6 +346,7 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"messages": out})
 	})
+	registerPOP3Control(mux, srv)
 	return mux
 }
 

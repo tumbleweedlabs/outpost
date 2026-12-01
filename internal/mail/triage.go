@@ -132,6 +132,7 @@ type triageRun struct {
 	folders  map[string]sqlcgen.MailFolder
 	resyncs  map[string]bool
 	accounts map[string]bool
+	local    map[string]*sqlcgen.MailAccount // local (POP3) accounts; see pop3_triage.go
 	// unseen names messages a move brings back unread, so the move job
 	// clears their read flag on the server too.
 	unseen map[string]bool
@@ -408,6 +409,15 @@ func (r *triageRun) move(ctx context.Context, p MessageActionParams, rows []tria
 		if m.Uidvalidity == 0 {
 			return ErrMessageMoving
 		}
+		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil || local != nil {
+			if err == nil {
+				err = r.moveLocal(ctx, m, dest)
+			}
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		minUID, err := r.q.NextMailPlaceholderUID(ctx, sqlcgen.NextMailPlaceholderUIDParams{WorkspaceID: r.ws, FolderID: dest.ID})
 		if err != nil {
 			return err
@@ -488,6 +498,18 @@ func (r *triageRun) delete(ctx context.Context, rows []triageRow, sc triageScope
 		}
 		if err := r.q.DeleteMailMessageByID(ctx, sqlcgen.DeleteMailMessageByIDParams{WorkspaceID: r.ws, ID: m.ID}); err != nil {
 			return err
+		}
+		if local, err := r.localAccount(ctx, m.MailAccountID); err != nil {
+			return err
+		} else if local != nil {
+			if err := r.s.forgetLocalMessagesTx(ctx, r.q, r.ws, *local, []sqlcgen.MailMessage{m}); err != nil {
+				return err
+			}
+			r.touch(m.MailAccountID, m.FolderID)
+			if err := r.record(ctx, m.ID, m.FolderID, 0, wsync.OpDelete); err != nil {
+				return err
+			}
+			continue
 		}
 		key := m.FolderID + "|" + fmt.Sprint(m.Uidvalidity)
 		g, ok := groups[key]
@@ -604,6 +626,11 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 		}
 	}
 	for _, acct := range order {
+		if local, err := r.localAccount(ctx, acct); err != nil {
+			return err
+		} else if local != nil {
+			continue // the stored flags are all there is
+		}
 		if err := r.s.enqueueStoreFlagsTx(ctx, r.q, r.ws, *jobsByAccount[acct]); err != nil {
 			return err
 		}

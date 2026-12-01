@@ -25,6 +25,9 @@ export type FakeMailServer = {
   /** Plain SMTP on loopback, for an account's Local bridge outgoing server. */
   smtpHost: string;
   smtpPort: number;
+  /** Plain POP3 on loopback, for a POP3 account's Local bridge incoming server. */
+  pop3Host: string;
+  pop3Port: number;
   username: string;
   password: string;
   /** What the fake SMTP server accepted, oldest first. `data` is the raw message. */
@@ -48,6 +51,18 @@ export type FakeMailServer = {
   messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
   /** Creates a mailbox, with optional SPECIAL-USE attributes such as '\\Archive'. */
   createMailbox: (name: string, options?: { username?: string; specialUse?: string[] }) => Promise<void>;
+  /** Delivers a message to the account's POP3 maildrop, which is separate from its IMAP mailboxes. */
+  deliverPOP3: (input: {
+    username?: string;
+    from?: string;
+    to?: string[];
+    subject: string;
+    body: string;
+    headers?: Record<string, string>;
+    date?: string;
+  }) => Promise<{ uidl: string }>;
+  /** What is still on the POP3 server, oldest first. */
+  pop3Messages: (username?: string) => Promise<{ uidl: string; subject: string }[]>;
 };
 
 export const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
@@ -195,7 +210,8 @@ export const test = base.extend<{
     });
     let logs = '';
     let ready: {
-      imap_addr: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; control_url: string;
+      imap_addr: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number;
+      pop3_host: string; pop3_port: number; control_url: string;
     } | undefined;
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
     child.on('error', (error) => { logs += error.message + '\n'; });
@@ -230,6 +246,8 @@ export const test = base.extend<{
         controlURL: info.control_url,
         smtpHost: info.smtp_host,
         smtpPort: info.smtp_port,
+        pop3Host: info.pop3_host,
+        pop3Port: info.pop3_port,
         username: defaultUsername,
         password: defaultPassword,
         async smtpMessages() {
@@ -307,6 +325,25 @@ export const test = base.extend<{
           if (!response.ok) {
             throw new Error(`fakemail createMailbox failed (${response.status}): ${await response.text()}`);
           }
+        },
+        async deliverPOP3(input) {
+          const response = await fetch(info.control_url + '/pop3/messages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...input, username: input.username ?? defaultUsername }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail deliverPOP3 failed (${response.status}): ${await response.text()}`);
+          }
+          return response.json() as Promise<{ uidl: string }>;
+        },
+        async pop3Messages(username = defaultUsername) {
+          const response = await fetch(info.control_url + '/pop3/messages?' + new URLSearchParams({ username }).toString());
+          if (!response.ok) {
+            throw new Error(`fakemail pop3Messages failed (${response.status}): ${await response.text()}`);
+          }
+          const body = await response.json() as { messages: { uidl: string; subject: string }[] };
+          return body.messages;
         },
       };
       await use(server);

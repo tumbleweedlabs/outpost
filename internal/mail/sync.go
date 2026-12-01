@@ -225,7 +225,11 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	// behind a body download or flag write-back instead of opening another.
 	// Release the connection and slot before finishAccountSync so the server
 	// has freed the slot before the job completes or IDLE is poked.
-	syncResult, syncErr := s.runSyncAccountIMAP(ctx, acct, creds)
+	runSync := s.runSyncAccountIMAP
+	if acct.Protocol == protocolPOP3 {
+		runSync = s.runSyncAccountPOP3
+	}
+	syncResult, syncErr := runSync(ctx, acct, creds)
 	if errors.Is(syncErr, errAccountPaused) {
 		return nil
 	}

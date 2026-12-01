@@ -23,7 +23,7 @@ JOIN workspaces w ON w.id = m.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN mail_account_sync_state s ON s.mail_account_id = m.id
 LEFT JOIN jobs j ON j.id = s.job_id AND j.workspace_id = m.workspace_id
-WHERE m.protocol = 'imap'
+WHERE m.protocol IN ('imap', 'pop3')
   AND u.status = 'active'
   AND m.credential_cipher <> ''
   AND m.state <> 'reauthorization_required'

@@ -162,7 +162,7 @@ func (s *Service) folderManageTarget(ctx context.Context, workspaceID, userID, a
 	if err != nil {
 		return sqlcgen.MailAccount{}, sqlcgen.MailFolder{}, err
 	}
-	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
+	if !isLocalAccount(acct.Protocol) && (acct.CredentialCipher == "" || acct.State == accountStatePaused) {
 		return sqlcgen.MailAccount{}, sqlcgen.MailFolder{}, ErrMailAccountNeedsReconnect
 	}
 	return acct, folder, nil
@@ -258,6 +258,9 @@ func (s *Service) CreateFolder(ctx context.Context, workspaceID, userID string, 
 	// connection to the server.
 	if found, err := s.replayDriveSave(ctx, userID, retry, &out); err != nil || found {
 		return out, err
+	}
+	if isLocalAccount(acct.Protocol) {
+		return s.createLocalFolder(ctx, workspaceID, userID, acct, parentID, p.Name, retry)
 	}
 	err = s.withFolderSession(ctx, workspaceID, acct.ID, func(ctx context.Context, sess *triageSession) error {
 		// A retry answered while this waited for the connection gets the
@@ -378,6 +381,9 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 	}
 	if _, err := cleanFolderName(newName, folder.Delimiter); err != nil {
 		return MailFolderResource{}, err
+	}
+	if isLocalAccount(acct.Protocol) {
+		return s.renameLocalFolder(ctx, workspaceID, acct, folderID, newName)
 	}
 	var out MailFolderResource
 	err = s.withFolderSession(ctx, workspaceID, acct.ID, func(ctx context.Context, sess *triageSession) error {
@@ -502,6 +508,9 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 	}
 	if err := s.refuseProtected(ctx, workspaceID, folder); err != nil {
 		return err
+	}
+	if isLocalAccount(acct.Protocol) {
+		return s.deleteLocalFolder(ctx, workspaceID, acct, folderID)
 	}
 	return s.withFolderSession(ctx, workspaceID, acct.ID, func(ctx context.Context, sess *triageSession) error {
 		q := s.store.Queries()

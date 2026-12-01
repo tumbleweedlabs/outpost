@@ -255,7 +255,7 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	var res IMAPTestResult
 	err = s.withCommandSlot(ctx, accountID, func() error {
 		var testErr error
-		res, testErr = s.testIMAPConnection(ctx, cfg, false)
+		res, testErr = s.testSavedIncomingConnection(ctx, cfg, false)
 		return testErr
 	})
 	if errors.Is(err, ErrMailAuthFailed) {
