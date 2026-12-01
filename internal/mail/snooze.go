@@ -191,6 +191,15 @@ func (s *Service) Snooze(ctx context.Context, workspaceID, userID string, p Snoo
 			if err := s.setSnoozeTx(ctx, q, workspaceID, t.MailAccountID, t.ThreadID, wakeStr, run.nowStr); err != nil {
 				return err
 			}
+			// Mail already in Snoozed did not move, so record it as changed
+			// for open tabs to show the new wake time.
+			for _, row := range rows {
+				if row.m.ThreadID == t.ThreadID && row.role == RoleSnoozed && !slices.Contains(run.changed, row.m.ID) {
+					if err := run.record(ctx, row.m.ID, row.m.FolderID, row.m.Version, wsync.OpUpsert); err != nil {
+						return err
+					}
+				}
+			}
 			for _, row := range rows {
 				if row.m.ThreadID == t.ThreadID && !slices.Contains(ids, row.m.ID) &&
 					(slices.Contains(run.changed, row.m.ID) || row.role == RoleSnoozed) {
@@ -383,7 +392,7 @@ func (s *Service) Unsnooze(ctx context.Context, workspaceID, userID string, p Un
 }
 
 // wakeThread moves a conversation's mail in Snoozed back to the Inbox,
-// stamps it so it sorts to the top, and ends its snooze. With unread set the
+// stamps its newest message so it sorts to the top, and ends its snooze. With unread set the
 // newest message comes back unread, here and on the server.
 func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, unread bool) error {
 	sn, err := r.q.GetMailSnoozeByThread(ctx, sqlcgen.GetMailSnoozeByThreadParams{WorkspaceID: r.ws, ThreadID: threadID})
@@ -418,7 +427,9 @@ func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, 
 	}
 	// threadRows lists newest first.
 	newest := rows[0].m
-	if unread && newest.IsRead != 0 {
+	// The server is told to clear the read flag even when Outpost has the
+	// message unread, since another client may have read it since.
+	if unread {
 		r.unseen = map[string]bool{newest.ID: true}
 		defer func() { r.unseen = nil }()
 	}
@@ -430,10 +441,10 @@ func (r *triageRun) wakeThread(ctx context.Context, threadID, accountID string, 
 			return err
 		}
 	}
-	for _, row := range rows {
-		if err := r.resurface(ctx, row.m.ID); err != nil {
-			return err
-		}
+	// Only the newest message is stamped: the conversation sorts by it and
+	// shows it, and older messages keep their place inside it.
+	if err := r.resurface(ctx, newest.ID); err != nil {
+		return err
 	}
 	return r.refreshCounts(ctx)
 }

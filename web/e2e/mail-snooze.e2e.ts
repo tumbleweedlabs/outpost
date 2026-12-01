@@ -61,13 +61,14 @@ test('snoozes with B, lists it in Snoozed with a count, changes the time and uns
   await row('Lunch plans').click();
   await expect(readingPane.getByRole('heading', { name: 'Lunch plans' })).toBeVisible();
 
-  // B opens the menu with every choice, the first one focused.
+  // B opens the menu with every choice, the first one it offers focused
+  // (Later today is not offered after 6 PM).
   await page.keyboard.press('b');
   const menu = page.getByRole('menu').filter({ visible: true });
   for (const choice of ['Later today', 'Tomorrow', 'Next week', 'Pick a date and time…']) {
     await expect(menu.getByRole('menuitem', { name: new RegExp(`^${choice}`) })).toBeAttached();
   }
-  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  await expect(menu.locator('[role="menuitem"]:not(:disabled)').first()).toBeFocused();
 
   // Tomorrow takes it out of the Inbox and into a new Snoozed folder on the server.
   await menu.getByRole('menuitem', { name: /^Tomorrow/ }).click();

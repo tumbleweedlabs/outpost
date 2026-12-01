@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 )
@@ -16,6 +18,11 @@ const (
 	KindWakeSnooze = "mail.wake_snooze"
 
 	wakeJobMaxAttempts = 20
+
+	// wakeRetryDelay is how long a wake waits before trying again when it
+	// cannot bring mail back now: the User is suspended, or the server
+	// refused the move back to the Inbox.
+	wakeRetryDelay = time.Hour
 )
 
 func (s *Service) registerSnoozeJobs(mgr *jobs.Manager) error {
@@ -44,6 +51,20 @@ func (s *Service) runWakeSnoozeJob(ctx context.Context, rc jobs.RunContext) erro
 		}
 		if err != nil {
 			return err
+		}
+		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: ws, ID: sn.MailAccountID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && acct.UserStatus != "active" {
+			// A suspended User's mail stays snoozed and tries again later,
+			// so nothing moves while no one can sign in to see it.
+			now := s.clock.Now()
+			retry := db.FormatTime(now.Add(wakeRetryDelay))
+			if err := s.setSnoozeTx(ctx, q, ws, sn.MailAccountID, sn.ThreadID, retry, db.FormatTime(now)); err != nil {
+				return err
+			}
+			return rc.CompleteTx(ctx, q, nil)
 		}
 		run = s.newTriageRun(q, ws)
 		if err := run.wakeThread(ctx, sn.ThreadID, sn.MailAccountID, true); err != nil {
@@ -110,4 +131,58 @@ func repointSnoozesTx(ctx context.Context, q *sqlcgen.Queries, ws, oldThreadID, 
 		return err
 	}
 	return q.DeleteMailSnoozeByThread(ctx, sqlcgen.DeleteMailSnoozeByThreadParams{WorkspaceID: ws, ThreadID: oldThreadID})
+}
+
+// retryFailedWake gives mail that a move from Snoozed to the Inbox could not
+// bring back a new wake time an hour on, so it is not left in Snoozed with
+// nothing to wake it. It runs after the move job has put the mail back in
+// Snoozed for good. A conversation snoozed again in the meantime keeps its
+// own time.
+func (s *Service) retryFailedWake(ctx context.Context, ws string, p moveJobPayload) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		src, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		dest, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if src.Role != RoleSnoozed || dest.Role != RoleInbox {
+			return nil
+		}
+		now := s.clock.Now()
+		nowStr, retry := db.FormatTime(now), db.FormatTime(now.Add(wakeRetryDelay))
+		done := map[string]bool{}
+		for _, it := range p.Items {
+			m, err := q.GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: ws, ID: it.MessageID})
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if m.ThreadID == "" || m.FolderID != src.ID || done[m.ThreadID] {
+				continue
+			}
+			done[m.ThreadID] = true
+			_, err = q.GetMailSnoozeByThread(ctx, sqlcgen.GetMailSnoozeByThreadParams{WorkspaceID: ws, ThreadID: m.ThreadID})
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err := s.setSnoozeTx(ctx, q, ws, m.MailAccountID, m.ThreadID, retry, nowStr); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

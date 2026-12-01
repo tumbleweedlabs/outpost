@@ -1,7 +1,9 @@
 package app_test
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"runtime"
 	"slices"
@@ -14,6 +16,8 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
 const (
@@ -299,6 +303,125 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		}
 	})
 
+	t.Run("a scheduled wake clears a read flag another client set", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		a.snooze(t, map[string]any{"message_ids": []string{lunch.ID}}, a.f.ti.Clock.Now().Add(time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// A phone reads it in Snoozed; Outpost has not synced since.
+		stored, _ := serverMessage(t, a.server, "Snoozed", "Lunch plans")
+		if err := a.server.SetFlags("Snoozed", []imap.UID{stored.UID}, imap.StoreFlagsAdd, imap.FlagSeen); err != nil {
+			t.Fatal(err)
+		}
+		a.f.ti.Clock.Advance(time.Hour + time.Minute)
+		a.stream.waitJob(t, "", mail.KindWakeSnooze, "succeeded")
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		if back, ok := serverMessage(t, a.server, "INBOX", "Lunch plans"); !ok || slices.Contains(back.Flags, imap.FlagSeen) {
+			t.Fatalf("server INBOX Lunch plans found=%v flags=%v, want it back unread", ok, back.Flags)
+		}
+	})
+
+	t.Run("a wake the server refuses for good tries again an hour later", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		}, testutil.WithJobBaseBackoff(time.Hour))
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		a.snooze(t, map[string]any{"message_ids": []string{lunch.ID}}, a.f.ti.Clock.Now().Add(time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// The account loses its saved sign-in, so every try at the move back
+		// fails.
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE mail_accounts SET credential_cipher = '' WHERE id = ?`, a.acct.ID); err != nil {
+			t.Fatal(err)
+		}
+		runQueuedJobNow := func(kind string) string {
+			t.Helper()
+			var id string
+			if err := a.f.ti.DB.Writer().QueryRowContext(t.Context(),
+				`UPDATE jobs SET run_at = ? WHERE kind = ? AND status = 'queued' RETURNING id`,
+				db.FormatTime(a.f.ti.Clock.Now().UTC()), kind).Scan(&id); err != nil {
+				t.Fatalf("queued %s job: %v", kind, err)
+			}
+			a.f.ti.Jobs.Wake()
+			return id
+		}
+		runQueuedJobNow(mail.KindWakeSnooze)
+		a.stream.waitJob(t, "", mail.KindWakeSnooze, "succeeded")
+		var jobID string
+		if err := a.f.ti.DB.Writer().QueryRowContext(t.Context(),
+			`SELECT id FROM jobs WHERE kind = ? AND status IN ('queued', 'running')`, mail.KindMoveMessages).Scan(&jobID); err != nil {
+			t.Fatal(err)
+		}
+		waitJobRetryOf(t, a.stream, jobID)
+
+		// Skip to the move's last try.
+		if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+			`UPDATE jobs SET attempts = max_attempts - 3 WHERE id = ? AND status = 'queued'`, jobID); err != nil {
+			t.Fatal(err)
+		}
+		runQueuedJobNow(mail.KindMoveMessages)
+		a.stream.waitJob(t, jobID, mail.KindMoveMessages, "failed")
+
+		if got := serverSubjects(t, a.server, "Snoozed"); !slices.Equal(got, []string{"Lunch plans"}) {
+			t.Fatalf("server Snoozed = %v, want Lunch plans still there", got)
+		}
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		if _, ok := subjectsInFolder(t, a.f, a.f.aliceCookie, folders["Snoozed"].ID)["Lunch plans"]; !ok {
+			t.Fatal("Lunch plans not back in the local Snoozed folder")
+		}
+		want := db.FormatTime(a.f.ti.Clock.Now().Add(time.Hour))
+		if got := snoozeWakeAt(t, a.f, lunch.ThreadID); got != want {
+			t.Fatalf("wake_at after the failed move = %q, want %q", got, want)
+		}
+		if jobs := a.wakeJobs(t); len(jobs) == 0 || jobs[len(jobs)-1] != "queued" {
+			t.Fatalf("wake jobs = %v, want a new one queued", jobs)
+		}
+	})
+
+	t.Run("a wake while the User is suspended waits until they are back", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		a.snooze(t, map[string]any{"message_ids": []string{lunch.ID}}, a.f.ti.Clock.Now().Add(time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		setStatus := func(status string) {
+			t.Helper()
+			stepUpAccount(t, a.f.ti, a.f.adminCookie, isolationPassword)
+			resp, body := doJSONReq(t, a.f.ti, http.MethodPatch, adminUserPath+"/"+a.f.alice.ID,
+				map[string]string{"status": status}, a.f.adminCookie, sameOriginHeaders(a.f.ti))
+			assertAccountStatus(t, resp, body, http.StatusOK, "")
+		}
+		setStatus("suspended")
+		a.f.ti.Clock.Advance(time.Hour + time.Minute)
+		waitForDueSnoozeJobs(t, a.f)
+		if got := serverSubjects(t, a.server, "Snoozed"); !slices.Equal(got, []string{"Lunch plans"}) {
+			t.Fatalf("server Snoozed while suspended = %v, want Lunch plans still there", got)
+		}
+		want := db.FormatTime(a.f.ti.Clock.Now().Add(time.Hour))
+		if got := snoozeWakeAt(t, a.f, lunch.ThreadID); got != want {
+			t.Fatalf("wake_at while suspended = %q, want %q", got, want)
+		}
+
+		setStatus("active")
+		a.f.ti.Clock.Advance(time.Hour + time.Minute)
+		waitForDueSnoozeJobs(t, a.f)
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Lunch plans"}) {
+			t.Fatalf("server INBOX after reactivation = %v, want Lunch plans back", got)
+		}
+		if got := snoozeWakeAt(t, a.f, lunch.ThreadID); got != "" {
+			t.Fatalf("wake_at after the wake = %q, want the snooze gone", got)
+		}
+	})
+
 	t.Run("a wake time in the past is refused", func(t *testing.T) {
 		t.Parallel()
 		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
@@ -311,6 +434,46 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
 		assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "mail_snooze_time_passed")
 	})
+}
+
+// waitJobRetryOf waits until job id has failed an attempt and is queued to
+// try again.
+func waitJobRetryOf(t *testing.T, s *mailSSEStream, id string) {
+	t.Helper()
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for job %s to retry", id)
+		case err := <-s.errCh:
+			t.Fatalf("SSE stream error: %v", err)
+		case frame, ok := <-s.events:
+			if !ok {
+				t.Fatalf("SSE stream closed before job %s retried", id)
+			}
+			var ev sse.JobUpdatedEvent
+			if frame.Event != sse.EventJobUpdated || json.Unmarshal([]byte(frame.Data), &ev) != nil || ev.JobID != id {
+				continue
+			}
+			if ev.Status == "queued" && ev.LastError != nil {
+				return
+			}
+			if ev.Status == "succeeded" || ev.Status == "failed" {
+				t.Fatalf("job %s finished %q before any retry", id, ev.Status)
+			}
+		}
+	}
+}
+
+// snoozeWakeAt returns a conversation's stored wake time, or "" when it is
+// not snoozed.
+func snoozeWakeAt(t *testing.T, f isolationFixture, threadID string) string {
+	t.Helper()
+	var at string
+	err := f.ti.DB.Writer().QueryRowContext(t.Context(), `SELECT wake_at FROM mail_snoozes WHERE thread_id = ?`, threadID).Scan(&at)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return at
 }
 
 // snoozeSchemaForOlderSync gives a database from before the mail_snoozes

@@ -368,6 +368,10 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 		if rerr := s.settleMove(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p, nil, true, nil); rerr != nil {
 			return errors.Join(err, rerr)
 		}
+		// Mail a wake could not bring back tries again later.
+		if rerr := s.retryFailedWake(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p); rerr != nil {
+			return errors.Join(err, rerr)
+		}
 	}
 	return giveUp(rc.Job, err)
 }

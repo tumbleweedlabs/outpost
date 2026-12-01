@@ -417,7 +417,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   function runSnooze(rows: ListRow[], wakeAt: Date) {
     if (!canSnooze(rows)) return;
     const ids = rows.map((row) => row.id);
-    leaveRows(ids);
+    // Mail already snoozed only gets a new time, so it stays in the list.
+    if (!rows.every((row) => (row.folderRole ?? actionScopeRole) === 'snoozed')) leaveRows(ids);
     mailSnooze.mutate({
       rowIDs: ids,
       wakeAt,
@@ -685,10 +686,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   </MailBulkBar>
                 )}
 
-                {mailAction.isError && (
+                {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
                   <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
                     <AlertTriangle size={15} aria-hidden="true" />
-                    <span>{mailAction.error.message}</span>
+                    <span>{(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error)?.message}</span>
                   </div>
                 )}
 
