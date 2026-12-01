@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ImageOff } from 'lucide-react';
+import { useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
@@ -7,8 +8,13 @@ import './html-body.css';
 
 export type MailMessageHTML = components['schemas']['MailMessageHTMLResource'];
 
-export const mailMessageHTMLKey = (userID: string, messageID: string) =>
-  ['mail', userID, 'message-html', messageID] as const;
+export const mailMessageHTMLKey = (userID: string, messageID: string, loadRemote = false) =>
+  ['mail', userID, 'message-html', messageID, loadRemote ? 'remote' : 'blocked'] as const;
+
+/** Every message's HTML for one User, to refetch after the allowed senders change. */
+export const mailMessageHTMLPrefix = (userID: string) => ['mail', userID, 'message-html'] as const;
+
+export const mailRemoteImageSendersKey = (userID: string) => ['mail', userID, 'remote-image-senders'] as const;
 
 // Raster types an inline image may become. The server already refuses
 // anything else; this keeps a data: URL from ever carrying SVG or HTML.
@@ -66,20 +72,88 @@ async function inlineImages(doc: MailMessageHTML, signal: AbortSignal): Promise<
   return html;
 }
 
-export function useMailMessageHTML(userID: string, messageID: string | null, enabled = true) {
-  return useQuery({
-    queryKey: mailMessageHTMLKey(userID, messageID ?? ''),
+export function useMailMessageHTML(userID: string, messageID: string | null, enabled = true, loadRemote = false) {
+  return useQuery<MailMessageHTML>({
+    queryKey: mailMessageHTMLKey(userID, messageID ?? '', loadRemote),
     enabled: enabled && Boolean(messageID),
+    // Keep showing the message, images blocked, while the copy with images
+    // loads, instead of flashing back to "Loading message…".
+    placeholderData: (previous) => (previous?.id === messageID ? previous : undefined),
     queryFn: async ({ signal }) => {
       const data = requireData(
         await apiClient.GET('/api/v1/mail/messages/{id}/html', {
           signal,
-          params: { path: { id: messageID as string } },
+          params: { path: { id: messageID as string }, query: loadRemote ? { load_remote: true } : {} },
         }),
       );
       return { ...data, html: await inlineImages(data, signal) };
     },
   });
+}
+
+interface RemoteImagesNoticeProps {
+  userID: string;
+  doc: MailMessageHTML;
+  loading: boolean;
+  onLoad: () => void;
+}
+
+/**
+ * Says remote images are blocked and offers to load them, once or always for
+ * this sender.
+ */
+function RemoteImagesNotice({ userID, doc, loading, onLoad }: RemoteImagesNoticeProps) {
+  const client = useQueryClient();
+  const [allowing, setAllowing] = useState(false);
+  const [error, setError] = useState('');
+  const canLoad = doc.remote_image_count > 0 && !doc.remote_images_loaded;
+  const busy = loading || allowing;
+
+  async function allowSender() {
+    setAllowing(true);
+    setError('');
+    try {
+      requireData(
+        await apiClient.POST('/api/v1/mail/remote-image-senders', { body: { address: doc.sender_address } }),
+      );
+      await Promise.all([
+        client.invalidateQueries({ queryKey: mailMessageHTMLPrefix(userID) }),
+        client.invalidateQueries({ queryKey: mailRemoteImageSendersKey(userID) }),
+      ]);
+    } catch {
+      setError('Could not save this sender. Try again.');
+    } finally {
+      setAllowing(false);
+    }
+  }
+
+  return (
+    <div className="mail-remote-notice" data-testid="mail-remote-notice">
+      <p role="status" data-testid="mail-remote-blocked">
+        <ImageOff size={15} aria-hidden="true" />
+        <span>
+          {loading
+            ? 'Loading remote images…'
+            : 'Remote images in this message are blocked to protect your privacy.'}
+        </span>
+      </p>
+      {canLoad && (
+        <div className="mail-remote-actions">
+          <button type="button" className="secondary-button" disabled={busy} onClick={onLoad}
+            data-testid="mail-load-images">
+            Load images
+          </button>
+          {doc.sender_address && (
+            <button type="button" className="text-button" disabled={busy} onClick={() => void allowSender()}
+              data-testid="mail-always-load-images">
+              Always load images from {doc.sender_address}
+            </button>
+          )}
+        </div>
+      )}
+      {error && <p role="alert" className="inline-error">{error}</p>}
+    </div>
+  );
 }
 
 interface MailHTMLBodyProps {
@@ -92,11 +166,16 @@ interface MailHTMLBodyProps {
 
 /**
  * Shows a message's sanitized HTML in a frame that can't run script, reach
- * the app's origin, submit forms or load anything remote. Links open in a new
- * tab with no referrer.
+ * the app's origin or submit forms. Remote images stay blocked until the
+ * reader loads them, through the Instance's image proxy unless the Admin has
+ * switched it off. Links open in a new tab with no referrer.
  */
 export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLBodyProps) {
-  const query = useMailMessageHTML(userID, messageID);
+  // Loading images is a choice for one message at a time: opening another
+  // message starts with its images blocked again.
+  const [loadRemoteFor, setLoadRemoteFor] = useState<string | null>(null);
+  const loadRemote = loadRemoteFor === messageID;
+  const query = useMailMessageHTML(userID, messageID, true, loadRemote);
 
   if (query.isPending) {
     return (
@@ -123,11 +202,13 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
   const frameCSP = { csp: doc.content_security_policy } as Record<string, string>;
   return (
     <div className="mail-html-body" data-testid="mail-message-body">
-      {doc.remote_content_blocked && (
-        <p className="mail-remote-notice" role="status" data-testid="mail-remote-blocked">
-          <ImageOff size={15} aria-hidden="true" />
-          <span>Remote images in this message are blocked to protect your privacy.</span>
-        </p>
+      {doc.remote_content_blocked && !doc.remote_images_loaded && (
+        <RemoteImagesNotice
+          userID={userID}
+          doc={doc}
+          loading={query.isPlaceholderData}
+          onLoad={() => setLoadRemoteFor(messageID)}
+        />
       )}
       <iframe
         key={messageID}

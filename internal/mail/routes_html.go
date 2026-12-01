@@ -8,6 +8,11 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
+type getMailMessageHTMLInput struct {
+	ID         string `path:"id" doc:"Mail Message identifier (msg_...)."`
+	LoadRemote bool   `query:"load_remote" required:"false" doc:"Load the message's remote images this time: through the Instance's image proxy, or straight from the sender with no referrer when the Admin has switched the proxy off. Images from an allowed sender load without it."`
+}
+
 type mailMessageHTMLOutput struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         MailMessageHTMLResource
@@ -25,13 +30,14 @@ func registerHTMLRoutes(deps RouteDeps) {
 	)
 	htmlOp.Description = "Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. " +
 		"Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. " +
+		"With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). " +
 		"Returns 404 when the message has no HTML part."
-	huma.Register(deps.AuthedAPI, htmlOp, func(ctx context.Context, in *getMailMessageInput) (*mailMessageHTMLOutput, error) {
+	huma.Register(deps.AuthedAPI, htmlOp, func(ctx context.Context, in *getMailMessageHTMLInput) (*mailMessageHTMLOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
 			return nil, err
 		}
-		res, err := svc.GetMessageHTML(ctx, principal.WorkspaceID, in.ID)
+		res, err := svc.GetMessageHTML(ctx, principal.WorkspaceID, in.ID, in.LoadRemote)
 		if err != nil {
 			return nil, mapHTMLError(ctx, deps, err)
 		}
