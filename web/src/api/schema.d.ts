@@ -1733,7 +1733,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get an inline image a mail message references by Content-ID */
+        /**
+         * Get an inline image a mail message references by Content-ID
+         * @description Streams the raster image part whose Content-ID matches cid, typed by its bytes rather than its MIME header. Parts that are not PNG, JPEG, GIF, WebP, AVIF or BMP (SVG above all) return 404. Supports Range, If-Range and If-None-Match.
+         */
         get: operations["getMailMessageInlineImage"];
         put?: never;
         post?: never;
@@ -17421,7 +17424,14 @@ export interface operations {
                 /** @description Content-ID of the inline part, without angle brackets. */
                 cid: string;
             };
-            header?: never;
+            header?: {
+                /** @description A byte range of the image. */
+                Range?: string;
+                /** @description Send the range only if this strong ETag still matches. Otherwise send the whole image. */
+                "If-Range"?: string;
+                /** @description Return 304 if the image ETag matches. */
+                "If-None-Match"?: string;
+            };
             path: {
                 /** @description Mail Message identifier (msg_...). */
                 id: string;
@@ -17430,14 +17440,24 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Inline raster image, typed by its content rather than its MIME header */
+            /** @description The inline raster image. */
             200: {
                 headers: {
+                    /** @description bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
                     "Cache-Control"?: string;
+                    /** @description Inline. */
                     "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
                     "Content-Security-Policy"?: string;
-                    "Content-Type"?: string;
+                    /** @description same-origin. */
                     "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the image bytes. */
+                    ETag?: string;
+                    /** @description nosniff. */
                     "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };
@@ -17450,26 +17470,47 @@ export interface operations {
                     "image/webp": string;
                 };
             };
-            /** @description Bad Request */
-            400: {
+            /** @description Part of the inline raster image. */
+            206: {
                 headers: {
+                    /** @description bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description Inline. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description Returned byte interval for a single range. */
+                    "Content-Range"?: string;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the image bytes. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem"];
+                    "image/avif": string;
+                    "image/bmp": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
                 };
+            };
+            /** @description The image is unchanged. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Unauthorized */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17486,18 +17527,11 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Conflict */
-            409: {
+            /** @description Requested Range Not Satisfiable */
+            416: {
                 headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Precondition Failed */
-            412: {
-                headers: {
+                    /** @description Total size in the form bytes *\/<size>. */
+                    "Content-Range"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -17506,15 +17540,6 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
                 headers: {
                     [name: string]: unknown;
                 };

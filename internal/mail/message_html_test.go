@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -134,5 +135,43 @@ func TestInlineImageURLEscapesContentID(t *testing.T) {
 	want := "/api/v1/mail/messages/msg_1/inline?cid=a+b%26c%22%3Cx%3E%40example.test"
 	if got != want {
 		t.Fatalf("inlineImageURL = %q, want %q", got, want)
+	}
+}
+
+func TestSanitizeMessageHTMLKeepsOnlyRealRasterInlineImages(t *testing.T) {
+	raw := relatedHTMLMessage(t, `<img src=3D"cid:logo@example.test"><img src=3D"cid:LOGO@Example.test">`+
+		`<img src=3D"cid:vector@example.test"><img src=3D"cid:fake@example.test"><img src=3D"cid:missing@example.test">`)
+	doc, err := sanitizeMessageHTML(raw, "msg_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logo := inlineImageURL("msg_1", "logo@example.test")
+	if len(doc.InlineImages) != 1 || doc.InlineImages[0].URL != logo {
+		t.Fatalf("inline_images = %+v, want only %s", doc.InlineImages, logo)
+	}
+	if n := strings.Count(doc.HTML, `src="`+logo+`"`); n != 2 {
+		t.Fatalf("logo referenced %d times, want both case variants rewritten to one URL: %s", n, doc.HTML)
+	}
+	for _, cid := range []string{"vector", "fake", "missing"} {
+		if strings.Contains(doc.HTML, cid) {
+			t.Fatalf("reference to %s survived: %s", cid, doc.HTML)
+		}
+	}
+}
+
+func TestInlineImageCIDsStopsAtTheImageLimit(t *testing.T) {
+	pngB64 := base64.StdEncoding.EncodeToString(tinyPNG(t))
+	lines := []string{"Subject: many", `Content-Type: multipart/related; boundary="rel"`, "", "--rel", "Content-Type: text/html", "", "<p>hi</p>"}
+	for i := range maxInlineImages + 8 {
+		lines = append(lines, "--rel", "Content-Type: image/png", "Content-ID: <img"+strconv.Itoa(i)+"@example.test>",
+			"Content-Transfer-Encoding: base64", "", pngB64)
+	}
+	lines = append(lines, "--rel--", "")
+	got := inlineImageCIDs([]byte(strings.Join(lines, "\r\n")))
+	if len(got) != maxInlineImages {
+		t.Fatalf("inlineImageCIDs kept %d images, want %d", len(got), maxInlineImages)
+	}
+	if got["img0@example.test"] == "" || got["img"+strconv.Itoa(maxInlineImages)+"@example.test"] != "" {
+		t.Fatalf("inlineImageCIDs should keep the first %d images in order: %v", maxInlineImages, got)
 	}
 }

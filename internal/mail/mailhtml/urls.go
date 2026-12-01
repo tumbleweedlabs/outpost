@@ -13,19 +13,17 @@ var rasterDataURL = regexp.MustCompile(`^data:image/(png|jpeg|jpg|gif|webp|avif|
 
 // linkURL returns the href a link may keep and whether it opens outside the
 // message. Only http, https, mailto and tel survive, re-serialized so the
-// browser parses exactly what was checked. A bare fragment stays as an
-// in-message jump.
+// browser parses exactly what was checked.
 func linkURL(raw string) (href string, external bool, ok bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", false, false
 	}
 	if strings.HasPrefix(s, "#") {
-		u, err := url.Parse(s)
-		if err != nil || u.Scheme != "" || u.Host != "" || u.Path != "" {
-			return "", false, false
-		}
-		return "#" + u.EscapedFragment(), false, true
+		// A srcdoc frame resolves "#x" against the app's URL, so the link
+		// would load the app in the frame instead of jumping within the
+		// message. Keep the text and drop the link.
+		return "", false, false
 	}
 	u, err := url.Parse(s)
 	if err != nil {

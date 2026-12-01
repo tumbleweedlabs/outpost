@@ -162,7 +162,7 @@ func TestSanitizeLinksOpenInNewTabWithoutReferrer(t *testing.T) {
 	in := `<a href="https://example.com/a?b=1&c=2" target="_self" rel="opener">ext</a> <a href="#top">top</a> <a href="mailto:a@example.com">mail</a> <a href="javascript:x()">bad</a>`
 	got := bodyOf(t, Sanitize(in, Options{}).HTML)
 	want := `<body><a href="https://example.com/a?b=1&amp;c=2" referrerpolicy="no-referrer" rel="noopener noreferrer" target="_blank">ext</a> ` +
-		`<a href="#top">top</a> ` +
+		`<a>top</a> ` +
 		`<a href="mailto:a@example.com" referrerpolicy="no-referrer" rel="noopener noreferrer" target="_blank">mail</a> ` +
 		`<a>bad</a></body>`
 	if got != want {
@@ -284,5 +284,48 @@ func TestSanitizeBoundsDeepNesting(t *testing.T) {
 	out := Sanitize(in, Options{}).HTML
 	if strings.Count(out, "<div>") > maxDepth+1 {
 		t.Fatalf("kept %d nested divs, want at most %d", strings.Count(out, "<div>"), maxDepth+1)
+	}
+}
+
+// Each of these hides a remote URL somewhere the sanitizer drops without
+// keeping, so the reader must still be told it was blocked.
+func TestSanitizeCountsRemoteContentInDroppedMarkupAndCSS(t *testing.T) {
+	for name, in := range map[string]string{
+		"picture source srcset": `<picture><source srcset="https://cdn.example/a.webp 1x, https://cdn.example/b.webp 2x"><img src="data:image/png;base64,iVBORw0KGgo=" alt=""></picture>`,
+		"video source srcset":   `<video><source srcset="https://cdn.example/a.mp4"></video>`,
+		"input image":           `<input type="image" src="https://cdn.example/btn.png">`,
+		"image-set":             `<p style="background-image:image-set(url(https://cdn.example/a.png) 1x)">x</p>`,
+		"unknown property":      `<p style="list-style-image:url(https://cdn.example/a.png)">x</p>`,
+		"stylesheet image-set":  `<style>p{background:image-set("https://cdn.example/a.png" 1x)}</style>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := Sanitize(in, Options{})
+			if res.RemoteBlocked != 1 {
+				t.Fatalf("RemoteBlocked = %d, want 1\n%s", res.RemoteBlocked, res.HTML)
+			}
+			if strings.Contains(res.HTML, "cdn.example") {
+				t.Fatalf("remote reference survived: %s", res.HTML)
+			}
+		})
+	}
+}
+
+// A comment between tokens must not let them be serialized back together
+// into a function that was never checked.
+func TestSanitizeCSSCommentsKeepTokensApart(t *testing.T) {
+	for name, in := range map[string]string{
+		"url comment paren": `<p style="background:url/**/('data:image/svg+xml;base64,PHN2Zz4=')">x</p>`,
+		"remote url":        `<p style="background:url/**/('https://cdn.example/a.png')">x</p>`,
+		"image-set":         `<style>p{background:image/**/-set('https://cdn.example/a.png' 1x)}</style>`,
+		"expression":        `<p style="width:expr/**/ession(alert(1))">x</p>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := Sanitize(in, Options{})
+			for _, bad := range []string{"url(", "svg", "cdn.example", "image-set", "expression"} {
+				if strings.Contains(res.HTML, bad) {
+					t.Fatalf("%q survived: %s", bad, res.HTML)
+				}
+			}
+		})
 	}
 }

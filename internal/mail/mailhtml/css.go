@@ -35,6 +35,12 @@ func lexCSS(src string) []cssTok {
 		case css.ErrorToken:
 			return toks
 		case css.CommentToken:
+			// A comment separates tokens. Dropping it outright would let the
+			// serializer glue neighbours into something new, such as an
+			// identifier and "(" into a url( function, so it becomes a space.
+			if n := len(toks); n == 0 || toks[n-1].tt != css.WhitespaceToken {
+				toks = append(toks, cssTok{css.WhitespaceToken, " "})
+			}
 			continue
 		}
 		toks = append(toks, cssTok{tt, string(data)})
@@ -186,7 +192,11 @@ func (p *cssParser) atRule(b *strings.Builder, depth int) {
 }
 
 // countRemote counts each remote URL in a dropped rule as blocked content.
-func (p *cssParser) countRemote(toks []cssTok) {
+func (p *cssParser) countRemote(toks []cssTok) { p.s.countRemoteCSS(toks) }
+
+// countRemoteCSS counts each remote URL in dropped CSS as blocked content,
+// whatever function or property carried it.
+func (s *sanitizer) countRemoteCSS(toks []cssTok) {
 	for i, t := range toks {
 		var raw string
 		switch t.tt {
@@ -209,7 +219,7 @@ func (p *cssParser) countRemote(toks []cssTok) {
 		}
 		if raw != "" {
 			if kind, _ := classifyImage(raw); kind == imageRemote {
-				p.s.blocked++
+				s.blocked++
 			}
 		}
 	}
@@ -345,6 +355,18 @@ func trimWS(toks []cssTok) []cssTok {
 
 // declaration sanitizes one "property: value" pair, or returns "".
 func (s *sanitizer) declaration(toks []cssTok) string {
+	before := s.blocked
+	d := s.checkDeclaration(toks)
+	if d == "" && s.blocked == before {
+		// The declaration went for some other reason (an unknown property,
+		// or a function such as image-set() that isn't allowed). Its remote
+		// URLs were still blocked, so the reader is told.
+		s.countRemoteCSS(toks)
+	}
+	return d
+}
+
+func (s *sanitizer) checkDeclaration(toks []cssTok) string {
 	toks = trimWS(toks)
 	if len(toks) < 3 || toks[0].tt != css.IdentToken {
 		return ""
@@ -478,10 +500,9 @@ func (s *sanitizer) value(toks []cssTok) (string, bool) {
 			}
 			nest++
 			b.WriteString(fn)
-		case css.LeftParenthesisToken:
-			nest++
-			b.WriteByte('(')
 		case css.RightParenthesisToken:
+			// Only allowed functions open a parenthesis. A bare "(" has no use
+			// in these values and could pair with an identifier into a call.
 			nest--
 			if nest < 0 {
 				return "", false

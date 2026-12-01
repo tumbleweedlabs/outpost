@@ -14,6 +14,11 @@ export const mailMessageHTMLKey = (userID: string, messageID: string) =>
 // anything else; this keeps a data: URL from ever carrying SVG or HTML.
 const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
 
+// Most text the inline images may add to one document. A message that
+// repeats a large image past this shows it as a broken image instead of
+// making the tab build a document hundreds of megabytes long.
+const maxInlineDataChars = 48 * 1024 * 1024;
+
 function blobToDataURL(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -43,9 +48,19 @@ async function inlineImages(doc: MailMessageHTML, signal: AbortSignal): Promise<
       }
     }),
   );
+  let budget = maxInlineDataChars;
   for (const image of resolved) {
-    if (image && image.dataURL.startsWith('data:image/')) {
-      html = html.split(image.url).join(image.dataURL);
+    if (!image || !image.dataURL.startsWith('data:image/')) continue;
+    // The sanitizer writes each inline URL inside quotes: "…" in src
+    // attributes and <style>, &#34;…&#34; in style attributes. Matching the
+    // quotes keeps one URL from rewriting another it is a prefix of.
+    for (const quote of ['"', '&#34;']) {
+      const needle = quote + image.url + quote;
+      const parts = html.split(needle);
+      const cost = (parts.length - 1) * image.dataURL.length;
+      if (parts.length === 1 || cost > budget) continue;
+      budget -= cost;
+      html = parts.join(quote + image.dataURL + quote);
     }
   }
   return html;

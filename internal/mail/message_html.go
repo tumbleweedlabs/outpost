@@ -67,16 +67,37 @@ func (s *Service) GetMessageHTML(ctx context.Context, workspaceID, messageID str
 	if err != nil {
 		return MailMessageHTMLResource{}, err
 	}
+	return sanitizeMessageHTML(raw, messageID)
+}
+
+// sanitizeMessageHTML sanitizes the HTML body of the raw message.
+func sanitizeMessageHTML(raw []byte, messageID string) (MailMessageHTMLResource, error) {
 	body, ok := findHTMLBody(raw)
 	if !ok {
 		return MailMessageHTMLResource{}, ErrNoHTMLBody
 	}
+	// Only cid: references to raster parts the message really has survive,
+	// each spelled as the part's own Content-ID, so case variants of one
+	// reference share a URL and the reader fetches each image once.
+	known := inlineImageCIDs(raw)
+	canonical := func(cid string) string { return known[strings.ToLower(trimAngleBrackets(cid))] }
 	res := mailhtml.Sanitize(body, mailhtml.Options{
-		InlineURL: func(cid string) string { return inlineImageURL(messageID, cid) },
+		InlineURL: func(cid string) string {
+			if c := canonical(cid); c != "" {
+				return inlineImageURL(messageID, c)
+			}
+			return ""
+		},
 	})
 	images := make([]MailInlineImageRef, 0, len(res.InlineContentIDs))
+	listed := map[string]bool{}
 	for _, cid := range res.InlineContentIDs {
-		images = append(images, MailInlineImageRef{ContentID: cid, URL: inlineImageURL(messageID, cid)})
+		c := canonical(cid)
+		if c == "" || listed[c] {
+			continue
+		}
+		listed[c] = true
+		images = append(images, MailInlineImageRef{ContentID: c, URL: inlineImageURL(messageID, c)})
 	}
 	return MailMessageHTMLResource{
 		ID:                    messageID,
@@ -194,6 +215,50 @@ var inlineImageTypes = map[string]bool{
 	"image/webp": true,
 	"image/avif": true,
 	"image/bmp":  true,
+}
+
+// Limits on the inline images one message's HTML may show. References past
+// them are dropped, so a message can't make the reader fetch and embed an
+// unbounded amount of image data.
+const (
+	maxInlineImages     = 32
+	maxInlineImageBytes = 25 << 20
+)
+
+// inlineImageCIDs returns the raster inline parts of raw that the HTML body
+// may reference, keyed by lowercased Content-ID, valued by the Content-ID as
+// the part spells it. It stops at maxInlineImages parts or
+// maxInlineImageBytes of image data, whichever comes first.
+func inlineImageCIDs(raw []byte) map[string]string {
+	out := map[string]string{}
+	total := 0
+	walkMIMEParts(raw, func(ph gomail.PartHeader, r io.Reader) bool {
+		var h message.Header
+		switch t := ph.(type) {
+		case *gomail.InlineHeader:
+			h = t.Header
+		case *gomail.AttachmentHeader:
+			h = t.Header
+		default:
+			return true
+		}
+		cid := trimAngleBrackets(h.Get("Content-ID"))
+		key := strings.ToLower(cid)
+		if cid == "" || out[key] != "" {
+			return true
+		}
+		data, err := io.ReadAll(io.LimitReader(r, maxAttachmentBytes+1))
+		if err != nil || len(data) == 0 || len(data) > maxAttachmentBytes || sniffImageType(data) == "" {
+			return true
+		}
+		if total+len(data) > maxInlineImageBytes {
+			return false
+		}
+		total += len(data)
+		out[key] = cid
+		return len(out) < maxInlineImages
+	})
+	return out
 }
 
 // findInlinePart returns the raster image part whose Content-ID matches.
