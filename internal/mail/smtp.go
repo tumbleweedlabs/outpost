@@ -140,12 +140,22 @@ func (s *Service) TestSMTPConnection(ctx context.Context, cfg SMTPConnectConfig)
 // The returned error is ErrSMTPConnectionFailed (temporary), ErrSMTPAuthFailed,
 // ErrMailDestinationBlocked, ErrInvalidAccount, or an *SMTPRejectedError.
 func (s *Service) submitSMTP(ctx context.Context, cfg SMTPConnectConfig, from string, rcpts []string, raw []byte) error {
+	_, err := s.submitSMTPSized(ctx, cfg, from, rcpts, raw)
+	return err
+}
+
+// submitSMTPSized is submitSMTP that also returns the largest message the
+// server says it accepts (its SIZE), or 0 when it did not say.
+func (s *Service) submitSMTPSized(ctx context.Context, cfg SMTPConnectConfig, from string, rcpts []string, raw []byte) (maxSize int64, err error) {
 	if len(rcpts) == 0 {
-		return fmt.Errorf("%w: a message needs at least one recipient", ErrInvalidAccount)
+		return 0, fmt.Errorf("%w: a message needs at least one recipient", ErrInvalidAccount)
 	}
 	submitCtx, cancel := context.WithTimeout(ctx, defaultSMTPSubmitTimeout)
 	defer cancel()
-	return s.withSMTP(submitCtx, cfg, func(c *smtp.Client) error {
+	err = s.withSMTP(submitCtx, cfg, func(c *smtp.Client) error {
+		if size, ok := c.MaxMessageSize(); ok {
+			maxSize = int64(size)
+		}
 		opts := &smtp.MailOptions{Size: int64(len(raw))}
 		if needsSMTPUTF8(from, rcpts) {
 			if ok, _ := c.Extension("SMTPUTF8"); !ok {
@@ -182,6 +192,7 @@ func (s *Service) submitSMTP(ctx context.Context, cfg SMTPConnectConfig, from st
 		}
 		return nil
 	})
+	return maxSize, err
 }
 
 // withSMTP dials, signs in, runs fn and says QUIT. The whole exchange is

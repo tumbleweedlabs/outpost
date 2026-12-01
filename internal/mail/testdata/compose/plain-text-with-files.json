@@ -1,0 +1,27 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Plain with a file",
+    "plain_text": true,
+    "text": "The file is attached.",
+    "inline": [
+      {"source": "/api/v1/mail/drafts/drf_1/attachments/att_1", "filename": "dropped.png", "content_type": "image/png", "data": "PNG"}
+    ],
+    "attachments": [
+      {"filename": "a.pdf", "content_type": "application/pdf", "data": "PDF"}
+    ]
+  },
+  "want": {
+    "subject": "Plain with a file",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "The file is attached.",
+    "structure": "multipart/mixed(text/plain,application/pdf)",
+    "no_html": true,
+    "attachments": [
+      {"filename": "a.pdf", "content_type": "application/pdf", "data": "PDF"}
+    ],
+    "raw_excludes": ["text/html", "image/png"]
+  }
+}

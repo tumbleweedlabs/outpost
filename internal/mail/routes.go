@@ -125,6 +125,7 @@ type updateMailAccountInput struct {
 		LocalCopyWindow  *string `json:"local_copy_window,omitempty" enum:"30d,90d,1y,all" doc:"How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages."`
 		// IncludeInAllInboxes is the "include in All Inboxes" setting.
 		IncludeInAllInboxes *bool `json:"include_in_all_inboxes,omitempty" doc:"Whether this account's Inbox shows in the All Inboxes view."`
+		PlainTextDefault    *bool `json:"plain_text_default,omitempty" doc:"Whether new messages from this account start in plain text."`
 	}
 }
 
@@ -318,6 +319,7 @@ func RegisterRoutes(deps RouteDeps) {
 			TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
 			LocalCopyWindow:  in.Body.LocalCopyWindow,
 			IncludeInAll:     in.Body.IncludeInAllInboxes,
+			PlainTextDefault: in.Body.PlainTextDefault,
 			IfMatch:          in.IfMatch,
 		})
 		if err != nil {
@@ -336,6 +338,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerHTMLRoutes(deps)
 	registerRemoteImageRoutes(deps)
 	registerComposeRoutes(deps)
+	registerDraftAttachmentRoutes(deps)
 	registerMessagePartRoutes(deps)
 	registerAttachmentRoutes(deps)
 	registerDriveSaveRoutes(deps)

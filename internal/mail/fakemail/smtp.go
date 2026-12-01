@@ -120,6 +120,9 @@ func (s *Server) startSMTP() error {
 		}))
 		srv.Domain = "mail.example.test"
 		srv.MaxMessageBytes = 50 << 20
+		if s.opts.SMTPMaxMessageBytes > 0 {
+			srv.MaxMessageBytes = s.opts.SMTPMaxMessageBytes
+		}
 		srv.MaxRecipients = 500
 		srv.ReadTimeout = time.Minute
 		srv.WriteTimeout = time.Minute
