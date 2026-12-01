@@ -25,28 +25,87 @@ const accountStatePaused = "reauthorization_required"
 var errAccountPaused = fmt.Errorf("%w (sync is paused until the account is reconnected)", ErrMailAuthFailed)
 
 // acquireDialSlot waits for the account's one command connection, then checks
-// the account was not paused while this waited: the credentials the caller
-// read before waiting may be the ones the server just refused, and a paused
-// account never dials. Reconnect and the connection test use
-// acquireCommandSlot, since they sign in with credentials not yet refused.
-func (s *Service) acquireDialSlot(ctx context.Context, workspaceID, accountID string) (func(), error) {
-	release, err := s.acquireCommandSlot(ctx, accountID)
+// the account still exists, its owner is active and it was not paused while
+// this waited: the credentials the caller read before waiting may be the ones
+// the server just refused, and a paused account never dials. Reconnect and
+// the connection test use acquireCommandSlot, since they sign in with
+// credentials not yet refused.
+//
+// Use the returned context for the connection: it ends when the account is
+// removed or its owner suspended or deleted, which closes the connection
+// mid-command. release frees the slot and ends that context.
+func (s *Service) acquireDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, func(), error) {
+	// Track before the check, so removal that commits after the check still
+	// cancels this connection.
+	opCtx, stopOp := s.trackAccountOp(ctx, workspaceID, accountID)
+	releaseSlot, err := s.acquireCommandSlot(opCtx, accountID)
 	if err != nil {
-		return nil, err
+		stopOp()
+		if ctx.Err() == nil {
+			return nil, nil, ErrAccountNotFound
+		}
+		return nil, nil, err
 	}
-	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: accountID})
+	release := func() {
+		releaseSlot()
+		stopOp()
+	}
+	row, err := s.store.Queries().GetMailAccountForSync(opCtx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: workspaceID, ID: accountID})
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), err == nil && row.UserStatus != "active":
 		release()
-		return nil, ErrAccountNotFound
+		return nil, nil, ErrAccountNotFound
 	case err != nil:
 		release()
-		return nil, err
+		return nil, nil, err
 	case row.State == accountStatePaused:
 		release()
-		return nil, errAccountPaused
+		return nil, nil, errAccountPaused
 	}
-	return release, nil
+	return opCtx, release, nil
+}
+
+// withAccountOp runs fn with a context that ends when the account is
+// removed or its owner suspended or deleted. It fails with
+// ErrAccountNotFound when the account is already gone, or goes while fn
+// runs, so nothing signs in to the provider for an account removed meanwhile.
+func (s *Service) withAccountOp(ctx context.Context, workspaceID, accountID string, fn func(context.Context) error) error {
+	opCtx, stopOp := s.trackAccountOp(ctx, workspaceID, accountID)
+	defer stopOp()
+	if err := s.accountStillExists(opCtx, ctx, workspaceID, accountID); err != nil {
+		return err
+	}
+	err := fn(opCtx)
+	if err != nil && ctx.Err() == nil && opCtx.Err() != nil {
+		return ErrAccountNotFound
+	}
+	return err
+}
+
+// withAccountCommandSlot is withAccountOp on the account's one command
+// connection. The account is checked again once the slot is ours.
+func (s *Service) withAccountCommandSlot(ctx context.Context, workspaceID, accountID string, fn func(context.Context) error) error {
+	return s.withAccountOp(ctx, workspaceID, accountID, func(opCtx context.Context) error {
+		return s.withCommandSlot(opCtx, accountID, func() error {
+			if err := s.accountStillExists(opCtx, ctx, workspaceID, accountID); err != nil {
+				return err
+			}
+			return fn(opCtx)
+		})
+	})
+}
+
+// accountStillExists reports ErrAccountNotFound when the account is gone or
+// is being removed (opCtx was cancelled while ctx, the caller's, was not).
+func (s *Service) accountStillExists(opCtx, ctx context.Context, workspaceID, accountID string) error {
+	if opCtx.Err() != nil && ctx.Err() == nil {
+		return ErrAccountNotFound
+	}
+	_, err := s.store.Queries().GetMailAccount(opCtx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: accountID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAccountNotFound
+	}
+	return err
 }
 
 // ReconnectAccountParams are the new credentials for a Mail Account whose
@@ -173,8 +232,9 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 	}
 
 	// Signs in on the account's one command connection, so the check never
-	// opens a third connection beside IDLE and a running sync.
-	err = s.withCommandSlot(ctx, accountID, func() error {
+	// opens a third connection beside IDLE and a running sync. Removing the
+	// account meanwhile cancels the checks and keeps them from signing in.
+	err = s.withAccountCommandSlot(ctx, workspaceID, accountID, func(ctx context.Context) error {
 		_, err := s.testSavedIncomingConnection(ctx, IMAPConnectConfig{
 			WorkspaceID:   workspaceID,
 			AccountID:     accountID,
@@ -195,14 +255,18 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 		if username == "" {
 			username = row.ImapUsername
 		}
-		if _, err := s.TestSMTPConnection(ctx, SMTPConnectConfig{
-			Host:          row.SmtpHost,
-			Port:          int(row.SmtpPort),
-			Security:      row.SmtpSecurity,
-			Username:      username,
-			Password:      next.EffectiveSMTPPassword(),
-			PinnedCertPEM: row.TlsPinnedCertPem,
-		}); err != nil {
+		err := s.withAccountOp(ctx, workspaceID, accountID, func(ctx context.Context) error {
+			_, err := s.TestSMTPConnection(ctx, SMTPConnectConfig{
+				Host:          row.SmtpHost,
+				Port:          int(row.SmtpPort),
+				Security:      row.SmtpSecurity,
+				Username:      username,
+				Password:      next.EffectiveSMTPPassword(),
+				PinnedCertPEM: row.TlsPinnedCertPem,
+			})
+			return err
+		})
+		if err != nil {
 			return MailAccountResource{}, err
 		}
 	}

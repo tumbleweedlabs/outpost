@@ -25,6 +25,8 @@ type RecoveryResult struct {
 	OIDCClientSecret bool  `json:"oidc_client_secret_removed"`
 	// SyncOAuthClientSecrets counts provider OAuth application secrets removed.
 	SyncOAuthClientSecrets int64 `json:"sync_oauth_client_secrets_removed,omitempty"`
+	// MailAccounts counts Mail Accounts whose unreadable credentials were cleared.
+	MailAccounts int64 `json:"mail_accounts_reset,omitempty"`
 }
 
 // ResetUnreadableOffline removes unreadable wrapped DEKs and their dependent
@@ -65,12 +67,13 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 					return err
 				}
 			} else {
-				n, clearedShares, err := resetUserCiphertext(ctx, q, row.OwnerID, now)
+				n, clearedShares, resetMail, err := resetUserCiphertext(ctx, q, row.OwnerID, now)
 				if err != nil {
 					return err
 				}
 				result.TOTP += n
 				result.ShareLinkCopies += clearedShares
+				result.MailAccounts += resetMail
 			}
 			if err := q.DeleteEncryptionKey(ctx, row.OwnerID); err != nil {
 				return err
@@ -104,64 +107,65 @@ func ResetUnreadableOffline(ctx context.Context, store *db.Store, ring *KeyRing)
 	return result, nil
 }
 
-func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now string) (int64, int64, error) {
+func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now string) (int64, int64, int64, error) {
 	user, err := q.GetUserWithWorkspaceByID(ctx, userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	var n int64
 	if user.TotpEnabled != 0 || user.TotpSecretEncrypted.Valid || user.TotpPendingSecretEncrypted.Valid {
 		if err := q.DisableUserTOTP(ctx, sqlcgen.DisableUserTOTPParams{ID: userID, UpdatedAt: now}); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		if err := q.DeleteUserRecoveryCodes(ctx, userID); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		if err := q.DeleteUserMFAChallenges(ctx, userID); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		if err := recordRecoveryAudit(ctx, q, sqlcgen.InsertAuditLogParams{
 			WorkspaceID: sql.NullString{String: user.WorkspaceID, Valid: true}, Action: "auth.totp_reset_master_key_loss",
 			TargetType: sql.NullString{String: "user", Valid: true}, TargetID: sql.NullString{String: userID, Valid: true},
 			MetadataJson: "{}", CreatedAt: now,
 		}); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		n = 1
 	}
 	if err := q.ClearUnreadableSubscriptionURLs(ctx, userID); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if err := q.MarkSubscriptionsForRecovery(ctx, userID); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	// Provider accounts keep their mirrored Calendars and wait for the User
 	// to reauthorize them.
 	if err := q.ClearUnreadableDAVCredentials(ctx, userID); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if err := q.MarkDAVConnectionsForRecovery(ctx, userID); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if err := q.DeleteUserSyncOAuthGrants(ctx, userID); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	if err := q.ClearUnreadableMailCredentials(ctx, sqlcgen.ClearUnreadableMailCredentialsParams{
+	resetMail, err := q.ClearUnreadableMailCredentials(ctx, sqlcgen.ClearUnreadableMailCredentialsParams{
 		UserID: userID, UpdatedAt: now,
-	}); err != nil {
-		return 0, 0, err
+	})
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	clearedShares, err := q.ClearUserShareLinkTokenCiphertext(ctx, userID)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if err := q.InvalidateWorkspaceIdempotencyResponses(ctx, user.WorkspaceID); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	return n, clearedShares, nil
+	return n, clearedShares, resetMail, nil
 }
 
 func resetAppPasswords(ctx context.Context, q *sqlcgen.Queries, availableKeyIDs []string, now string) (int64, error) {

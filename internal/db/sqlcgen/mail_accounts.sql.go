@@ -9,14 +9,16 @@ import (
 	"context"
 )
 
-const clearUnreadableMailCredentials = `-- name: ClearUnreadableMailCredentials :exec
+const clearUnreadableMailCredentials = `-- name: ClearUnreadableMailCredentials :execrows
 UPDATE mail_accounts
 SET credential_cipher = '',
+    credential_generation = credential_generation + 1,
     state = 'reauthorization_required',
     last_error = 'The saved credentials could not be recovered. Reconnect this Mail Account to resume sync.',
     version = version + 1,
     updated_at = ?1
 WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = ?2)
+  AND (credential_cipher <> '' OR state <> 'reauthorization_required')
 `
 
 type ClearUnreadableMailCredentialsParams struct {
@@ -24,9 +26,12 @@ type ClearUnreadableMailCredentialsParams struct {
 	UserID    string `json:"user_id"`
 }
 
-func (q *Queries) ClearUnreadableMailCredentials(ctx context.Context, arg ClearUnreadableMailCredentialsParams) error {
-	_, err := q.db.ExecContext(ctx, clearUnreadableMailCredentials, arg.UpdatedAt, arg.UserID)
-	return err
+func (q *Queries) ClearUnreadableMailCredentials(ctx context.Context, arg ClearUnreadableMailCredentialsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearUnreadableMailCredentials, arg.UpdatedAt, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const createMailAccount = `-- name: CreateMailAccount :one
