@@ -2201,6 +2201,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/search/remote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search the mail servers and copy older matching mail into the authenticated Workspace */
+        post: operations["searchMailRemote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -5255,6 +5272,52 @@ export interface components {
             /** @description Allowed sender identifier (msa_...). */
             id: string;
         };
+        MailRemoteSearchAccount: {
+            account_id: string;
+            account_name: string;
+            /**
+             * Format: int64
+             * @description Matching messages copied into Outpost by this search.
+             */
+            hydrated: number;
+            /**
+             * Format: int64
+             * @description Messages on this account's server that match.
+             */
+            matched: number;
+            /** @description Why the account could not be searched, in plain words. */
+            message?: string;
+            /**
+             * @description searched when every folder was searched; failed, auth_failed or charset_unsupported when the account could not be searched.
+             * @enum {string}
+             */
+            status: "searched" | "failed" | "auth_failed" | "charset_unsupported";
+        };
+        MailRemoteSearchResult: {
+            accounts: components["schemas"]["MailRemoteSearchAccount"][];
+            /**
+             * Format: int64
+             * @description Matching messages Outpost already held in full.
+             */
+            already_local: number;
+            /**
+             * Format: int64
+             * @description Matching messages copied into Outpost by this search. They now show in Email search results.
+             */
+            hydrated: number;
+            /**
+             * Format: int64
+             * @description Most messages one server search copies into Outpost.
+             */
+            limit: number;
+            /** @description True when more matches stayed on the server because of the limit. A narrower search finds them. */
+            limited: boolean;
+            /**
+             * Format: int64
+             * @description Matching messages on the servers, across every account searched.
+             */
+            matched: number;
+        };
         MailSearchHit: {
             account_id: string;
             etag: string;
@@ -6404,6 +6467,12 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
             starred: boolean;
+        };
+        SearchMailRemoteInputBody: {
+            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, from:, to:, is: (and -is:), before:, after:, account:, folder: and in: are sent to the server; has:attachment and excluded words, phrases and addresses (-word, -from:) are applied when the results are searched locally. */
+            q: string;
+            /** @description IANA time zone in which before: and after: dates are read. Defaults to UTC. */
+            timezone?: string;
         };
         SearchResults: {
             /** @description True when additional items exist beyond this page. */
@@ -21872,6 +21941,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailSearchResults"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchMailRemote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SearchMailRemoteInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailRemoteSearchResult"];
                 };
             };
             /** @description Bad Request */
