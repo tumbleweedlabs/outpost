@@ -76,6 +76,9 @@ func (s *Service) syncAccountFolders(
 	acct sqlcgen.GetMailAccountForSyncRow,
 ) (mailboxSyncResult, error) {
 	var res mailboxSyncResult
+	if err := s.rethreadAccount(ctx, acct.WorkspaceID, acct.ID); err != nil {
+		s.logger.Warn("mail: grouping stored mail into conversations failed", "account_id", acct.ID, "error", err)
+	}
 	run := &accountSyncRun{client: client, conn: conn, acct: acct, start: time.Now()}
 	run.wire, _ = conn.(*imapWire)
 

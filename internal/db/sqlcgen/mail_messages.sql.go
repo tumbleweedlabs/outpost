@@ -45,7 +45,7 @@ func (q *Queries) DeleteMailMessagesForOldUIDValidity(ctx context.Context, arg D
 }
 
 const findMailMessageIDByMatch = `-- name: FindMailMessageIDByMatch :one
-SELECT id
+SELECT id, thread_id
 FROM mail_messages
 WHERE workspace_id = ?1
   AND mail_account_id = ?2
@@ -69,7 +69,12 @@ type FindMailMessageIDByMatchParams struct {
 	Uidvalidity     int64  `json:"uidvalidity"`
 }
 
-func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMessageIDByMatchParams) (string, error) {
+type FindMailMessageIDByMatchRow struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"thread_id"`
+}
+
+func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMessageIDByMatchParams) (FindMailMessageIDByMatchRow, error) {
 	row := q.db.QueryRowContext(ctx, findMailMessageIDByMatch,
 		arg.WorkspaceID,
 		arg.MailAccountID,
@@ -78,9 +83,9 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 		arg.RawBlobSha256,
 		arg.Uidvalidity,
 	)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+	var i FindMailMessageIDByMatchRow
+	err := row.Scan(&i.ID, &i.ThreadID)
+	return i, err
 }
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one

@@ -715,6 +715,7 @@ func (s *Service) commitMessageBatch(
 			return err
 		}
 
+		stored := make([]string, 0, len(batch))
 		for _, m := range batch {
 			if m.bodyFetched && m.blob.SHA256 != "" {
 				if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{
@@ -733,9 +734,9 @@ func (s *Service) commitMessageBatch(
 			msgIDHeader := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID)
 			inReplyTo := firstNonEmpty(m.parsed.InReplyTo, m.envelopeInReply)
 
-			var stableID string
+			var stableID, threadID string
 			if uidValidityChanged && msgIDHeader != "" && m.blob.SHA256 != "" {
-				foundID, findErr := q.FindMailMessageIDByMatch(ctx, sqlcgen.FindMailMessageIDByMatchParams{
+				found, findErr := q.FindMailMessageIDByMatch(ctx, sqlcgen.FindMailMessageIDByMatchParams{
 					WorkspaceID:     workspaceID,
 					MailAccountID:   accountID,
 					FolderID:        folderID,
@@ -743,7 +744,7 @@ func (s *Service) commitMessageBatch(
 					RawBlobSha256:   m.blob.SHA256,
 					Uidvalidity:     m.uidValidity,
 				})
-				if findErr == nil && foundID != "" {
+				if foundID := found.ID; findErr == nil && foundID != "" {
 					// Remove the old-UIDVALIDITY row in this transaction so the
 					// new (folder_id, uidvalidity, uid) row reuses the stable msg_ ID
 					// without colliding on PRIMARY KEY(id).
@@ -754,6 +755,7 @@ func (s *Service) commitMessageBatch(
 						return err
 					}
 					stableID = foundID
+					threadID = found.ThreadID
 				}
 			}
 			if stableID == "" {
@@ -790,14 +792,14 @@ func (s *Service) commitMessageBatch(
 				flags = []string{}
 			}
 
-			if _, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
+			row, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
 				ID:                stableID,
 				WorkspaceID:       workspaceID,
 				MailAccountID:     accountID,
 				FolderID:          folderID,
 				Uidvalidity:       m.uidValidity,
 				Uid:               m.uid,
-				ThreadID:          "",
+				ThreadID:          threadID,
 				MessageIDHeader:   msgIDHeader,
 				InReplyTo:         inReplyTo,
 				ReferencesJson:    mustMarshalJSON(refs),
@@ -827,9 +829,14 @@ func (s *Service) commitMessageBatch(
 				BodyFetched:       boolToInt64(m.bodyFetched),
 				CreatedAt:         nowStr,
 				UpdatedAt:         nowStr,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
 			}
+			stored = append(stored, row.ID)
+		}
+		if err := s.threadMessagesTx(ctx, q, workspaceID, accountID, stored); err != nil {
+			return err
 		}
 
 		if err := q.RefreshMailFolderCounts(ctx, sqlcgen.RefreshMailFolderCountsParams{

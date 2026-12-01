@@ -136,7 +136,7 @@ SET last_accessed_at = sqlc.arg(last_accessed_at)
 WHERE workspace_id = sqlc.arg(workspace_id) AND sha256 = sqlc.arg(sha256);
 
 -- name: FindMailMessageIDByMatch :one
-SELECT id
+SELECT id, thread_id
 FROM mail_messages
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND mail_account_id = sqlc.arg(mail_account_id)

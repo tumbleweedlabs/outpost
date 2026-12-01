@@ -1,0 +1,140 @@
+[
+  {
+    "name": "a reply chain is one conversation",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>"},
+      {"id": "b", "message_id": "<b@x>", "in_reply_to": "<a@x>", "references": ["<a@x>"]},
+      {"id": "c", "message_id": "<c@x>", "in_reply_to": "<b@x>", "references": ["<a@x>", "<b@x>"]}
+    ],
+    "threads": [["a", "b", "c"]]
+  },
+  {
+    "name": "unrelated messages stay apart even with the same subject",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>"},
+      {"id": "b", "message_id": "<b@x>"}
+    ],
+    "threads": [["a"], ["b"]]
+  },
+  {
+    "name": "a reply that arrives before its parent still joins it",
+    "messages": [
+      {"id": "reply", "message_id": "<r@x>", "in_reply_to": "<p@x>", "references": ["<p@x>"]},
+      {"id": "parent", "message_id": "<p@x>"}
+    ],
+    "threads": [["reply", "parent"]]
+  },
+  {
+    "name": "siblings whose shared parent was never synced are one conversation",
+    "messages": [
+      {"id": "one", "message_id": "<1@x>", "references": ["<missing@x>"]},
+      {"id": "two", "message_id": "<2@x>", "in_reply_to": "<missing@x>"}
+    ],
+    "threads": [["one", "two"]]
+  },
+  {
+    "name": "copies under several Gmail labels share one node",
+    "messages": [
+      {"id": "inbox-copy", "message_id": "<same@gmail>"},
+      {"id": "all-mail-copy", "message_id": "<same@gmail>"},
+      {"id": "reply", "message_id": "<reply@gmail>", "references": ["<same@gmail>"]}
+    ],
+    "threads": [["inbox-copy", "all-mail-copy", "reply"]]
+  },
+  {
+    "name": "a sent reply joins the inbox conversation",
+    "messages": [
+      {"id": "inbox", "message_id": "<question@friend>"},
+      {"id": "sent", "message_id": "<answer@me>", "in_reply_to": "<question@friend>", "references": ["<question@friend>"]}
+    ],
+    "threads": [["inbox", "sent"]]
+  },
+  {
+    "name": "In-Reply-To alone links a reply",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>"},
+      {"id": "b", "message_id": "<b@x>", "in_reply_to": "<a@x>"}
+    ],
+    "threads": [["a", "b"]]
+  },
+  {
+    "name": "In-Reply-To missing from References still links",
+    "messages": [
+      {"id": "root", "message_id": "<root@x>"},
+      {"id": "mid", "message_id": "<mid@x>", "references": ["<root@x>"]},
+      {"id": "leaf", "message_id": "<leaf@x>", "in_reply_to": "<mid@x>", "references": ["<root@x>"]}
+    ],
+    "threads": [["root", "mid", "leaf"]]
+  },
+  {
+    "name": "messages without a Message-ID never merge with each other",
+    "messages": [
+      {"id": "a"},
+      {"id": "b"},
+      {"id": "c", "references": ["<x@y>"]},
+      {"id": "d", "message_id": "<x@y>"}
+    ],
+    "threads": [["a"], ["b"], ["c", "d"]]
+  },
+  {
+    "name": "angle brackets and spaces do not split a conversation",
+    "messages": [
+      {"id": "a", "message_id": "a@x"},
+      {"id": "b", "message_id": " <b@x> ", "references": ["  <a@x>"]}
+    ],
+    "threads": [["a", "b"]]
+  },
+  {
+    "name": "a message that references itself stays on its own",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>", "in_reply_to": "<a@x>", "references": ["<a@x>"]}
+    ],
+    "threads": [["a"]]
+  },
+  {
+    "name": "two messages that claim each other as parent do not loop",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>", "references": ["<b@x>"]},
+      {"id": "b", "message_id": "<b@x>", "references": ["<a@x>"]}
+    ],
+    "threads": [["a", "b"]]
+  },
+  {
+    "name": "a three-way reference cycle is refused, not followed",
+    "messages": [
+      {"id": "a", "message_id": "<a@x>", "references": ["<c@x>"]},
+      {"id": "b", "message_id": "<b@x>", "references": ["<a@x>"]},
+      {"id": "c", "message_id": "<c@x>", "references": ["<b@x>"]}
+    ],
+    "threads": [["a", "b", "c"]]
+  },
+  {
+    "name": "a truncated References header is corrected by a later full one",
+    "messages": [
+      {"id": "c", "message_id": "<c@x>", "references": ["<a@x>", "<c-parent-guess@x>"]},
+      {"id": "a", "message_id": "<a@x>"},
+      {"id": "b", "message_id": "<b@x>", "references": ["<a@x>"]},
+      {"id": "d", "message_id": "<d@x>", "references": ["<a@x>", "<b@x>", "<c@x>"]}
+    ],
+    "threads": [["c", "a", "b", "d"]]
+  },
+  {
+    "name": "an over-long Message-ID is ignored",
+    "messages": [
+      {"id": "a", "message_id": "<LONG>"},
+      {"id": "b", "message_id": "<b@x>", "references": ["<LONG>"]},
+      {"id": "c", "message_id": "<c@x>", "references": ["<LONG>"]}
+    ],
+    "threads": [["a"], ["b"], ["c"]]
+  },
+  {
+    "name": "separate conversations in one batch come out oldest first",
+    "messages": [
+      {"id": "x1", "message_id": "<x1@x>"},
+      {"id": "y1", "message_id": "<y1@x>"},
+      {"id": "x2", "message_id": "<x2@x>", "references": ["<x1@x>"]},
+      {"id": "y2", "message_id": "<y2@x>", "references": ["<y1@x>"]}
+    ],
+    "threads": [["x1", "x2"], ["y1", "y2"]]
+  }
+]
