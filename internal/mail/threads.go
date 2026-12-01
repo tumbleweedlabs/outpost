@@ -225,6 +225,13 @@ func (s *Service) enqueueThreadBackfill(ctx context.Context) error {
 	if s.jobs == nil {
 		return nil
 	}
+	// A database that has not reached the conversations migration yet (an
+	// upgrade test, or a restore of older data) has nothing to backfill.
+	var table string
+	if s.store.Reader().QueryRowContext(ctx,
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mail_thread_backfill'").Scan(&table) != nil {
+		return nil
+	}
 	pending, err := s.store.Queries().ListMailThreadBackfill(ctx)
 	if err != nil || len(pending) == 0 {
 		return err

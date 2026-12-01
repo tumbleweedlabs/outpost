@@ -198,3 +198,22 @@ FROM jobs
 WHERE workspace_id = sqlc.arg(workspace_id) AND kind = 'drive.s3_mutation' AND status = 'failed'
   AND json_extract(payload_json, '$.Automatic') = 1
   AND json_extract(payload_json, '$.Binding') = sqlc.arg(binding);
+
+-- name: RunQueuedJobNowByDedupeKey :many
+UPDATE jobs
+SET run_at = sqlc.arg(run_at), updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id) AND dedupe_key = sqlc.arg(dedupe_key)
+  AND status = 'queued' AND run_at > sqlc.arg(run_at)
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at;
+
+-- name: CancelQueuedJobsByDedupeKey :many
+UPDATE jobs
+SET status = 'cancelled', updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id) AND dedupe_key = sqlc.arg(dedupe_key) AND status = 'queued'
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at;
