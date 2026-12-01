@@ -58,7 +58,11 @@ export function MailRemoteSearch({ query, onFound }: { query: string; onFound: (
       if (result.hydrated > 0) onFound();
     },
   });
-  const problems = (search.data?.accounts ?? []).map(accountProblem).filter((p): p is string => p !== null);
+  const problems = (search.data?.accounts ?? [])
+    .map((account) => ({ id: account.account_id, text: accountProblem(account) }))
+    .filter((item): item is { id: string; text: string } => item.text !== null);
+  const showSummary = search.isSuccess
+    && (search.data.accounts.length === 0 || search.data.accounts.some((account) => account.status === 'searched'));
   return (
     <div className="mail-remote-search" data-testid="mail-remote-search">
       <button
@@ -73,8 +77,8 @@ export function MailRemoteSearch({ query, onFound }: { query: string; onFound: (
       </button>
       {search.isPending && <progress className="mail-remote-search-progress" aria-label="Searching the server" />}
       <div role="status" className="mail-remote-search-status">
-        {search.isSuccess && <p>{summary(search.data)}</p>}
-        {problems.map((problem) => <p key={problem} className="mail-remote-search-problem">{problem}</p>)}
+        {showSummary && <p>{summary(search.data)}</p>}
+        {problems.map((problem) => <p key={problem.id} className="mail-remote-search-problem">{problem.text}</p>)}
       </div>
       {search.isError && (
         <p role="alert" className="mail-remote-search-problem">

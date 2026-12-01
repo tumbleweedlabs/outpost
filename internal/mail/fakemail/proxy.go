@@ -193,8 +193,14 @@ func (p *proxy) rejectsCharset(line string) bool {
 	if name != "SEARCH" {
 		return false
 	}
-	fields := strings.Fields(strings.ToUpper(args))
-	return slices.Contains(fields, "CHARSET") && !slices.Contains(fields, "US-ASCII")
+	rest := strings.TrimSpace(args)
+	if strings.HasPrefix(strings.ToUpper(rest), "RETURN ") {
+		if closeIdx := strings.Index(rest, ")"); closeIdx >= 0 {
+			rest = strings.TrimSpace(rest[closeIdx+1:])
+		}
+	}
+	fields := strings.Fields(strings.ToUpper(rest))
+	return len(fields) >= 2 && fields[0] == "CHARSET" && fields[1] != "US-ASCII"
 }
 
 // refuseCharsetSearch reads the rest of the command, literals included,
