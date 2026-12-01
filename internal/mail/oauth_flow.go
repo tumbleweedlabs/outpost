@@ -221,6 +221,27 @@ func OAuthFailurePage(reason string) string {
 // page to send the User to. A new account's token waits on the grant for
 // the account to be created with it; Reconnect saves it on the account at
 // once.
+// completeMailOAuthGrant saves a sign-in's token on its grant and retires
+// the state. It reports whether this call was the one that did.
+func (s *Service) completeMailOAuthGrant(ctx context.Context, arg sqlcgen.CompleteMailOAuthGrantParams) bool {
+	var n int64
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		var err error
+		n, err = q.CompleteMailOAuthGrant(ctx, arg)
+		return err
+	})
+	return err == nil && n == 1
+}
+
+// deleteMailOAuthGrant removes a finished or abandoned sign-in. A grant left
+// behind expires by itself, so a failure here is not reported.
+func (s *Service) deleteMailOAuthGrant(ctx context.Context, workspaceID, grantID string) {
+	_ = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		_, err := q.DeleteMailOAuthGrant(ctx, sqlcgen.DeleteMailOAuthGrantParams{WorkspaceID: workspaceID, ID: grantID})
+		return err
+	})
+}
+
 func (s *Service) CompleteOAuth(ctx context.Context, cb OAuthCallback) string {
 	q := s.store.Queries()
 	grant, err := q.GetMailOAuthGrant(ctx, sqlcgen.GetMailOAuthGrantParams{WorkspaceID: cb.WorkspaceID, ID: cb.GrantID})
@@ -228,7 +249,7 @@ func (s *Service) CompleteOAuth(ctx context.Context, cb OAuthCallback) string {
 		return OAuthFailurePage("expired")
 	}
 	if cb.Error != "" || cb.Code == "" {
-		_, _ = q.DeleteMailOAuthGrant(ctx, sqlcgen.DeleteMailOAuthGrantParams{WorkspaceID: cb.WorkspaceID, ID: grant.ID})
+		s.deleteMailOAuthGrant(ctx, cb.WorkspaceID, grant.ID)
 		return OAuthFailurePage("denied")
 	}
 	verifier, err := s.crypto.DecryptForUser(ctx, cb.UserID, grant.ID, mailOAuthVerifierPurpose, grant.VerifierCipher)
@@ -269,10 +290,9 @@ func (s *Service) CompleteOAuth(ctx context.Context, cb OAuthCallback) string {
 		if err != nil {
 			return OAuthFailurePage("unavailable")
 		}
-		n, err := q.CompleteMailOAuthGrant(ctx, sqlcgen.CompleteMailOAuthGrantParams{
+		if !s.completeMailOAuthGrant(ctx, sqlcgen.CompleteMailOAuthGrantParams{
 			TokenCipher: sealed, WorkspaceID: cb.WorkspaceID, ID: grant.ID, StateHash: grant.StateHash,
-		})
-		if err != nil || n == 0 {
+		}) {
 			return OAuthFailurePage("expired")
 		}
 		return mailSettingsPath + "?" + url.Values{"oauth_grant": {grant.ID}, "provider": {grant.MailProvider}}.Encode()
@@ -280,15 +300,12 @@ func (s *Service) CompleteOAuth(ctx context.Context, cb OAuthCallback) string {
 
 	// Reconnect: retire the state first, so the same return cannot be
 	// replayed while the new sign-in is checked.
-	n, err := q.CompleteMailOAuthGrant(ctx, sqlcgen.CompleteMailOAuthGrantParams{
+	if !s.completeMailOAuthGrant(ctx, sqlcgen.CompleteMailOAuthGrantParams{
 		WorkspaceID: cb.WorkspaceID, ID: grant.ID, StateHash: grant.StateHash,
-	})
-	if err != nil || n == 0 {
+	}) {
 		return OAuthFailurePage("expired")
 	}
-	defer func() {
-		_, _ = q.DeleteMailOAuthGrant(context.WithoutCancel(ctx), sqlcgen.DeleteMailOAuthGrantParams{WorkspaceID: cb.WorkspaceID, ID: grant.ID})
-	}()
+	defer s.deleteMailOAuthGrant(context.WithoutCancel(ctx), cb.WorkspaceID, grant.ID)
 	accountID := grant.MailAccountID.String
 	if _, err := s.reconnectOAuthAccount(ctx, cb.WorkspaceID, cb.UserID, accountID, app.ID, token); err != nil {
 		reason := "refused"
