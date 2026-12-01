@@ -10,13 +10,13 @@ import (
 )
 
 const listMailAllMailConversationHeadsBefore = `-- name: ListMailAllMailConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND (?2 = '' OR m.mail_account_id = ?2)
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (?3, ?4)
+  AND (m.sort_at, m.id) < (?3, ?4)
   AND NOT EXISTS (
       SELECT 1
       FROM mail_messages n
@@ -24,19 +24,19 @@ WHERE m.workspace_id = ?1
       WHERE n.workspace_id = m.workspace_id
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
-        AND (n.received_at, n.id) > (m.received_at, m.id)
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
         AND nf.role NOT IN ('trash', 'spam')
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?5
 `
 
 type ListMailAllMailConversationHeadsBeforeParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	AccountID        interface{} `json:"account_id"`
-	BeforeReceivedAt string      `json:"before_received_at"`
-	BeforeID         string      `json:"before_id"`
-	PageSize         int64       `json:"page_size"`
+	WorkspaceID  string      `json:"workspace_id"`
+	AccountID    interface{} `json:"account_id"`
+	BeforeSortAt string      `json:"before_sort_at"`
+	BeforeID     string      `json:"before_id"`
+	PageSize     int64       `json:"page_size"`
 }
 
 // One row per conversation with a message outside Trash and Spam, at its
@@ -45,7 +45,7 @@ func (q *Queries) ListMailAllMailConversationHeadsBefore(ctx context.Context, ar
 	rows, err := q.db.QueryContext(ctx, listMailAllMailConversationHeadsBefore,
 		arg.WorkspaceID,
 		arg.AccountID,
-		arg.BeforeReceivedAt,
+		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.PageSize,
 	)
@@ -95,6 +95,8 @@ func (q *Queries) ListMailAllMailConversationHeadsBefore(ctx context.Context, ar
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -110,31 +112,31 @@ func (q *Queries) ListMailAllMailConversationHeadsBefore(ctx context.Context, ar
 }
 
 const listMailAllMailMessagesBefore = `-- name: ListMailAllMailMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND (?2 = '' OR m.mail_account_id = ?2)
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (?3, ?4)
-ORDER BY m.received_at DESC, m.id DESC
+  AND (m.sort_at, m.id) < (?3, ?4)
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?5
 `
 
 type ListMailAllMailMessagesBeforeParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	AccountID        interface{} `json:"account_id"`
-	BeforeReceivedAt string      `json:"before_received_at"`
-	BeforeID         string      `json:"before_id"`
-	PageSize         int64       `json:"page_size"`
+	WorkspaceID  string      `json:"workspace_id"`
+	AccountID    interface{} `json:"account_id"`
+	BeforeSortAt string      `json:"before_sort_at"`
+	BeforeID     string      `json:"before_id"`
+	PageSize     int64       `json:"page_size"`
 }
 
-// Every message outside Trash and Spam, on idx_mail_messages_ws_received.
+// Every message outside Trash and Spam, on idx_mail_messages_ws_sort.
 func (q *Queries) ListMailAllMailMessagesBefore(ctx context.Context, arg ListMailAllMailMessagesBeforeParams) ([]MailMessage, error) {
 	rows, err := q.db.QueryContext(ctx, listMailAllMailMessagesBefore,
 		arg.WorkspaceID,
 		arg.AccountID,
-		arg.BeforeReceivedAt,
+		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.PageSize,
 	)
@@ -184,6 +186,8 @@ func (q *Queries) ListMailAllMailMessagesBefore(ctx context.Context, arg ListMai
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -199,14 +203,14 @@ func (q *Queries) ListMailAllMailMessagesBefore(ctx context.Context, arg ListMai
 }
 
 const listMailFlaggedConversationHeadsBefore = `-- name: ListMailFlaggedConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND m.is_flagged = 1
   AND (?2 = '' OR m.mail_account_id = ?2)
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (?3, ?4)
+  AND (m.sort_at, m.id) < (?3, ?4)
   AND NOT EXISTS (
       SELECT 1
       FROM mail_messages n
@@ -215,19 +219,19 @@ WHERE m.workspace_id = ?1
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
         AND n.is_flagged = 1
-        AND (n.received_at, n.id) > (m.received_at, m.id)
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
         AND nf.role NOT IN ('trash', 'spam')
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?5
 `
 
 type ListMailFlaggedConversationHeadsBeforeParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	AccountID        interface{} `json:"account_id"`
-	BeforeReceivedAt string      `json:"before_received_at"`
-	BeforeID         string      `json:"before_id"`
-	PageSize         int64       `json:"page_size"`
+	WorkspaceID  string      `json:"workspace_id"`
+	AccountID    interface{} `json:"account_id"`
+	BeforeSortAt string      `json:"before_sort_at"`
+	BeforeID     string      `json:"before_id"`
+	PageSize     int64       `json:"page_size"`
 }
 
 // One row per conversation with a flagged message outside Trash and Spam, at
@@ -236,7 +240,7 @@ func (q *Queries) ListMailFlaggedConversationHeadsBefore(ctx context.Context, ar
 	rows, err := q.db.QueryContext(ctx, listMailFlaggedConversationHeadsBefore,
 		arg.WorkspaceID,
 		arg.AccountID,
-		arg.BeforeReceivedAt,
+		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.PageSize,
 	)
@@ -286,6 +290,8 @@ func (q *Queries) ListMailFlaggedConversationHeadsBefore(ctx context.Context, ar
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -301,24 +307,24 @@ func (q *Queries) ListMailFlaggedConversationHeadsBefore(ctx context.Context, ar
 }
 
 const listMailFlaggedMessagesBefore = `-- name: ListMailFlaggedMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
   AND m.is_flagged = 1
   AND (?2 = '' OR m.mail_account_id = ?2)
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (?3, ?4)
-ORDER BY m.received_at DESC, m.id DESC
+  AND (m.sort_at, m.id) < (?3, ?4)
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?5
 `
 
 type ListMailFlaggedMessagesBeforeParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	AccountID        interface{} `json:"account_id"`
-	BeforeReceivedAt string      `json:"before_received_at"`
-	BeforeID         string      `json:"before_id"`
-	PageSize         int64       `json:"page_size"`
+	WorkspaceID  string      `json:"workspace_id"`
+	AccountID    interface{} `json:"account_id"`
+	BeforeSortAt string      `json:"before_sort_at"`
+	BeforeID     string      `json:"before_id"`
+	PageSize     int64       `json:"page_size"`
 }
 
 // Flagged messages outside Trash and Spam, on idx_mail_messages_flagged.
@@ -326,7 +332,7 @@ func (q *Queries) ListMailFlaggedMessagesBefore(ctx context.Context, arg ListMai
 	rows, err := q.db.QueryContext(ctx, listMailFlaggedMessagesBefore,
 		arg.WorkspaceID,
 		arg.AccountID,
-		arg.BeforeReceivedAt,
+		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.PageSize,
 	)
@@ -376,6 +382,8 @@ func (q *Queries) ListMailFlaggedMessagesBefore(ctx context.Context, arg ListMai
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -391,11 +399,11 @@ func (q *Queries) ListMailFlaggedMessagesBefore(ctx context.Context, arg ListMai
 }
 
 const listMailFolderConversationHeadsBefore = `-- name: ListMailFolderConversationHeadsBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 WHERE m.workspace_id = ?1
   AND m.folder_id = ?2
-  AND (m.received_at, m.id) < (?3, ?4)
+  AND (m.sort_at, m.id) < (?3, ?4)
   AND NOT EXISTS (
       SELECT 1
       FROM mail_messages n
@@ -403,18 +411,18 @@ WHERE m.workspace_id = ?1
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
         AND n.folder_id = m.folder_id
-        AND (n.received_at, n.id) > (m.received_at, m.id)
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?5
 `
 
 type ListMailFolderConversationHeadsBeforeParams struct {
-	WorkspaceID      string `json:"workspace_id"`
-	FolderID         string `json:"folder_id"`
-	BeforeReceivedAt string `json:"before_received_at"`
-	BeforeID         string `json:"before_id"`
-	PageSize         int64  `json:"page_size"`
+	WorkspaceID  string `json:"workspace_id"`
+	FolderID     string `json:"folder_id"`
+	BeforeSortAt string `json:"before_sort_at"`
+	BeforeID     string `json:"before_id"`
+	PageSize     int64  `json:"page_size"`
 }
 
 // One row per conversation in one folder, at the conversation's newest message
@@ -424,7 +432,7 @@ func (q *Queries) ListMailFolderConversationHeadsBefore(ctx context.Context, arg
 	rows, err := q.db.QueryContext(ctx, listMailFolderConversationHeadsBefore,
 		arg.WorkspaceID,
 		arg.FolderID,
-		arg.BeforeReceivedAt,
+		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.PageSize,
 	)
@@ -474,6 +482,8 @@ func (q *Queries) ListMailFolderConversationHeadsBefore(ctx context.Context, arg
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -489,29 +499,29 @@ func (q *Queries) ListMailFolderConversationHeadsBefore(ctx context.Context, arg
 }
 
 const listMailFolderMessagesBefore = `-- name: ListMailFolderMessagesBefore :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 WHERE m.workspace_id = ?1
   AND m.folder_id = ?2
-  AND (m.received_at, m.id) < (?3, ?4)
-ORDER BY m.received_at DESC, m.id DESC
+  AND (m.sort_at, m.id) < (?3, ?4)
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?5
 `
 
 type ListMailFolderMessagesBeforeParams struct {
-	WorkspaceID      string `json:"workspace_id"`
-	FolderID         string `json:"folder_id"`
-	BeforeReceivedAt string `json:"before_received_at"`
-	BeforeID         string `json:"before_id"`
-	PageSize         int64  `json:"page_size"`
+	WorkspaceID  string `json:"workspace_id"`
+	FolderID     string `json:"folder_id"`
+	BeforeSortAt string `json:"before_sort_at"`
+	BeforeID     string `json:"before_id"`
+	PageSize     int64  `json:"page_size"`
 }
 
-// One folder's messages older than the bound, on idx_mail_messages_folder_received.
+// One folder's messages older than the bound, on idx_mail_messages_folder_sort.
 func (q *Queries) ListMailFolderMessagesBefore(ctx context.Context, arg ListMailFolderMessagesBeforeParams) ([]MailMessage, error) {
 	rows, err := q.db.QueryContext(ctx, listMailFolderMessagesBefore,
 		arg.WorkspaceID,
 		arg.FolderID,
-		arg.BeforeReceivedAt,
+		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.PageSize,
 	)
@@ -561,6 +571,8 @@ func (q *Queries) ListMailFolderMessagesBefore(ctx context.Context, arg ListMail
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -595,7 +607,7 @@ type ListMailUnifiedFoldersParams struct {
 }
 
 // Unified views: lists that read mail from every Mail Account of a Workspace.
-// Each list is newest first and keyset-paginated on (received_at, id), which
+// Each list is newest first and keyset-paginated on (sort_at, id), which
 // is unique across accounts, so a page never skips or repeats a row when
 // accounts interleave. Every query takes a "before" bound; the first page
 // passes a bound above every row.

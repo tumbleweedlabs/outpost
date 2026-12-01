@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -208,4 +209,55 @@ func (s *Service) deleteLocalFolder(ctx context.Context, workspaceID string, acc
 	}
 	s.notifyChanges(changes)
 	return nil
+}
+
+// ensureLocalSnoozedFolder gives a local account its Snoozed folder in
+// Outpost, since there is no server to create it on. A folder the User
+// already named Snoozed, with no other role, becomes it.
+func (s *Service) ensureLocalSnoozedFolder(ctx context.Context, workspaceID, accountID string) error {
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		folderID, err := id.New(id.PrefixMailFolder)
+		if err != nil {
+			return err
+		}
+		_, err = q.CreateLocalMailFolder(ctx, sqlcgen.CreateLocalMailFolderParams{
+			ID:            folderID,
+			WorkspaceID:   workspaceID,
+			MailAccountID: accountID,
+			ImapName:      snoozedFolderName,
+			DisplayName:   snoozedFolderName,
+			Role:          RoleSnoozed,
+			CreatedAt:     nowStr,
+			UpdatedAt:     nowStr,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			folders, err := q.ListMailFoldersForAccount(ctx, sqlcgen.ListMailFoldersForAccountParams{
+				WorkspaceID: workspaceID, MailAccountID: accountID,
+			})
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(folders, func(f sqlcgen.MailFolder) bool { return f.ImapName == snoozedFolderName })
+			if i < 0 || folders[i].Role != "" && folders[i].Role != RoleSnoozed {
+				return &SnoozedFolderCreateError{Err: errors.New("a folder named Snoozed already has another role")}
+			}
+			folderID = folders[i].ID
+			err = q.SetMailFolderRole(ctx, sqlcgen.SetMailFolderRoleParams{
+				Role: RoleSnoozed, UpdatedAt: nowStr, WorkspaceID: workspaceID, ID: folderID,
+			})
+		}
+		if err != nil {
+			return err
+		}
+		_, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_folder",
+			ResourceID:   folderID,
+			ParentID:     accountID,
+			Op:           wsync.OpUpsert,
+		})
+		return err
+	})
 }

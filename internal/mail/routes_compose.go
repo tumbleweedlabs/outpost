@@ -20,13 +20,14 @@ const (
 // mailDraftBody is what the composer saves. Addresses may be half typed: they
 // are checked when the draft is sent, not while it is saved.
 type mailDraftBody struct {
-	AccountID string        `json:"account_id" minLength:"1" maxLength:"64" doc:"Mail Account the draft sends from (mac_...)."`
-	To        []MailAddress `json:"to,omitempty" maxItems:"500"`
-	Cc        []MailAddress `json:"cc,omitempty" maxItems:"500"`
-	Bcc       []MailAddress `json:"bcc,omitempty" maxItems:"500"`
-	Subject   string        `json:"subject,omitempty" maxLength:"998"`
-	BodyHTML  string        `json:"body_html,omitempty" doc:"The composer's HTML. The server cleans it when the message is sent."`
-	QuoteHTML string        `json:"quote_html,omitempty" doc:"The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it."`
+	AccountID  string        `json:"account_id" minLength:"1" maxLength:"64" doc:"Mail Account the draft sends from (mac_...)."`
+	IdentityID string        `json:"identity_id,omitempty" maxLength:"64" doc:"The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address."`
+	To         []MailAddress `json:"to,omitempty" maxItems:"500"`
+	Cc         []MailAddress `json:"cc,omitempty" maxItems:"500"`
+	Bcc        []MailAddress `json:"bcc,omitempty" maxItems:"500"`
+	Subject    string        `json:"subject,omitempty" maxLength:"998"`
+	BodyHTML   string        `json:"body_html,omitempty" doc:"The composer's HTML. The server cleans it when the message is sent."`
+	QuoteHTML  string        `json:"quote_html,omitempty" doc:"The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it."`
 
 	SourceMessageID string `json:"source_message_id,omitempty" maxLength:"64" doc:"Creating a reply or forward: the message it answers (msg_...), from the reply seed. The server sets In-Reply-To and References from it. Ignored on update."`
 	SourceKind      string `json:"source_kind,omitempty" enum:"reply,reply_all,forward" doc:"Creating a reply or forward: which one. Ignored on update."`
@@ -45,7 +46,7 @@ func attachmentRefsParam(refs []DraftAttachmentRef) *[]DraftAttachmentRef {
 
 func (b mailDraftBody) params() DraftParams {
 	return DraftParams{
-		AccountID: b.AccountID, To: b.To, Cc: b.Cc, Bcc: b.Bcc, Subject: b.Subject, BodyHTML: b.BodyHTML,
+		AccountID: b.AccountID, IdentityID: b.IdentityID, To: b.To, Cc: b.Cc, Bcc: b.Bcc, Subject: b.Subject, BodyHTML: b.BodyHTML,
 		QuoteHTML: b.QuoteHTML, SourceMessageID: b.SourceMessageID, SourceKind: b.SourceKind,
 		Attachments: attachmentRefsParam(b.Attachments), PlainText: b.PlainText, BodyText: b.BodyText,
 	}

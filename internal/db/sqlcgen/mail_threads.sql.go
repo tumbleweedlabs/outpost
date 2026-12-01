@@ -145,7 +145,7 @@ func (q *Queries) InsertMailMessageRef(ctx context.Context, arg InsertMailMessag
 }
 
 const listMailConversationHeads = `-- name: ListMailConversationHeads :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -159,8 +159,8 @@ WHERE m.workspace_id = ?1
   )
   AND (
       ?5 = ''
-      OR m.received_at < ?5
-      OR (m.received_at = ?5 AND m.id < ?6)
+      OR m.sort_at < ?5
+      OR (m.sort_at = ?5 AND m.id < ?6)
   )
   AND NOT EXISTS (
       SELECT 1
@@ -169,7 +169,7 @@ WHERE m.workspace_id = ?1
       WHERE n.workspace_id = m.workspace_id
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
-        AND (n.received_at > m.received_at OR (n.received_at = m.received_at AND n.id > m.id))
+        AND (n.sort_at > m.sort_at OR (n.sort_at = m.sort_at AND n.id > m.id))
         AND (?2 = '' OR n.mail_account_id = ?2)
         AND (?3 = '' OR n.folder_id = ?3)
         AND (
@@ -179,29 +179,29 @@ WHERE m.workspace_id = ?1
             OR (?4 = 'all_mail' AND nf.role NOT IN ('trash', 'spam'))
         )
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT ?7
 `
 
 type ListMailConversationHeadsParams struct {
-	WorkspaceID      string      `json:"workspace_id"`
-	AccountID        interface{} `json:"account_id"`
-	FolderID         interface{} `json:"folder_id"`
-	ViewFilter       interface{} `json:"view_filter"`
-	CursorReceivedAt interface{} `json:"cursor_received_at"`
-	CursorID         string      `json:"cursor_id"`
-	PageSize         int64       `json:"page_size"`
+	WorkspaceID  string      `json:"workspace_id"`
+	AccountID    interface{} `json:"account_id"`
+	FolderID     interface{} `json:"folder_id"`
+	ViewFilter   interface{} `json:"view_filter"`
+	CursorSortAt interface{} `json:"cursor_sort_at"`
+	CursorID     string      `json:"cursor_id"`
+	PageSize     int64       `json:"page_size"`
 }
 
 // One row per conversation in a folder or view: the conversation's newest
-// message there. Keyset pagination runs over (received_at, id) of that message.
+// message there. Keyset pagination runs over (sort_at, id) of that message.
 func (q *Queries) ListMailConversationHeads(ctx context.Context, arg ListMailConversationHeadsParams) ([]MailMessage, error) {
 	rows, err := q.db.QueryContext(ctx, listMailConversationHeads,
 		arg.WorkspaceID,
 		arg.AccountID,
 		arg.FolderID,
 		arg.ViewFilter,
-		arg.CursorReceivedAt,
+		arg.CursorSortAt,
 		arg.CursorID,
 		arg.PageSize,
 	)
@@ -251,6 +251,8 @@ func (q *Queries) ListMailConversationHeads(ctx context.Context, arg ListMailCon
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.Modseq,
+			&i.ResurfacedAt,
+			&i.SortAt,
 		); err != nil {
 			return nil, err
 		}
@@ -266,7 +268,7 @@ func (q *Queries) ListMailConversationHeads(ctx context.Context, arg ListMailCon
 }
 
 const listMailConversationMessages = `-- name: ListMailConversationMessages :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, f.role AS folder_role
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -349,6 +351,8 @@ func (q *Queries) ListMailConversationMessages(ctx context.Context, arg ListMail
 			&i.MailMessage.CreatedAt,
 			&i.MailMessage.UpdatedAt,
 			&i.MailMessage.Modseq,
+			&i.MailMessage.ResurfacedAt,
+			&i.MailMessage.SortAt,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err

@@ -40,7 +40,7 @@ func (q *Queries) GetMailMessageIDAt(ctx context.Context, arg GetMailMessageIDAt
 }
 
 const listMailTriageMessagesByIDs = `-- name: ListMailTriageMessagesByIDs :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, f.role AS folder_role
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -117,6 +117,8 @@ func (q *Queries) ListMailTriageMessagesByIDs(ctx context.Context, arg ListMailT
 			&i.MailMessage.CreatedAt,
 			&i.MailMessage.UpdatedAt,
 			&i.MailMessage.Modseq,
+			&i.MailMessage.ResurfacedAt,
+			&i.MailMessage.SortAt,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err
@@ -133,7 +135,7 @@ func (q *Queries) ListMailTriageMessagesByIDs(ctx context.Context, arg ListMailT
 }
 
 const listMailTriageMessagesByThreads = `-- name: ListMailTriageMessagesByThreads :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, f.role AS folder_role
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq, m.resurfaced_at, m.sort_at, f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -212,6 +214,8 @@ func (q *Queries) ListMailTriageMessagesByThreads(ctx context.Context, arg ListM
 			&i.MailMessage.CreatedAt,
 			&i.MailMessage.UpdatedAt,
 			&i.MailMessage.Modseq,
+			&i.MailMessage.ResurfacedAt,
+			&i.MailMessage.SortAt,
 			&i.FolderRole,
 		); err != nil {
 			return nil, err
@@ -398,7 +402,7 @@ SET flags_json = ?1,
     updated_at = ?4
 WHERE workspace_id = ?5
   AND id = ?6
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq, resurfaced_at, sort_at
 `
 
 type UpdateMailMessageLocalFlagsParams struct {
@@ -460,6 +464,8 @@ func (q *Queries) UpdateMailMessageLocalFlags(ctx context.Context, arg UpdateMai
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Modseq,
+		&i.ResurfacedAt,
+		&i.SortAt,
 	)
 	return i, err
 }

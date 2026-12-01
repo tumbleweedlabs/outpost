@@ -28,6 +28,10 @@ export async function openReply(message: ReplySource, kind: ReplyKind, threadID:
   const seed = await getReplySeed(message.id, kind);
   return openCompose({
     accountID: seed.account_id,
+    identityID: seed.identity_id,
+    // The identity's signature, above the quote, when it adds one to replies.
+    bodyHTML: seed.body_html,
+    bodyText: seed.body_text,
     to: (seed.to ?? []).map(fromAddress),
     cc: (seed.cc ?? []).map(fromAddress),
     subject: seed.subject,

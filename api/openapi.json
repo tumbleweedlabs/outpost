@@ -1935,6 +1935,46 @@
         ],
         "type": "object"
       },
+      "CreateMailIdentityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "The Mail Account that sends as this address (mac_...).",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "display_name": {
+            "description": "The From name. Empty sends with the User's own display name.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "email": {
+            "description": "The From address. The account's mail server must let it send as this address.",
+            "maxLength": 320,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reply_to": {
+            "description": "The Reply-To address, or empty for none.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "signature_html": {
+            "description": "The signature as HTML. It is cleaned like a composed body.",
+            "type": "string"
+          },
+          "signature_on_replies": {
+            "description": "Also add the signature to replies and forwards. Defaults to true.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "account_id",
+          "email"
+        ],
+        "type": "object"
+      },
       "CreateNoteInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -4172,6 +4212,10 @@
           "received_at": {
             "type": "string"
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -4180,6 +4224,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -4214,6 +4266,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -4271,8 +4324,20 @@
               "null"
             ]
           },
+          "resurfaced_at": {
+            "description": "When the conversation last came back from Snooze.",
+            "type": "string"
+          },
           "snippet": {
             "description": "Preview of the newest message in the folder or view.",
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When the conversation comes back to the Inbox, while it is snoozed.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later.",
             "type": "string"
           },
           "subject": {
@@ -4296,7 +4361,8 @@
           "is_flagged",
           "has_attachments",
           "latest_at",
-          "latest_message_id"
+          "latest_message_id",
+          "sort_at"
         ],
         "type": "object"
       },
@@ -4387,6 +4453,11 @@
               "array",
               "null"
             ]
+          },
+          "identity_id": {
+            "description": "The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address.",
+            "maxLength": 64,
+            "type": "string"
           },
           "plain_text": {
             "description": "Send body_text as text/plain only. Left out, a new draft takes the account's plain_text_default and a saved one keeps its mode.",
@@ -4498,6 +4569,10 @@
             "description": "Draft identifier (drf_...).",
             "type": "string"
           },
+          "identity_id": {
+            "description": "The Sending Identity the draft sends as (sid_...). Empty, or one removed since, sends as the account's own address.",
+            "type": "string"
+          },
           "plain_text": {
             "description": "The message is plain text: body_text is sent as text/plain only, and body_html is not used.",
             "type": "boolean"
@@ -4539,6 +4614,7 @@
         "required": [
           "id",
           "account_id",
+          "identity_id",
           "to",
           "cc",
           "bcc",
@@ -4794,6 +4870,89 @@
         "required": [
           "name",
           "value"
+        ],
+        "type": "object"
+      },
+      "MailIdentityListOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MailIdentityResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "MailIdentityResource": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "The Mail Account that sends as this address (mac_...).",
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "display_name": {
+            "description": "The From name. Empty sends with the User's own display name.",
+            "type": "string"
+          },
+          "email": {
+            "description": "The From address.",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Identity identifier (sid_...).",
+            "type": "string"
+          },
+          "is_primary": {
+            "description": "The account's own address. It can't be removed and its email can't change.",
+            "type": "boolean"
+          },
+          "reply_to": {
+            "description": "The Reply-To address, or empty for none.",
+            "type": "string"
+          },
+          "signature_html": {
+            "description": "The signature, cleaned like a composed body.",
+            "type": "string"
+          },
+          "signature_on_replies": {
+            "description": "Also add the signature to replies and forwards, not only new messages.",
+            "type": "boolean"
+          },
+          "signature_text": {
+            "description": "The signature as plain text, for plain-text messages.",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "email",
+          "display_name",
+          "reply_to",
+          "signature_html",
+          "signature_text",
+          "signature_on_replies",
+          "is_primary",
+          "etag",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -5074,7 +5233,8 @@
               "flagged",
               "drafts",
               "sent",
-              "all_mail"
+              "all_mail",
+              "snoozed"
             ],
             "type": "string"
           }
@@ -5214,6 +5374,10 @@
               "null"
             ]
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -5222,6 +5386,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -5267,6 +5439,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -5418,6 +5591,10 @@
           "received_at": {
             "type": "string"
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -5426,6 +5603,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -5459,6 +5644,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -5693,7 +5879,7 @@
         "additionalProperties": false,
         "properties": {
           "account_id": {
-            "description": "The Mail Account that received the message (mac_...). The reply starts from it.",
+            "description": "The Mail Account the reply starts from (mac_...): the one whose address the message was sent to, else the one that received it.",
             "type": "string"
           },
           "attachments": {
@@ -5703,6 +5889,14 @@
             },
             "type": "array"
           },
+          "body_html": {
+            "description": "What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty.",
+            "type": "string"
+          },
+          "body_text": {
+            "description": "What the reply's body starts with in plain text: the signature after a \"-- \" line, or empty.",
+            "type": "string"
+          },
           "cc": {
             "items": {
               "$ref": "#/components/schemas/MailAddress"
@@ -5711,6 +5905,10 @@
               "array",
               "null"
             ]
+          },
+          "identity_id": {
+            "description": "The Sending Identity the reply starts from (sid_...): the address the message was sent to, else the account's own.",
+            "type": "string"
           },
           "quote_html": {
             "description": "The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts.",
@@ -5743,13 +5941,16 @@
         },
         "required": [
           "account_id",
+          "identity_id",
           "to",
           "cc",
           "subject",
           "quote_html",
           "source_message_id",
           "source_kind",
-          "attachments"
+          "attachments",
+          "body_html",
+          "body_text"
         ],
         "type": "object"
       },
@@ -5804,6 +6005,10 @@
           "received_at": {
             "type": "string"
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -5812,6 +6017,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -5851,6 +6064,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -5898,6 +6112,130 @@
           "next_cursor",
           "has_more"
         ],
+        "type": "object"
+      },
+      "MailSnoozeCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_count": {
+            "description": "Snoozed conversations, as the Snoozed view lists them with conversations on.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "message_count": {
+            "description": "Snoozed messages, as the Snoozed view lists them with conversations off.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversation_count",
+          "message_count"
+        ],
+        "type": "object"
+      },
+      "MailSnoozeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_ids": {
+            "description": "Conversations to snooze (thr_...). Only their messages in folder_id or view move.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "folder_id": {
+            "description": "The folder the User is looking at (mfl_...), which scopes conversation_ids.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "message_ids": {
+            "description": "Messages to snooze (msg_...). Each one's whole conversation wakes together.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.",
+            "enum": [
+              "all_inboxes",
+              "flagged",
+              "drafts",
+              "sent",
+              "all_mail",
+              "snoozed"
+            ],
+            "type": "string"
+          },
+          "wake_at": {
+            "description": "When the conversations come back to the Inbox. Must be in the future. Snoozed mail takes the new time.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wake_at"
+        ],
+        "type": "object"
+      },
+      "MailSnoozeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "message_ids": {
+            "description": "Every stored message (msg_...) now snoozed, moved or with a changed wake time.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "wake_at": {
+            "description": "When the conversations come back to the Inbox.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_ids"
+        ],
+        "type": "object"
+      },
+      "MailUnsnoozeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_ids": {
+            "description": "Snoozed conversations (thr_...).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message_ids": {
+            "description": "Snoozed messages (msg_...); each one's conversation comes back.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "MasterKeyBackupOutputBody": {
@@ -11496,6 +11834,33 @@
           "retention_days",
           "delete_on_empty_trash"
         ],
+        "type": "object"
+      },
+      "UpdateMailIdentityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "email": {
+            "description": "The From address. The primary identity's address can't change.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "reply_to": {
+            "description": "An empty value removes the Reply-To.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "signature_html": {
+            "description": "An empty value removes the signature.",
+            "type": "string"
+          },
+          "signature_on_replies": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "UpdateMailMessageInputBody": {
@@ -27918,7 +28283,8 @@
                 "flagged",
                 "drafts",
                 "sent",
-                "all_mail"
+                "all_mail",
+                "snoozed"
               ],
               "type": "string"
             }
@@ -30401,6 +30767,619 @@
         ]
       }
     },
+    "/api/v1/mail/identities": {
+      "get": {
+        "operationId": "listMailIdentities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIdentityListOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List every Sending Identity of the Workspace's Mail Accounts, each account's own address first",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "post": {
+        "operationId": "createMailIdentity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMailIdentityBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIdentityResource"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Add an address a Mail Account sends as",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/identities/{id}": {
+      "delete": {
+        "operationId": "deleteMailIdentity",
+        "parameters": [
+          {
+            "description": "Identity identifier (sid_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Identity identifier (sid_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional ETag; when set, the identity is only removed if it still matches.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional ETag; when set, the identity is only removed if it still matches.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Remove a Sending Identity. The account's own address can't be removed",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "patch": {
+        "operationId": "updateMailIdentity",
+        "parameters": [
+          {
+            "description": "Identity identifier (sid_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Identity identifier (sid_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The identity's current ETag. Required: a change without it is refused with 428.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The identity's current ETag. Required: a change without it is refused with 428.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMailIdentityBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIdentityResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change a Sending Identity. If-Match is required",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/messages": {
       "get": {
         "operationId": "listMailMessages",
@@ -30439,7 +31418,8 @@
                 "flagged",
                 "drafts",
                 "sent",
-                "all_mail"
+                "all_mail",
+                "snoozed"
               ],
               "type": "string"
             }
@@ -35394,6 +36374,434 @@
           }
         ],
         "summary": "Search the mail servers and copy older matching mail into the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/snoozes": {
+      "post": {
+        "operationId": "snoozeMail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSnoozeResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Snooze mail conversations until a set time, or change when snoozed ones come back",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/snoozes/counts": {
+      "get": {
+        "operationId": "getMailSnoozeCounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSnoozeCounts"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Count the snoozed mail the Snoozed view lists",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/snoozes/wake": {
+      "post": {
+        "operationId": "wakeSnoozedMail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailUnsnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailMessageActionResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Bring snoozed mail conversations back to the Inbox now",
         "tags": [
           "Mail"
         ]

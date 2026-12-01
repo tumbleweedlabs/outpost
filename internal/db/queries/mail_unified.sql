@@ -1,5 +1,5 @@
 -- Unified views: lists that read mail from every Mail Account of a Workspace.
--- Each list is newest first and keyset-paginated on (received_at, id), which
+-- Each list is newest first and keyset-paginated on (sort_at, id), which
 -- is unique across accounts, so a page never skips or repeats a row when
 -- accounts interleave. Every query takes a "before" bound; the first page
 -- passes a bound above every row.
@@ -18,13 +18,13 @@ WHERE f.workspace_id = sqlc.arg(workspace_id)
 ORDER BY f.id;
 
 -- name: ListMailFolderMessagesBefore :many
--- One folder's messages older than the bound, on idx_mail_messages_folder_received.
+-- One folder's messages older than the bound, on idx_mail_messages_folder_sort.
 SELECT m.*
 FROM mail_messages m
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND m.folder_id = sqlc.arg(folder_id)
-  AND (m.received_at, m.id) < (sqlc.arg(before_received_at), sqlc.arg(before_id))
-ORDER BY m.received_at DESC, m.id DESC
+  AND (m.sort_at, m.id) < (sqlc.arg(before_sort_at), sqlc.arg(before_id))
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailFolderConversationHeadsBefore :many
@@ -35,7 +35,7 @@ SELECT m.*
 FROM mail_messages m
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND m.folder_id = sqlc.arg(folder_id)
-  AND (m.received_at, m.id) < (sqlc.arg(before_received_at), sqlc.arg(before_id))
+  AND (m.sort_at, m.id) < (sqlc.arg(before_sort_at), sqlc.arg(before_id))
   AND NOT EXISTS (
       SELECT 1
       FROM mail_messages n
@@ -43,21 +43,21 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
         AND n.folder_id = m.folder_id
-        AND (n.received_at, n.id) > (m.received_at, m.id)
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailAllMailMessagesBefore :many
--- Every message outside Trash and Spam, on idx_mail_messages_ws_received.
+-- Every message outside Trash and Spam, on idx_mail_messages_ws_sort.
 SELECT m.*
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND (sqlc.arg(account_id) = '' OR m.mail_account_id = sqlc.arg(account_id))
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (sqlc.arg(before_received_at), sqlc.arg(before_id))
-ORDER BY m.received_at DESC, m.id DESC
+  AND (m.sort_at, m.id) < (sqlc.arg(before_sort_at), sqlc.arg(before_id))
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailAllMailConversationHeadsBefore :many
@@ -69,7 +69,7 @@ JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND (sqlc.arg(account_id) = '' OR m.mail_account_id = sqlc.arg(account_id))
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (sqlc.arg(before_received_at), sqlc.arg(before_id))
+  AND (m.sort_at, m.id) < (sqlc.arg(before_sort_at), sqlc.arg(before_id))
   AND NOT EXISTS (
       SELECT 1
       FROM mail_messages n
@@ -77,10 +77,10 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
       WHERE n.workspace_id = m.workspace_id
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
-        AND (n.received_at, n.id) > (m.received_at, m.id)
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
         AND nf.role NOT IN ('trash', 'spam')
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailFlaggedMessagesBefore :many
@@ -92,8 +92,8 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND m.is_flagged = 1
   AND (sqlc.arg(account_id) = '' OR m.mail_account_id = sqlc.arg(account_id))
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (sqlc.arg(before_received_at), sqlc.arg(before_id))
-ORDER BY m.received_at DESC, m.id DESC
+  AND (m.sort_at, m.id) < (sqlc.arg(before_sort_at), sqlc.arg(before_id))
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: ListMailFlaggedConversationHeadsBefore :many
@@ -106,7 +106,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
   AND m.is_flagged = 1
   AND (sqlc.arg(account_id) = '' OR m.mail_account_id = sqlc.arg(account_id))
   AND f.role NOT IN ('trash', 'spam')
-  AND (m.received_at, m.id) < (sqlc.arg(before_received_at), sqlc.arg(before_id))
+  AND (m.sort_at, m.id) < (sqlc.arg(before_sort_at), sqlc.arg(before_id))
   AND NOT EXISTS (
       SELECT 1
       FROM mail_messages n
@@ -115,8 +115,8 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
         AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
         AND n.is_flagged = 1
-        AND (n.received_at, n.id) > (m.received_at, m.id)
+        AND (n.sort_at, n.id) > (m.sort_at, m.id)
         AND nf.role NOT IN ('trash', 'spam')
   )
-ORDER BY m.received_at DESC, m.id DESC
+ORDER BY m.sort_at DESC, m.id DESC
 LIMIT sqlc.arg(page_size);

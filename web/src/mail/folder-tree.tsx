@@ -134,11 +134,13 @@ export function MailFolderTree({
       const branchID = `mail-folder-branch-${folder.id}`;
       const expanded = isExpanded(folder.id);
       const count = folder.unread_count > 0 ? <span className="mail-nav-count">{folder.unread_count}</span> : null;
-      // Only a folder of the dragged messages' own account takes them.
+      // Only a folder of the dragged messages' own account takes them, and
+      // Snoozed takes mail only through Snooze.
       const takesDrop =
         !!manage &&
         manage.dragAccountID === folder.account_id &&
         folder.selectable &&
+        folder.role !== 'snoozed' &&
         folder.id !== manage.dragFromFolderID;
       const takesChecked =
         !!manage &&
