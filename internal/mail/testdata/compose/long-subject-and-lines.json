@@ -1,0 +1,14 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "A very long subject line that keeps going well past the seventy-eight character folding limit so the writer has to fold it across several lines without losing a single word of it",
+    "html": "<p>This paragraph is one long line with no breaks at all, written so that the quoted-printable encoder has to wrap it with soft line breaks because it is far longer than seventy-six characters, and then some more words to make sure it wraps more than once over the course of the line.</p>"
+  },
+  "want": {
+    "subject": "A very long subject line that keeps going well past the seventy-eight character folding limit so the writer has to fold it across several lines without losing a single word of it",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "This paragraph is one long line with no breaks at all, written so that the quoted-printable encoder has to wrap it with soft line breaks because it is far longer than seventy-six characters, and then some more words to make sure it wraps more than once over the course of the line."
+  }
+}

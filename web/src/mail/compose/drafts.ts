@@ -1,0 +1,103 @@
+import { apiClient } from '../../api/client';
+import { requireData, checkResponse } from '../../api/result';
+import type { components } from '../../api/schema';
+import { addressOf } from './recipient-field';
+
+export type MailDraft = components['schemas']['MailDraftResource'];
+export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
+type MailAddress = components['schemas']['MailAddress'];
+
+// What the sheet edits. Recipients are the chip strings the user typed:
+// `jane@example.com` or `"Jane Doe" <jane@example.com>`.
+export interface ComposeFields {
+  accountID: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  subject: string;
+  bodyHTML: string;
+}
+
+// The stored draft the sheet is writing to, and the version it last saw.
+export interface DraftRef {
+  id: string;
+  etag: string;
+}
+
+export function toAddress(entry: string): MailAddress {
+  const address = addressOf(entry);
+  const name = entry.endsWith('>') ? entry.slice(0, entry.lastIndexOf('<')).trim().replace(/^"(.*)"$/u, '$1').trim() : '';
+  return name ? { name, address } : { address };
+}
+
+export function fromAddress({ name, address }: MailAddress): string {
+  if (!name) return address;
+  return /[",;<>@]/u.test(name) ? `"${name.replaceAll('"', '')}" <${address}>` : `${name} <${address}>`;
+}
+
+export function fieldsFromDraft(draft: MailDraft): ComposeFields {
+  return {
+    accountID: draft.account_id,
+    to: (draft.to ?? []).map(fromAddress),
+    cc: (draft.cc ?? []).map(fromAddress),
+    bcc: (draft.bcc ?? []).map(fromAddress),
+    subject: draft.subject,
+    bodyHTML: draft.body_html,
+  };
+}
+
+// An editor with nothing typed still holds an empty paragraph.
+export function isBlank(fields: ComposeFields): boolean {
+  const text = fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
+  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text;
+}
+
+function draftBody(fields: ComposeFields) {
+  return {
+    account_id: fields.accountID,
+    to: fields.to.map(toAddress),
+    cc: fields.cc.map(toAddress),
+    bcc: fields.bcc.map(toAddress),
+    subject: fields.subject,
+    body_html: fields.bodyHTML,
+  };
+}
+
+export async function getDraft(id: string): Promise<MailDraft> {
+  return requireData(await apiClient.GET('/api/v1/mail/drafts/{id}', { params: { path: { id } } }));
+}
+
+// saveDraft creates the draft on its first save and overwrites it after that.
+// The overwrite carries the version it last saw, so a stale window never
+// replaces a newer save.
+export async function saveDraft(ref: DraftRef | null, fields: ComposeFields): Promise<MailDraft> {
+  if (!ref) {
+    return requireData(await apiClient.POST('/api/v1/mail/drafts', { body: draftBody(fields) }));
+  }
+  return requireData(await apiClient.PUT('/api/v1/mail/drafts/{id}', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
+    body: draftBody(fields),
+  }));
+}
+
+// deleteDraft carries the version it last saw, so discarding a stale copy
+// never deletes a newer save from another window.
+export async function deleteDraft(ref: DraftRef): Promise<void> {
+  const result = await apiClient.DELETE('/api/v1/mail/drafts/{id}', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
+  });
+  if (result.response.status === 404) return;
+  checkResponse(result);
+}
+
+// sendDraft hands the saved draft to the Outbox. The same key on a retried
+// request returns the same Outbox entry, so a flaky network never sends twice.
+export async function sendDraft(ref: DraftRef, idempotencyKey: string): Promise<MailOutboxEntry> {
+  return requireData(await apiClient.POST('/api/v1/mail/drafts/{id}/send', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag, 'Idempotency-Key': idempotencyKey } },
+  }));
+}
+
+export async function getOutboxEntry(id: string): Promise<MailOutboxEntry> {
+  return requireData(await apiClient.GET('/api/v1/mail/outbox/{id}', { params: { path: { id } } }));
+}

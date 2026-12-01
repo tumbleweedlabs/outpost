@@ -8,6 +8,9 @@ export type MailFolder = components['schemas']['MailFolderResource'];
 export type MailMessageSummary = components['schemas']['MailMessageSummary'];
 export type MailMessageDetail = components['schemas']['MailMessageDetail'];
 export type MailMessageSource = components['schemas']['MailMessageSourceResource'];
+export type MailConversationSummary = components['schemas']['MailConversationSummary'];
+export type MailConversation = components['schemas']['MailConversation'];
+export type MailConversationMessage = components['schemas']['MailConversationMessage'];
 export type MailAddress = components['schemas']['MailAddress'];
 export type MailFolderRole = components['schemas']['MailFolderRoleResource'];
 export type MailFolderRoleChoice = components['schemas']['FolderRoleChoice'];
@@ -25,6 +28,10 @@ export const mailFolderRolesKey = (userID: string, accountID: string) =>
   ['mail', userID, 'folder-roles', accountID] as const;
 export const mailMessagesKey = (userID: string, filter: MailMessageFilter) =>
   ['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const;
+export const mailConversationsKey = (userID: string, filter: MailMessageFilter) =>
+  ['mail', userID, 'conversations', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const;
+export const mailConversationKey = (userID: string, threadID: string, includeTrash: boolean) =>
+  ['mail', userID, 'conversation', threadID, includeTrash ? 'with-trash' : 'without-trash'] as const;
 export const mailMessageKey = (userID: string, messageID: string) =>
   ['mail', userID, 'message', messageID] as const;
 export const mailMessageSourceKey = (userID: string, messageID: string) =>
@@ -114,6 +121,75 @@ export function useMailMessages(userID: string, filter: MailMessageFilter, enabl
   });
 }
 
+/** Conversations with a message in a folder or view, newest first. */
+export function useMailConversations(userID: string, filter: MailMessageFilter, enabled = true) {
+  const limit = filter.limit ?? 50;
+  return useInfiniteQuery({
+    queryKey: mailConversationsKey(userID, filter),
+    enabled,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) => {
+      return requireData(
+        await apiClient.GET('/api/v1/mail/conversations', {
+          signal,
+          params: {
+            query: {
+              account_id: filter.accountID || undefined,
+              folder_id: filter.folderID || undefined,
+              view: filter.folderID ? undefined : (filter.view ?? 'all_inboxes'),
+              cursor: pageParam,
+              limit,
+            },
+          },
+        }),
+      );
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+  });
+}
+
+/** Every message of one conversation, newest first. */
+export function useMailConversation(userID: string, threadID: string | null, includeTrash: boolean) {
+  return useQuery({
+    queryKey: mailConversationKey(userID, threadID ?? '', includeTrash),
+    enabled: !!threadID,
+    queryFn: async ({ signal }) => {
+      return requireData(
+        await apiClient.GET('/api/v1/mail/conversations/{id}', {
+          signal,
+          params: { path: { id: threadID! }, query: { include_trash: includeTrash || undefined } },
+        }),
+      );
+    },
+  });
+}
+
+/** Marks several stored messages read or unread, such as every copy of every message in a conversation. */
+export function useUpdateMailMessagesRead(userID: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ ids, isRead }: { ids: string[]; isRead: boolean }) => {
+      return Promise.all(
+        ids.map(async (id) =>
+          requireData(
+            await apiClient.PATCH('/api/v1/mail/messages/{id}', {
+              params: { path: { id } },
+              body: { is_read: isRead },
+            }),
+          ),
+        ),
+      );
+    },
+    onSettled: (updated) => {
+      for (const message of updated ?? []) queryClient.setQueryData(mailMessageKey(userID, message.id), message);
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+    },
+  });
+}
+
 export function useMailMessage(userID: string, messageID: string | null) {
   return useQuery({
     queryKey: mailMessageKey(userID, messageID ?? ''),
@@ -174,6 +250,8 @@ export function useUpdateMailMessageRead(userID: string) {
     onSuccess: (updated) => {
       queryClient.setQueryData(mailMessageKey(userID, updated.id), updated);
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversations'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
       void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
     },
   });

@@ -1,0 +1,17 @@
+{
+  "input": {
+    "from": {"name": "Zoë Ångström", "address": "zoe@example.test"},
+    "to": [{"name": "José Müller", "address": "jose@example.test"}, {"name": "山田 太郎", "address": "taro@example.test"}],
+    "cc": [{"name": "Ελένη", "address": "eleni@example.test"}],
+    "subject": "Café meeting — 会議の件 🚀",
+    "html": "<p>Grüße aus Zürich! 日本語のテキストです。 👋</p>"
+  },
+  "want": {
+    "subject": "Café meeting — 会議の件 🚀",
+    "from": ["Zoë Ångström <zoe@example.test>"],
+    "to": ["José Müller <jose@example.test>", "山田 太郎 <taro@example.test>"],
+    "cc": ["Ελένη <eleni@example.test>"],
+    "text": "Grüße aus Zürich! 日本語のテキストです。 👋",
+    "html_contains": ["Grüße aus Zürich!"]
+  }
+}
