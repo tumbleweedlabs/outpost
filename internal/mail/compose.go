@@ -124,6 +124,7 @@ type MailOutboxResource struct {
 	LastError      string   `json:"last_error,omitempty"`
 	DeliverAt      string   `json:"deliver_at"`
 	Scheduled      bool     `json:"scheduled,omitempty" doc:"True while this message is waiting in Scheduled for its deliver_at time."`
+	Calendar       bool     `json:"calendar,omitempty" doc:"True for a Calendar invitation, update, cancellation or reply. It has no draft, so it can't go back to one."`
 	SMTPAcceptedAt string   `json:"smtp_accepted_at,omitempty" doc:"When the SMTP server accepted the message."`
 	SentCopy       string   `json:"sent_copy" enum:"pending,appended,skipped,failed" doc:"Whether the copy in Sent was saved, or skipped because the provider saves it."`
 	ETag           string   `json:"etag"`
@@ -206,6 +207,7 @@ func outboxFromRow(r sqlcgen.MailOutbox) MailOutboxResource {
 		LastError:      r.LastError,
 		DeliverAt:      r.DeliverAt,
 		Scheduled:      r.Scheduled,
+		Calendar:       IsCalendarOutboxKey(r.IdempotencyKey),
 		SMTPAcceptedAt: r.SmtpAcceptedAt,
 		SentCopy:       r.SentCopyState,
 		ETag:           fmt.Sprintf(`"%s-%d"`, r.ID, r.Version),
