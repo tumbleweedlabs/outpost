@@ -36,10 +36,15 @@ export function formatInvitationTime(start: string, end: string, allDay: boolean
     const last = end ? new Date(Date.parse(end + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10) : start;
     return last > start ? `${day(start)} – ${day(last)} · All day` : `${day(start)} · All day`;
   }
-  const at = new Date(start);
-  const until = end ? new Date(end) : null;
-  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: zone });
-  const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: zone });
+  // A floating time, or one in a zone the server doesn't know, has no offset:
+  // show it as written, as Calendar does.
+  const wall = !/(Z|[+-]\d\d:\d\d)$/.test(start);
+  const shownZone = wall ? 'UTC' : zone;
+  const instant = (value: string) => new Date(wall ? value + 'Z' : value);
+  const at = instant(start);
+  const until = end ? instant(end) : null;
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: shownZone });
+  const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: shownZone });
   if (!until) return `${date.format(at)} · ${time.format(at)}`;
   const sameDay = date.format(at) === date.format(until);
   return sameDay

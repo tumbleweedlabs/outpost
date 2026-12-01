@@ -122,6 +122,15 @@ type CalendarFt struct {
 	Description  string `json:"description"`
 }
 
+type CalendarInvitationCancellation struct {
+	WorkspaceID      string `json:"workspace_id"`
+	Uid              string `json:"uid"`
+	OrganizerAddress string `json:"organizer_address"`
+	Sequence         int64  `json:"sequence"`
+	Stamp            string `json:"stamp"`
+	CreatedAt        string `json:"created_at"`
+}
+
 type CalendarSearchUpdate struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`

@@ -52,6 +52,29 @@ func (q *Queries) GetCalendarEventInvitation(ctx context.Context, arg GetCalenda
 	return i, err
 }
 
+const getCalendarInvitationCancellation = `-- name: GetCalendarInvitationCancellation :one
+SELECT workspace_id, uid, organizer_address, sequence, stamp, created_at FROM calendar_invitation_cancellations WHERE workspace_id = ? AND uid = ?
+`
+
+type GetCalendarInvitationCancellationParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	Uid         string `json:"uid"`
+}
+
+func (q *Queries) GetCalendarInvitationCancellation(ctx context.Context, arg GetCalendarInvitationCancellationParams) (CalendarInvitationCancellation, error) {
+	row := q.db.QueryRowContext(ctx, getCalendarInvitationCancellation, arg.WorkspaceID, arg.Uid)
+	var i CalendarInvitationCancellation
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.Uid,
+		&i.OrganizerAddress,
+		&i.Sequence,
+		&i.Stamp,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listCalendarEventsByUID = `-- name: ListCalendarEventsByUID :many
 SELECT id, workspace_id, calendar_id, uid, ical, summary, starts_at, unresolved_start_zone, editable_start, recurring, version, ends_at, unresolved_end_zone, dav_name FROM calendar_events WHERE workspace_id = ? AND uid = ? ORDER BY id
 `
@@ -130,6 +153,37 @@ func (q *Queries) UpsertCalendarEventInvitation(ctx context.Context, arg UpsertC
 		arg.AttendeeAddress,
 		arg.MessageIDHeader,
 		arg.ReferencesJson,
+		arg.Now,
+	)
+	return err
+}
+
+const upsertCalendarInvitationCancellation = `-- name: UpsertCalendarInvitationCancellation :exec
+INSERT INTO calendar_invitation_cancellations (workspace_id, uid, organizer_address, sequence, stamp, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+ON CONFLICT (workspace_id, uid) DO UPDATE SET
+    organizer_address = excluded.organizer_address,
+    sequence = excluded.sequence,
+    stamp = excluded.stamp,
+    created_at = excluded.created_at
+`
+
+type UpsertCalendarInvitationCancellationParams struct {
+	WorkspaceID      string `json:"workspace_id"`
+	Uid              string `json:"uid"`
+	OrganizerAddress string `json:"organizer_address"`
+	Sequence         int64  `json:"sequence"`
+	Stamp            string `json:"stamp"`
+	Now              string `json:"now"`
+}
+
+func (q *Queries) UpsertCalendarInvitationCancellation(ctx context.Context, arg UpsertCalendarInvitationCancellationParams) error {
+	_, err := q.db.ExecContext(ctx, upsertCalendarInvitationCancellation,
+		arg.WorkspaceID,
+		arg.Uid,
+		arg.OrganizerAddress,
+		arg.Sequence,
+		arg.Stamp,
 		arg.Now,
 	)
 	return err
