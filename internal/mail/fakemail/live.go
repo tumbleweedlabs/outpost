@@ -97,7 +97,9 @@ func (a *Account) DropIdle() int {
 }
 
 func (s *serverSession) countLogin() {
-	if s.acct == nil || s.counted {
+	// Skip fakemail's internal in-process pipe connections (modseq snapshots),
+	// which have no client proxy.
+	if s.acct == nil || s.proxy == nil || s.counted {
 		return
 	}
 	s.counted = true

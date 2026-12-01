@@ -1,6 +1,12 @@
 package mail
 
-import "context"
+import (
+	"context"
+	"net"
+	"time"
+
+	"github.com/emersion/go-imap/v2/imapclient"
+)
 
 // Each Mail Account talks to its mail server over at most two connections:
 // the IDLE connection that watches INBOX (idle.go) and one command
@@ -49,4 +55,21 @@ func (s *Service) markSyncDirty(accountID string) {
 func (s *Service) takeSyncDirty(accountID string) bool {
 	_, ok := s.syncDirty.LoadAndDelete(accountID)
 	return ok
+}
+
+// logoutAndCloseIMAP logs out cleanly and waits for the server to close its
+// end of the connection (bounded by conn's deadline) before closing the local
+// socket. That ensures the server has freed the connection slot before the
+// next command connection dials.
+func logoutAndCloseIMAP(client *imapclient.Client, conn net.Conn, timeout time.Duration) {
+	if client == nil {
+		return
+	}
+	if conn != nil && timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
+	if err := client.Logout().Wait(); err == nil {
+		<-client.Closed()
+	}
+	_ = client.Close()
 }

@@ -209,9 +209,24 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 
 	// The sync uses the account's one command connection, so it waits here
 	// behind a body download or flag write-back instead of opening another.
+	// Release the connection and slot before finishAccountSync so the server
+	// has freed the slot before the job completes or IDLE is poked.
+	syncResult, syncErr := s.runSyncAccountIMAP(ctx, acct, creds)
+	if syncErr != nil {
+		if syncResult.progressMade {
+			// Made forward progress before hitting a transient error or budget;
+			// keep the account healthy and re-enqueue immediately to continue.
+			return s.finishAccountSync(ctx, rc, acct, true)
+		}
+		return syncErr
+	}
+	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
+}
+
+func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
 	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
 	if err != nil {
-		return err
+		return mailboxSyncResult{}, err
 	}
 	defer releaseSlot()
 	// This run reads everything the IDLE connection has reported so far.
@@ -238,7 +253,7 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	cancelConnect()
 	if err != nil {
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", err.Error())
-		return err
+		return mailboxSyncResult{}, err
 	}
 	defer func() { _ = client.Close() }()
 
@@ -250,30 +265,25 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
 			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return jobs.Permanent(ErrMailAuthFailed)
+			return mailboxSyncResult{}, jobs.Permanent(ErrMailAuthFailed)
 		}
 		classified := classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", classified.Error())
-		return classified
+		return mailboxSyncResult{}, classified
 	}
 
 	syncResult, err := s.syncAccountFolders(ctx, client, conn, acct)
 	if err != nil {
 		if syncResult.progressMade {
-			// Made forward progress before hitting a transient error or budget;
-			// keep the account healthy and re-enqueue immediately to continue.
-			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			_ = client.Logout().Wait()
-			return s.finishAccountSync(ctx, rc, acct, true)
+			logoutAndCloseIMAP(client, conn, 5*time.Second)
+			return syncResult, err
 		}
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", err.Error())
-		return err
+		return syncResult, err
 	}
 
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	_ = client.Logout().Wait()
-
-	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
+	logoutAndCloseIMAP(client, conn, 10*time.Second)
+	return syncResult, nil
 }
 
 func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acct sqlcgen.GetMailAccountForSyncRow, reEnqueue bool) error {
@@ -1090,7 +1100,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	}
 	if int64(selectData.UIDValidity) != row.Uidvalidity {
 		// UIDVALIDITY changed on the server; do not mutate an unrelated UID.
-		_ = client.Logout().Wait()
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
 		return nil
 	}
 
@@ -1121,7 +1131,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		current = fresh
 	}
 
-	_ = client.Logout().Wait()
+	logoutAndCloseIMAP(client, conn, 5*time.Second)
 	return nil
 }
 
