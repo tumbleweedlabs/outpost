@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
 	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
 )
 
@@ -264,8 +265,11 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 	}
 
 	var (
-		detail MailMessageDetail
-		change wsync.Change
+		detail  MailMessageDetail
+		change  wsync.Change
+		acctID  string
+		folder  sqlcgen.MailFolder
+		hasFold bool
 	)
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
@@ -313,6 +317,14 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 		}); err != nil {
 			return err
 		}
+		if f, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+			WorkspaceID: workspaceID,
+			ID:          updated.FolderID,
+		}); err == nil {
+			acctID = updated.MailAccountID
+			folder = f
+			hasFold = true
+		}
 
 		detail = messageDetailFromRow(updated)
 		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
@@ -352,6 +364,16 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 	}
 	if s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
+	}
+	if hasFold && s.sse != nil {
+		s.sse.PublishMailCountsUpdated(workspaceID, sse.MailCountsUpdatedEvent{
+			AccountID: acctID,
+			Folders: []sse.MailFolderCounts{{
+				FolderID:    folder.ID,
+				UnreadCount: folder.UnreadCount,
+				TotalCount:  folder.TotalCount,
+			}},
+		})
 	}
 	return detail, nil
 }

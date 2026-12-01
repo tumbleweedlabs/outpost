@@ -144,8 +144,12 @@ func (s *Service) enqueueSyncAccountTx(ctx context.Context, q *sqlcgen.Queries, 
 
 // runPollAccountsJob enqueues a sync for every account that is due: every
 // activePollInterval while someone in the Workspace has Outpost open, every
-// poll interval (DefaultPollInterval unless set) otherwise.
+// poll interval (DefaultPollInterval unless set) otherwise. IDLE (idle.go)
+// brings INBOX changes sooner; the active poll keeps the other folders
+// current. Each run also lets the IDLE coordinator start and stop
+// connections as Users come and go.
 func (s *Service) runPollAccountsJob(ctx context.Context, _ jobs.RunContext) error {
+	s.idle.poke()
 	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		rows, err := q.ListDueMailAccounts(ctx)
 		if err != nil {
@@ -202,6 +206,16 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", "Could not decrypt Mail Account credentials.")
 		return err
 	}
+
+	// The sync uses the account's one command connection, so it waits here
+	// behind a body download or flag write-back instead of opening another.
+	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+	// This run reads everything the IDLE connection has reported so far.
+	s.takeSyncDirty(acct.ID)
 
 	if s.sse != nil {
 		s.sse.PublishSyncStatus(acct.WorkspaceID, sse.SyncStatusEvent{
@@ -309,12 +323,19 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		acctChange = ch
 		changed = true
 
-		if reEnqueue && s.jobs != nil {
-			if rc.CompleteTx != nil {
-				if err := rc.CompleteTx(ctx, q, nil); err != nil {
-					return err
-				}
+		// Complete the job in this transaction, so new mail the IDLE
+		// connection reports after this point enqueues a fresh sync instead
+		// of finding this one still running. Mail it reported while this
+		// run was going sets the dirty flag, and runs the sync again now.
+		if rc.CompleteTx != nil {
+			if err := rc.CompleteTx(ctx, q, nil); err != nil {
+				return err
 			}
+		}
+		if s.takeSyncDirty(acct.ID) {
+			reEnqueue = true
+		}
+		if reEnqueue && s.jobs != nil {
 			if _, err := s.enqueueSyncAccountTx(ctx, q, acct.WorkspaceID, acct.ID); err != nil {
 				return err
 			}
@@ -327,6 +348,8 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(acctChange)
 	}
+	// A new account, or one that just recovered, gets its IDLE connection.
+	s.idle.poke()
 	if s.sse != nil {
 		state := "ready"
 		if reEnqueue {
@@ -1021,6 +1044,14 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		return err
 	}
 
+	// Wait for the account's command connection before the command timeout
+	// starts, so a long sync ahead in the queue never fails the write-back.
+	releaseSlot, err := s.acquireCommandSlot(ctx, row.MailAccountID)
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+
 	cmdCtx, cancel := context.WithTimeout(ctx, defaultIMAPCommandTimeout)
 	defer cancel()
 
@@ -1114,6 +1145,10 @@ func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, acc
 			UpdatedAt:     nowStr,
 		})
 	})
+	if accountState == "reauthorization_required" {
+		// The account's IDLE connection closes until the User signs in again.
+		s.idle.poke()
+	}
 	if s.sse != nil {
 		s.sse.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",

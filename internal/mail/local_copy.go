@@ -225,7 +225,7 @@ func (s *Service) messageBodyStored(ctx context.Context, workspaceID, messageID 
 	return row, bs.Has(workspaceID, row.RawBlobSha256), nil
 }
 
-// downloadMessageBody opens its own IMAP connection, EXAMINEs the message's
+// downloadMessageBody opens the account's command connection, EXAMINEs the message's
 // folder read-only and stores the body. The returned done keeps the stored
 // blob from eviction until it runs, then trims the cache.
 func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessage) (done func(), err error) {
@@ -259,11 +259,13 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	if err != nil {
 		return nil, err
 	}
-	unlockAccount, err := s.lockAccountDownload(ctx, acct.ID)
+	// Wait behind sync and flag write-back for the account's one command
+	// connection.
+	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
 	if err != nil {
 		return nil, err
 	}
-	defer unlockAccount()
+	defer releaseSlot()
 
 	connectCtx, cancelConnect := context.WithTimeout(ctx, defaultIMAPConnectTimeout)
 	client, conn, err := s.DialIMAP(connectCtx, IMAPConnectConfig{

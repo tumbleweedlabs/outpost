@@ -56,6 +56,9 @@ type IMAPConnectConfig struct {
 	Username      string
 	Password      string
 	PinnedCertPEM string
+	// Unilateral receives what the server sends without being asked, such
+	// as EXISTS while the connection is in IDLE. Nil ignores it.
+	Unilateral *imapclient.UnilateralDataHandler
 }
 
 // IMAPTestResult summarizes a successful live IMAP connection test.
@@ -101,6 +104,10 @@ func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAcc
 	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	var clientOpts *imapclient.Options
+	if cfg.Unilateral != nil {
+		clientOpts = &imapclient.Options{UnilateralDataHandler: cfg.Unilateral}
+	}
 
 	switch cfg.Security {
 	case SecurityTLS:
@@ -109,7 +116,7 @@ func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAcc
 			return nil, nil, classifyDialError(err, false)
 		}
 		wire := newIMAPWire(conn, nil, "")
-		client := imapclient.New(wire, nil)
+		client := imapclient.New(wire, clientOpts)
 		if err := waitGreetingWithContext(ctx, wire, client); err != nil {
 			_ = client.Close()
 			return nil, nil, classifyDialError(err, false)
@@ -136,7 +143,7 @@ func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAcc
 			return nil, nil, classifyDialError(err, false)
 		}
 		_ = conn.SetDeadline(time.Time{})
-		client := imapclient.New(wire, nil)
+		client := imapclient.New(wire, clientOpts)
 		if err := waitGreetingWithContext(ctx, wire, client); err != nil {
 			_ = client.Close()
 			return nil, nil, classifyDialError(err, false)
@@ -149,7 +156,7 @@ func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAcc
 			return nil, nil, classifyDialError(err, true)
 		}
 		wire := newIMAPWire(conn, nil, "")
-		client := imapclient.New(wire, nil)
+		client := imapclient.New(wire, clientOpts)
 		if err := waitGreetingWithContext(ctx, wire, client); err != nil {
 			_ = client.Close()
 			return nil, nil, classifyDialError(err, true)
@@ -240,7 +247,14 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	if err != nil {
 		return IMAPTestResult{}, err
 	}
-	res, err := s.testIMAPConnection(ctx, cfg, false)
+	// Use the account's one command connection slot so testing a saved account
+	// never opens a third IMAP connection beside IDLE and sync.
+	var res IMAPTestResult
+	err = s.withCommandSlot(ctx, accountID, func() error {
+		var testErr error
+		res, testErr = s.testIMAPConnection(ctx, cfg, false)
+		return testErr
+	})
 	if err != nil {
 		return res, err
 	}

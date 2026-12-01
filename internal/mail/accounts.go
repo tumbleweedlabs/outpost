@@ -575,6 +575,8 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 	if s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
 	}
+	// A new pinned certificate reconnects the account's IDLE connection.
+	s.idle.poke()
 	return resource, nil
 }
 
