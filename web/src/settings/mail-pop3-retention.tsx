@@ -1,0 +1,101 @@
+import { useId, useState } from 'react';
+import { ActionError, SubmitButton, submit, useAction } from '../account/controls';
+import type { MailAccount } from '../mail/api';
+import './mail-pop3-retention.css';
+
+type Retention = 'keep' | 'days' | 'immediate';
+
+/**
+ * Lets the User choose when Outpost deletes a POP3 account's mail from the
+ * mail server once it has a copy. Outpost keeps its own copy either way.
+ */
+export function MailPOP3Retention({ account }: { userID: string; account: MailAccount }) {
+  const headingID = useId();
+  const daysID = useId();
+  const action = useAction();
+  // Placeholder until the account carries its retention settings.
+  const savedRetention: Retention = 'keep';
+  const savedDays = 30;
+  const savedDeleteOnEmptyTrash = false;
+  const [retention, setRetention] = useState<Retention>(savedRetention);
+  const [days, setDays] = useState(String(savedDays));
+  const [deleteOnEmptyTrash, setDeleteOnEmptyTrash] = useState(savedDeleteOnEmptyTrash);
+  const unchanged =
+    retention === savedRetention && Number(days) === savedDays && deleteOnEmptyTrash === savedDeleteOnEmptyTrash;
+
+  return (
+    <details className="mail-advanced-disclosure mail-pop3-retention" data-account={account.id}>
+      <summary id={headingID}>Mail left on the server</summary>
+      <form className="mail-pop3-retention-body" aria-labelledby={headingID} onSubmit={submit(() => undefined)}>
+        <fieldset className="mail-pop3-retention-choices" disabled={action.pending} aria-describedby={`${headingID}-help`}>
+          <legend className="sr-only">After Outpost downloads a message</legend>
+          <label className="mail-pop3-retention-choice">
+            <input
+              type="radio"
+              name="pop3_retention"
+              value="keep"
+              checked={retention === 'keep'}
+              onChange={() => setRetention('keep')}
+            />
+            <span>Leave it on the server</span>
+          </label>
+          <div className="mail-pop3-retention-choice">
+            <input
+              type="radio"
+              id={`${daysID}-radio`}
+              name="pop3_retention"
+              value="days"
+              checked={retention === 'days'}
+              onChange={() => setRetention('days')}
+            />
+            <label htmlFor={`${daysID}-radio`}>Delete it from the server after</label>
+            <input
+              id={daysID}
+              className="mail-pop3-retention-days"
+              name="pop3_retention_days"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]{1,4}"
+              required={retention === 'days'}
+              aria-label="Days to keep mail on the server"
+              value={days}
+              onChange={(e) => setDays(e.currentTarget.value)}
+              onFocus={() => setRetention('days')}
+            />
+            <span>days</span>
+          </div>
+          <label className="mail-pop3-retention-choice">
+            <input
+              type="radio"
+              name="pop3_retention"
+              value="immediate"
+              checked={retention === 'immediate'}
+              onChange={() => setRetention('immediate')}
+            />
+            <span>Delete it from the server once downloaded</span>
+          </label>
+        </fieldset>
+        <label className="mail-pop3-retention-trash">
+          <input
+            type="checkbox"
+            name="pop3_delete_on_empty_trash"
+            checked={deleteOnEmptyTrash}
+            disabled={action.pending}
+            onChange={(e) => setDeleteOnEmptyTrash(e.currentTarget.checked)}
+          />
+          <span>Also delete it from the server when I empty Trash</span>
+        </label>
+        <p id={`${headingID}-help`} className="muted">
+          Outpost keeps its own copy of every message either way. Leaving mail on the server lets another mail app
+          download it too.
+        </p>
+        <div className="mail-pop3-retention-actions">
+          <SubmitButton pending={action.pending} disabled={unchanged}>
+            Save
+          </SubmitButton>
+        </div>
+        <ActionError error={action.error} />
+      </form>
+    </details>
+  );
+}
