@@ -36,6 +36,7 @@ export type FakeMailServer = {
     flags?: string[];
     headers?: Record<string, string>;
   }) => Promise<{ uid: number }>;
+  messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
 };
 
 export const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
@@ -244,6 +245,18 @@ export const test = base.extend<{
             throw new Error(`fakemail deliverMessage failed (${response.status}): ${await response.text()}`);
           }
           return response.json() as Promise<{ uid: number }>;
+        },
+        async messageFlags(uid, options) {
+          const params = new URLSearchParams({
+            username: options?.username ?? defaultUsername,
+            mailbox: options?.mailbox ?? 'INBOX',
+            uid: String(uid),
+          });
+          const response = await fetch(info.control_url + '/messages?' + params.toString());
+          if (!response.ok) {
+            throw new Error(`fakemail messageFlags failed (${response.status}): ${await response.text()}`);
+          }
+          return response.json() as Promise<{ uid: number; flags: string[] }>;
         },
       };
       await use(server);
