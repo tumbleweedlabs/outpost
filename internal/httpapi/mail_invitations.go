@@ -387,8 +387,10 @@ func canApply(view MailInvitation, inv calendar.Invitation, msg mail.MessageInvi
 		if view.Replier == nil || inv.RecurrenceID != "" || !view.organizes {
 			return false
 		}
-		current, ok := saved.Attendee(view.Replier.Address)
-		return ok && current.Status != view.Replier.Status && calendar.ReplyIsNewer(local.row.Ical, inv)
+		// A newer reply with the answer already shown is still taken, so an
+		// older answer that arrives after it can't win.
+		_, ok := saved.Attendee(view.Replier.Address)
+		return ok && calendar.ReplyIsNewer(local.row.Ical, inv)
 	default:
 		return view.State == "newer"
 	}

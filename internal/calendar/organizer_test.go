@@ -133,7 +133,7 @@ func TestOrganizeRemovedAttendeeGetsACancellation(t *testing.T) {
 	if !slices.Equal(got.Cancel, []string{"cy@example.test"}) || !slices.Equal(got.Update, []string{"bob@example.test"}) || len(got.Invite) != 0 {
 		t.Fatalf("got invite %v update %v cancel %v", got.Invite, got.Update, got.Cancel)
 	}
-	cancel, err := BuildCancel(got.Raw, got.Cancel)
+	cancel, err := BuildCancel(got.Raw, got.Cancel, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +144,13 @@ func TestOrganizeRemovedAttendeeGetsACancellation(t *testing.T) {
 	if inv.Method != MethodCancel || inv.Sequence != 1 || len(inv.Attendees) != 1 || inv.Attendees[0].Address != "cy@example.test" {
 		t.Fatalf("got method %q sequence %d attendees %+v", inv.Method, inv.Sequence, inv.Attendees)
 	}
-	if !strings.Contains(string(cancel), "STATUS:CANCELLED") {
-		t.Fatalf("the cancellation has no STATUS:CANCELLED:\n%s", cancel)
+	// Taking one guest off the list doesn't call the event off (RFC 5546
+	// section 3.2.5), and the time zone keeps Outpost's marks to itself.
+	if strings.Contains(string(cancel), "STATUS:CANCELLED") || strings.Contains(strings.ToUpper(string(cancel)), "X-OUTPOST") {
+		t.Fatalf("the cancellation for one guest is wrong:\n%s", cancel)
+	}
+	if _, deleted, err := ApplyInvitation(first.Raw, inv); err != nil || !deleted {
+		t.Fatalf("the removed guest's copy is not removed: deleted %v, %v", deleted, err)
 	}
 }
 
@@ -161,9 +166,12 @@ func TestOrganizeDeletedEventCancelsForEveryone(t *testing.T) {
 	if !slices.Equal(got.Cancel, []string{"bob@example.test", "cy@example.test"}) || len(got.Invite)+len(got.Update) != 0 {
 		t.Fatalf("got invite %v update %v cancel %v", got.Invite, got.Update, got.Cancel)
 	}
-	cancel, err := BuildCancel(got.Raw, got.Cancel)
+	cancel, err := BuildCancel(got.Raw, got.Cancel, true)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(cancel), "\r\nSTATUS:CANCELLED\r\n") {
+		t.Fatalf("the deleted event isn't marked cancelled:\n%s", cancel)
 	}
 	inv, err := ParseInvitation(cancel)
 	if err != nil {
@@ -219,6 +227,44 @@ func TestBuildRequestLeavesOutRemindersAndLocalMarks(t *testing.T) {
 	}
 	if strings.Contains(string(request), "VALARM") {
 		t.Fatalf("the organizer's reminder was sent:\n%s", request)
+	}
+}
+
+func TestBuildRequestSendsOnlyTheEventFolded(t *testing.T) {
+	long := strings.Repeat("Bring the trail maps and the radios. ", 6)
+	raw := strings.Join([]string{
+		"BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//EN",
+		"BEGIN:VEVENT", "UID:series-1@outpost.test", "DTSTAMP:20261120T120000Z",
+		"DTSTART:20261203T100000Z", "DTEND:20261203T110000Z", "RRULE:FREQ=WEEKLY;COUNT=4",
+		"SUMMARY:Standup", "DESCRIPTION:" + long, "ORGANIZER:mailto:ada@outpost.test",
+		"ATTENDEE:mailto:bob@example.test", "END:VEVENT",
+		"BEGIN:VEVENT", "UID:series-1@outpost.test", "DTSTAMP:20261120T120000Z",
+		"RECURRENCE-ID:20261210T100000Z", "DTSTART:20261210T100000Z", "DTEND:20261210T110000Z",
+		"SUMMARY:Standup", "ORGANIZER:mailto:ada@outpost.test", "END:VEVENT",
+		"BEGIN:VTODO", "UID:todo-1@outpost.test", "DTSTAMP:20261120T120000Z", "SUMMARY:Private task", "END:VTODO",
+		"END:VCALENDAR", "",
+	}, "\r\n")
+	request, err := BuildRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(request)
+	// Only the event goes out, and the occurrence nobody is invited to
+	// leaves the series rather than going out with no guests.
+	if strings.Contains(text, "VTODO") || strings.Contains(text, "Private task") ||
+		strings.Count(text, "BEGIN:VEVENT") != 1 || !strings.Contains(text, "\r\nEXDATE:20261210T100000Z\r\n") {
+		t.Fatalf("the invitation carries the wrong parts:\n%s", text)
+	}
+	for _, line := range strings.Split(text, "\r\n") {
+		if len(line) > 75 {
+			t.Fatalf("a line is longer than 75 octets: %q", line)
+		}
+	}
+	if !strings.Contains(strings.ReplaceAll(text, "\r\n ", ""), "DESCRIPTION:"+long+"\r\n") {
+		t.Fatalf("the description doesn't unfold to what was written:\n%s", text)
+	}
+	if inv, err := ParseInvitation(request); err != nil || inv.Method != MethodRequest {
+		t.Fatalf("the invitation does not read back: %v\n%s", err, text)
 	}
 }
 

@@ -31,20 +31,30 @@ export function planIsEmpty(plan: InvitationPlan) {
 }
 
 // The identities a Calendar invitation can be sent from: those of accounts
-// that send mail and are not paused. Undefined while they load.
-export function useInvitationSenders(userID: string): MailIdentity[] | undefined {
-  const accounts = useMailAccounts(userID).data;
-  const identities = useMailIdentities(userID).data;
-  if (!accounts || !identities) return undefined;
-  const sending = new Set(accounts.filter((account) => cannotSendReason(account) === '').map(({ id }) => id));
-  return identities.filter(({ account_id }) => sending.has(account_id));
+// that send mail and are not paused. An event that already names its
+// organizer goes out from that address only, since attendees turn away
+// updates from any other. senders is undefined until they load, and failed
+// says they couldn't.
+export function useInvitationSenders(userID: string, organizer?: string): { senders?: MailIdentity[]; failed: boolean } {
+  const accounts = useMailAccounts(userID);
+  const identities = useMailIdentities(userID);
+  if (!accounts.data || !identities.data) return { failed: accounts.isError || identities.isError };
+  const sending = new Set(accounts.data.filter((account) => cannotSendReason(account) === '').map(({ id }) => id));
+  const senders = identities.data.filter(({ account_id }) => sending.has(account_id));
+  return {
+    senders: organizer ? senders.filter(({ email }) => attendeeKey(email) === attendeeKey(organizer)) : senders,
+    failed: false,
+  };
 }
 
-// The default From for an invitation: the identity that already organizes
-// the event, else the first account's primary address.
-export function defaultSender(senders: MailIdentity[], organizer?: string) {
-  const own = organizer ? senders.find(({ email }) => attendeeKey(email) === attendeeKey(organizer)) : undefined;
-  return own ?? senders.find(({ is_primary }) => is_primary) ?? senders[0];
+// The default From for an invitation: the first account's primary address.
+export function defaultSender(senders: MailIdentity[]) {
+  return senders.find(({ is_primary }) => is_primary) ?? senders[0];
+}
+
+// Everyone a plan emails: the server sends to these and nobody else.
+export function planRecipients(plan: InvitationPlan) {
+  return [...plan.invite, ...plan.update, ...plan.cancel];
 }
 
 function Recipients({ label, emails }: { label: string; emails: string[] }) {
@@ -54,9 +64,10 @@ function Recipients({ label, emails }: { label: string; emails: string[] }) {
 
 // The question asked before an event with attendees is saved or deleted:
 // email them, and from which address. "Don't send" still saves the event.
-export function InvitationStep({ plan, senders, senderID, onSender }: {
+export function InvitationStep({ plan, senders, failed, senderID, onSender }: {
   plan: InvitationPlan;
-  senders: MailIdentity[];
+  senders?: MailIdentity[];
+  failed: boolean;
   senderID: string;
   onSender: (id: string) => void;
 }) {
@@ -70,12 +81,17 @@ export function InvitationStep({ plan, senders, senderID, onSender }: {
         <Recipients label="Update" emails={plan.update} />
         <Recipients label="Cancellation" emails={plan.cancel} />
       </dl>
-      <label htmlFor={id}>Send from</label>
-      {senders.length === 1 && senders[0]
-        ? <output id={id}>{identityLabel(senders[0], ownName)}</output>
-        : <select id={id} value={senderID} onChange={(change) => onSender(change.currentTarget.value)}>
-          {senders.map((sender) => <option key={sender.id} value={sender.id}>{identityLabel(sender, ownName)}</option>)}
-        </select>}
+      {!senders ? <p role="status">{failed ? "Couldn't load your sending addresses. Save without emailing, or go back and try again."
+        : 'Loading your sending addresses…'}</p>
+        : senders.length === 0 ? <p role="status">None of your Mail Accounts can send from the address that invited these attendees.</p>
+          : <>
+            <label htmlFor={id}>Send from</label>
+            {senders.length === 1 && senders[0]
+              ? <output id={id}>{identityLabel(senders[0], ownName)}</output>
+              : <select id={id} value={senderID} onChange={(change) => onSender(change.currentTarget.value)}>
+                {senders.map((sender) => <option key={sender.id} value={sender.id}>{identityLabel(sender, ownName)}</option>)}
+              </select>}
+          </>}
     </div>
   );
 }

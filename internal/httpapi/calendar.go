@@ -477,7 +477,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 		if err != nil {
 			return nil, calendarFieldsError(err)
 		}
-		ctx = withOrganizing(ctx, deps, p.WorkspaceID, p.UserID, in.SendInvitationsFrom)
+		ctx = withOrganizing(ctx, deps, p.WorkspaceID, p.UserID, in.CalendarInvitationQuery)
 		row, err := createCalendarEventTx(ctx, deps, q, p.WorkspaceID, in.Body.CalendarID, entityID, "", payload)
 		if err != nil {
 			return nil, calendarError(ctx, deps, err)
@@ -521,7 +521,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*calendarEventOutput, error) {
-			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.SendInvitationsFrom)
+			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.CalendarInvitationQuery)
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
 				return nil, err
@@ -550,7 +550,7 @@ func registerCalendarEvents(api huma.API, deps Dependencies) {
 			return nil, err
 		}
 		return calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (*struct{}, error) {
-			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.SendInvitationsFrom)
+			ctx = withOrganizing(ctx, deps, workspace, p.UserID, in.CalendarInvitationQuery)
 			row, err := q.GetCalendarEvent(ctx, sqlcgen.GetCalendarEventParams{WorkspaceID: workspace, ID: in.ID})
 			if err != nil {
 				return nil, err

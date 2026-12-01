@@ -10,7 +10,7 @@ import (
 )
 
 func createCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID, calendarID, id, davName string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
-	messages, payload, err := organizeWriteTx(ctx, q, calendarID, "", "", payload)
+	messages, payload, err := organizeWriteTx(ctx, q, calendarID, "", "", "", payload)
 	if err != nil {
 		return sqlcgen.CalendarEvent{}, err
 	}
@@ -55,7 +55,7 @@ func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 			return sqlcgen.CalendarEvent{}, err
 		}
 	}
-	messages, payload, err := organizeWriteTx(ctx, q, calendarID, current.ID, current.Ical, payload)
+	messages, payload, err := organizeWriteTx(ctx, q, calendarID, current.CalendarID, current.ID, current.Ical, payload)
 	if err != nil {
 		return sqlcgen.CalendarEvent{}, err
 	}
