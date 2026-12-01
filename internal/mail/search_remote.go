@@ -90,7 +90,7 @@ type remoteSearchQuery struct {
 func parseRemoteSearch(raw string, loc *time.Location) (remoteSearchQuery, error) {
 	var q remoteSearchQuery
 	add := func(c imap.SearchCriteria, negated bool) {
-		q.terms++
+		q.terms += max(1, len(c.Text))
 		if negated {
 			q.criteria.Not = append(q.criteria.Not, c)
 			return
@@ -251,6 +251,15 @@ func (b *remoteSearchBudget) takeBytes(n int64) bool {
 	}
 	b.bytes -= n
 	return true
+}
+
+func (b *remoteSearchBudget) deductBytes(n int64) {
+	b.mu.Lock()
+	b.bytes -= n
+	if b.bytes < 0 {
+		b.bytes = 0
+	}
+	b.mu.Unlock()
 }
 
 func (b *remoteSearchBudget) markLimited() {
@@ -565,9 +574,8 @@ func (s *Service) remoteSearchFolders(
 		out.account.Matched += len(uids)
 		m := remoteFolderMatches{folder: f, uidValidity: uidValidity}
 		for start := 0; start < len(uids); start += remoteSearchLookupChunk {
-			if len(m.candidates) >= remoteSearchMaxMessages {
-				// The rest are older than anything this request can copy.
-				m.more = true
+			if m.more {
+				// Already confirmed there are older un-fetched matches beyond the limit.
 				break
 			}
 			chunk := uids[start:min(start+remoteSearchLookupChunk, len(uids))]
@@ -726,7 +734,7 @@ func (s *Service) hydrateRemoteMatches(
 			added[cand.uid] = true
 			continue
 		}
-		if row.size > maxBlobDecompressedBytes || !budget.takeBytes(row.size) {
+		if row.size > maxBlobDecompressedBytes || !budget.takeBytes(max(row.size, 0)) {
 			continue
 		}
 		want = append(want, cand.uid)
@@ -744,6 +752,9 @@ func (s *Service) hydrateRemoteMatches(
 	c.deadline(defaultIMAPBatchTimeout)
 	_, err = s.fetchBodies(c.client, want, func(uid imap.UID, raw []byte) error {
 		row := local[uid]
+		if extra := int64(len(raw)) - max(row.size, 0); extra > 0 {
+			budget.deductBytes(extra)
+		}
 		d, err := s.storeFetchedBodies(ctx, acct.WorkspaceID, acct.ID, m.folder.ID, []fetchedBody{{
 			messageID: row.id, uidValidity: m.uidValidity, uid: int64(uid), raw: raw,
 		}})
