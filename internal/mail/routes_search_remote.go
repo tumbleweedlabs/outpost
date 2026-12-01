@@ -2,7 +2,11 @@ package mail
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -36,9 +40,20 @@ func registerSearchRemoteRoutes(deps RouteDeps) {
 			Query:    in.Body.Query,
 			Timezone: in.Body.Timezone,
 		})
+		if errors.Is(err, ErrInvalidSearch) {
+			return nil, newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", remoteSearchProblemDetail(err))
+		}
 		if err != nil {
 			return nil, mapSearchError(ctx, deps, err)
 		}
 		return &searchMailRemoteOutput{CacheControl: privateNoStore, Body: result}, nil
 	})
+}
+
+// remoteSearchProblemDetail is the reason a search cannot run on the server,
+// as a sentence the Email screen shows as it is.
+func remoteSearchProblemDetail(err error) string {
+	reason := strings.TrimPrefix(err.Error(), ErrInvalidSearch.Error()+": ")
+	r, size := utf8.DecodeRuneInString(reason)
+	return string(unicode.ToUpper(r)) + reason[size:] + "."
 }

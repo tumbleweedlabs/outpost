@@ -1,37 +1,14 @@
 import { useMutation } from '@tanstack/react-query';
 import { CloudDownload } from 'lucide-react';
+import { apiClient } from '../api/client';
+import { APIError, requireData } from '../api/result';
+import type { components } from '../api/schema';
 
-/** One account's part of a server search. */
-export interface RemoteSearchAccount {
-  account_id: string;
-  account_name: string;
-  status: 'searched' | 'failed' | 'auth_failed' | 'charset_unsupported';
-  matched: number;
-  hydrated: number;
-  message?: string;
-}
+type RemoteSearchAccount = components['schemas']['MailRemoteSearchAccount'];
+type RemoteSearchResult = components['schemas']['MailRemoteSearchResult'];
 
-/** What a server search found and copied into the local cache. */
-export interface RemoteSearchResult {
-  accounts: RemoteSearchAccount[] | null;
-  matched: number;
-  hydrated: number;
-  already_local: number;
-  limit: number;
-  limited: boolean;
-}
-
-// Placeholder until the server endpoint exists: shows the screen's states.
-async function searchServerRequest(_query: { q: string; timezone: string }): Promise<RemoteSearchResult> {
-  await new Promise((resolve) => window.setTimeout(resolve, 900));
-  return {
-    accounts: [{ account_id: 'placeholder', account_name: 'Placeholder', status: 'searched', matched: 3, hydrated: 3 }],
-    matched: 3,
-    hydrated: 3,
-    already_local: 0,
-    limit: 50,
-    limited: false,
-  };
+async function searchServerRequest(body: { q: string; timezone: string }): Promise<RemoteSearchResult> {
+  return requireData(await apiClient.POST('/api/v1/mail/search/remote', { body }));
 }
 
 function browserTimezone(): string {
@@ -100,7 +77,11 @@ export function MailRemoteSearch({ query, onFound }: { query: string; onFound: (
         {problems.map((problem) => <p key={problem} className="mail-remote-search-problem">{problem}</p>)}
       </div>
       {search.isError && (
-        <p role="alert" className="mail-remote-search-problem">Could not search the server. Try again.</p>
+        <p role="alert" className="mail-remote-search-problem">
+          {search.error instanceof APIError && search.error.status === 422
+            ? search.error.message
+            : 'Could not search the server. Try again.'}
+        </p>
       )}
     </div>
   );
