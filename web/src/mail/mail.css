@@ -438,13 +438,6 @@
     overflow-wrap: anywhere;
   }
 
-  .mail-html-fallback {
-    @apply grid max-w-[65ch] gap-3 rounded-lg p-4 text-sm;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    color: var(--text-secondary);
-  }
-
   /* Native <dialog> for View original source and headers. */
   .mail-source-dialog {
     margin: auto;

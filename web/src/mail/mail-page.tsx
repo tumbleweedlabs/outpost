@@ -40,6 +40,7 @@ import {
   type MailView,
 } from './api';
 import { useMailShellSlots } from './shell-slots';
+import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import './mail.css';
 
@@ -677,25 +678,16 @@ export function MailPage({ userID }: { userID: string }) {
                         </ul>
                       )}
 
-                      {activeMessage.text_body ? (
+                      {activeMessage.has_html ? (
+                        <MailHTMLBody
+                          userID={userID}
+                          messageID={activeMessage.id}
+                          subject={activeMessage.subject}
+                          textBody={activeMessage.text_body}
+                        />
+                      ) : activeMessage.text_body ? (
                         <div className="mail-message-prose" data-testid="mail-message-body">
                           {activeMessage.text_body}
-                        </div>
-                      ) : activeMessage.has_html ? (
-                        <div className="mail-html-fallback" data-testid="mail-message-body">
-                          <p>
-                            This message has an HTML body without a plain-text version. Rich HTML rendering is coming
-                            next; you can inspect the full message with{' '}
-                            <button
-                              type="button"
-                              className="text-button"
-                              onClick={() => setSourceOpen(true)}
-                            >
-                              View source
-                            </button>
-                            .
-                          </p>
-                          {activeMessage.snippet && <p className="muted">{activeMessage.snippet}</p>}
                         </div>
                       ) : (
                         <div className="mail-message-prose muted" data-testid="mail-message-body">
