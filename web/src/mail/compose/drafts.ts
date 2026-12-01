@@ -2,6 +2,7 @@ import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
 import { addressOf } from './recipient-field';
+import { withoutSignatureHTML, withoutSignatureText } from './signature';
 
 export type MailDraft = components['schemas']['MailDraftResource'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
@@ -74,7 +75,7 @@ export function fromAddress({ name, address }: MailAddress): string {
 export function fieldsFromDraft(draft: MailDraft): ComposeFields {
   return {
     accountID: draft.account_id,
-    identityID: '',
+    identityID: draft.identity_id,
     to: (draft.to ?? []).map(fromAddress),
     cc: (draft.cc ?? []).map(fromAddress),
     bcc: (draft.bcc ?? []).map(fromAddress),
@@ -128,9 +129,13 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
   };
 }
 
-// An editor with nothing typed still holds an empty paragraph.
+// An editor with nothing typed still holds an empty paragraph, and a new
+// message holds its signature.
 export function isBlank(fields: ComposeFields): boolean {
-  const text = fields.plainText ? fields.bodyText.trim() : fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
+  const text = fields.plainText
+    ? withoutSignatureText(fields.bodyText).trim()
+    : withoutSignatureHTML(fields.bodyHTML).replace(/<[^>]*>/gu, '').trim() ||
+      (fields.plainText === null ? withoutSignatureText(fields.bodyText).trim() : '');
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
     !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
 }
@@ -138,6 +143,7 @@ export function isBlank(fields: ComposeFields): boolean {
 function draftBody(fields: ComposeFields) {
   return {
     account_id: fields.accountID,
+    identity_id: fields.identityID,
     to: fields.to.map(toAddress),
     cc: fields.cc.map(toAddress),
     bcc: fields.bcc.map(toAddress),

@@ -4,7 +4,10 @@ import { useId, useState } from 'react';
 import { ActionError, Field, submit, SubmitButton, useAction, value } from '../account/controls';
 import type { MailAccount } from '../mail/api';
 import { SignatureEditor } from '../mail/compose/signature-editor';
-import { cannotSendReason, mailIdentitiesKey, useMailIdentities, useOwnName, type MailIdentity } from '../mail/identities';
+import {
+  cannotSendReason, createIdentity, deleteIdentity, mailIdentitiesKey, updateIdentity, useMailIdentities, useOwnName,
+  type IdentityFields, type MailIdentity,
+} from '../mail/identities';
 import '../mail/compose/compose.css';
 import './mail-identities.css';
 
@@ -100,14 +103,18 @@ function IdentityForm({ userID, account, identity, ownName, onDone }: {
     <form className="mail-identity-form" aria-labelledby={`${formID}-title`}
       onSubmit={submit((data) => {
         void action.run(async () => {
-          // Placeholder until the server stores identities.
-          void {
-            email: primary ? account.email : value(data, 'email').trim(),
+          const fields: IdentityFields = {
             display_name: value(data, 'display_name').trim(),
             reply_to: value(data, 'reply_to').trim(),
             signature_html: signature,
             signature_on_replies: data.get('signature_on_replies') === 'on',
           };
+          // The account's own address can't change here.
+          if (identity) {
+            await updateIdentity(identity, primary ? fields : { ...fields, email: value(data, 'email').trim() });
+          } else {
+            await createIdentity(account.id, { ...fields, email: value(data, 'email').trim() });
+          }
           await client.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
           onDone();
         });
@@ -142,6 +149,7 @@ function IdentityForm({ userID, account, identity, ownName, onDone }: {
           <button type="button" className="secondary-button mail-identity-remove"
             disabled={removing.pending}
             onClick={() => void removing.run(async () => {
+              await deleteIdentity(identity);
               await client.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
               onDone();
             })}>

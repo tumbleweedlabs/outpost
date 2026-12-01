@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from 'react';
+import { signatureSeparator, signatureTextToHTML } from './signature';
 
 // Block elements end a line in the plain text.
 const blockTags = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'LI', 'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'HR']);
@@ -28,6 +29,12 @@ export function htmlToPlainText(html: string): string {
       return;
     }
     if (node.tagName === 'IMG') return;
+    if (node.hasAttribute('data-signature')) {
+      // A signature starts after its own "-- " line.
+      if (line.trim() !== prefix.trim()) flush();
+      lines.push(prefix, `${prefix}${signatureSeparator}`);
+      line = prefix;
+    }
     const block = blockTags.has(node.tagName);
     let inner = prefix;
     if (node.tagName === 'BLOCKQUOTE') inner = `${prefix}> `;
@@ -52,7 +59,9 @@ export function htmlToPlainText(html: string): string {
   };
   doc.body.childNodes.forEach((child) => walk(child, ''));
   if (line.trim()) flush();
-  return lines.map((value) => value.trimEnd()).join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  const text = lines.map((value) => (value === signatureSeparator ? value : value.trimEnd())).join('\n').replace(/\n{3,}/gu, '\n\n').trim();
+  // A message that is only its signature keeps a blank line above it to type on.
+  return text.startsWith(`${signatureSeparator}\n`) ? `\n\n${text}` : text;
 }
 
 function escapeHTML(text: string) {
@@ -62,6 +71,10 @@ function escapeHTML(text: string) {
 // plainTextToHTML turns plain text back into editor paragraphs when the User
 // switches formatting on again.
 export function plainTextToHTML(text: string): string {
+  return signatureTextToHTML(text, linesToHTML);
+}
+
+function linesToHTML(text: string): string {
   if (!text.trim()) return '';
   // The editor writes one paragraph per line, so each line becomes one.
   return text.split('\n').map((line) => (line ? `<p>${escapeHTML(line)}</p>` : '<p></p>')).join('');
@@ -72,7 +85,7 @@ export function plainTextToHTML(text: string): string {
 export function hasFormatting(html: string): boolean {
   if (!html.trim()) return false;
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  return doc.body.querySelector(':not(p, br)') !== null;
+  return doc.body.querySelector(':not(p, br, div[data-signature])') !== null;
 }
 
 // The Plain text switch in the composer footer.
