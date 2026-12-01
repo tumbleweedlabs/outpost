@@ -12,7 +12,10 @@ export function addressOf(entry: string): string {
 }
 
 export function isValidRecipient(entry: string): boolean {
-  return looksLikeAddress.test(addressOf(entry));
+  const address = addressOf(entry);
+  const local = address.slice(0, address.lastIndexOf('@'));
+  // A dot may not start or end the part before @, or sit beside another dot.
+  return looksLikeAddress.test(address) && !/^\.|\.\.|\.$/u.test(local);
 }
 
 export function splitRecipients(text: string): string[] {

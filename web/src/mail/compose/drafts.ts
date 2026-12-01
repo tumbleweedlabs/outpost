@@ -80,8 +80,12 @@ export async function saveDraft(ref: DraftRef | null, fields: ComposeFields): Pr
   }));
 }
 
+// deleteDraft carries the version it last saw, so discarding a stale copy
+// never deletes a newer save from another window.
 export async function deleteDraft(ref: DraftRef): Promise<void> {
-  const result = await apiClient.DELETE('/api/v1/mail/drafts/{id}', { params: { path: { id: ref.id } } });
+  const result = await apiClient.DELETE('/api/v1/mail/drafts/{id}', {
+    params: { path: { id: ref.id }, header: { 'If-Match': ref.etag } },
+  });
   if (result.response.status === 404) return;
   checkResponse(result);
 }

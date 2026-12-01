@@ -91,6 +91,11 @@ func checkAddress(a MailAddress) (MailAddress, error) {
 		}) {
 		return MailAddress{}, fmt.Errorf("%w: %q is not an email address", ErrInvalidCompose, a.Address)
 	}
+	// The full RFC 5322 check catches what the quick one above lets through,
+	// such as a doubled or trailing dot before the @.
+	if _, err := netmail.ParseAddress("<" + a.Address + ">"); err != nil {
+		return MailAddress{}, fmt.Errorf("%w: %q is not an email address", ErrInvalidCompose, a.Address)
+	}
 	return a, nil
 }
 

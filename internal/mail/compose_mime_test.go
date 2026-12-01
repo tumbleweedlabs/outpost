@@ -248,7 +248,7 @@ func TestComposeParseRecipient(t *testing.T) {
 			t.Errorf("ParseRecipient(%q) = %+v, %v; want %+v", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "bob", "bob@", "@example.test", "a@b.test, c@d.test", "bob@example.test\r\nBcc: x@y.test", strings.Repeat("a", 700) + "@b.test"} {
+	for _, bad := range []string{"", "bob", "bob@", "@example.test", "a@b.test, c@d.test", "bob@example.test\r\nBcc: x@y.test", "a..b@example.test", ".bob@example.test", strings.Repeat("a", 700) + "@b.test"} {
 		if _, err := ParseRecipient(bad); !errors.Is(err, ErrInvalidCompose) {
 			t.Errorf("ParseRecipient(%q) err = %v, want ErrInvalidCompose", bad, err)
 		}

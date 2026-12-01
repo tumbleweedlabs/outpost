@@ -23,6 +23,10 @@ var errNoSentFolder = errors.New("No Sent folder was found, so no copy of the me
 
 var errNoRecipients = errors.New("The message has no recipients.")
 
+// errFoldersNotSynced means the account's folders are not known yet, so the
+// Sent folder cannot be found until the first sync lists them.
+var errFoldersNotSynced = errors.New("The account's folders have not been synced yet, so the Sent copy is waiting.")
+
 // sendAttemptTimeout bounds one SMTP hand-off plus the Sent append.
 const sendAttemptTimeout = 5 * time.Minute
 
@@ -157,7 +161,8 @@ func sendErrorIsTemporary(err error) bool {
 		return rejected.Temporary()
 	case errors.Is(err, ErrSMTPAuthFailed), errors.Is(err, ErrSMTPNotConfigured),
 		errors.Is(err, ErrMailDestinationBlocked), errors.Is(err, ErrAccountNotFound),
-		errors.Is(err, ErrMailAuthFailed), errors.Is(err, ErrInvalidAccount), errors.Is(err, errNoRecipients):
+		errors.Is(err, ErrMailAuthFailed), errors.Is(err, ErrInvalidAccount), errors.Is(err, errNoRecipients),
+		errors.Is(err, ErrSMTPOutcomeUnknown):
 		return false
 	}
 	return true
@@ -183,6 +188,11 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 		}
 	}
 	if sentName == "" {
+		if len(folders) == 0 {
+			// A new account whose first sync has not listed its folders yet:
+			// try the copy again once it has.
+			return SentCopyPending, errFoldersNotSynced
+		}
 		return SentCopyFailed, errNoSentFolder
 	}
 	if len(row.RawMessage) == 0 {

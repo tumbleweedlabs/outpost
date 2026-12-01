@@ -32,7 +32,15 @@ var (
 	ErrSMTPAuthFailed = errors.New("The SMTP server refused the sign-in. Check the SMTP username and password or app password.")
 	// ErrSMTPNotConfigured indicates the Mail Account has no outgoing server.
 	ErrSMTPNotConfigured = errors.New("This Mail Account has no outgoing (SMTP) server set up.")
+	// ErrSMTPOutcomeUnknown means the connection failed after the whole
+	// message was handed over but before the server answered. The server may
+	// have taken it, so it is never sent again on its own.
+	ErrSMTPOutcomeUnknown = errors.New("The connection to the mail server dropped just as the message was handed over, so it may have been sent. Check your Sent folder before sending it again.")
 )
+
+// smtpQuitTimeout bounds the polite QUIT after a message is accepted, so a
+// server that stalls on the way out does not hold up recording the send.
+const smtpQuitTimeout = 5 * time.Second
 
 // SMTPRejectedError is the SMTP server refusing the message itself (MAIL,
 // RCPT or DATA), with the reply it gave.
@@ -165,7 +173,12 @@ func (s *Service) submitSMTP(ctx context.Context, cfg SMTPConnectConfig, from st
 			return smtpCommandError(err)
 		}
 		if err := w.Close(); err != nil {
-			return smtpCommandError(err)
+			var smtpErr *smtp.SMTPError
+			if errors.As(err, &smtpErr) {
+				return smtpCommandError(err)
+			}
+			// No reply to the end of the message: it may have been queued.
+			return fmt.Errorf("%w (%v)", ErrSMTPOutcomeUnknown, err)
 		}
 		return nil
 	})
@@ -199,11 +212,12 @@ func (s *Service) withSMTP(ctx context.Context, cfg SMTPConnectConfig, fn func(*
 	}
 	if err := fn(c); err != nil {
 		var rejected *SMTPRejectedError
-		if errors.As(err, &rejected) {
+		if errors.As(err, &rejected) || errors.Is(err, ErrSMTPOutcomeUnknown) {
 			return err
 		}
 		return smtpSessionError(ctx, err, localBridge)
 	}
+	_ = conn.SetDeadline(time.Now().Add(smtpQuitTimeout))
 	_ = c.Quit()
 	return nil
 }
