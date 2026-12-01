@@ -89,6 +89,7 @@ func (q *Queries) PauseMailAccountForSignIn(ctx context.Context, arg PauseMailAc
 const saveReconnectedMailCredentials = `-- name: SaveReconnectedMailCredentials :one
 UPDATE mail_accounts
 SET credential_cipher = ?1,
+    credential_generation = credential_generation + 1,
     state = 'pending',
     last_error = '',
     version = version + 1,
@@ -97,7 +98,7 @@ WHERE workspace_id = ?3
   AND id = ?4
   AND credential_cipher = ?5
   AND version = ?6
-RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window, include_in_all_inboxes, oauth_application_id
+RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window, include_in_all_inboxes, oauth_application_id, credential_generation
 `
 
 type SaveReconnectedMailCredentialsParams struct {
@@ -153,6 +154,7 @@ func (q *Queries) SaveReconnectedMailCredentials(ctx context.Context, arg SaveRe
 		&i.LocalCopyWindow,
 		&i.IncludeInAllInboxes,
 		&i.OauthApplicationID,
+		&i.CredentialGeneration,
 	)
 	return i, err
 }

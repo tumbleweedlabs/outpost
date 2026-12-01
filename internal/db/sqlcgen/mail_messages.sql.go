@@ -86,7 +86,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one
 SELECT
-    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.oauth_application_id,
+    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.oauth_application_id, m.credential_generation,
     u.id AS user_id,
     u.status AS user_status,
     CAST(coalesce(s.poll_interval_minutes, 15) AS INTEGER) AS poll_interval_minutes,
@@ -105,40 +105,41 @@ type GetMailAccountForSyncParams struct {
 }
 
 type GetMailAccountForSyncRow struct {
-	ID                  string         `json:"id"`
-	WorkspaceID         string         `json:"workspace_id"`
-	Name                string         `json:"name"`
-	Email               string         `json:"email"`
-	Color               string         `json:"color"`
-	Provider            string         `json:"provider"`
-	Protocol            string         `json:"protocol"`
-	AuthKind            string         `json:"auth_kind"`
-	ImapHost            string         `json:"imap_host"`
-	ImapPort            int64          `json:"imap_port"`
-	ImapSecurity        string         `json:"imap_security"`
-	ImapUsername        string         `json:"imap_username"`
-	SmtpHost            string         `json:"smtp_host"`
-	SmtpPort            int64          `json:"smtp_port"`
-	SmtpSecurity        string         `json:"smtp_security"`
-	SmtpUsername        string         `json:"smtp_username"`
-	CredentialCipher    string         `json:"credential_cipher"`
-	State               string         `json:"state"`
-	LastError           string         `json:"last_error"`
-	LastSyncedAt        string         `json:"last_synced_at"`
-	Version             int64          `json:"version"`
-	CreatedAt           string         `json:"created_at"`
-	UpdatedAt           string         `json:"updated_at"`
-	SavesSentMail       bool           `json:"saves_sent_mail"`
-	TlsPinnedCertPem    string         `json:"tls_pinned_cert_pem"`
-	TlsPinnedCertSha256 string         `json:"tls_pinned_cert_sha256"`
-	LocalCopyWindow     string         `json:"local_copy_window"`
-	IncludeInAllInboxes bool           `json:"include_in_all_inboxes"`
-	OauthApplicationID  sql.NullString `json:"oauth_application_id"`
-	UserID              string         `json:"user_id"`
-	UserStatus          string         `json:"user_status"`
-	PollIntervalMinutes int64          `json:"poll_interval_minutes"`
-	LastAttemptAt       string         `json:"last_attempt_at"`
-	SyncJobID           sql.NullString `json:"sync_job_id"`
+	ID                   string         `json:"id"`
+	WorkspaceID          string         `json:"workspace_id"`
+	Name                 string         `json:"name"`
+	Email                string         `json:"email"`
+	Color                string         `json:"color"`
+	Provider             string         `json:"provider"`
+	Protocol             string         `json:"protocol"`
+	AuthKind             string         `json:"auth_kind"`
+	ImapHost             string         `json:"imap_host"`
+	ImapPort             int64          `json:"imap_port"`
+	ImapSecurity         string         `json:"imap_security"`
+	ImapUsername         string         `json:"imap_username"`
+	SmtpHost             string         `json:"smtp_host"`
+	SmtpPort             int64          `json:"smtp_port"`
+	SmtpSecurity         string         `json:"smtp_security"`
+	SmtpUsername         string         `json:"smtp_username"`
+	CredentialCipher     string         `json:"credential_cipher"`
+	State                string         `json:"state"`
+	LastError            string         `json:"last_error"`
+	LastSyncedAt         string         `json:"last_synced_at"`
+	Version              int64          `json:"version"`
+	CreatedAt            string         `json:"created_at"`
+	UpdatedAt            string         `json:"updated_at"`
+	SavesSentMail        bool           `json:"saves_sent_mail"`
+	TlsPinnedCertPem     string         `json:"tls_pinned_cert_pem"`
+	TlsPinnedCertSha256  string         `json:"tls_pinned_cert_sha256"`
+	LocalCopyWindow      string         `json:"local_copy_window"`
+	IncludeInAllInboxes  bool           `json:"include_in_all_inboxes"`
+	OauthApplicationID   sql.NullString `json:"oauth_application_id"`
+	CredentialGeneration int64          `json:"credential_generation"`
+	UserID               string         `json:"user_id"`
+	UserStatus           string         `json:"user_status"`
+	PollIntervalMinutes  int64          `json:"poll_interval_minutes"`
+	LastAttemptAt        string         `json:"last_attempt_at"`
+	SyncJobID            sql.NullString `json:"sync_job_id"`
 }
 
 func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountForSyncParams) (GetMailAccountForSyncRow, error) {
@@ -174,6 +175,7 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 		&i.LocalCopyWindow,
 		&i.IncludeInAllInboxes,
 		&i.OauthApplicationID,
+		&i.CredentialGeneration,
 		&i.UserID,
 		&i.UserStatus,
 		&i.PollIntervalMinutes,
@@ -381,6 +383,7 @@ SELECT
     m.imap_security,
     m.imap_username,
     m.credential_cipher,
+    m.credential_generation,
     m.tls_pinned_cert_sha256,
     u.id AS user_id
 FROM mail_accounts m
@@ -394,15 +397,16 @@ ORDER BY m.workspace_id, m.id
 `
 
 type ListIdleMailAccountsRow struct {
-	ID                  string `json:"id"`
-	WorkspaceID         string `json:"workspace_id"`
-	ImapHost            string `json:"imap_host"`
-	ImapPort            int64  `json:"imap_port"`
-	ImapSecurity        string `json:"imap_security"`
-	ImapUsername        string `json:"imap_username"`
-	CredentialCipher    string `json:"credential_cipher"`
-	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
-	UserID              string `json:"user_id"`
+	ID                   string `json:"id"`
+	WorkspaceID          string `json:"workspace_id"`
+	ImapHost             string `json:"imap_host"`
+	ImapPort             int64  `json:"imap_port"`
+	ImapSecurity         string `json:"imap_security"`
+	ImapUsername         string `json:"imap_username"`
+	CredentialCipher     string `json:"credential_cipher"`
+	CredentialGeneration int64  `json:"credential_generation"`
+	TlsPinnedCertSha256  string `json:"tls_pinned_cert_sha256"`
+	UserID               string `json:"user_id"`
 }
 
 // Mail Accounts that may hold an IDLE connection on INBOX: the same accounts
@@ -424,6 +428,7 @@ func (q *Queries) ListIdleMailAccounts(ctx context.Context) ([]ListIdleMailAccou
 			&i.ImapSecurity,
 			&i.ImapUsername,
 			&i.CredentialCipher,
+			&i.CredentialGeneration,
 			&i.TlsPinnedCertSha256,
 			&i.UserID,
 		); err != nil {

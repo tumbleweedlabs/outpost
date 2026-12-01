@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,7 +227,10 @@ func (s *Service) refreshOAuthToken(ctx context.Context, row sqlcgen.MailAccount
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrMailConnectionFailed, err)
 	}
-	refreshCtx, cancel := context.WithTimeout(ctx, oauthTokenTimeout)
+	// A provider that rotates refresh tokens retires the old one as soon as it
+	// answers, so the exchange and the save finish even when the caller gives
+	// up; oauthTokenTimeout still bounds them.
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), oauthTokenTimeout)
 	defer cancel()
 	httpCtx, err := s.oauthContext(refreshCtx)
 	if err != nil {
@@ -236,7 +240,7 @@ func (s *Service) refreshOAuthToken(ctx context.Context, row sqlcgen.MailAccount
 	fresh, err := cfg.TokenSource(httpCtx, expired).Token()
 	if err != nil {
 		var retrieve *oauth2.RetrieveError
-		if errors.As(err, &retrieve) && retrieve.ErrorCode == "invalid_grant" {
+		if errors.As(err, &retrieve) && retrieve.ErrorCode == "invalid_grant" && grantRefusal(retrieve) {
 			s.logger.Info("mail: provider refused the account's refresh token", "account_id", row.ID)
 			return "", errOAuthRevoked
 		}
@@ -257,14 +261,12 @@ func (s *Service) refreshOAuthToken(ctx context.Context, row sqlcgen.MailAccount
 	}
 	next := *creds
 	next.OAuth = &renewed
-	cipher, err := s.SealAccountCredentials(ctx, creds.userID, creds.accountID, next)
+	cipher, err := s.SealAccountCredentials(refreshCtx, creds.userID, creds.accountID, next)
 	if err != nil {
 		return "", err
 	}
-	// The provider may already have retired the old refresh token, so the
-	// save finishes even when the caller gives up.
 	var n int64
-	err = s.store.WriteTx(context.WithoutCancel(ctx), func(ctx context.Context, q *sqlcgen.Queries) error {
+	err = s.store.WriteTx(refreshCtx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		n, err = q.SaveRefreshedMailCredentials(ctx, sqlcgen.SaveRefreshedMailCredentialsParams{
 			CredentialCipher: cipher, WorkspaceID: creds.workspaceID, ID: creds.accountID, PreviousCipher: creds.sealed,
 		})
@@ -275,9 +277,19 @@ func (s *Service) refreshOAuthToken(ctx context.Context, row sqlcgen.MailAccount
 	}
 	if n == 0 {
 		// The account was paused, reconnected or removed while the provider
-		// answered. This token is still good for this one sign-in; the stored
-		// credentials win for the next.
+		// answered. A paused or removed account does not sign in; after a
+		// Reconnect this token is still good for this one sign-in, and the
+		// stored credentials win for the next.
 		s.logger.Info("mail: account credentials changed during a token refresh", "account_id", creds.accountID)
+		now, err := s.store.Queries().GetMailAccount(refreshCtx, sqlcgen.GetMailAccountParams{WorkspaceID: creds.workspaceID, ID: creds.accountID})
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return "", ErrAccountNotFound
+		case err != nil:
+			return "", err
+		case now.State == accountStatePaused || now.CredentialCipher == "":
+			return "", errAccountPaused
+		}
 	} else {
 		next.sealed = cipher
 	}
@@ -312,7 +324,24 @@ func (s *Service) imapLogin(ctx context.Context, client *imapclient.Client, user
 	if err != nil {
 		return err
 	}
-	return imapAuthenticate(client, mech, username, token)
+	err = imapAuthenticate(client, mech, username, token)
+	if isPermanentSignInRejection(err) {
+		// The provider renewed access, so the grant stands: the server
+		// refusing the new token is its own problem, not one a Reconnect fixes.
+		return fmt.Errorf("%w: the mail server refused a freshly renewed access token. Outpost will try again", ErrMailConnectionFailed)
+	}
+	return err
+}
+
+// grantRefusal reports whether a token endpoint's invalid_grant answer means
+// the grant is gone. A rate limit or server error that happens to carry the
+// code is temporary.
+func grantRefusal(retrieve *oauth2.RetrieveError) bool {
+	if retrieve.Response == nil {
+		return true
+	}
+	code := retrieve.Response.StatusCode
+	return code >= 400 && code < 500 && code != http.StatusTooManyRequests
 }
 
 // imapAuthenticate runs one AUTHENTICATE with an access token. A server that
@@ -335,7 +364,7 @@ func (s *Service) smtpSignIn(ctx context.Context, c *smtp.Client, cfg SMTPConnec
 	if cfg.oauth == nil {
 		return smtpAuth(c, cfg)
 	}
-	if _, isTLS := c.TLSConnectionState(); !isTLS && cfg.Security != SecurityLocalBridge {
+	if _, isTLS := c.TLSConnectionState(); !isTLS {
 		return fmt.Errorf("%w: refusing to send the access token without TLS", ErrSMTPConnectionFailed)
 	}
 	mech := pickOAuthMechanism(func(m string) bool { return c.SupportsAuth(m) })
@@ -355,7 +384,12 @@ func (s *Service) smtpSignIn(ctx context.Context, c *smtp.Client, cfg SMTPConnec
 	if token, err = s.oauthAccessToken(ctx, cfg.oauth, token); err != nil {
 		return smtpTokenError(err)
 	}
-	return smtpAuthenticate(c, mech, username, token)
+	err = smtpAuthenticate(c, mech, username, token)
+	if errors.As(err, &refused) {
+		// As for IMAP: the grant stands, so this does not pause the account.
+		return fmt.Errorf("%w: the server replied %d to a freshly renewed access token. Outpost will try again", ErrSMTPConnectionFailed, refused.code)
+	}
+	return err
 }
 
 func smtpAuthenticate(c *smtp.Client, mech, username, token string) error {

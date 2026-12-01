@@ -14,7 +14,13 @@ ALTER TABLE sync_oauth_grants ADD COLUMN mail_account_id TEXT REFERENCES mail_ac
 -- next refusal pauses it until the User reconnects.
 ALTER TABLE mail_accounts ADD COLUMN oauth_application_id TEXT REFERENCES sync_oauth_applications(id) ON DELETE SET NULL;
 
+-- Counts the times the User replaced the account's credentials (Reconnect).
+-- A running sync or IDLE connection compares it to notice a Reconnect; a
+-- routine OAuth token refresh changes the sealed credentials but not this.
+ALTER TABLE mail_accounts ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 0;
+
 -- +goose Down
+ALTER TABLE mail_accounts DROP COLUMN credential_generation;
 ALTER TABLE mail_accounts DROP COLUMN oauth_application_id;
 ALTER TABLE sync_oauth_grants DROP COLUMN mail_account_id;
 ALTER TABLE sync_oauth_grants DROP COLUMN mail_provider;

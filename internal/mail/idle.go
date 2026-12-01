@@ -379,8 +379,10 @@ func (c *idleCoordinator) stopWorkers(drop func(*idleWorker) bool) {
 }
 
 func idleKey(row sqlcgen.ListIdleMailAccountsRow) string {
-	return fmt.Sprintf("%s\x00%d\x00%s\x00%s\x00%s\x00%s",
-		row.ImapHost, row.ImapPort, row.ImapSecurity, row.ImapUsername, row.CredentialCipher, row.TlsPinnedCertSha256)
+	// The credential generation, not the sealed credentials: a token
+	// refresh keeps the connection, a Reconnect restarts it.
+	return fmt.Sprintf("%s\x00%d\x00%s\x00%s\x00%d\x00%s",
+		row.ImapHost, row.ImapPort, row.ImapSecurity, row.ImapUsername, row.CredentialGeneration, row.TlsPinnedCertSha256)
 }
 
 // runIdleWorker keeps the account's IDLE connection up until ctx ends. A
