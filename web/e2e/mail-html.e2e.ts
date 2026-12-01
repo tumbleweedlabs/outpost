@@ -1,4 +1,4 @@
-import { admin, connectLocalBridgeMailAccount, expect, post, test } from './instance';
+import { admin, blockExternalRequests, connectLocalBridgeMailAccount, expect, post, test } from './instance';
 
 // A 3x2 PNG, so the test can tell the inline logo really loaded.
 const logoPNG =
@@ -59,18 +59,19 @@ test('shows HTML mail sanitized in a sandboxed frame with inline images and remo
 }) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.deliverMessage({ subject: 'Trail newsletter', body: '', raw: newsletter() });
-  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
 
-  const remoteRequests: string[] = [];
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== new URL(origin).origin) {
-      remoteRequests.push(url.href);
-      await route.abort();
-      return;
-    }
-    await route.fallback();
-  });
+  const remoteRequests = await blockExternalRequests(context, origin);
+
+  // Sync now and wait for the message to be stored, so the list loads with it.
+  await post(context, origin, `/mail/accounts/${account.id}/sync`);
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/mail/messages');
+      const page = (await response.json()) as { items?: { subject: string }[] };
+      return (page.items ?? []).map((message) => message.subject);
+    })
+    .toContain('Trail newsletter');
 
   await page.goto('/mail');
   const readingPane = page.getByTestId('mail-reading-pane');
