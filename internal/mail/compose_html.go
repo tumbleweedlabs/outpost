@@ -33,7 +33,7 @@ var composeElements = map[atom.Atom]atom.Atom{
 	atom.S: atom.S, atom.Strike: atom.S, atom.Del: atom.S,
 	atom.Code: atom.Code, atom.Pre: atom.Pre,
 	atom.Blockquote: atom.Blockquote,
-	atom.Ul: atom.Ul, atom.Ol: atom.Ol, atom.Li: atom.Li,
+	atom.Ul:         atom.Ul, atom.Ol: atom.Ol, atom.Li: atom.Li,
 	atom.A: atom.A,
 }
 
