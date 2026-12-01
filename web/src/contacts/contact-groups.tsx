@@ -114,7 +114,7 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
         onClick={() => void query.fetchNextPage()}>More Groups</button>}
       {!readOnly && <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'create' })}>New Group</button>}
       {active && <div className="contact-groups-actions">
-        <EmailGroupButton group={active} disabled={disabled} />
+        <EmailGroupButton key={active.id} group={active} disabled={disabled} />
         {!readOnly && <>
           <button type="button" disabled={disabled} onClick={() => addMembers(active.id)}>Add members</button>
           <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'rename', group: active })}>Rename Group</button>

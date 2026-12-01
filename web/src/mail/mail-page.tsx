@@ -688,6 +688,12 @@ export function MailPage({ userID }: { userID: string }) {
                                     <MailPeople userID={userID} label="Cc" people={activeMessage.cc} />
                                   </>
                                 )}
+                                {(activeMessage.bcc?.length ?? 0) > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <MailPeople userID={userID} label="Bcc" people={activeMessage.bcc} />
+                                  </>
+                                )}
                                 <span aria-hidden="true">·</span>
                                 <time dateTime={activeMessage.sent_at || activeMessage.received_at}>
                                   {formatFullDate(activeMessage.sent_at || activeMessage.received_at)}

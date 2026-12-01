@@ -306,6 +306,12 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
             <MailPeople userID={userID} label="Cc" people={message.cc} />
           </>
         )}
+        {(message.bcc?.length ?? 0) > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <MailPeople userID={userID} label="Bcc" people={message.bcc} />
+          </>
+        )}
         <span aria-hidden="true">·</span>
         <time dateTime={message.sent_at || message.received_at}>
           {formatFullDate(message.sent_at || message.received_at)}
