@@ -230,10 +230,20 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 		runSync = s.runSyncAccountPOP3
 	}
 	syncResult, syncErr := runSync(ctx, acct, creds)
-	if errors.Is(syncErr, errAccountPaused) {
+	if errors.Is(syncErr, errAccountPaused) || errors.Is(syncErr, ErrAccountNotFound) {
 		return nil
 	}
 	if syncErr != nil {
+		// The account was removed or its User suspended mid-sync, which
+		// closed the connection: end without retrying or writing back.
+		if ctx.Err() == nil {
+			fresh, gerr := s.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+				WorkspaceID: acct.WorkspaceID, ID: acct.ID,
+			})
+			if errors.Is(gerr, sql.ErrNoRows) || (gerr == nil && fresh.UserStatus != "active") {
+				return nil
+			}
+		}
 		if resynced, err := s.resyncIfReconnected(ctx, rc, acct); err != nil || resynced {
 			return err
 		}
@@ -285,7 +295,7 @@ func (s *Service) completeAndResyncTx(ctx context.Context, q *sqlcgen.Queries, r
 }
 
 func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
-	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return mailboxSyncResult{}, err
 	}
@@ -357,6 +367,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 			ID:          acct.ID,
 		})
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && fresh.UserStatus != "active") {
+			pausedMeanwhile = true
 			return nil
 		}
 		if err != nil {
@@ -604,6 +615,16 @@ func (s *Service) syncAccountMailbox(
 	var folderChange wsync.Change
 	var changed bool
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: acct.WorkspaceID,
+			ID:          acct.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && fresh.UserStatus != "active") {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if uidValidityChanged {
 			if err := q.DeleteMailMessagesForOldUIDValidity(ctx, sqlcgen.DeleteMailMessagesForOldUIDValidityParams{
 				WorkspaceID: acct.WorkspaceID,
@@ -878,12 +899,15 @@ func (s *Service) commitMessageBatch(
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var batchChange wsync.Change
 	var changed bool
+	var skipped bool
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		skipped = false
 		acct, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
 		})
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && acct.UserStatus != "active") {
+			skipped = true
 			return nil
 		}
 		if err != nil {
@@ -1144,6 +1168,16 @@ func (s *Service) commitMessageBatch(
 		s.syncSvc.NotifyChange(batchChange)
 	}
 	releaseStaged(batch)
+	if skipped {
+		if bs, berr := s.BlobStore(); berr == nil {
+			for _, m := range batch {
+				if m.bodyFetched && m.blob.SHA256 != "" {
+					_ = s.removeStrayBlob(context.WithoutCancel(ctx), bs, workspaceID, m.blob.SHA256)
+				}
+			}
+		}
+		return nil
+	}
 	s.enforceCacheLimitLogged(ctx, workspaceID)
 	return nil
 }
@@ -1157,7 +1191,18 @@ func (s *Service) lockMessageFlagSync(messageID string) func() {
 
 func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, accountID, accountState, sseState, detail string) {
 	nowStr := db.FormatTime(s.clock.Now().UTC())
+	recorded := false
 	_ = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: workspaceID,
+			ID:          accountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && fresh.UserStatus != "active") {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if err := q.UpdateMailAccountSyncResult(ctx, sqlcgen.UpdateMailAccountSyncResultParams{
 			State:        accountState,
 			LastError:    detail,
@@ -1168,14 +1213,18 @@ func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, acc
 		}); err != nil {
 			return err
 		}
-		return q.UpsertMailAccountSyncAttempt(ctx, sqlcgen.UpsertMailAccountSyncAttemptParams{
+		if err := q.UpsertMailAccountSyncAttempt(ctx, sqlcgen.UpsertMailAccountSyncAttemptParams{
 			MailAccountID: accountID,
 			WorkspaceID:   workspaceID,
 			LastAttemptAt: nowStr,
 			UpdatedAt:     nowStr,
-		})
+		}); err != nil {
+			return err
+		}
+		recorded = true
+		return nil
 	})
-	if s.sse != nil {
+	if recorded && s.sse != nil {
 		s.sse.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",
 			ConnectionID: accountID,

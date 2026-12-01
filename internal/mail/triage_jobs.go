@@ -163,15 +163,18 @@ type triageSession struct {
 // closeFn logs out and gives the connection back. It returns a nil session
 // when the account or its User is gone, so the job has nothing left to do.
 func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID string) (_ *triageSession, _ context.Context, closeFn func(), err error) {
-	releaseSlot, err := s.acquireCommandSlot(ctx, accountID)
+	opCtx, stopOp := s.trackAccountOp(ctx, workspaceID, accountID)
+	releaseSlot, err := s.acquireCommandSlot(opCtx, accountID)
 	if err != nil {
+		stopOp()
 		return nil, ctx, nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
+	ctx, cancel := context.WithTimeout(opCtx, triageJobBudget)
 	defer func() {
 		if closeFn == nil {
 			cancel()
 			releaseSlot()
+			stopOp()
 		}
 	}()
 	// The account and User are read once the connection is ours, so a User
@@ -229,6 +232,7 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 		logout()
 		cancel()
 		releaseSlot()
+		stopOp()
 	}, nil
 }
 
@@ -805,6 +809,15 @@ func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayl
 // account sync so local rows and flags match the server again.
 func (s *Service) reconcileFolders(ctx context.Context, ws, accountID string, folderIDs []string) error {
 	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: ws, ID: accountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && fresh.UserStatus != "active") {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		for _, fid := range folderIDs {
 			if err := q.ResetMailFolderSyncState(ctx, sqlcgen.ResetMailFolderSyncStateParams{
 				WorkspaceID: ws,
@@ -816,7 +829,7 @@ func (s *Service) reconcileFolders(ctx context.Context, ws, accountID string, fo
 		if s.jobs == nil {
 			return nil
 		}
-		_, err := s.enqueueSyncAccountTx(ctx, q, ws, accountID)
+		_, err = s.enqueueSyncAccountTx(ctx, q, ws, accountID)
 		return err
 	})
 }

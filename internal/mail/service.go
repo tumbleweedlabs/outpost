@@ -76,6 +76,8 @@ type Service struct {
 	syncDirty sync.Map
 	// cache keeps blob eviction away from blobs in use.
 	cache blobCache
+	// ops tracks cancel funcs for in-flight background operations per account/Workspace.
+	ops activeOpTracker
 	// idle holds each active account's IDLE connection on INBOX (idle.go).
 	idle *idleCoordinator
 }
