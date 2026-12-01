@@ -308,6 +308,11 @@ func smtpAuth(c *smtp.Client, cfg SMTPConnectConfig) error {
 		if errors.As(err, &smtpErr) && smtpErr.Code >= 500 {
 			return &smtpAuthError{code: smtpErr.Code}
 		}
+		if errors.As(err, &smtpErr) {
+			// The reply to a sign-in is left out: a server may echo what it
+			// was sent.
+			return fmt.Errorf("%w: the server replied %d to the sign-in", ErrSMTPConnectionFailed, smtpErr.Code)
+		}
 		return err
 	}
 	return nil

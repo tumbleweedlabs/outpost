@@ -261,7 +261,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	}
 	// Wait behind sync and flag write-back for the account's one command
 	// connection.
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -288,10 +288,11 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		if errors.Is(s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge), ErrMailAuthFailed) {
+		classified := s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
+		if errors.Is(classified, ErrMailAuthFailed) {
 			return nil, ErrMailAuthFailed
 		}
-		s.logger.Warn("mail body download could not sign in", "account_id", acct.ID, "error", err)
+		s.logger.Warn("mail body download could not sign in", "account_id", acct.ID, "error", classified)
 		return nil, ErrMessageBodyUnavailable
 	}
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))

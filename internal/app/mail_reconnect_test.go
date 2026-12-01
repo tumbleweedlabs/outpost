@@ -254,3 +254,39 @@ func TestMailReconnectSMTPRefusalPausesAccountHTTP(t *testing.T) {
 		t.Fatalf("SMTP received %d messages after Reconnect, want 1", n)
 	}
 }
+
+// TestMailReconnectUploadsDraftsSavedWhilePausedHTTP pauses an account from
+// Test connection, saves a draft that cannot reach the provider, and checks
+// Reconnect uploads it.
+func TestMailReconnectUploadsDraftsSavedWhilePausedHTTP(t *testing.T) {
+	t.Parallel()
+	f := newDraftsSyncFixture(t, fakemail.Options{})
+
+	// Test connection on the saved account sees the refusal and pauses it,
+	// as a sync would.
+	const rotated = "rotated-drafts-pw"
+	f.box.SetPassword(rotated)
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/"+f.account.ID+"/test", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "mail_auth_failed")
+	if got, _ := getMailAccountHTTP(t, f.isolationFixture, f.account.ID); got.State != "reauthorization_required" {
+		t.Fatalf("account after a refused connection test = %+v", got)
+	}
+
+	// A draft saved while paused stays local: its upload ends without
+	// signing in.
+	attempts := f.box.LoginAttempts()
+	f.createDraft(t, map[string]any{"subject": "Written while paused", "body_html": "<p>Keep me</p>"})
+	f.ti.Clock.Advance(mail.DraftSyncDebounce)
+	f.stream.waitJob(t, "", mail.KindSyncDraft, "failed")
+	if got := f.box.LoginAttempts(); got != attempts {
+		t.Fatalf("draft upload on a paused account signed in %d times", got-attempts)
+	}
+	if n := len(f.remoteDrafts(t)); n != 0 {
+		t.Fatalf("provider Drafts holds %d messages while paused", n)
+	}
+
+	// Reconnect queues the upload again.
+	reconnectHTTP(t, f.isolationFixture, f.account.ID, map[string]any{"imap_password": rotated}, http.StatusOK, "")
+	f.syncDrafts(t)
+	f.assertOneRemoteDraft(t, "Subject: Written while paused", "Keep me")
+}

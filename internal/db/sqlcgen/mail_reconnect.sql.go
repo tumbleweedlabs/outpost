@@ -9,6 +9,45 @@ import (
 	"context"
 )
 
+const listMailDraftsAwaitingUpload = `-- name: ListMailDraftsAwaitingUpload :many
+SELECT id
+FROM mail_drafts
+WHERE workspace_id = ?1
+  AND mail_account_id = ?2
+  AND synced_version < version
+ORDER BY id ASC
+`
+
+type ListMailDraftsAwaitingUploadParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+}
+
+// Drafts on an account whose latest save has not reached the provider's
+// Drafts folder, such as saves made while the account was paused.
+func (q *Queries) ListMailDraftsAwaitingUpload(ctx context.Context, arg ListMailDraftsAwaitingUploadParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listMailDraftsAwaitingUpload, arg.WorkspaceID, arg.MailAccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pauseMailAccountForSignIn = `-- name: PauseMailAccountForSignIn :execrows
 UPDATE mail_accounts
 SET state = 'reauthorization_required',
@@ -57,6 +96,7 @@ SET credential_cipher = ?1,
 WHERE workspace_id = ?3
   AND id = ?4
   AND credential_cipher = ?5
+  AND version = ?6
 RETURNING id, workspace_id, name, email, color, provider, protocol, auth_kind, imap_host, imap_port, imap_security, imap_username, smtp_host, smtp_port, smtp_security, smtp_username, credential_cipher, state, last_error, last_synced_at, version, created_at, updated_at, saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256, local_copy_window, include_in_all_inboxes
 `
 
@@ -66,11 +106,13 @@ type SaveReconnectedMailCredentialsParams struct {
 	WorkspaceID      string `json:"workspace_id"`
 	ID               string `json:"id"`
 	PreviousCipher   string `json:"previous_cipher"`
+	PreviousVersion  int64  `json:"previous_version"`
 }
 
 // Saves credentials Reconnect checked against the server and resumes the
-// account. It matches the credentials Reconnect started from, so two
-// Reconnects at once cannot both win.
+// account. It matches the row Reconnect checked against (its credentials and
+// version), so two Reconnects at once cannot both win, and a change to the
+// server settings or certificate made during the check is not saved over.
 func (q *Queries) SaveReconnectedMailCredentials(ctx context.Context, arg SaveReconnectedMailCredentialsParams) (MailAccount, error) {
 	row := q.db.QueryRowContext(ctx, saveReconnectedMailCredentials,
 		arg.CredentialCipher,
@@ -78,6 +120,7 @@ func (q *Queries) SaveReconnectedMailCredentials(ctx context.Context, arg SaveRe
 		arg.WorkspaceID,
 		arg.ID,
 		arg.PreviousCipher,
+		arg.PreviousVersion,
 	)
 	var i MailAccount
 	err := row.Scan(

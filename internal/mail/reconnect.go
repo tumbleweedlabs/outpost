@@ -20,6 +20,35 @@ import (
 // credentials the server accepts.
 const accountStatePaused = "reauthorization_required"
 
+// errAccountPaused is returned to work that waited for the account's command
+// connection while the account was paused. It matches ErrMailAuthFailed.
+var errAccountPaused = fmt.Errorf("%w (sync is paused until the account is reconnected)", ErrMailAuthFailed)
+
+// acquireDialSlot waits for the account's one command connection, then checks
+// the account was not paused while this waited: the credentials the caller
+// read before waiting may be the ones the server just refused, and a paused
+// account never dials. Reconnect and the connection test use
+// acquireCommandSlot, since they sign in with credentials not yet refused.
+func (s *Service) acquireDialSlot(ctx context.Context, workspaceID, accountID string) (func(), error) {
+	release, err := s.acquireCommandSlot(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: accountID})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		release()
+		return nil, ErrAccountNotFound
+	case err != nil:
+		release()
+		return nil, err
+	case row.State == accountStatePaused:
+		release()
+		return nil, errAccountPaused
+	}
+	return release, nil
+}
+
 // ReconnectAccountParams are the new credentials for a Mail Account whose
 // sign-in the provider refused.
 type ReconnectAccountParams struct {
@@ -196,10 +225,11 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 			WorkspaceID:      workspaceID,
 			ID:               accountID,
 			PreviousCipher:   row.CredentialCipher,
+			PreviousVersion:  row.Version,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			// Another Reconnect saved credentials while this one was
-			// checking, or the account was removed.
+			// Another Reconnect saved credentials, or the account was
+			// edited or removed, while this one was checking.
 			current, getErr := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: accountID})
 			if errors.Is(getErr, sql.ErrNoRows) {
 				return ErrAccountNotFound
@@ -228,6 +258,9 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 			if _, err := s.enqueueSyncAccountTx(ctx, q, workspaceID, accountID); err != nil {
 				return err
 			}
+			if err := s.resumeDraftUploadsTx(ctx, q, workspaceID, accountID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -248,4 +281,31 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 		})
 	}
 	return resource, nil
+}
+
+// resumeDraftUploadsTx queues the draft work a pause stopped: saves that never
+// reached the provider's Drafts folder, and old copies still to delete there.
+// Their jobs ended for good when they met the paused account.
+func (s *Service) resumeDraftUploadsTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string) error {
+	draftIDs, err := q.ListMailDraftsAwaitingUpload(ctx, sqlcgen.ListMailDraftsAwaitingUploadParams{
+		WorkspaceID: workspaceID, MailAccountID: accountID,
+	})
+	if err != nil {
+		return err
+	}
+	for _, draftID := range draftIDs {
+		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, draftID); err != nil {
+			return err
+		}
+	}
+	deletes, err := q.ListMailDraftRemoteDeletesForAccount(ctx, sqlcgen.ListMailDraftRemoteDeletesForAccountParams{
+		WorkspaceID: workspaceID, MailAccountID: accountID,
+	})
+	if err != nil {
+		return err
+	}
+	if len(deletes) > 0 {
+		return s.enqueueDraftCleanupTx(ctx, q, workspaceID, accountID)
+	}
+	return nil
 }

@@ -15,8 +15,9 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 
 -- name: SaveReconnectedMailCredentials :one
 -- Saves credentials Reconnect checked against the server and resumes the
--- account. It matches the credentials Reconnect started from, so two
--- Reconnects at once cannot both win.
+-- account. It matches the row Reconnect checked against (its credentials and
+-- version), so two Reconnects at once cannot both win, and a change to the
+-- server settings or certificate made during the check is not saved over.
 UPDATE mail_accounts
 SET credential_cipher = sqlc.arg(credential_cipher),
     state = 'pending',
@@ -26,4 +27,15 @@ SET credential_cipher = sqlc.arg(credential_cipher),
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
   AND credential_cipher = sqlc.arg(previous_cipher)
+  AND version = sqlc.arg(previous_version)
 RETURNING *;
+
+-- name: ListMailDraftsAwaitingUpload :many
+-- Drafts on an account whose latest save has not reached the provider's
+-- Drafts folder, such as saves made while the account was paused.
+SELECT id
+FROM mail_drafts
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND mail_account_id = sqlc.arg(mail_account_id)
+  AND synced_version < version
+ORDER BY id ASC;

@@ -267,7 +267,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 		return SentCopyPending, err
 	}
 	// The Sent copy uses the account's one command connection.
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return SentCopyPending, err
 	}
