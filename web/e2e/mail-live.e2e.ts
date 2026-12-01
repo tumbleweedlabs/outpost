@@ -63,6 +63,7 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
   fakeMail,
 }) => {
   await post(context, origin, '/auth/setup', admin);
+  await fakeDesktopNotifications(page, 'granted');
 
   const work = { username: 'work@example.test', password: 'work-live-pw' };
   await fakeMail.addAccount(work.username, work.password);
@@ -111,8 +112,8 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
     subject: 'Work alert',
     body: 'Excluded from All Inboxes badge.',
   });
-  const workSection = accountNav.locator('.mail-account-section', { hasText: 'Work' });
-  await expect(workSection.getByRole('button', { name: /^Inbox\b/ }).locator('.mail-nav-count')).toHaveText('1');
+  const workSection = accountNav.locator('.mail-account-group', { hasText: 'Work' });
+  await expect(workSection.getByRole('button', { name: 'Inbox 1' })).toBeVisible();
   await expect(page.getByTestId('mail-rail-count')).toHaveText('1');
 
   // Settings -> Notifications: verify defaults, tab title count, and Count/Dot/Off badge modes.
@@ -147,6 +148,7 @@ test('updates rail badge, folder counts, badge mode and tab title live across pa
 
   await tabTitleSwitch.uncheck();
   await expect(page).toHaveTitle(/^User Settings \| Outpost$/);
+  expect(await page.evaluate(() => window.mailNotificationTest)).toEqual({ permissionRequests: 0, notifications: [] });
 });
 
 test('keeps new-mail desktop notifications off by default with no prompt and opens the conversation on click', async ({
@@ -220,13 +222,16 @@ test('keeps new-mail desktop notifications off by default with no prompt and ope
     n.onclick?.(new Event('click', { cancelable: true }));
   });
   await expect(page).toHaveURL(/\/mail/);
-  const reader = page.getByTestId('mail-reader-pane');
+  const reader = page.getByTestId('mail-reading-pane');
   await expect(reader.getByRole('heading', { name: 'Launch review' })).toBeVisible();
   await expect(reader).toContainText('Ready to ship this afternoon.');
   await expect(reader).toContainText('Initial launch checklist for Friday.');
 
   // Turn off notifications: later arrivals update the badge without showing another notification.
-  await page.goto('/settings/notifications');
+  // Navigate inside the app so the recorded notifications survive.
+  await page.getByRole('link', { name: 'User Settings' }).click();
+  await page.getByRole('link', { name: 'Notifications', exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/notifications/);
   await emailSection.getByRole('button', { name: 'Turn off new mail notifications' }).click();
   await expect(emailSection.getByText('New mail notifications are off.')).toBeVisible();
 

@@ -117,6 +117,14 @@ function MailNotificationSettings({ userID, notifPermission }: { userID: string;
 
   const enabled = prefs?.mail_desktop_notifications === true;
   const busy = requesting || change.isPending;
+  // Show a change while it saves, so the control moves as soon as it is pressed.
+  const [draft, setDraft] = useState<PreferencesPatch | null>(null);
+  const badgeMode = draft?.mail_badge_mode ?? prefs?.mail_badge_mode;
+  const titleCount = draft?.mail_tab_title_count ?? prefs?.mail_tab_title_count;
+  const saveDisplay = (body: PreferencesPatch) => {
+    setDraft(body);
+    change.mutate(body, { onSettled: () => setDraft(null) });
+  };
   return (
     <section className="settings-group mail-notification-settings" aria-labelledby="mail-notifications-title">
       <h2 id="mail-notifications-title">Email</h2>
@@ -126,17 +134,17 @@ function MailNotificationSettings({ userID, notifPermission }: { userID: string;
           {badgeChoices.map((choice) => (
             <label key={choice.value} className="mail-badge-choice">
               <input type="radio" name="mail_badge_mode" value={choice.value}
-                checked={prefs.mail_badge_mode === choice.value}
-                onChange={() => change.mutate({ mail_badge_mode: choice.value })} />
+                checked={badgeMode === choice.value}
+                onChange={() => saveDisplay({ mail_badge_mode: choice.value })} />
               <span>{choice.label}</span>
             </label>
           ))}
         </fieldset>
         <p id={badgeHelp} className="muted">Counts unread mail in All Inboxes.</p>
         <label className="check-field">
-          <input type="checkbox" role="switch" checked={prefs.mail_tab_title_count} disabled={change.isPending}
+          <input type="checkbox" role="switch" checked={titleCount === true} disabled={change.isPending}
             aria-describedby={titleHelp}
-            onChange={(event) => change.mutate({ mail_tab_title_count: event.currentTarget.checked })} />
+            onChange={(event) => saveDisplay({ mail_tab_title_count: event.currentTarget.checked })} />
           <span>Show the unread count in the tab title</span>
         </label>
         <p id={titleHelp} className="muted">The browser tab reads “(3) Mail | Outpost” while you have unread mail.</p>
