@@ -141,7 +141,7 @@ func TestInlineImageURLEscapesContentID(t *testing.T) {
 func TestSanitizeMessageHTMLKeepsOnlyRealRasterInlineImages(t *testing.T) {
 	raw := relatedHTMLMessage(t, `<img src=3D"cid:logo@example.test"><img src=3D"cid:LOGO@Example.test">`+
 		`<img src=3D"cid:vector@example.test"><img src=3D"cid:fake@example.test"><img src=3D"cid:missing@example.test">`)
-	doc, err := sanitizeMessageHTML(raw, "msg_1")
+	doc, err := sanitizeMessageHTML(raw, "msg_1", remoteImages{})
 	if err != nil {
 		t.Fatal(err)
 	}

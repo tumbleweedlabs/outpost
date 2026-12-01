@@ -40,12 +40,13 @@ export function General({ userID }: { userID: string }) {
   const name = settings.get('instance.name');
   const sharesEnabled = settings.get('shares.enabled');
   const shareLifetime = settings.get('shares.max_lifetime_hours');
+  const imageProxy = settings.get('mail.remote_image_proxy');
   const registration = settings.get('auth.registration_mode');
   const storage = settings.get('storage.local_root');
   const action = useAction();
   const stepUp = useStepUp();
   const [saved, setSaved] = useState(false);
-  const editable = [name, sharesEnabled, shareLifetime, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
+  const editable = [name, sharesEnabled, shareLifetime, imageProxy, registration, storage, ...lifetimes.map(([key]) => settings.get('auth.' + key))]
     .some((setting) => setting && !setting.locked && !setting.managed_by_config);
 
   return (
@@ -67,6 +68,10 @@ export function General({ userID }: { userID: string }) {
         if (form.has('shares_max_lifetime_hours') && maxShareHours !== shareLifetime?.value) {
           patch.shares_max_lifetime_hours = maxShareHours;
         }
+        const proxyChoice = value(form, 'mail_remote_image_proxy');
+        if ((proxyChoice === 'proxy' || proxyChoice === 'direct') && (proxyChoice === 'proxy') !== Boolean(imageProxy?.value)) {
+          patch.mail_remote_image_proxy = proxyChoice === 'proxy';
+        }
         if ((mode === 'open' || mode === 'invite_only') && mode !== registration?.value) patch.registration_mode = mode;
         for (const [key] of lifetimes) {
           const days = Number(value(form, key));
@@ -80,6 +85,10 @@ export function General({ userID }: { userID: string }) {
           await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
           await queryClient.invalidateQueries({ queryKey: ['capabilities'] });
           await queryClient.invalidateQueries({ queryKey: ['shares'] });
+          if (patch.mail_remote_image_proxy !== undefined) {
+            // Messages built under the old image setting are fetched again.
+            await queryClient.invalidateQueries({ predicate: ({ queryKey: key }) => key[0] === 'mail' && key[2] === 'message-html' });
+          }
           setSaved(true);
         }));
       })}>
@@ -96,6 +105,13 @@ export function General({ userID }: { userID: string }) {
           type="number" min={0} step={1} required defaultValue={String(shareLifetime.value)}
           disabled={Boolean(lockHint(shareLifetime))}
           hint={lockHint(shareLifetime) ?? 'Use 0 for no limit. The maximum applies from the time a link is created or edited.'} />}
+        {imageProxy && <SelectField label="Remote images in mail" name="mail_remote_image_proxy"
+          defaultValue={imageProxy.value ? 'proxy' : 'direct'}
+          disabled={Boolean(lockHint(imageProxy))}
+          hint={lockHint(imageProxy) ?? 'When someone loads the images in a message, the proxy fetches them for them, so senders never see their IP address or browser. Without it, images come straight from the sender’s servers, with no referrer.'}>
+          <option value="proxy">Load through the image proxy</option>
+          <option value="direct">Load straight from the sender</option>
+        </SelectField>}
         {registration && <SelectField label="Registration" name="registration_mode" defaultValue={String(registration.value)}
           disabled={Boolean(lockHint(registration))} hint={lockHint(registration)}>
           <option value="invite_only">Invite only</option>

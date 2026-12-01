@@ -19,6 +19,7 @@ type GeneralSettingsPatch struct {
 	InstanceName           *string `json:"instance_name,omitempty" minLength:"1" maxLength:"128"`
 	SharesEnabled          *bool   `json:"shares_enabled,omitempty"`
 	SharesMaxLifetimeHours *int    `json:"shares_max_lifetime_hours,omitempty" minimum:"0" doc:"Maximum Share Link lifetime in hours from creation or edit. Zero disables the cap."`
+	MailRemoteImageProxy   *bool   `json:"mail_remote_image_proxy,omitempty" doc:"Load the remote images of HTML mail through the Instance's image proxy. When false, images a User chooses to load come straight from the sender's servers, with no referrer."`
 	RegistrationMode       *string `json:"registration_mode,omitempty" enum:"invite_only,open"`
 	SessionIdleDays        *int    `json:"session_idle_days,omitempty" minimum:"1"`
 	SessionMaxDays         *int    `json:"session_max_days,omitempty" minimum:"1"`
@@ -37,7 +38,7 @@ type GeneralSetting struct {
 
 func GeneralSettings(cfg *config.Config) []GeneralSetting {
 	keys := []string{
-		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
+		"instance.name", "shares.enabled", config.SharesMaxLifetimeHoursKey, config.MailRemoteImageProxyKey, "server.public_url", "auth.login_mode", "auth.registration_mode",
 		"auth.session_idle_days", "auth.session_max_days", "auth.refresh_idle_days", "auth.refresh_max_days", "api.docs_enabled", "storage.local_root",
 	}
 	settings := make([]GeneralSetting, 0, len(keys))
@@ -57,7 +58,7 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	if s.applyConfig == nil {
 		return nil, errors.New("auth: runtime configuration updates are unavailable")
 	}
-	changes := make(map[string]string, 9)
+	changes := make(map[string]string, 10)
 	if patch.StorageLocalRoot != nil {
 		changes["storage.local_root"] = *patch.StorageLocalRoot
 	}
@@ -73,6 +74,9 @@ func (s *Service) UpdateGeneralSettings(ctx context.Context, p *authctx.Principa
 	}
 	if patch.SharesMaxLifetimeHours != nil {
 		changes[config.SharesMaxLifetimeHoursKey] = strconv.Itoa(*patch.SharesMaxLifetimeHours)
+	}
+	if patch.MailRemoteImageProxy != nil {
+		changes[config.MailRemoteImageProxyKey] = strconv.FormatBool(*patch.MailRemoteImageProxy)
 	}
 	if patch.RegistrationMode != nil {
 		changes["auth.registration_mode"] = *patch.RegistrationMode
