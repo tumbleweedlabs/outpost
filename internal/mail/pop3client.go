@@ -253,36 +253,41 @@ func (c *pop3Conn) login(username, password string) error {
 }
 
 // readMulti reads the lines of a multi-line reply up to the terminating
-// ".", undoing dot-stuffing. fn sees each line with its CRLF; it returns an
-// error to stop keeping lines, but the reply is still read to its end.
+// ".", undoing dot-stuffing. fn sees each line with its CRLF, a line longer
+// than the read buffer in several pieces; only a line's first piece can be
+// the terminator or carry a stuffed dot. fn returns an error to stop keeping
+// lines, but the reply is still read to its end. lineLimit, when above zero,
+// caps a whole line's length.
 func (c *pop3Conn) readMulti(lineLimit int, fn func(line []byte) error) error {
 	var keepErr error
+	lineLen := 0 // bytes of the current line already read
 	for {
 		_ = c.conn.SetReadDeadline(time.Now().Add(pop3IdleTimeout))
 		line, err := c.br.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			// A very long line: hand it over in pieces.
-			if keepErr == nil {
-				keepErr = fn(line)
-			}
-			continue
-		}
-		if err != nil {
+		partial := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !partial {
 			return err
 		}
-		trimmed := bytes.TrimRight(line, "\r\n")
-		if len(trimmed) == 1 && trimmed[0] == '.' {
-			return keepErr
-		}
-		if len(line) > 0 && line[0] == '.' {
-			line = line[1:]
-		}
-		if keepErr == nil {
-			if lineLimit > 0 && len(line) > lineLimit {
-				keepErr = errors.New("pop3: reply line too long")
-				continue
+		if lineLen == 0 {
+			if !partial {
+				if trimmed := bytes.TrimRight(line, "\r\n"); len(trimmed) == 1 && trimmed[0] == '.' {
+					return keepErr
+				}
 			}
-			keepErr = fn(line)
+			if len(line) > 0 && line[0] == '.' {
+				line = line[1:]
+			}
+		}
+		lineLen += len(line)
+		if keepErr == nil {
+			if lineLimit > 0 && lineLen > lineLimit {
+				keepErr = errors.New("pop3: reply line too long")
+			} else {
+				keepErr = fn(line)
+			}
+		}
+		if !partial {
+			lineLen = 0
 		}
 	}
 }
@@ -321,7 +326,7 @@ func (c *pop3Conn) listing() (msgs []pop3Listing, noUIDL bool, err error) {
 		}
 		return nil, false, err
 	}
-	seen := map[string]bool{}
+	byUIDL := map[string][]int{}
 	err = c.readMulti(pop3MaxLine, func(line []byte) error {
 		f := strings.Fields(string(line))
 		if len(f) < 2 {
@@ -329,21 +334,29 @@ func (c *pop3Conn) listing() (msgs []pop3Listing, noUIDL bool, err error) {
 		}
 		n, err := strconv.Atoi(f[0])
 		i, ok := index[n]
-		if err != nil || !ok {
-			return fmt.Errorf("pop3 UIDL: bad line %q", truncate(string(line), 80))
+		if err != nil || !ok || msgs[i].UIDL != "" {
+			return fmt.Errorf("pop3 UIDL: bad or repeated line %q", truncate(string(line), 80))
 		}
 		uidl := f[1]
-		// RFC 1939: 1 to 70 printable characters, unique in the maildrop.
-		// A server that repeats one cannot be trusted to tell messages apart.
-		if len(uidl) > 70 || seen[uidl] {
-			return fmt.Errorf("pop3 UIDL: invalid or repeated unique ID")
+		// RFC 1939: 1 to 70 printable characters.
+		if len(uidl) > 70 {
+			return fmt.Errorf("pop3 UIDL: invalid unique ID")
 		}
-		seen[uidl] = true
 		msgs[i].UIDL = uidl
+		byUIDL[uidl] = append(byUIDL[uidl], i)
 		return nil
 	})
 	if err != nil {
 		return nil, false, err
+	}
+	// A UIDL is meant to be unique in the maildrop. One the server repeats
+	// cannot tell those messages apart, so they are matched by fingerprint.
+	for _, is := range byUIDL {
+		if len(is) > 1 {
+			for _, i := range is {
+				msgs[i].UIDL = ""
+			}
+		}
 	}
 	return msgs, false, nil
 }
@@ -394,6 +407,10 @@ func (c *pop3Conn) quit() error {
 	return err
 }
 
+// pop3TemporaryWords mark a POP3 sign-in refusal with no response code as
+// temporary, on top of the shared throttleWords.
+var pop3TemporaryWords = []string{"lock", "in use"}
+
 // isPOP3SignInRefusal reports whether a failed USER/PASS means the server
 // refused the saved credentials, so retrying cannot help and the account
 // pauses until the User reconnects it. [AUTH] (RFC 3206) is a refusal, and
@@ -410,6 +427,13 @@ func isPOP3SignInRefusal(err error) bool {
 		return true
 	case "":
 		text := strings.ToLower(perr.Text)
+		// A maildrop another session holds ("maildrop already locked",
+		// "mailbox in use") is temporary too.
+		for _, word := range pop3TemporaryWords {
+			if strings.Contains(text, word) {
+				return false
+			}
+		}
 		for _, word := range throttleWords {
 			if strings.Contains(text, word) {
 				return false

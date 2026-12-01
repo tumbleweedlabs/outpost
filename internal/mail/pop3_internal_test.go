@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -738,5 +739,153 @@ func TestPOP3ConnWatchStopKeepsConnectionOpen(t *testing.T) {
 		}
 		_ = client.Close()
 		_ = server.Close()
+	}
+}
+
+// Two messages with the same headers and size are still two messages: both
+// download, so deleting them from the server loses neither.
+func TestPOP3LookAlikeMessagesBothDownload(t *testing.T) {
+	t.Parallel()
+	for _, noUIDL := range []bool{false, true} {
+		h := newPOP3Harness(t, pop3HarnessOptions{fake: fakemail.Options{POP3DisableUIDL: noUIDL}})
+		raw := []byte("From: bob@example.test\r\nTo: alice@example.test\r\nSubject: Twin\r\nMessage-ID: <twin@example.test>\r\n\r\nhello\r\n")
+		h.box.DeliverPOP3(raw)
+		h.box.DeliverPOP3(raw)
+		h.mustSync()
+		h.mustSync()
+		if got := h.subjects(); !slices.Equal(got, []string{"Twin", "Twin"}) {
+			t.Fatalf("noUIDL=%v: local messages = %v, want both copies", noUIDL, got)
+		}
+		if n := logCount(h.fake.POP3Log(), "RETR"); n != 2 {
+			t.Fatalf("noUIDL=%v: RETR sent %d times, want 2", noUIDL, n)
+		}
+	}
+}
+
+// A server that repeats a UIDL still syncs: those messages are told apart
+// by fingerprint.
+func TestPOP3RepeatedUIDLStillSyncs(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	for _, subject := range []string{"First", "Second"} {
+		raw := []byte("From: bob@example.test\r\nTo: alice@example.test\r\nSubject: " + subject + "\r\n\r\nhello\r\n")
+		h.box.DeliverPOP3WithUIDL(raw, "same-uidl")
+	}
+	h.mustSync()
+	h.mustSync()
+	got := h.subjects()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"First", "Second"}) {
+		t.Fatalf("local messages = %v, want First and Second once each", got)
+	}
+	if n := logCount(h.fake.POP3Log(), "RETR"); n != 2 {
+		t.Fatalf("RETR sent %d times, want 2", n)
+	}
+}
+
+// With neither UIDL nor TOP, the downloaded message is fingerprinted, so a
+// second sync still adds nothing.
+func TestPOP3WithoutUIDLOrTOPStillDedupes(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{fake: fakemail.Options{POP3DisableUIDL: true, POP3DisableTOP: true}})
+	h.deliver("One")
+	h.deliver("Two")
+	h.mustSync()
+	h.mustSync()
+	got := h.subjects()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"One", "Two"}) {
+		t.Fatalf("local messages = %v, want One and Two once each", got)
+	}
+}
+
+// A maildrop another session holds is busy, not a refused password.
+func TestPOP3LockedMaildropDoesNotPause(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	h.box.FailPOP3Logins("-ERR maildrop already locked")
+	if _, err := h.sync(); err == nil || errors.Is(err, ErrMailAuthFailed) {
+		t.Fatalf("err = %v, want a temporary failure", err)
+	}
+	acct, err := h.store.Queries().GetMailAccount(t.Context(), sqlcgen.GetMailAccountParams{WorkspaceID: h.ws, ID: h.acctID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acct.State == accountStatePaused {
+		t.Fatal("account paused for a locked maildrop")
+	}
+}
+
+// Retention is read when the deletes are about to go out, not when the
+// session started: switching back to keep mid-sync deletes nothing.
+func TestPOP3RetentionChangedDuringSyncIsHonored(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	h.deliver("Keep me")
+	h.setRetention("immediate", 14, false)
+	ctx := t.Context()
+	started, err := h.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: h.ws, ID: h.acctID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.setRetention("keep", 14, false)
+	creds, err := h.svc.AccountCredentials(ctx, h.ws, h.userID, h.acctID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.runSyncAccountPOP3(ctx, started, creds); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if n := logCount(h.fake.POP3Log(), "DELE"); n != 0 {
+		t.Fatalf("DELE sent %d times, want 0", n)
+	}
+	if got := h.serverSubjects(); !slices.Equal(got, []string{"Keep me"}) {
+		t.Fatalf("server has %v, want the message kept", got)
+	}
+}
+
+// A line longer than the read buffer arrives in pieces; a piece that starts
+// with a dot is mid-line, so its dot is content, not stuffing.
+func TestPOP3LongLineKeepsDotsMidLine(t *testing.T) {
+	t.Parallel()
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	go func() {
+		_, _ = server.Write([]byte(strings.Repeat("a", 16) + ".b\r\n..c\r\n.\r\n"))
+	}()
+	c := &pop3Conn{conn: client, br: bufio.NewReaderSize(client, 16)}
+	got, err := c.readBody(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Repeat("a", 16) + ".b\r\n.c\r\n"; string(got) != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+}
+
+// A message taken out of a local folder into the composer keeps its UID on
+// the draft, so that UID is never handed to another message.
+func TestPOP3LocalUIDSkipsUIDsDraftsHold(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	h.mustSync() // creates the local folders
+	drafts := h.folder(RoleDrafts)
+	ctx := t.Context()
+	now := db.FormatTime(h.clk.Now())
+	if _, err := h.store.WriteQueries().CreateMailDraftFromRemote(ctx, sqlcgen.CreateMailDraftFromRemoteParams{
+		ID: id.MustNew(id.PrefixMailDraft), WorkspaceID: h.ws, MailAccountID: h.acctID,
+		ToJson: "[]", CcJson: "[]", BccJson: "[]", ReferencesJson: "[]",
+		RemoteAccountID: h.acctID, RemoteFolderName: drafts.ImapName, RemoteUidvalidity: 1, RemoteUid: 41,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := h.store.Queries().NextLocalMailUID(ctx, sqlcgen.NextLocalMailUIDParams{WorkspaceID: h.ws, FolderID: drafts.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != 42 {
+		t.Fatalf("next UID = %d, want 42", next)
 	}
 }

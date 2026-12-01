@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -59,7 +62,7 @@ func pop3Fingerprint(header []byte, size int64) string {
 
 // pop3ShouldDelete reports whether retention says a message whose record is
 // row should now be deleted from the server.
-func pop3ShouldDelete(acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.ListMailPOP3SeenRow, now time.Time) bool {
+func pop3ShouldDelete(acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailPop3Seen, now time.Time) bool {
 	if row.DeleteRequested {
 		return true
 	}
@@ -150,30 +153,20 @@ func (s *Service) runSyncAccountPOP3(ctx context.Context, acct sqlcgen.GetMailAc
 // pop3Session runs one signed-in session: download, retention, QUIT.
 func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder) (mailboxSyncResult, error) {
 	var result mailboxSyncResult
-	listing, noUIDL, err := c.listing()
+	listing, _, err := c.listing()
 	if err != nil {
 		return result, err
 	}
-	rows, err := s.store.Queries().ListMailPOP3Seen(ctx, sqlcgen.ListMailPOP3SeenParams{
-		WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID,
-	})
-	if err != nil {
-		return result, err
-	}
-	byUIDL := map[string]sqlcgen.ListMailPOP3SeenRow{}
-	byFP := map[string]sqlcgen.ListMailPOP3SeenRow{}
-	for _, r := range rows {
-		if r.Uidl != "" {
-			byUIDL[r.Uidl] = r
-		}
-		if _, ok := byFP[r.Fingerprint]; !ok {
-			byFP[r.Fingerprint] = r
+	m := pop3Matcher{s: s, acct: acct, onServer: map[string]bool{}, used: map[int64]bool{}}
+	for _, l := range listing {
+		if l.UIDL != "" {
+			m.onServer[l.UIDL] = true
 		}
 	}
 
 	type onServer struct {
 		num int
-		row sqlcgen.ListMailPOP3SeenRow
+		id  int64 // its record in mail_pop3_seen
 	}
 	var known []onServer
 	bs, err := s.BlobStore()
@@ -185,11 +178,13 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if l.UIDL != "" {
-			if r, ok := byUIDL[l.UIDL]; ok {
-				known = append(known, onServer{l.Num, r})
-				continue
-			}
+		id, ok, err := m.byUIDL(ctx, l.UIDL)
+		if err != nil {
+			return result, err
+		}
+		if ok {
+			known = append(known, onServer{l.Num, id})
+			continue
 		}
 		if l.Size > maxBlobDecompressedBytes {
 			// Too large to keep: left on the server, never deleted, and not
@@ -200,28 +195,20 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		header, err := c.top(l.Num, pop3MaxHeaderBytes)
 		if err != nil {
 			var perr *pop3Error
-			if noUIDL && errors.As(err, &perr) {
-				return result, fmt.Errorf("the POP3 server supports neither UIDL nor TOP, so Outpost cannot tell which messages it already has: %w", err)
-			}
 			if !errors.As(err, &perr) && !errors.Is(err, errPOP3TooLarge) {
 				return result, err
 			}
-			header = nil // fingerprint from the downloaded message instead
+			header = nil // no TOP: fingerprint the downloaded message instead
 		}
 		fp := ""
 		if header != nil {
 			fp = pop3Fingerprint(header, l.Size)
-			if r, ok := byFP[fp]; ok {
-				if l.UIDL != "" {
-					// Seen under another UIDL: record this one too, so the
-					// next session matches it without TOP.
-					r, err = s.recordPOP3Alias(ctx, acct, l.UIDL, r)
-					if err != nil {
-						return result, err
-					}
-					byUIDL[l.UIDL] = r
-				}
-				known = append(known, onServer{l.Num, r})
+			id, ok, err := m.byFingerprint(ctx, fp, l.UIDL)
+			if err != nil {
+				return result, err
+			}
+			if ok {
+				known = append(known, onServer{l.Num, id})
 				continue
 			}
 		}
@@ -239,8 +226,12 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		}
 		if fp == "" {
 			fp = pop3Fingerprint(raw, l.Size)
-			if r, ok := byFP[fp]; ok {
-				known = append(known, onServer{l.Num, r})
+			id, ok, err := m.byFingerprint(ctx, fp, l.UIDL)
+			if err != nil {
+				return result, err
+			}
+			if ok {
+				known = append(known, onServer{l.Num, id})
 				continue
 			}
 		}
@@ -251,20 +242,50 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		result.progressMade = true
 		downloaded++
 		downloadedBytes += l.Size
-		if l.UIDL != "" {
-			byUIDL[l.UIDL] = row
-		}
-		byFP[fp] = row
-		known = append(known, onServer{l.Num, row})
+		m.used[row.ID] = true
+		known = append(known, onServer{l.Num, row.ID})
 	}
 
-	// Retention. Every message here has a committed record.
+	// Retention, read afresh: the User may have changed it, or emptied the
+	// Trash, while this session downloaded. Every message here has a
+	// committed record.
 	now := s.clock.Now().UTC()
-	var deleted []int64
-	for _, k := range known {
-		if !pop3ShouldDelete(acct, k.row, now) {
-			continue
+	q := s.store.Queries()
+	current, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+		WorkspaceID: acct.WorkspaceID, ID: acct.ID,
+	})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return result, err
+	}
+	var toDelete []onServer
+	if err == nil {
+		for _, k := range known {
+			row, err := q.GetMailPOP3Seen(ctx, sqlcgen.GetMailPOP3SeenParams{
+				WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID, ID: k.id,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return result, err
+			}
+			if pop3ShouldDelete(current, row, now) {
+				toDelete = append(toDelete, k)
+			}
 		}
+	}
+	if len(toDelete) > 0 {
+		// The copies must survive a power cut before the server's go.
+		if err := s.makePOP3CommitsDurable(ctx); err != nil {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			s.logger.Warn("pop3 deletes postponed: local copies not yet on disk", "account_id", acct.ID, "error", err)
+			toDelete = nil
+		}
+	}
+	var deleted []int64
+	for _, k := range toDelete {
 		if err := c.dele(k.num); err != nil {
 			var perr *pop3Error
 			if errors.As(err, &perr) {
@@ -273,7 +294,7 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 			// The connection broke: without QUIT the server deletes nothing.
 			return result, err
 		}
-		deleted = append(deleted, k.row.ID)
+		deleted = append(deleted, k.id)
 	}
 	if err := c.quit(); err != nil {
 		// No clean QUIT: the server keeps every message, and the next
@@ -295,17 +316,93 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 	return result, nil
 }
 
+// pop3Matcher finds the record of a message already downloaded. Each record
+// matches at most one message per session, so two messages that look alike
+// are never both taken for one that was saved once.
+type pop3Matcher struct {
+	s        *Service
+	acct     sqlcgen.GetMailAccountForSyncRow
+	onServer map[string]bool // UIDLs in this session's listing
+	used     map[int64]bool  // records already matched this session
+}
+
+func (m *pop3Matcher) byUIDL(ctx context.Context, uidl string) (int64, bool, error) {
+	if uidl == "" {
+		return 0, false, nil
+	}
+	r, err := m.s.store.Queries().GetMailPOP3SeenByUIDL(ctx, sqlcgen.GetMailPOP3SeenByUIDLParams{
+		WorkspaceID: m.acct.WorkspaceID, MailAccountID: m.acct.ID, Uidl: uidl,
+	})
+	if errors.Is(err, sql.ErrNoRows) || err == nil && m.used[r.ID] {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	m.used[r.ID] = true
+	return r.ID, true, nil
+}
+
+// byFingerprint matches a message by fingerprint. A record still known by
+// a UIDL in this listing belongs to that other message, so it is not a
+// match: identical headers and size do not make two messages one. A match
+// found under an old UIDL takes the message's new one, so the next session
+// matches it without TOP.
+func (m *pop3Matcher) byFingerprint(ctx context.Context, fp, uidl string) (int64, bool, error) {
+	rows, err := m.s.store.Queries().ListMailPOP3SeenByFingerprint(ctx, sqlcgen.ListMailPOP3SeenByFingerprintParams{
+		WorkspaceID: m.acct.WorkspaceID, MailAccountID: m.acct.ID, Fingerprint: fp,
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	for _, r := range rows {
+		if m.used[r.ID] || r.Uidl != "" && m.onServer[r.Uidl] {
+			continue
+		}
+		if uidl != "" && r.Uidl != uidl {
+			if err := m.s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+				return q.RekeyMailPOP3Seen(ctx, sqlcgen.RekeyMailPOP3SeenParams{
+					Uidl: uidl, WorkspaceID: m.acct.WorkspaceID, MailAccountID: m.acct.ID, ID: r.ID,
+				})
+			}); err != nil {
+				return 0, false, err
+			}
+		}
+		m.used[r.ID] = true
+		return r.ID, true, nil
+	}
+	return 0, false, nil
+}
+
+// makePOP3CommitsDurable forces every committed transaction to disk. The
+// database runs WAL with synchronous=NORMAL, where a commit can be lost to a
+// power cut; a completed FULL checkpoint syncs the WAL and the database.
+func (s *Service) makePOP3CommitsDurable(ctx context.Context) error {
+	var busy, logFrames, checkpointed int
+	if err := s.store.Writer().QueryRowContext(ctx, "PRAGMA wal_checkpoint(FULL)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return errors.New("checkpoint blocked by a reader")
+	}
+	return nil
+}
+
 // commitPOP3Message stores a downloaded message in the local Inbox with its
-// record, in one transaction, and returns the record.
-func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder, raw []byte, l pop3Listing, fp string) (sqlcgen.ListMailPOP3SeenRow, error) {
+// record, in one transaction, and returns the record. The blob is synced to
+// disk first, since the server may delete its copy once the record exists.
+func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sqlcgen.GetMailAccountForSyncRow, inbox sqlcgen.MailFolder, raw []byte, l pop3Listing, fp string) (sqlcgen.MailPop3Seen, error) {
 	meta, release, err := s.putHeldBlob(bs, acct.WorkspaceID, raw)
 	if err != nil {
-		return sqlcgen.ListMailPOP3SeenRow{}, err
+		return sqlcgen.MailPop3Seen{}, err
 	}
 	defer release()
+	if err := syncBlobToDisk(bs, acct.WorkspaceID, meta.SHA256); err != nil {
+		return sqlcgen.MailPop3Seen{}, err
+	}
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
-	var row sqlcgen.ListMailPOP3SeenRow
+	var row sqlcgen.MailPop3Seen
 	var change wsync.Change
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		msgID, err := s.storeLocalMessageTx(ctx, q, acct.WorkspaceID, acct.ID, inbox, localMessage{
@@ -325,7 +422,7 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		if err != nil {
 			return err
 		}
-		row = sqlcgen.ListMailPOP3SeenRow{ID: seenID, Uidl: l.UIDL, Fingerprint: fp, MailMessageID: msgID, DownloadedAt: nowStr}
+		row = sqlcgen.MailPop3Seen{ID: seenID, WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID, Uidl: l.UIDL, Fingerprint: fp, MailMessageID: msgID, DownloadedAt: nowStr}
 		change, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 			WorkspaceID:  acct.WorkspaceID,
 			Pillar:       "mail",
@@ -337,7 +434,7 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		return err
 	})
 	if err != nil {
-		return sqlcgen.ListMailPOP3SeenRow{}, err
+		return sqlcgen.MailPop3Seen{}, err
 	}
 	if s.syncSvc != nil {
 		s.syncSvc.NotifyChange(change)
@@ -345,26 +442,27 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 	return row, nil
 }
 
-// recordPOP3Alias records uidl for a message already downloaded under
-// another key, keeping its download time and any deletion request.
-func (s *Service) recordPOP3Alias(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, uidl string, r sqlcgen.ListMailPOP3SeenRow) (sqlcgen.ListMailPOP3SeenRow, error) {
-	var newID int64
-	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-		var err error
-		newID, err = q.InsertMailPOP3Seen(ctx, sqlcgen.InsertMailPOP3SeenParams{
-			WorkspaceID:     acct.WorkspaceID,
-			MailAccountID:   acct.ID,
-			Uidl:            uidl,
-			Fingerprint:     r.Fingerprint,
-			MailMessageID:   r.MailMessageID,
-			DownloadedAt:    r.DownloadedAt,
-			DeleteRequested: r.DeleteRequested,
-		})
-		return err
-	})
+// syncBlobToDisk fsyncs a stored blob and, as far as the platform allows,
+// the directories that name it.
+func syncBlobToDisk(bs *BlobStore, workspaceID, sha string) error {
+	path, err := bs.Path(workspaceID, sha)
 	if err != nil {
-		return r, err
+		return err
 	}
-	r.ID, r.Uidl, r.ServerDeletedAt = newID, uidl, ""
-	return r, nil
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	_ = f.Close()
+	if err != nil {
+		return fmt.Errorf("mail: sync blob: %w", err)
+	}
+	for _, dir := range []string{filepath.Dir(path), filepath.Dir(filepath.Dir(path))} {
+		if d, err := os.Open(dir); err == nil {
+			_ = d.Sync() // best effort: not every filesystem syncs a directory
+			_ = d.Close()
+		}
+	}
+	return nil
 }

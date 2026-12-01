@@ -93,6 +93,17 @@ func (a *Account) DeliverPOP3(raw []byte) string {
 	return uidl
 }
 
+// DeliverPOP3WithUIDL adds a raw message under the given UIDL, which may
+// repeat one already in the maildrop, as a faulty server's can.
+func (a *Account) DeliverPOP3WithUIDL(raw []byte, uidl string) {
+	p := &a.server.pop3
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d := a.server.pop3Drop(a.username)
+	d.nextID++
+	d.msgs = append(d.msgs, POP3Message{UIDL: uidl, Data: bytes.Clone(raw)})
+}
+
 // DeliverPOP3Message builds a message from structured fields and adds it to
 // the POP3 maildrop.
 func (a *Account) DeliverPOP3Message(m SeedMessage) string {
@@ -332,7 +343,10 @@ func (p *pop3Session) serve(conn net.Conn) {
 		}
 		switch cmd {
 		case "CAPA":
-			lines := []string{"TOP", "USER", "RESP-CODES", "AUTH-RESP-CODE", "PIPELINING"}
+			lines := []string{"USER", "RESP-CODES", "AUTH-RESP-CODE", "PIPELINING"}
+			if !p.server.opts.POP3DisableTOP {
+				lines = append(lines, "TOP")
+			}
 			if !p.server.opts.POP3DisableUIDL {
 				lines = append(lines, "UIDL")
 			}
@@ -417,6 +431,10 @@ func (p *pop3Session) serve(conn net.Conn) {
 				p.multi("+OK", lines)
 			})
 		case "RETR", "TOP":
+			if cmd == "TOP" && p.server.opts.POP3DisableTOP {
+				p.reply("-ERR unknown command")
+				continue
+			}
 			p.authed(func() {
 				num, rest, _ := strings.Cut(arg, " ")
 				i, ok := p.msg(num)
