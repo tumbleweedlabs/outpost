@@ -143,8 +143,10 @@ export function ComposeSheet({
   const sendingNow = useRef(false);
   const closeFailed = useRef(false);
   // A reply starts from the account that received the message. When that
-  // account cannot send, the first one that can takes its place.
-  const accountID = accounts === undefined || sendable.some(({ id }) => id === fields.accountID)
+  // account cannot send it stays chosen, and the User picks another one
+  // themselves, so a reply never goes out from an address they did not pick.
+  const cannotSend = (accounts ?? []).find(({ id, has_smtp }) => id === fields.accountID && !has_smtp);
+  const accountID = accounts === undefined || cannotSend || sendable.some(({ id }) => id === fields.accountID)
     ? fields.accountID
     : sendable[0]?.id ?? '';
   const account = sendable.find(({ id }) => id === accountID);
@@ -332,9 +334,13 @@ export function ComposeSheet({
     <div className="compose-form" hidden={minimized}>
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
-        {sendable.length > 1 ? (
+        {sendable.length > 1 || (cannotSend && sendable.length > 0) ? (
           <select id={`${titleID}-from`} className="compose-from" value={accountID}
+            aria-describedby={cannotSend ? `${titleID}-from-note` : undefined}
             onChange={(event) => update({ accountID: event.target.value })}>
+            {cannotSend && (
+              <option value={cannotSend.id} disabled>{cannotSend.name} &lt;{cannotSend.email}&gt; (cannot send)</option>
+            )}
             {sendable.map((option) => <option key={option.id} value={option.id}>{option.name} &lt;{option.email}&gt;</option>)}
           </select>
         ) : (
@@ -343,6 +349,11 @@ export function ComposeSheet({
           </output>
         )}
       </div>
+      {cannotSend && sendable.length > 0 && (
+        <p id={`${titleID}-from-note`} className="compose-from-note">
+          {cannotSend.name} cannot send mail. Choose the account to send from.
+        </p>
+      )}
       <RecipientField
         label="To"
         values={fields.to}

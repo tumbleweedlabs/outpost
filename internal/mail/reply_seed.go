@@ -110,17 +110,18 @@ func (s *addressSet) add(a MailAddress, skip func(string) bool) {
 }
 
 // replyAddressees picks who a reply goes to. A reply goes to Reply-To when
-// the message has one, else to its sender. Replying to a message the User
-// sent goes to that message's recipients instead. Reply all copies everyone
-// else on the message once, leaving out the User's own addresses (isOwn).
-// Bcc is never carried over, and a forward starts with nobody.
-func replyAddressees(kind string, orig replyOriginal, isOwn func(string) bool) (to, cc []MailAddress) {
+// the message has one, else to its sender. Replying to a message the
+// replying account sent (isSender) goes to that message's recipients
+// instead. Reply all copies everyone else on the message once, leaving out
+// the User's own addresses (isOwn). Bcc is never carried over, and a forward
+// starts with nobody.
+func replyAddressees(kind string, orig replyOriginal, isSender, isOwn func(string) bool) (to, cc []MailAddress) {
 	if kind == ReplyKindForward {
 		return []MailAddress{}, []MailAddress{}
 	}
 	fromSelf := len(orig.From) > 0
 	for _, a := range orig.From {
-		if !isOwn(a.Address) {
+		if !isSender(a.Address) {
 			fromSelf = false
 		}
 	}
@@ -142,13 +143,15 @@ func replyAddressees(kind string, orig replyOriginal, isOwn func(string) bool) (
 				toSet.add(a, nil)
 			}
 		}
-	case len(orig.ReplyTo) > 0:
-		for _, a := range orig.ReplyTo {
-			toSet.add(a, nil)
-		}
 	default:
-		for _, a := range orig.From {
-			toSet.add(a, nil)
+		// Reply-To never sends the reply back to the User.
+		for _, a := range orig.ReplyTo {
+			toSet.add(a, isOwn)
+		}
+		if len(toSet.list) == 0 {
+			for _, a := range orig.From {
+				toSet.add(a, nil)
+			}
 		}
 	}
 	if kind == ReplyKindReplyAll {
@@ -396,18 +399,26 @@ func addressLine(list []MailAddress) string {
 	return strings.Join(parts, ", ")
 }
 
-// ownAddressesTx returns a check for the Workspace's own Mail Account
-// addresses, so Reply all never copies the User.
-func ownAddressesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (func(string) bool, error) {
+// ownAddressesTx returns checks for the address of the Mail Account
+// accountID (isSender) and for every Mail Account address in the Workspace
+// (isOwn), so Reply all never copies the User.
+func ownAddressesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string) (isSender, isOwn func(string) bool, err error) {
 	accounts, err := q.ListMailAccounts(ctx, sqlcgen.ListMailAccountsParams{WorkspaceID: workspaceID, AfterID: "", PageSize: ownAccountsLimit})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	key := func(addr string) string { return strings.ToLower(strings.TrimSpace(addr)) }
 	own := make(map[string]bool, len(accounts))
+	sender := ""
 	for _, a := range accounts {
-		own[strings.ToLower(strings.TrimSpace(a.Email))] = true
+		own[key(a.Email)] = true
+		if a.ID == accountID {
+			sender = key(a.Email)
+		}
 	}
-	return func(addr string) bool { return own[strings.ToLower(strings.TrimSpace(addr))] }, nil
+	isSender = func(addr string) bool { return sender != "" && key(addr) == sender }
+	isOwn = func(addr string) bool { return own[key(addr)] }
+	return isSender, isOwn, nil
 }
 
 // ReplySeed builds what a reply, reply all or forward of messageID starts
@@ -423,13 +434,13 @@ func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind st
 	if err != nil {
 		return MailReplySeed{}, err
 	}
-	isOwn, err := ownAddressesTx(ctx, s.store.Queries(), workspaceID)
+	isSender, isOwn, err := ownAddressesTx(ctx, s.store.Queries(), workspaceID, row.MailAccountID)
 	if err != nil {
 		return MailReplySeed{}, err
 	}
 	htmlBody, _ := findHTMLBody(raw)
 	orig := originalFromRow(row)
-	to, cc := replyAddressees(kind, orig, isOwn)
+	to, cc := replyAddressees(kind, orig, isSender, isOwn)
 	return MailReplySeed{
 		AccountID:       row.MailAccountID,
 		To:              to,

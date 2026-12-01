@@ -78,6 +78,12 @@
     outline: none;
   }
 
+  .compose-from-note {
+    @apply shrink-0 px-3 py-1.5 text-xs;
+    color: var(--text-secondary);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
   .compose-recipients { align-items: flex-start; }
   .compose-recipients .compose-field-label { @apply py-2.5; }
 
