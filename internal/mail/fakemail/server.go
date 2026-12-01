@@ -81,10 +81,6 @@ type Options struct {
 	// OAuthMechanisms are the OAuth sign-ins (MechOAuthBearer, MechXOAuth2)
 	// offered over IMAP and SMTP beside passwords. See oauth.go.
 	OAuthMechanisms []string
-
-	// OnIMAPSession, when set, is called as each IMAP connection opens,
-	// before it signs in.
-	OnIMAPSession func()
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -230,9 +226,6 @@ func Start(opts Options) (*Server, error) {
 	// front of it handles TLS and STARTTLS.
 	s.inner = imapserver.New(&imapserver.Options{
 		NewSession: func(conn *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-			if s.opts.OnIMAPSession != nil {
-				s.opts.OnIMAPSession()
-			}
 			sess := &serverSession{server: s, inner: s.mem.NewSession()}
 			if p, ok := s.proxies.Load(conn.NetConn()); ok {
 				sess.proxy = p.(*proxy)
