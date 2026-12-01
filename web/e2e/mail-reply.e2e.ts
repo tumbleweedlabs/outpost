@@ -17,11 +17,16 @@ async function seedPlans(fakeMail: FakeMailServer) {
   });
 }
 
-async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer, canSend = true) {
+async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer, canSend = true, undoSeconds = 0) {
   await post(context, origin, '/auth/setup', admin);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, canSend
     ? { name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge' }
     : { name: 'Personal' });
+  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
+  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
+    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+    data: { mail_undo_send_seconds: undoSeconds },
+  })).toBeOK();
 }
 
 async function openPlans(page: Page) {
@@ -171,4 +176,65 @@ test('turns reply off, saying why, when no account can send', async ({ page, con
   }
   await page.keyboard.press('r');
   await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
+});
+
+test('undoes an inline reply back into its conversation, and docks it if the user moved on', async ({ page, context, origin, fakeMail }) => {
+  await seedPlans(fakeMail);
+  await fakeMail.deliverMessage({
+    from: 'Gear Shop <orders@gear.example>',
+    to: [fakeMail.username],
+    subject: 'Your headlamp shipped',
+    body: 'Tracking number inside.',
+    headers: { 'Message-ID': '<order-1@gear.example>' },
+  });
+  await connect(context, origin, fakeMail, true, 30);
+  const reading = await openPlans(page);
+  const notice = page.getByTestId('compose-notice');
+
+  await page.keyboard.press('r');
+  const inlineSheet = reading.getByTestId('compose-sheet');
+  await expect(inlineSheet).toHaveAttribute('data-view', 'inline');
+  await expect(inlineSheet.getByTestId('compose-body')).toBeFocused();
+  await page.keyboard.type('Wait, check the map first.');
+  await page.keyboard.press('ControlOrMeta+Enter');
+
+  // Sending closes the inline reply and shows the Undo countdown.
+  await expect(inlineSheet).toHaveCount(0);
+  await expect(notice).toContainText(/Sending in \d+s/u);
+  await notice.getByTestId('send-undo').click();
+
+  // Still on the same conversation: Undo reopens it inline with quote and body.
+  await expect(notice).toHaveCount(0);
+  await expect(inlineSheet).toHaveAttribute('data-view', 'inline');
+  await expect(inlineSheet.getByRole('heading', { name: 'Reply', exact: true })).toBeVisible();
+  await expect(inlineSheet.getByTestId('compose-body')).toContainText('Wait, check the map first.');
+  await expect(inlineSheet.locator('details.compose-quote')).toHaveJSProperty('open', false);
+  expect(await fakeMail.smtpMessages()).toEqual([]);
+
+  // Send again, move to another conversation, then Undo: it reopens docked.
+  await inlineSheet.getByTestId('compose-body').click();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(inlineSheet).toHaveCount(0);
+  await expect(notice).toContainText(/Sending in \d+s/u);
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
+  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+
+  await notice.getByTestId('send-undo').click();
+  await expect(notice).toHaveCount(0);
+  const dockedSheet = page.getByTestId('compose-sheet');
+  await expect(dockedSheet).toHaveAttribute('data-view', 'docked');
+  await expect(dockedSheet.getByTestId('compose-body')).toContainText('Wait, check the map first.');
+  await expect(dockedSheet.locator('details.compose-quote')).toHaveCount(1);
+
+  // Sending the undone reply still threads with the original conversation.
+  await dockedSheet.getByRole('button', { name: /^Send/ }).click();
+  await notice.getByTestId('send-now').click();
+  await expect(notice).toContainText('Message sent');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.to).toEqual(['samira@studio.example']);
+  expect(sent!.data).toMatch(/^In-Reply-To: <ridge-2@studio\.example>/mu);
+  expect(sent!.data).toMatch(/^References: <ridge-1@studio\.example> <ridge-2@studio\.example>/mu);
+  expect(sent!.data).toContain('Wait, check the map first.');
+  expect(sent!.data).toContain('> Shall we take the north ridge on Saturday?');
 });
