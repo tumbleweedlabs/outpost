@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { create } from 'zustand';
+import { ComposeHost } from './compose/compose-sheet';
 import './mail.css';
 
 export type MailBadgeMode = 'count' | 'dot' | 'off';
@@ -91,7 +92,7 @@ export function MailRailBadge({ userID: _userID }: { userID: string }) {
   );
 }
 
-export function MailDockedComposerMount({ userID: _userID }: { userID: string }) {
+export function MailDockedComposerMount({ userID }: { userID: string }) {
   const composerContent = useMailShellSlots((s) => s.composerContent);
 
   return (
@@ -102,6 +103,7 @@ export function MailDockedComposerMount({ userID: _userID }: { userID: string })
       data-open={composerContent ? 'true' : 'false'}
     >
       {composerContent}
+      <ComposeHost userID={userID} />
     </div>
   );
 }

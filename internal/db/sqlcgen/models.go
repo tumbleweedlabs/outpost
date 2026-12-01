@@ -533,6 +533,22 @@ type MailBlob struct {
 	CreatedAt       string `json:"created_at"`
 }
 
+type MailDraft struct {
+	ID             string `json:"id"`
+	WorkspaceID    string `json:"workspace_id"`
+	MailAccountID  string `json:"mail_account_id"`
+	ToJson         string `json:"to_json"`
+	CcJson         string `json:"cc_json"`
+	BccJson        string `json:"bcc_json"`
+	Subject        string `json:"subject"`
+	BodyHtml       string `json:"body_html"`
+	InReplyTo      string `json:"in_reply_to"`
+	ReferencesJson string `json:"references_json"`
+	Version        int64  `json:"version"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
+}
+
 type MailFolder struct {
 	ID                string `json:"id"`
 	WorkspaceID       string `json:"workspace_id"`
@@ -608,6 +624,29 @@ type MailMessageRef struct {
 	WorkspaceID   string `json:"workspace_id"`
 	MailAccountID string `json:"mail_account_id"`
 	Ref           string `json:"ref"`
+}
+
+type MailOutbox struct {
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	DraftID         string `json:"draft_id"`
+	IdempotencyKey  string `json:"idempotency_key"`
+	MessageIDHeader string `json:"message_id_header"`
+	Subject         string `json:"subject"`
+	EnvelopeFrom    string `json:"envelope_from"`
+	RecipientsJson  string `json:"recipients_json"`
+	RawMessage      []byte `json:"raw_message"`
+	DraftJson       string `json:"draft_json"`
+	Status          string `json:"status"`
+	Attempts        int64  `json:"attempts"`
+	LastError       string `json:"last_error"`
+	DeliverAt       string `json:"deliver_at"`
+	SmtpAcceptedAt  string `json:"smtp_accepted_at"`
+	SentCopyState   string `json:"sent_copy_state"`
+	Version         int64  `json:"version"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 type MailRemoteImageSender struct {
