@@ -21,24 +21,30 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/providersync"
 )
 
 const (
-	syncOAuthCallbackPath = "/api/v1/sync/oauth/callback"
+	syncOAuthCallbackPath = mail.OAuthCallbackPath
 	syncOAuthAppsPath     = "/api/v1/admin/sync/oauth-applications"
 	syncOAuthGrantTTL     = 15 * time.Minute
 	syncSettingsPage      = "/settings/sync-dav"
 )
 
 // OAuth applications are shared by every OAuth provider connector: Fastmail
-// and generic DAV servers over CalDAV, and Google over its Calendar API.
-var oauthProviders = []string{providersync.ProviderFastmail, providersync.ProviderGeneric, providersync.ProviderGoogle}
+// and generic DAV servers over CalDAV, Google over its Calendar API and Gmail,
+// and Microsoft 365, which only Mail uses.
+var oauthProviders = []string{providersync.ProviderFastmail, providersync.ProviderGeneric, providersync.ProviderGoogle, mail.OAuthProviderMicrosoft365}
+
+// syncOAuthProvider reports whether Calendar and Address Book sync can sign in
+// with an application for provider. Microsoft 365 applications are for Mail.
+func syncOAuthProvider(provider string) bool { return provider != mail.OAuthProviderMicrosoft365 }
 
 type SyncOAuthApplication struct {
 	ID               string `json:"id"`
-	Provider         string `json:"provider" enum:"fastmail,generic,google"`
+	Provider         string `json:"provider" enum:"fastmail,generic,google,microsoft365"`
 	Name             string `json:"name"`
 	AuthorizationURL string `json:"authorization_url"`
 	TokenURL         string `json:"token_url"`
@@ -51,7 +57,7 @@ type SyncOAuthApplication struct {
 }
 
 type syncOAuthApplicationInput struct {
-	Provider         string  `json:"provider" enum:"fastmail,generic,google"`
+	Provider         string  `json:"provider" enum:"fastmail,generic,google,microsoft365"`
 	Name             string  `json:"name" minLength:"1" maxLength:"64"`
 	AuthorizationURL string  `json:"authorization_url" minLength:"1" maxLength:"2048"`
 	TokenURL         string  `json:"token_url" minLength:"1" maxLength:"2048"`
@@ -90,7 +96,7 @@ func oauthApplicationJSON(deps Dependencies, row sqlcgen.SyncOauthApplication) S
 
 func validOAuthApplication(in syncOAuthApplicationInput) (syncOAuthApplicationInput, error) {
 	if !slices.Contains(oauthProviders, in.Provider) {
-		return in, NewProblem(422, "invalid_provider", "Choose Google, Fastmail, or another CalDAV server.")
+		return in, NewProblem(422, "invalid_provider", "Choose Google, Microsoft 365, Fastmail, or another CalDAV server.")
 	}
 	in.Name, in.ClientID, in.Scopes = strings.TrimSpace(in.Name), strings.TrimSpace(in.ClientID), strings.Join(strings.Fields(in.Scopes), " ")
 	if in.Name == "" || in.ClientID == "" {
@@ -302,6 +308,9 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 		}{CacheControl: privateCalendar}
 		out.Body.Items = make([]SyncOAuthChoice, 0, len(rows))
 		for _, row := range rows {
+			if !syncOAuthProvider(row.Provider) {
+				continue
+			}
 			out.Body.Items = append(out.Body.Items, SyncOAuthChoice{ID: row.ID, Provider: row.Provider, Name: row.Name})
 		}
 		return out, nil
@@ -332,7 +341,7 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 		_, err = calendarWrite(ctx, deps, func(ctx context.Context, q *sqlcgen.Queries, workspace string) (struct{}, error) {
 			p, _ := requirePrincipal(ctx)
 			app, err := q.GetSyncOAuthApplication(ctx, in.Body.ApplicationID)
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && !syncOAuthProvider(app.Provider)) {
 				return struct{}{}, NewProblem(422, "invalid_oauth_application", "Choose a configured sign-in option.")
 			}
 			if err != nil {
@@ -432,6 +441,12 @@ func registerSyncOAuthFlow(root chi.Router, api huma.API, deps Dependencies) {
 			settings, err = q.GetSyncProviderSettings(ctx)
 			return err
 		})
+		if grant.Purpose == mailOAuthGrantPurpose {
+			// A Mail Account sign-in shares this callback, so an Admin
+			// registers one redirect URI per application.
+			http.Redirect(w, r, completeMailOAuth(ctx, deps, p, grant, err, query), http.StatusFound)
+			return
+		}
 		if err != nil {
 			fail("expired")
 			return

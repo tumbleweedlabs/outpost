@@ -7,6 +7,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { MailAccount } from '../mail/api';
 import { mailAccountsKey } from './mail';
+import { MailOAuthReconnect } from './mail-oauth';
 import './mail-reconnect.css';
 
 /** The address fragment that opens one account's Reconnect form from Mail. */
@@ -40,6 +41,7 @@ export function MailReconnect({ userID, account }: { userID: string; account: Ma
   }, [linked, paused]);
 
   if (!paused) return null;
+  if (account.auth_kind === 'oauth') return <MailOAuthReconnect account={account} />;
 
   const imapName = `reconnect-imap-password-${account.id}`;
   const smtpName = `reconnect-smtp-password-${account.id}`;

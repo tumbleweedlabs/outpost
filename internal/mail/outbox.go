@@ -210,7 +210,7 @@ func (s *Service) submitOutbox(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if isPermanentSignInRejection(err) {
 		// One Reconnect fixes both passwords, so a refused outgoing sign-in
 		// pauses the whole account rather than failing every send.
-		s.pauseAccountForSignIn(ctx, acct.WorkspaceID, acct.ID, cfg.sealed, ErrSMTPAuthFailed.Error())
+		s.pauseAccountForSignIn(ctx, acct.WorkspaceID, acct.ID, cfg.sealedCipher(), ErrSMTPAuthFailed.Error())
 	}
 	return err
 }
@@ -291,7 +291,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	stopWatch := cancelConnOnDone(ctx, conn)
 	defer stopWatch()
 
-	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
 		return SentCopyPending, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	// An earlier attempt may have appended before it failed: look first.

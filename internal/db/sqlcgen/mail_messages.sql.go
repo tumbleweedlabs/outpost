@@ -86,7 +86,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one
 SELECT
-    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes,
+    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.oauth_application_id,
     u.id AS user_id,
     u.status AS user_status,
     CAST(coalesce(s.poll_interval_minutes, 15) AS INTEGER) AS poll_interval_minutes,
@@ -133,6 +133,7 @@ type GetMailAccountForSyncRow struct {
 	TlsPinnedCertSha256 string         `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow     string         `json:"local_copy_window"`
 	IncludeInAllInboxes bool           `json:"include_in_all_inboxes"`
+	OauthApplicationID  sql.NullString `json:"oauth_application_id"`
 	UserID              string         `json:"user_id"`
 	UserStatus          string         `json:"user_status"`
 	PollIntervalMinutes int64          `json:"poll_interval_minutes"`
@@ -172,6 +173,7 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 		&i.TlsPinnedCertSha256,
 		&i.LocalCopyWindow,
 		&i.IncludeInAllInboxes,
+		&i.OauthApplicationID,
 		&i.UserID,
 		&i.UserStatus,
 		&i.PollIntervalMinutes,
