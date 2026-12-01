@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
+import { ComposeButton } from './compose/compose-button';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
@@ -312,6 +313,7 @@ export function MailPage({ userID }: { userID: string }) {
       pillar={mailPillar}
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
+          <ComposeButton />
           <label className="filter-field">
             <Search aria-hidden="true" size={16} />
             <input

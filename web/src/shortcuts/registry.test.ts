@@ -12,11 +12,10 @@ import {
 } from './registry';
 import { createShortcutCoordinator } from './use-shortcuts';
 
-type TestActionId = (typeof shortcuts)[number]['id'] | 'email.compose' | 'email.replyAll';
+type TestActionId = (typeof shortcuts)[number]['id'] | 'email.replyAll';
 
 const shortcutsWithEmail: readonly ShortcutDefinition<TestActionId>[] = [
   ...shortcuts,
-  { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Start a new email', binding: 'c' },
   { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to all recipients', binding: 'a' },
 ];
 

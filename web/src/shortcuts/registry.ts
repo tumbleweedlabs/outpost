@@ -19,7 +19,8 @@ export type ShortcutActionId =
   | 'nav.contacts'
   | 'nav.settings'
   | 'drive.hiddenFiles'
-  | 'drive.details';
+  | 'drive.details'
+  | 'email.compose';
 
 export type SharedShortcutScope = 'Global' | 'Shell' | 'Navigation';
 export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts';
@@ -93,6 +94,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
+  { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Write a new message', binding: 'c' },
 ];
 
 export function shortcutBinding(action: ShortcutActionId, definitions = shortcuts): string {
