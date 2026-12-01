@@ -86,7 +86,9 @@ func checkAddress(a MailAddress) (MailAddress, error) {
 	a.Address = strings.TrimSpace(a.Address)
 	at := strings.LastIndexByte(a.Address, '@')
 	if at <= 0 || at == len(a.Address)-1 || len(a.Address) > maxAddressLength ||
-		strings.ContainsFunc(a.Address, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("<>,;\"", r) }) {
+		strings.ContainsFunc(a.Address, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("<>,;\"", r)
+		}) {
 		return MailAddress{}, fmt.Errorf("%w: %q is not an email address", ErrInvalidCompose, a.Address)
 	}
 	return a, nil
