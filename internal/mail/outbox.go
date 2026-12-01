@@ -34,7 +34,13 @@ func (s *Service) registerComposeJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Register(KindSendMessage, jobs.PoolIO, s.runSendMessageJob)
+	if err := mgr.Register(KindSendMessage, jobs.PoolIO, s.runSendMessageJob); err != nil {
+		return err
+	}
+	if err := mgr.Register(KindSyncDraft, jobs.PoolIO, s.runSyncDraftJob); err != nil {
+		return err
+	}
+	return mgr.Register(KindCleanupDraft, jobs.PoolIO, s.runCleanupDraftJob)
 }
 
 // runSendMessageJob hands one Outbox entry to SMTP, then saves the exact
@@ -76,6 +82,7 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 	attemptCtx, cancel := context.WithTimeout(ctx, sendAttemptTimeout)
 	defer cancel()
 
+	cleanupAccts := map[string]bool{}
 	if row.SmtpAcceptedAt == "" {
 		row, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
 			return q.MarkMailOutboxSending(ctx, sqlcgen.MarkMailOutboxSendingParams{
@@ -103,11 +110,49 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 			}); err != nil {
 				return sqlcgen.MailOutbox{}, err
 			}
-			return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID})
+			latest, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID})
+			if err != nil {
+				return sqlcgen.MailOutbox{}, err
+			}
+			// Now that SMTP has accepted the message, queue removal of its
+			// remote draft copy (kept intact until this moment for Undo Send).
+			if latest.RemoteDraftAccountID != "" && (latest.RemoteDraftUid > 0 || latest.RemoteDraftMessageID != "") {
+				if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, latest.RemoteDraftAccountID, latest.RemoteDraftFolder, latest.RemoteDraftUidvalidity, latest.RemoteDraftUid, latest.RemoteDraftMessageID); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
+				cleanupAccts[latest.RemoteDraftAccountID] = true
+			}
+			if latest.RemoteDraftPendingMessageID != "" {
+				if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, latest.MailAccountID); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				} else if ok {
+					if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, latest.MailAccountID, df.ImapName, 0, 0, latest.RemoteDraftPendingMessageID); err != nil {
+						return sqlcgen.MailOutbox{}, err
+					}
+					cleanupAccts[latest.MailAccountID] = true
+				}
+			}
+			if latest.RemoteDraftAccountID != "" || latest.RemoteDraftPendingMessageID != "" {
+				if err := q.ClearOutboxRemoteDraft(ctx, sqlcgen.ClearOutboxRemoteDraftParams{WorkspaceID: workspaceID, ID: latest.ID}); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
+			}
+			for acctID := range cleanupAccts {
+				if acctID != latest.MailAccountID {
+					if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, acctID); err != nil {
+						return sqlcgen.MailOutbox{}, err
+					}
+				}
+			}
+			return latest, nil
 		})
 		if err != nil {
 			return err
 		}
+	} else {
+		// Retry after SMTP already accepted: still try cleaning up any pending
+		// remote draft delete for this account.
+		cleanupAccts[row.MailAccountID] = true
 	}
 
 	copyState, copyErr := s.saveSentCopy(attemptCtx, acct, row)
@@ -117,6 +162,14 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		}
 		copyState = SentCopyFailed
 	}
+
+	var failedCleanups []string
+	for acctID := range cleanupAccts {
+		if err := s.cleanupRemoteDraftsForAccount(attemptCtx, workspaceID, acctID, nil); err != nil {
+			failedCleanups = append(failedCleanups, acctID)
+		}
+	}
+
 	lastError := ""
 	if copyErr != nil {
 		lastError = copyErr.Error()
@@ -127,6 +180,11 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 			UpdatedAt: db.FormatTime(s.clock.Now().UTC()), WorkspaceID: workspaceID, ID: row.ID,
 		}); err != nil {
 			return sqlcgen.MailOutbox{}, err
+		}
+		for _, acctID := range failedCleanups {
+			if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, acctID); err != nil {
+				return sqlcgen.MailOutbox{}, err
+			}
 		}
 		if copyState == SentCopyAppended {
 			// Pull the Sent copy in now instead of at the next poll.
