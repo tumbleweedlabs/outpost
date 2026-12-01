@@ -2,13 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   AlertTriangle,
-  Archive,
   ArrowLeft,
   ChevronDown,
   ChevronRight,
   Code2,
-  FileText,
-  Folder,
   Inbox,
   Mail,
   MailCheck,
@@ -16,11 +13,8 @@ import {
   Paperclip,
   RefreshCw,
   Search,
-  Send,
   Settings,
-  ShieldAlert,
   Star,
-  Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
@@ -40,6 +34,7 @@ import {
   type MailView,
 } from './api';
 import { useMailShellSlots } from './shell-slots';
+import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
@@ -63,18 +58,6 @@ const unifiedViews: readonly {
   { id: 'flagged', label: 'Flagged', icon: Star },
   { id: 'all_mail', label: 'All Mail', icon: Mail },
 ];
-
-function folderIcon(role?: string) {
-  switch (role) {
-    case 'inbox': return Inbox;
-    case 'drafts': return FileText;
-    case 'sent': return Send;
-    case 'archive': return Archive;
-    case 'trash': return Trash2;
-    case 'spam': return ShieldAlert;
-    default: return Folder;
-  }
-}
 
 function formatAddressDisplay(addr?: MailAddress | null): string {
   if (!addr) return 'Unknown sender';
@@ -276,7 +259,7 @@ export function MailPage({ userID }: { userID: string }) {
       return unifiedViews.find((v) => v.id === selection.id)?.label ?? 'Mail';
     }
     const folder = folders.find((f) => f.id === selection.id);
-    return folder?.display_name ?? 'Folder';
+    return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
 
   function selectView(next: Selection) {
@@ -410,26 +393,11 @@ export function MailPage({ userID }: { userID: string }) {
                             {account.state === 'reauthorization_required' ? 'Reconnect required' : 'Syncing Inbox…'}
                           </li>
                         ) : (
-                          acctFolders.map((folder) => {
-                            const Icon = folderIcon(folder.role);
-                            const active = selection.kind === 'folder' && selection.id === folder.id;
-                            return (
-                              <li key={folder.id}>
-                                <button
-                                  type="button"
-                                  className="mail-nav-item"
-                                  aria-current={active ? 'page' : undefined}
-                                  onClick={() => selectView({ kind: 'folder', id: folder.id })}
-                                >
-                                  <Icon size={16} aria-hidden="true" />
-                                  <span className="mail-nav-label">{folder.display_name}</span>
-                                  {folder.unread_count > 0 ? (
-                                    <span className="mail-nav-count">{folder.unread_count}</span>
-                                  ) : null}
-                                </button>
-                              </li>
-                            );
-                          })
+                          <MailFolderTree
+                            folders={acctFolders}
+                            selectedID={selection.kind === 'folder' ? selection.id : undefined}
+                            onSelect={(id) => selectView({ kind: 'folder', id })}
+                          />
                         )}
                       </ul>
                     )}

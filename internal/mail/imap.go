@@ -106,12 +106,13 @@ func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAcc
 		if err != nil {
 			return nil, nil, classifyDialError(err, false)
 		}
-		client := imapclient.New(conn, nil)
-		if err := waitGreetingWithContext(ctx, conn, client); err != nil {
+		wire := newIMAPWire(conn, nil, "")
+		client := imapclient.New(wire, nil)
+		if err := waitGreetingWithContext(ctx, wire, client); err != nil {
 			_ = client.Close()
 			return nil, nil, classifyDialError(err, false)
 		}
-		return client, conn, nil
+		return client, wire, nil
 
 	case SecurityStartTLS:
 		policy, err := s.OutboundPolicy(ctx)
@@ -122,28 +123,36 @@ func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAcc
 		if err != nil {
 			return nil, nil, classifyDialError(err, false)
 		}
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = conn.SetDeadline(deadline)
+		}
 		done := cancelConnOnDone(ctx, conn)
-		client, err := imapclient.NewStartTLS(conn, &imapclient.Options{
-			TLSConfig: policy.TLSConfig(host, pinnedTLS),
-		})
+		wire, err := startTLSWire(conn, policy.TLSConfig(host, pinnedTLS))
 		done()
 		if err != nil {
 			_ = conn.Close()
 			return nil, nil, classifyDialError(err, false)
 		}
-		return client, conn, nil
+		_ = conn.SetDeadline(time.Time{})
+		client := imapclient.New(wire, nil)
+		if err := waitGreetingWithContext(ctx, wire, client); err != nil {
+			_ = client.Close()
+			return nil, nil, classifyDialError(err, false)
+		}
+		return client, wire, nil
 
 	case SecurityLocalBridge:
 		conn, err := s.DialLocalBridge(ctx, "tcp", addr)
 		if err != nil {
 			return nil, nil, classifyDialError(err, true)
 		}
-		client := imapclient.New(conn, nil)
-		if err := waitGreetingWithContext(ctx, conn, client); err != nil {
+		wire := newIMAPWire(conn, nil, "")
+		client := imapclient.New(wire, nil)
+		if err := waitGreetingWithContext(ctx, wire, client); err != nil {
 			_ = client.Close()
 			return nil, nil, classifyDialError(err, true)
 		}
-		return client, conn, nil
+		return client, wire, nil
 
 	default:
 		return nil, nil, fmt.Errorf("%w: choose TLS, STARTTLS, or Local bridge", ErrInvalidAccount)

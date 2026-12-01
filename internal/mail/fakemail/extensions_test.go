@@ -1,0 +1,324 @@
+package fakemail_test
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+)
+
+// rawIMAP speaks IMAP as plain text, for extensions go-imap's client lacks.
+type rawIMAP struct {
+	t    *testing.T
+	conn net.Conn
+	r    *bufio.Reader
+	n    int
+}
+
+func dialRaw(t *testing.T, addr, user, pass string) *rawIMAP {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	c := &rawIMAP{t: t, conn: conn, r: bufio.NewReader(conn)}
+	if _, err := c.r.ReadString('\n'); err != nil {
+		t.Fatalf("greeting: %v", err)
+	}
+	c.ok(fmt.Sprintf("LOGIN %q %q", user, pass))
+	return c
+}
+
+// cmd sends one command and returns its untagged lines and tagged status line.
+func (c *rawIMAP) cmd(line string) (untagged []string, status string) {
+	c.t.Helper()
+	c.n++
+	tag := fmt.Sprintf("t%d", c.n)
+	if _, err := fmt.Fprintf(c.conn, "%s %s\r\n", tag, line); err != nil {
+		c.t.Fatalf("write %q: %v", line, err)
+	}
+	for {
+		l, err := c.r.ReadString('\n')
+		if err != nil {
+			c.t.Fatalf("read reply to %q: %v", line, err)
+		}
+		l = strings.TrimRight(l, "\r\n")
+		if strings.HasPrefix(l, tag+" ") {
+			return untagged, strings.TrimPrefix(l, tag+" ")
+		}
+		untagged = append(untagged, l)
+	}
+}
+
+func (c *rawIMAP) ok(line string) []string {
+	c.t.Helper()
+	untagged, status := c.cmd(line)
+	if !strings.HasPrefix(status, "OK") {
+		c.t.Fatalf("%q: %s", line, status)
+	}
+	return untagged
+}
+
+func matching(lines []string, substr string) []string {
+	var out []string
+	for _, l := range lines {
+		if strings.Contains(l, substr) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func startExtServer(t *testing.T, opts fakemail.Options) (*fakemail.Server, *fakemail.Account) {
+	t.Helper()
+	opts.EnablePlain = true
+	srv, err := fakemail.Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	acct, err := srv.AddAccount("carol@example.test", "pw")
+	if err != nil {
+		t.Fatalf("AddAccount: %v", err)
+	}
+	if err := acct.CreateMailbox("Sent", imap.MailboxAttrSent); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	return srv, acct
+}
+
+func deliver(t *testing.T, acct *fakemail.Account, mailbox, subject string) imap.UID {
+	t.Helper()
+	uid, err := acct.DeliverMessage(mailbox, fakemail.SeedMessage{Subject: subject, Body: subject})
+	if err != nil {
+		t.Fatalf("DeliverMessage: %v", err)
+	}
+	return uid
+}
+
+func capsOf(t *testing.T, c *rawIMAP) []string {
+	t.Helper()
+	lines := matching(c.ok("CAPABILITY"), "* CAPABILITY ")
+	if len(lines) != 1 {
+		t.Fatalf("CAPABILITY lines = %q", lines)
+	}
+	return strings.Fields(strings.TrimPrefix(lines[0], "* CAPABILITY "))
+}
+
+func TestFakeIMAPCondStoreWithGoIMAPClient(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{})
+	uid1 := deliver(t, acct, "INBOX", "one")
+	deliver(t, acct, "INBOX", "two")
+
+	conn, err := net.Dial("tcp", srv.PlainAddr())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	client := imapclient.New(conn, nil)
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.Login("carol@example.test", "pw").Wait(); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if !client.Caps().Has(imap.CapCondStore) || !client.Caps().Has(imap.CapQResync) {
+		t.Fatalf("caps = %v, want CONDSTORE and QRESYNC", client.Caps())
+	}
+	sel, err := client.Select("INBOX", &imap.SelectOptions{CondStore: true}).Wait()
+	if err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	if sel.HighestModSeq == 0 {
+		t.Fatal("SELECT (CONDSTORE) gave no HIGHESTMODSEQ")
+	}
+	before := sel.HighestModSeq
+
+	unchanged, err := client.Fetch(allUIDs(), &imap.FetchOptions{UID: true, Flags: true, ModSeq: true, ChangedSince: before}).Collect()
+	if err != nil {
+		t.Fatalf("Fetch CHANGEDSINCE: %v", err)
+	}
+	if len(unchanged) != 0 {
+		t.Fatalf("CHANGEDSINCE %d returned %d messages, want 0", before, len(unchanged))
+	}
+
+	if err := acct.SetFlags("INBOX", []imap.UID{uid1}, imap.StoreFlagsAdd, imap.FlagSeen); err != nil {
+		t.Fatalf("SetFlags: %v", err)
+	}
+	status, err := client.Status("INBOX", &imap.StatusOptions{HighestModSeq: true}).Wait()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.HighestModSeq <= before {
+		t.Fatalf("HIGHESTMODSEQ after a flag change = %d, want > %d", status.HighestModSeq, before)
+	}
+	changed, err := client.Fetch(allUIDs(), &imap.FetchOptions{UID: true, Flags: true, ModSeq: true, ChangedSince: before}).Collect()
+	if err != nil {
+		t.Fatalf("Fetch CHANGEDSINCE: %v", err)
+	}
+	if len(changed) != 1 || changed[0].UID != uid1 || changed[0].ModSeq <= before || !slices.Contains(changed[0].Flags, imap.FlagSeen) {
+		t.Fatalf("CHANGEDSINCE returned %+v, want only uid %d with \\Seen and a newer MODSEQ", changed, uid1)
+	}
+}
+
+func TestFakeIMAPQResyncReportsVanished(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{})
+	deliver(t, acct, "INBOX", "keep")
+	gone := deliver(t, acct, "INBOX", "gone")
+
+	c := dialRaw(t, srv.PlainAddr(), "carol@example.test", "pw")
+	if enabled := matching(c.ok("ENABLE QRESYNC"), "* ENABLED"); len(enabled) != 1 || !strings.Contains(enabled[0], "QRESYNC") {
+		t.Fatalf("ENABLE QRESYNC reply = %q", enabled)
+	}
+	var since uint64
+	for _, l := range c.ok("SELECT INBOX (CONDSTORE)") {
+		_, _ = fmt.Sscanf(l, "* OK [HIGHESTMODSEQ %d]", &since)
+	}
+	if since == 0 {
+		t.Fatal("no HIGHESTMODSEQ on SELECT")
+	}
+
+	if err := acct.SetFlags("INBOX", []imap.UID{gone}, imap.StoreFlagsAdd, imap.FlagDeleted); err != nil {
+		t.Fatalf("SetFlags: %v", err)
+	}
+	if err := acct.Expunge("INBOX", gone); err != nil {
+		t.Fatalf("Expunge: %v", err)
+	}
+	// Like a real server, "*" is the highest UID still there, so the expunged
+	// newest message is outside 1:* and only an explicit range reports it.
+	want := fmt.Sprintf("* VANISHED (EARLIER) %d", gone)
+	if lines := c.ok(fmt.Sprintf("UID FETCH 1:* (FLAGS) (CHANGEDSINCE %d VANISHED)", since)); slices.Contains(lines, want) {
+		t.Fatalf("UID FETCH 1:* lines = %q, want no VANISHED for UID %d above *", lines, gone)
+	}
+	lines := c.ok(fmt.Sprintf("UID FETCH 1:%d (FLAGS) (CHANGEDSINCE %d VANISHED)", gone, since))
+	if !slices.Contains(lines, want) {
+		t.Fatalf("UID FETCH VANISHED lines = %q, want %q", lines, want)
+	}
+	if fetches := matching(lines, " FETCH (UID 1 "); len(fetches) != 0 {
+		t.Fatalf("unchanged message came back: %q", fetches)
+	}
+}
+
+func TestFakeIMAPListStatusAndSpecialUse(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{})
+	deliver(t, acct, "Sent", "sent one")
+
+	c := dialRaw(t, srv.PlainAddr(), "carol@example.test", "pw")
+	lines := c.ok(`LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UIDVALIDITY HIGHESTMODSEQ))`)
+	if got := matching(lines, `* LIST (\Sent) "/" "Sent"`); len(got) != 1 {
+		t.Fatalf("LIST lines = %q, want Sent with \\Sent", lines)
+	}
+	status := matching(lines, `* STATUS "Sent" `)
+	if len(status) != 1 || !strings.Contains(status[0], "MESSAGES 1") || !strings.Contains(status[0], "HIGHESTMODSEQ ") {
+		t.Fatalf("STATUS lines = %q, want MESSAGES 1 and HIGHESTMODSEQ", lines)
+	}
+}
+
+func TestFakeIMAPExtensionSwitches(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		opts    fakemail.Options
+		absent  []string
+		present []string
+	}{
+		{"all on", fakemail.Options{}, nil, []string{"CONDSTORE", "QRESYNC", "LIST-STATUS", "SPECIAL-USE"}},
+		{"no QRESYNC", fakemail.Options{DisableQResync: true}, []string{"QRESYNC"}, []string{"CONDSTORE"}},
+		{"no CONDSTORE", fakemail.Options{DisableCondStore: true}, []string{"CONDSTORE", "QRESYNC"}, []string{"LIST-STATUS"}},
+		{"no LIST-STATUS", fakemail.Options{DisableListStatus: true}, []string{"LIST-STATUS", "IMAP4rev2"}, []string{"SPECIAL-USE"}},
+		{"no SPECIAL-USE", fakemail.Options{DisableSpecialUse: true}, []string{"SPECIAL-USE"}, []string{"CONDSTORE"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, _ := startExtServer(t, tc.opts)
+			c := dialRaw(t, srv.PlainAddr(), "carol@example.test", "pw")
+			caps := capsOf(t, c)
+			for _, want := range tc.present {
+				if !slices.Contains(caps, want) {
+					t.Errorf("caps %q lack %s", caps, want)
+				}
+			}
+			for _, unwanted := range tc.absent {
+				if slices.Contains(caps, unwanted) {
+					t.Errorf("caps %q still have %s", caps, unwanted)
+				}
+			}
+			if tc.opts.DisableSpecialUse {
+				if got := matching(c.ok(`LIST "" "*"`), `\Sent`); len(got) != 0 {
+					t.Errorf("LIST still shows special use: %q", got)
+				}
+			}
+			if tc.opts.DisableCondStore {
+				for _, l := range c.ok("SELECT INBOX") {
+					if strings.Contains(l, "HIGHESTMODSEQ") {
+						t.Errorf("SELECT shows %q with CONDSTORE off", l)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestFakeIMAPMoveAndUIDValidityReset(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{})
+	if err := acct.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	uid := deliver(t, acct, "INBOX", "move me")
+	if err := acct.SetFlags("INBOX", []imap.UID{uid}, imap.StoreFlagsAdd, imap.FlagFlagged); err != nil {
+		t.Fatalf("SetFlags: %v", err)
+	}
+	moved, err := acct.Move("INBOX", "Archive", uid)
+	if err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if flags, err := acct.MessageFlags("Archive", moved); err != nil || !slices.Contains(flags, imap.FlagFlagged) {
+		t.Fatalf("moved flags = %v, %v; want \\Flagged", flags, err)
+	}
+	if _, err := acct.MessageFlags("INBOX", uid); err == nil {
+		t.Fatal("message still in INBOX after Move")
+	}
+
+	conn, err := net.Dial("tcp", srv.PlainAddr())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	client := imapclient.New(conn, nil)
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.Login("carol@example.test", "pw").Wait(); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	before, err := client.Status("Archive", &imap.StatusOptions{UIDValidity: true, NumMessages: true}).Wait()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if err := acct.ResetUIDValidity("Archive"); err != nil {
+		t.Fatalf("ResetUIDValidity: %v", err)
+	}
+	after, err := client.Status("Archive", &imap.StatusOptions{UIDValidity: true, NumMessages: true}).Wait()
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if after.UIDValidity == before.UIDValidity || *after.NumMessages != *before.NumMessages {
+		t.Fatalf("after reset: uidvalidity %d -> %d, messages %d -> %d", before.UIDValidity, after.UIDValidity, *before.NumMessages, *after.NumMessages)
+	}
+	if flags, err := acct.MessageFlags("Archive", 1); err != nil || !slices.Contains(flags, imap.FlagFlagged) {
+		t.Fatalf("flags after reset = %v, %v; want \\Flagged kept", flags, err)
+	}
+}
+
+func allUIDs() imap.UIDSet {
+	var set imap.UIDSet
+	set.AddRange(1, 0)
+	return set
+}

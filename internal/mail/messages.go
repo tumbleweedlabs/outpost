@@ -40,6 +40,9 @@ type MailFolderResource struct {
 	DisplayName  string `json:"display_name"`
 	Delimiter    string `json:"delimiter"`
 	Role         string `json:"role,omitempty"`
+	DetectedRole string `json:"detected_role,omitempty" doc:"Role found from SPECIAL-USE or the folder name, before User overrides."`
+	ParentID     string `json:"parent_id,omitempty" doc:"Parent folder (mfl_...) in the account's folder tree, if any."`
+	Selectable   bool   `json:"selectable" doc:"False for folders that only hold other folders (\\Noselect)."`
 	UnreadCount  int64  `json:"unread_count"`
 	TotalCount   int64  `json:"total_count"`
 	LastSyncedAt string `json:"last_synced_at,omitempty"`
@@ -126,6 +129,7 @@ func (s *Service) ListFolders(ctx context.Context, workspaceID, accountID string
 	for _, r := range rows {
 		items = append(items, folderFromRow(r))
 	}
+	assignFolderParents(items)
 	return items, nil
 }
 
@@ -394,6 +398,8 @@ func folderFromRow(r sqlcgen.MailFolder) MailFolderResource {
 		DisplayName:  r.DisplayName,
 		Delimiter:    r.Delimiter,
 		Role:         r.Role,
+		DetectedRole: r.DetectedRole,
+		Selectable:   r.Selectable,
 		UnreadCount:  r.UnreadCount,
 		TotalCount:   r.TotalCount,
 		LastSyncedAt: r.LastSyncedAt,

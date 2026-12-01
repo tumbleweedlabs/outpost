@@ -22,12 +22,12 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
@@ -42,6 +42,10 @@ const DefaultPublicIP = "93.184.216.34"
 // A zero-value Options starts all three IMAP listeners (plain, STARTTLS, and
 // implicit TLS) on 127.0.0.1:0 with a self-signed certificate covering
 // imap.example.test, mail.example.test, and localhost.
+//
+// The server advertises SPECIAL-USE, LIST-STATUS, CONDSTORE and QRESYNC by
+// default. Each Disable switch turns one off, so tests can cover servers
+// that lack it. Turning off CONDSTORE turns off QRESYNC too.
 type Options struct {
 	Hostnames      []string
 	EnablePlain    bool
@@ -49,21 +53,38 @@ type Options struct {
 	EnableTLS      bool
 	ListenAddr     string
 	Logger         imapserver.Logger
+
+	DisableSpecialUse bool
+	DisableListStatus bool
+	DisableCondStore  bool
+	DisableQResync    bool
 }
 
+func (o Options) specialUse() bool { return !o.DisableSpecialUse }
+func (o Options) condStore() bool  { return !o.DisableCondStore }
+func (o Options) qresync() bool    { return !o.DisableCondStore && !o.DisableQResync }
+
 // Server hosts an in-memory IMAP server reachable over plain TCP (Local
-// bridge), STARTTLS, and/or implicit TLS.
+// bridge), STARTTLS, and/or implicit TLS. Every listener feeds one protocol
+// layer (proxy.go) in front of a single in-memory server.
 type Server struct {
+	opts    Options
 	mem     *imapmemserver.Server
 	tlsCfg  *tls.Config
 	cert    *x509.Certificate
 	rootCAs *x509.CertPool
 
-	mu       sync.RWMutex
-	accounts map[string]*Account
-	servers  []*imapserver.Server
-	wg       sync.WaitGroup
-	closed   bool
+	inner     *imapserver.Server
+	innerLn   *pipeListener
+	innerDone chan struct{}
+	proxies   sync.Map // server end of the inner pipe -> *proxy
+
+	mu        sync.RWMutex
+	accounts  map[string]*Account
+	listeners []net.Listener
+	conns     map[net.Conn]struct{}
+	wg        sync.WaitGroup
+	closed    bool
 
 	plainAddr    string
 	startTLSAddr string
@@ -80,6 +101,8 @@ type Account struct {
 
 	mu         sync.RWMutex
 	specialUse map[string][]imap.MailboxAttr
+
+	modseq modseqTracker
 }
 
 // SeedMessage defines structured fields for Account.DeliverMessage.
@@ -130,8 +153,11 @@ func Start(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
+		opts:     opts,
 		mem:      imapmemserver.New(),
 		accounts: make(map[string]*Account),
+		conns:    make(map[net.Conn]struct{}),
+		innerLn:  newPipeListener(),
 	}
 
 	if opts.EnableStartTLS || opts.EnableTLS {
@@ -145,86 +171,110 @@ func Start(opts Options) (*Server, error) {
 	}
 
 	caps := imap.CapSet{
-		imap.CapIMAP4rev1:     {},
-		imap.CapIMAP4rev2:     {},
-		imap.CapIdle:          {},
-		imap.CapMove:          {},
-		imap.CapUIDPlus:       {},
-		imap.CapListExtended:  {},
-		imap.CapListStatus:    {},
-		imap.CapNamespace:     {},
-		imap.CapStatusSize:    {},
-		imap.CapSpecialUse:    {},
-		imap.CapCreateSpecialUse: {},
+		imap.CapIMAP4rev1:    {},
+		imap.CapIMAP4rev2:    {},
+		imap.CapIdle:         {},
+		imap.CapMove:         {},
+		imap.CapUIDPlus:      {},
+		imap.CapListExtended: {},
+		imap.CapNamespace:    {},
+		imap.CapStatusSize:   {},
+	}
+	if !opts.DisableListStatus {
+		caps[imap.CapListStatus] = struct{}{}
+	}
+	if opts.specialUse() {
+		caps[imap.CapSpecialUse] = struct{}{}
+		caps[imap.CapCreateSpecialUse] = struct{}{}
 	}
 
-	newSession := func(_ *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
-		return &serverSession{server: s, inner: s.mem.NewSession()}, nil, nil
-	}
+	// The in-memory server only ever sees in-process pipes; the proxy in
+	// front of it handles TLS and STARTTLS.
+	s.inner = imapserver.New(&imapserver.Options{
+		NewSession: func(conn *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			sess := &serverSession{server: s, inner: s.mem.NewSession()}
+			if p, ok := s.proxies.Load(conn.NetConn()); ok {
+				sess.proxy = p.(*proxy)
+			}
+			return sess, nil, nil
+		},
+		Caps:         caps,
+		Logger:       logger,
+		InsecureAuth: true,
+	})
+	s.innerDone = make(chan struct{})
+	go func() {
+		defer close(s.innerDone)
+		_ = s.inner.Serve(s.innerLn)
+	}()
 
-	startListener := func(srv *imapserver.Server, ln net.Listener) {
-		s.servers = append(s.servers, srv)
+	listen := func(mode listenerMode, addr *string) error {
+		ln, err := net.Listen("tcp", opts.ListenAddr)
+		if err != nil {
+			return err
+		}
+		*addr = ln.Addr().String()
+		if mode == modeImplicitTLS {
+			ln = tls.NewListener(ln, s.tlsCfg.Clone())
+		}
+		s.listeners = append(s.listeners, ln)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			_ = srv.Serve(ln)
+			s.acceptLoop(ln, mode)
 		}()
+		return nil
 	}
-
 	if opts.EnablePlain {
-		ln, err := net.Listen("tcp", opts.ListenAddr)
-		if err != nil {
+		if err := listen(modePlain, &s.plainAddr); err != nil {
 			_ = s.Close()
 			return nil, fmt.Errorf("fakemail: listen plain: %w", err)
 		}
-		s.plainAddr = ln.Addr().String()
-		srv := imapserver.New(&imapserver.Options{
-			NewSession:   newSession,
-			Caps:         caps,
-			Logger:       logger,
-			InsecureAuth: true,
-		})
-		startListener(srv, ln)
 	}
-
 	if opts.EnableStartTLS {
-		ln, err := net.Listen("tcp", opts.ListenAddr)
-		if err != nil {
+		if err := listen(modeStartTLS, &s.startTLSAddr); err != nil {
 			_ = s.Close()
 			return nil, fmt.Errorf("fakemail: listen starttls: %w", err)
 		}
-		s.startTLSAddr = ln.Addr().String()
-		srv := imapserver.New(&imapserver.Options{
-			NewSession:   newSession,
-			Caps:         caps,
-			Logger:       logger,
-			TLSConfig:    s.tlsCfg.Clone(),
-			InsecureAuth: false,
-		})
-		startListener(srv, ln)
 	}
-
 	if opts.EnableTLS {
-		rawLn, err := net.Listen("tcp", opts.ListenAddr)
-		if err != nil {
+		if err := listen(modeImplicitTLS, &s.tlsAddr); err != nil {
 			_ = s.Close()
 			return nil, fmt.Errorf("fakemail: listen tls: %w", err)
 		}
-		s.tlsAddr = rawLn.Addr().String()
-		tlsLn := tls.NewListener(rawLn, s.tlsCfg.Clone())
-		srv := imapserver.New(&imapserver.Options{
-			NewSession:   newSession,
-			Caps:         caps,
-			Logger:       logger,
-			InsecureAuth: true, // Connection is already wrapped in implicit TLS.
-		})
-		startListener(srv, tlsLn)
 	}
-
 	return s, nil
 }
 
-// Close shuts down every IMAP listener and waits for active serve goroutines.
+func (s *Server) acceptLoop(ln net.Listener, mode listenerMode) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		s.conns[conn] = struct{}{}
+		s.wg.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.wg.Done()
+			defer func() {
+				s.mu.Lock()
+				delete(s.conns, conn)
+				s.mu.Unlock()
+				_ = conn.Close()
+			}()
+			s.serveProxy(conn, mode)
+		}()
+	}
+}
+
+// Close shuts down every IMAP listener and connection and waits for them.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -232,14 +282,30 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
-	servers := append([]*imapserver.Server(nil), s.servers...)
+	listeners := append([]net.Listener(nil), s.listeners...)
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
 	s.mu.Unlock()
 
 	var firstErr error
-	for _, srv := range servers {
-		if err := srv.Close(); err != nil && firstErr == nil {
+	for _, ln := range listeners {
+		if err := ln.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	// Stop the inner Serve loop before closing the inner server: imapserver
+	// races if Close runs while Serve is still starting.
+	_ = s.innerLn.Close()
+	if s.innerDone != nil {
+		<-s.innerDone
+	}
+	if s.inner != nil {
+		_ = s.inner.Close()
 	}
 	s.wg.Wait()
 	return firstErr
@@ -537,35 +603,11 @@ func (a *Account) MessageFlags(mailbox string, uid imap.UID) ([]imap.Flag, error
 	if mailbox == "" {
 		mailbox = "INBOX"
 	}
-	var (
-		client *imapclient.Client
-		err    error
-	)
-	switch {
-	case a.server.plainAddr != "":
-		conn, derr := net.Dial("tcp", a.server.plainAddr)
-		if derr != nil {
-			return nil, derr
-		}
-		client = imapclient.New(conn, nil)
-	case a.server.tlsAddr != "":
-		conn, derr := tls.Dial("tcp", a.server.tlsAddr, &tls.Config{
-			RootCAs:    a.server.rootCAs,
-			ServerName: "localhost",
-			MinVersion: tls.VersionTLS12,
-		})
-		if derr != nil {
-			return nil, derr
-		}
-		client = imapclient.New(conn, nil)
-	default:
-		return nil, errors.New("fakemail: no plain or TLS listener enabled for flag inspection")
-	}
-	defer func() { _ = client.Close() }()
-
-	if err = client.Login(a.username, a.password).Wait(); err != nil {
+	client, err := a.innerClient()
+	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = client.Close() }()
 	if _, err = client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
 		return nil, err
 	}
@@ -586,6 +628,69 @@ func (a *Account) MessageFlags(mailbox string, uid imap.UID) ([]imap.Flag, error
 	return nil, fmt.Errorf("fakemail: uid %d not found in %q", uid, mailbox)
 }
 
+// Move moves one message to another mailbox, as another mail client would,
+// and returns its UID there.
+func (a *Account) Move(from, to string, uid imap.UID) (imap.UID, error) {
+	sess := imapmemserver.NewUserSession(a.user)
+	defer func() { _ = sess.Close() }()
+	if _, err := sess.Select(from, nil); err != nil {
+		return 0, err
+	}
+	var set imap.UIDSet
+	set.AddNum(uid)
+	data, err := sess.Copy(set, to)
+	if err != nil {
+		return 0, err
+	}
+	if err := sess.Store(nil, set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil); err != nil {
+		return 0, err
+	}
+	if err := sess.Expunge(nil, &set); err != nil {
+		return 0, err
+	}
+	dest, ok := data.DestUIDs.Nums()
+	if !ok || len(dest) != 1 {
+		return 0, fmt.Errorf("fakemail: move of uid %d returned %v", uid, data.DestUIDs)
+	}
+	return dest[0], nil
+}
+
+// ResetUIDValidity deletes and recreates mailbox with the same messages,
+// flags and dates, so it comes back with a new UIDVALIDITY and new UIDs. Real
+// servers do this after a restore or migration.
+func (a *Account) ResetUIDValidity(mailbox string) error {
+	client, err := a.innerClient()
+	if err != nil {
+		return err
+	}
+	if _, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		_ = client.Close()
+		return err
+	}
+	section := &imap.FetchItemBodySection{Peek: true}
+	msgs, err := client.Fetch(allUIDs(), &imap.FetchOptions{
+		UID: true, Flags: true, InternalDate: true,
+		BodySection: []*imap.FetchItemBodySection{section},
+	}).Collect()
+	_ = client.Close()
+	if err != nil {
+		return err
+	}
+	if err := a.user.Delete(mailbox); err != nil {
+		return err
+	}
+	if err := a.user.Create(mailbox, nil); err != nil {
+		return err
+	}
+	for _, m := range msgs {
+		flags := slices.DeleteFunc(slices.Clone(m.Flags), func(f imap.Flag) bool { return strings.EqualFold(string(f), `\Recent`) })
+		if _, err := a.Deliver(mailbox, m.FindBodySection(section), WithFlags(flags...), WithInternalDate(m.InternalDate)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type literalBytesReader struct {
 	*bytes.Reader
 	size int64
@@ -599,6 +704,7 @@ type serverSession struct {
 	server *Server
 	inner  imapserver.Session
 	acct   *Account
+	proxy  *proxy
 }
 
 func (s *serverSession) Close() error { return s.inner.Close() }
@@ -608,6 +714,9 @@ func (s *serverSession) Login(username, password string) error {
 		return err
 	}
 	s.acct = s.server.Account(username)
+	if s.proxy != nil && s.acct != nil {
+		s.proxy.acct.Store(s.acct)
+	}
 	return nil
 }
 

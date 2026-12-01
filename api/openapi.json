@@ -2812,6 +2812,33 @@
         ],
         "type": "object"
       },
+      "FolderRoleChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_id": {
+            "description": "Folder to use (mfl_...), or empty for no folder.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "role": {
+            "description": "Folder role.",
+            "enum": [
+              "sent",
+              "drafts",
+              "archive",
+              "trash",
+              "spam",
+              "snoozed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "folder_id"
+        ],
+        "type": "object"
+      },
       "GeneralSetting": {
         "additionalProperties": false,
         "properties": {
@@ -3905,6 +3932,31 @@
         ],
         "type": "object"
       },
+      "MailFolderCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_id": {
+            "description": "Mail Folder identifier (mfl_...).",
+            "type": "string"
+          },
+          "total_count": {
+            "description": "Messages in the folder.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "unread_count": {
+            "description": "Unread messages in the folder.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folder_id",
+          "unread_count",
+          "total_count"
+        ],
+        "type": "object"
+      },
       "MailFolderResource": {
         "additionalProperties": false,
         "properties": {
@@ -3912,6 +3964,10 @@
             "type": "string"
           },
           "delimiter": {
+            "type": "string"
+          },
+          "detected_role": {
+            "description": "Role found from SPECIAL-USE or the folder name, before User overrides.",
             "type": "string"
           },
           "display_name": {
@@ -3926,8 +3982,16 @@
           "last_synced_at": {
             "type": "string"
           },
+          "parent_id": {
+            "description": "Parent folder (mfl_...) in the account's folder tree, if any.",
+            "type": "string"
+          },
           "role": {
             "type": "string"
+          },
+          "selectable": {
+            "description": "False for folders that only hold other folders (\\Noselect).",
+            "type": "boolean"
           },
           "total_count": {
             "format": "int64",
@@ -3944,8 +4008,61 @@
           "imap_name",
           "display_name",
           "delimiter",
+          "selectable",
           "unread_count",
           "total_count"
+        ],
+        "type": "object"
+      },
+      "MailFolderRoleResource": {
+        "additionalProperties": false,
+        "properties": {
+          "detected_folder_id": {
+            "description": "Folder Outpost found from SPECIAL-USE or the folder name, if any.",
+            "type": "string"
+          },
+          "folder_id": {
+            "description": "Folder that holds the role now (mfl_...), if any.",
+            "type": "string"
+          },
+          "overridden": {
+            "description": "True when the User chose the folder (or chose none) in Settings → Mail.",
+            "type": "boolean"
+          },
+          "role": {
+            "description": "Folder role.",
+            "enum": [
+              "sent",
+              "drafts",
+              "archive",
+              "trash",
+              "spam",
+              "snoozed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "MailFolderRolesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MailFolderRoleResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -7353,7 +7470,7 @@
         "type": "object"
       },
       "SSEEventEnvelope": {
-        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required).",
+        "description": "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required, mail.counts_updated).",
         "oneOf": [
           {
             "$ref": "#/components/schemas/SSEItemChangedEvent"
@@ -7372,6 +7489,9 @@
           },
           {
             "$ref": "#/components/schemas/SSEResyncRequiredEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SSEMailCountsUpdatedEvent"
           }
         ],
         "title": "SSEEventEnvelope"
@@ -7456,6 +7576,38 @@
           "job_id",
           "kind",
           "status"
+        ],
+        "type": "object"
+      },
+      "SSEMailCountsUpdatedEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Mail Account identifier (mac_...).",
+            "type": "string"
+          },
+          "folders": {
+            "description": "Folders whose counts changed.",
+            "items": {
+              "$ref": "#/components/schemas/MailFolderCounts"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "pillar": {
+            "description": "Always mail.",
+            "enum": [
+              "mail"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "pillar",
+          "account_id",
+          "folders"
         ],
         "type": "object"
       },
@@ -7807,6 +7959,26 @@
         "required": [
           "item_ids",
           "starred"
+        ],
+        "type": "object"
+      },
+      "SetMailFolderRolesInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "overrides": {
+            "description": "Roles the User sets. Roles left out go back to automatic detection.",
+            "items": {
+              "$ref": "#/components/schemas/FolderRoleChoice"
+            },
+            "maxItems": 6,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "overrides"
         ],
         "type": "object"
       },
@@ -24110,7 +24282,7 @@
     },
     "/api/v1/events": {
       "get": {
-        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, and resync.required events plus ': ping' keepalives every 25s.",
+        "description": "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.",
         "operationId": "streamEvents",
         "parameters": [
           {
@@ -25029,6 +25201,310 @@
         ]
       }
     },
+    "/api/v1/mail/accounts/{id}/folder-roles": {
+      "get": {
+        "operationId": "listMailFolderRoles",
+        "parameters": [
+          {
+            "description": "Mail Account identifier (mac_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Account identifier (mac_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailFolderRolesOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List which folder holds each role (Sent, Drafts, Archive, Trash, Spam, Snoozed) for a Mail Account",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "put": {
+        "operationId": "setMailFolderRoles",
+        "parameters": [
+          {
+            "description": "Mail Account identifier (mac_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Account identifier (mac_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetMailFolderRolesInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailFolderRolesOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Replace the User's folder-role choices for a Mail Account",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/accounts/{id}/sync": {
       "post": {
         "operationId": "syncMailAccount",
@@ -25176,7 +25652,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Trigger an immediate INBOX sync for a connected Mail Account",
+        "summary": "Trigger an immediate sync of every folder in a connected Mail Account",
         "tags": [
           "Mail"
         ]
