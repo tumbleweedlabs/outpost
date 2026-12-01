@@ -1672,6 +1672,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List keyset-paginated mail conversations in a folder or view of the authenticated Workspace */
+        get: operations["listMailConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get every message of a mail conversation once, newest first */
+        get: operations["getMailConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/folders": {
         parameters: {
             query?: never;
@@ -4610,6 +4644,65 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        MailConversation: {
+            account_id: string;
+            id: string;
+            messages: components["schemas"]["MailConversationMessage"][] | null;
+            subject: string;
+        };
+        MailConversationMessage: {
+            account_id: string;
+            /** @description Every stored copy of this message (msg_...), one per folder it is in. */
+            copy_ids: string[] | null;
+            etag: string;
+            folder_id: string;
+            from?: components["schemas"]["MailAddress"];
+            has_attachments: boolean;
+            has_html: boolean;
+            id: string;
+            is_answered: boolean;
+            is_draft: boolean;
+            is_flagged: boolean;
+            is_read: boolean;
+            received_at: string;
+            sent_at?: string;
+            /** Format: int64 */
+            size_bytes: number;
+            snippet: string;
+            subject: string;
+            /** @description Conversation (thr_...) the message belongs to. */
+            thread_id: string;
+            to: components["schemas"]["MailAddress"][] | null;
+            /** Format: int64 */
+            uid: number;
+        };
+        MailConversationSummary: {
+            account_id: string;
+            from?: components["schemas"]["MailAddress"];
+            has_attachments: boolean;
+            /** @description Conversation identifier (thr_...). */
+            id: string;
+            is_flagged: boolean;
+            /** @description True when no message in the conversation is unread. */
+            is_read: boolean;
+            /** @description When the newest message in the folder or view arrived. */
+            latest_at: string;
+            /** @description The newest message in the folder or view (msg_...). Pages are keyed on it. */
+            latest_message_id: string;
+            /**
+             * Format: int64
+             * @description Messages in the conversation; copies of one message in several folders count once.
+             */
+            message_count: number;
+            /** @description Distinct senders, oldest first, at most four. */
+            participants: components["schemas"]["MailAddress"][] | null;
+            /** @description Preview of the newest message in the folder or view. */
+            snippet: string;
+            /** @description Subject of the conversation's first message. */
+            subject: string;
+            /** Format: int64 */
+            unread_count: number;
+        };
         MailFolderCounts: {
             /** @description Mail Folder identifier (mfl_...). */
             folder_id: string;
@@ -4698,6 +4791,8 @@ export interface components {
             snippet: string;
             subject: string;
             text_body: string;
+            /** @description Conversation (thr_...) the message belongs to. */
+            thread_id: string;
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
@@ -4756,6 +4851,8 @@ export interface components {
             size_bytes: number;
             snippet: string;
             subject: string;
+            /** @description Conversation (thr_...) the message belongs to. */
+            thread_id: string;
             to: components["schemas"]["MailAddress"][] | null;
             /** Format: int64 */
             uid: number;
@@ -5153,6 +5250,14 @@ export interface components {
             has_more: boolean;
             /** @description Items in this page. */
             items: components["schemas"]["MailAccountResource"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+        };
+        PageMailConversationSummary: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["MailConversationSummary"][] | null;
             /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
             next_cursor: string | null;
         };
@@ -17208,6 +17313,245 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IMAPTestResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailConversations: {
+        parameters: {
+            query?: {
+                /** @description Optional Mail Account identifier (mac_...). */
+                account_id?: string;
+                /** @description Optional Mail Folder identifier (mfl_...). */
+                folder_id?: string;
+                /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
+                view?: "all_inboxes" | "flagged" | "all_mail";
+                /** @description Opaque keyset pagination cursor from the previous page. */
+                cursor?: string;
+                /** @description Maximum conversations per page (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageMailConversationSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailConversation: {
+        parameters: {
+            query?: {
+                /** @description Also return messages whose only copies are in Trash or Spam. */
+                include_trash?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Mail conversation identifier (thr_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailConversation"];
                 };
             };
             /** @description Bad Request */

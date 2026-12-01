@@ -103,13 +103,16 @@ func NewService(opts Options) (*Service, error) {
 // schedules on the Instance job manager. Later Mail tickets add their jobs
 // here without modifying internal/app/instance.go.
 func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
-	return s.registerSyncJobs(mgr)
+	if err := s.registerSyncJobs(mgr); err != nil {
+		return err
+	}
+	return s.registerThreadJobs(mgr)
 }
 
 // Start launches Mail's long-lived coordinators after the Instance job manager
 // is running.
-func (s *Service) Start(_ context.Context) error {
-	return nil
+func (s *Service) Start(ctx context.Context) error {
+	return s.enqueueThreadBackfill(ctx)
 }
 
 // Close stops Mail's active background coordinators cleanly. It is idempotent.
