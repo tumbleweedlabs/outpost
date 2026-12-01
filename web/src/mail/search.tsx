@@ -37,13 +37,18 @@ const chips = [
   { operator: 'in:anywhere', label: 'Include Trash and Spam' },
 ] as const;
 
+// Quoted phrases stay whole, so a chip never edits words inside quotes.
+function queryTokens(query: string): string[] {
+  return query.match(/"[^"]*"|\S+/g) ?? [];
+}
+
 function hasOperator(query: string, operator: string): boolean {
-  return query.split(/\s+/).some((word) => word.toLowerCase() === operator);
+  return queryTokens(query).some((token) => token.toLowerCase() === operator);
 }
 
 function toggleOperator(query: string, operator: string): string {
   if (hasOperator(query, operator)) {
-    return query.split(/\s+/).filter((word) => word && word.toLowerCase() !== operator).join(' ');
+    return queryTokens(query).filter((token) => token.toLowerCase() !== operator).join(' ');
   }
   const trimmed = query.trim();
   return trimmed ? `${trimmed} ${operator}` : operator;
