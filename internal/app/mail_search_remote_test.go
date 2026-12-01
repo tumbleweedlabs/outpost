@@ -125,7 +125,10 @@ func TestMailSearchRemoteHydratesOlderMailHTTP(t *testing.T) {
 
 	// Operators narrow the server search too.
 	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "from:nobody@else.example basecamp"), 0, 0, 0, false)
-	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "basecamp -dawn in:anywhere"), 3, 0, 3, false)
+	// Excluded words stay out of the server query, since IMAP would also
+	// drop words that merely contain them; local search applies them.
+	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "basecamp -dawn in:anywhere"), 4, 0, 4, false)
+	assertSearchSubjects(t, f, f.aliceCookie, "basecamp -dawn in:anywhere", "Recent plan", "Late arrival", "Discarded trip")
 }
 
 // One server search copies at most 50 messages, newest first, and says when
