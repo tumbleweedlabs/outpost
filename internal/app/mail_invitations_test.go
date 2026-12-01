@@ -238,6 +238,15 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 	}
 	postMailInvitation(t, f.isolationFixture, mailInvitationPath(forgedID)+"/apply", nil, http.StatusConflict, "untrusted_sender")
 
+	// Someone else's invitation with the same UID can't be answered over the
+	// saved copy.
+	impostor := strings.ReplaceAll(imipFixture(t, "request-update.ics"), "ada@example.com", "eve@example.net")
+	impostorID := f.deliverInvitation(t, "Eve <eve@example.net>", "Updated: Design review", "impostor@example.net", "REQUEST", impostor)
+	if v := getMailInvitation(t, f.isolationFixture, impostorID); v.CanReply || v.CanApply || !strings.Contains(v.ReplyBlocked, "organizer doesn't match") {
+		t.Fatalf("an invitation from another organizer = %+v", v)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(impostorID)+"/response", map[string]string{"status": "declined"}, http.StatusConflict, "cannot_reply")
+
 	// The organizer's update shows what changed and applies to the copy.
 	updateID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Updated: Design review", "invite-2@example.com", "REQUEST", imipFixture(t, "request-update.ics"))
 	update := getMailInvitation(t, f.isolationFixture, updateID)
@@ -273,6 +282,20 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 		t.Fatalf("after the cancellation = %+v", after)
 	}
 	getCalendarEventDoc(t, f.isolationFixture, accepted.Saved.EventID, http.StatusNotFound)
+	// The first invitation can't bring the cancelled event back.
+	if old := getMailInvitation(t, f.isolationFixture, inviteID); old.CanReply || old.Saved != nil || old.ReplyBlocked != "The organizer cancelled this event." {
+		t.Fatalf("the first invitation after the cancellation = %+v", old)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(inviteID)+"/response", map[string]any{"status": "accepted", "calendar_id": cal.ID}, http.StatusConflict, "cannot_reply")
+
+	// Answering one occurrence would answer the whole series, so it waits.
+	occurrence := strings.Replace(imipFixture(t, "request-timezone.ics"), "UID:design-review-1@example.com\r\n",
+		"UID:design-review-1@example.com\r\nRECURRENCE-ID;TZID=America/Los_Angeles:20261210T090000\r\n", 1)
+	occurrenceID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Moved: Design review", "invite-4@example.com", "REQUEST", occurrence)
+	if v := getMailInvitation(t, f.isolationFixture, occurrenceID); !v.Occurrence || v.CanReply || !strings.Contains(v.ReplyBlocked, "one occurrence") {
+		t.Fatalf("an occurrence invitation = %+v", v)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(occurrenceID)+"/response", map[string]string{"status": "accepted"}, http.StatusConflict, "cannot_reply")
 	if n := len(f.fake.SMTPMessages()); n != 2 {
 		t.Fatalf("applying updates sent %d messages, want none beyond the 2 answers", n-2)
 	}
@@ -280,34 +303,46 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 
 // TestMailInvitationRSVPOnSyncedCalendarHTTP answers an invitation whose
 // event is already on a synced Calendar: the answer goes to the provider,
-// which tells the organizer, and nothing is emailed. Before the copy exists,
-// an account that can't send can't answer.
+// which tells the organizer, and nothing is emailed. A synced copy answers
+// only for its own account: when the receiving address is another guest, an
+// account that can't send can't answer.
 func TestMailInvitationRSVPOnSyncedCalendarHTTP(t *testing.T) {
 	t.Parallel()
 	f := newDAVConnectFixture(t)
-	// Dated inside the window the provider sync reads.
-	invite := strings.NewReplacer("UID:design-review-1@example.com\r\n",
+	// Dated inside the window the provider sync reads. Both of Alice's
+	// addresses are invited.
+	both := strings.NewReplacer("UID:design-review-1@example.com\r\n",
 		"UID:design-review-1@example.com\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:alice@provider.test\r\n",
 		":20261203T", ":20270315T").Replace(imipFixture(t, "request-timezone.ics"))
-	msgID := seedAliceRawMailMessage(t, f.isolationFixture, invitationMessage("Ada Organizer <ada@example.com>", "Invitation: Design review", "invite-1@example.com", "REQUEST", invite), "Invitation: Design review", false)
+	// Only the provider address is invited: the message reached Alice's Mail
+	// Account through an alias.
+	alias := strings.Replace(both, "mailto:alice@example.test", "mailto:carol@example.org", 1)
+	bothID := seedAliceRawMailMessage(t, f.isolationFixture, invitationMessage("Ada Organizer <ada@example.com>", "Invitation: Design review", "invite-1@example.com", "REQUEST", both), "Invitation: Design review", false)
+	aliasID := seedAliceRawMailMessage(t, f.isolationFixture, invitationMessage("Ada Organizer <ada@example.com>", "Fwd: Design review", "invite-2@example.com", "REQUEST", alias), "Fwd: Design review", false)
 
 	// The receiving account has no SMTP server, and no synced copy exists.
-	before := getMailInvitation(t, f.isolationFixture, msgID)
+	before := getMailInvitation(t, f.isolationFixture, bothID)
 	if before == nil || before.CanReply || !strings.Contains(before.ReplyBlocked, "Set up sending") {
 		t.Fatalf("without SMTP or a synced copy = %+v", before)
 	}
-	postMailInvitation(t, f.isolationFixture, mailInvitationPath(msgID)+"/response", map[string]string{"status": "accepted"}, http.StatusConflict, "cannot_reply")
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(bothID)+"/response", map[string]string{"status": "accepted"}, http.StatusConflict, "cannot_reply")
 
 	// The provider has the event, as calendar apps put invitations on it.
 	tw := connectTwoWay(t, f)
-	f.provider.put("home", "review.ics", strings.Replace(invite, "METHOD:REQUEST\r\n", "", 1))
+	f.provider.put("home", "review.ics", strings.Replace(alias, "METHOD:REQUEST\r\n", "", 1))
 	f.syncNow(t, "succeeded")
-	synced := getMailInvitation(t, f.isolationFixture, msgID)
+	synced := getMailInvitation(t, f.isolationFixture, aliasID)
 	if synced.Saved == nil || !synced.Saved.Synced || synced.Saved.CalendarID != tw.cal.ID || !synced.CanReply || synced.Status != "needs_action" {
 		t.Fatalf("with a synced copy = %+v", synced)
 	}
+	// alice@example.test is a guest of its own, so the provider account
+	// doesn't answer for it.
+	if other := getMailInvitation(t, f.isolationFixture, bothID); other.Saved != nil || other.CanReply {
+		t.Fatalf("the message to the other guest = %+v", other)
+	}
+	postMailInvitation(t, f.isolationFixture, mailInvitationPath(bothID)+"/response", map[string]string{"status": "declined"}, http.StatusConflict, "cannot_reply")
 
-	answered := postMailInvitation(t, f.isolationFixture, mailInvitationPath(msgID)+"/response", map[string]string{"status": "tentative"}, http.StatusOK, "")
+	answered := postMailInvitation(t, f.isolationFixture, mailInvitationPath(aliasID)+"/response", map[string]string{"status": "tentative"}, http.StatusOK, "")
 	if answered.Status != "tentative" || !answered.Saved.Synced {
 		t.Fatalf("after answering = %+v", answered)
 	}

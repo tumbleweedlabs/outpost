@@ -18,3 +18,15 @@ SELECT i.*, a.email AS account_email, a.smtp_host AS account_smtp_host
 FROM calendar_event_invitations i
 JOIN mail_accounts a ON a.id = i.mail_account_id AND a.workspace_id = i.workspace_id
 WHERE i.workspace_id = ? AND i.event_id = ?;
+
+-- name: UpsertCalendarInvitationCancellation :exec
+INSERT INTO calendar_invitation_cancellations (workspace_id, uid, organizer_address, sequence, stamp, created_at)
+VALUES (sqlc.arg(workspace_id), sqlc.arg(uid), sqlc.arg(organizer_address), sqlc.arg(sequence), sqlc.arg(stamp), sqlc.arg(now))
+ON CONFLICT (workspace_id, uid) DO UPDATE SET
+    organizer_address = excluded.organizer_address,
+    sequence = excluded.sequence,
+    stamp = excluded.stamp,
+    created_at = excluded.created_at;
+
+-- name: GetCalendarInvitationCancellation :one
+SELECT * FROM calendar_invitation_cancellations WHERE workspace_id = ? AND uid = ?;
