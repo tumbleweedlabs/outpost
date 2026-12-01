@@ -526,11 +526,18 @@ func TestMailIdentitiesUpgradeAddsPrimaries(t *testing.T) {
 	dataDir := t.TempDir()
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_identities")))
 	_, cookie := setupAdminHTTP(t, older, "identities-upgrade@example.test", "identities-upgrade", isolationPassword)
+	undoPOP3 := pop3SchemaForOlderSync(func(stmt string) {
+		t.Helper()
+		if _, err := older.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	})
 	acct := createMailAccountHTTP(t, isolationFixture{ti: older}, cookie, map[string]any{
 		"name": "Old", "email": "old@example.test",
 		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
 		"imap_username": "old@example.test", "imap_password": "old-password-1",
 	})
+	undoPOP3()
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}

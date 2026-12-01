@@ -86,3 +86,17 @@ func TestMailPOP3SyncsIntoLocalFoldersHTTP(t *testing.T) {
 	}
 	assertSearchSubjects(t, f, f.aliceCookie, "quokka", "Harbour schedule", "Lighthouse rota")
 }
+
+// pop3SchemaForOlderSync gives a schema from before the mail_pop3 migration
+// the account columns today's code reads, and undo takes them away again so
+// the upgrade can add them for real.
+func pop3SchemaForOlderSync(exec func(stmt string)) (undo func()) {
+	exec(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention TEXT NOT NULL DEFAULT 'keep'`)
+	exec(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention_days INTEGER NOT NULL DEFAULT 14`)
+	exec(`ALTER TABLE mail_accounts ADD COLUMN pop3_delete_on_empty_trash BOOLEAN NOT NULL DEFAULT FALSE`)
+	return func() {
+		exec(`ALTER TABLE mail_accounts DROP COLUMN pop3_delete_on_empty_trash`)
+		exec(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention_days`)
+		exec(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention`)
+	}
+}
