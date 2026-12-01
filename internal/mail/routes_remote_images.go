@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -20,6 +21,9 @@ const (
 	// remoteImageCacheControl lets the reader's browser keep a proxied image
 	// for an hour, privately, so a message opened again does not refetch it.
 	remoteImageCacheControl = "private, max-age=3600"
+	// remoteImageWriteTimeout bounds how long sending one proxied image to
+	// the reader may take.
+	remoteImageWriteTimeout = 30 * time.Second
 )
 
 type listRemoteImageSendersInput struct {
@@ -77,7 +81,13 @@ func registerRemoteImageRoutes(deps RouteDeps) {
 	allowOp.Description = "Adds the address to the Workspace's allowed senders, so their messages load remote images without asking. " +
 		"Adding an address that is already allowed returns the existing entry with 200; a new entry returns 201."
 	allowOp.DefaultStatus = http.StatusCreated
-	allowOp.Responses = map[string]*huma.Response{"200": {Description: "The address was already allowed."}}
+	allowOp.Responses = map[string]*huma.Response{"200": {
+		Description: "The address was already allowed.",
+		Content: map[string]*huma.MediaType{"application/json": {
+			Schema: &huma.Schema{Ref: "#/components/schemas/MailRemoteImageSenderResource"},
+		}},
+		Headers: map[string]*huma.Header{"Cache-Control": {Schema: &huma.Schema{Type: huma.TypeString}}},
+	}}
 	huma.Register(deps.AuthedAPI, allowOp, func(ctx context.Context, in *allowRemoteImageSenderInput) (*remoteImageSenderOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
@@ -148,11 +158,15 @@ func serveRemoteImage(w http.ResponseWriter, r *http.Request, deps RouteDeps) {
 		writeRawProblem(w, newProblem(ctx, http.StatusServiceUnavailable, "service_unavailable", "mail service unavailable"))
 		return
 	}
-	img, err := svc.FetchRemoteImage(ctx, r.URL.Query())
+	img, release, err := svc.FetchRemoteImage(ctx, r.URL.Query())
 	if err != nil {
 		writeRawProblem(w, mapRemoteImageError(ctx, deps, err))
 		return
 	}
+	defer release()
+	// The image holds one of the Instance's few slots until it is written,
+	// so a reader that stops reading can't keep it for long.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(remoteImageWriteTimeout))
 	h.Set("Cache-Control", remoteImageCacheControl)
 	h.Set("Content-Type", img.ContentType)
 	h.Set("Content-Length", strconv.Itoa(len(img.Data)))

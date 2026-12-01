@@ -18118,9 +18118,12 @@ export interface operations {
             /** @description The address was already allowed. */
             200: {
                 headers: {
+                    "Cache-Control"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["MailRemoteImageSenderResource"];
+                };
             };
             /** @description Created */
             201: {

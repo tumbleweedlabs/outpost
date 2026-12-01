@@ -27157,7 +27157,21 @@
         },
         "responses": {
           "200": {
-            "description": "The address was already allowed."
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailRemoteImageSenderResource"
+                }
+              }
+            },
+            "description": "The address was already allowed.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "201": {
             "content": {

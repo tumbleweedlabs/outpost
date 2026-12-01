@@ -197,6 +197,17 @@ export function MailHTMLBody({ userID, messageID, subject, textBody }: MailHTMLB
   }
 
   const doc = query.data;
+  // A cached document that loads remote images was built under the image
+  // settings of its day. Until it is fetched again, the Admin may have
+  // switched the proxy back on since, so showing it could send the reader
+  // straight to the sender.
+  if (doc.remote_images_loaded && !query.isFetchedAfterMount) {
+    return (
+      <div className="mail-html-status" role="status" data-testid="mail-message-body">
+        <p className="muted">Loading message…</p>
+      </div>
+    );
+  }
   // `csp` is CSP Embedded Enforcement: the browser holds the frame to this
   // policy as well as the one in the document's own meta tag.
   const frameCSP = { csp: doc.content_security_policy } as Record<string, string>;

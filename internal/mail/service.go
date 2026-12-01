@@ -59,6 +59,9 @@ type Service struct {
 	providerNetwork outbound.Network
 	// remoteImageTimeout bounds one image proxy fetch.
 	remoteImageTimeout time.Duration
+	// imageSlots caps how many proxied images the Instance holds in memory
+	// at once, across every reader.
+	imageSlots chan struct{}
 
 	mu            sync.Mutex
 	closed        bool
@@ -90,6 +93,7 @@ func NewService(opts Options) (*Service, error) {
 		shares:             opts.Shares,
 		providerNetwork:    opts.ProviderNetwork,
 		remoteImageTimeout: opts.RemoteImageTimeout,
+		imageSlots:         make(chan struct{}, remoteImageSlots),
 	}, nil
 }
 
