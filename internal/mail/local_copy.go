@@ -68,7 +68,8 @@ func insideLocalCopyWindow(receivedAt, cutoff time.Time) bool {
 
 // onMessageBodyStoredTx runs inside the transaction that stores a message's
 // body, whether it was prefetched by sync or downloaded when opened. Search
-// indexing (#319) hooks in here; it does nothing yet.
+// needs nothing here: the mail_fts triggers index the stored text body in
+// this same transaction (ADR-0010).
 func (s *Service) onMessageBodyStoredTx(_ context.Context, _ *sqlcgen.Queries, _, _ string, _ ParsedMIME) error {
 	return nil
 }

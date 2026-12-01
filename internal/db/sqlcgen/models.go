@@ -579,6 +579,21 @@ type MailFolderRoleOverride struct {
 	UpdatedAt     string         `json:"updated_at"`
 }
 
+type MailFt struct {
+	WsToken     string `json:"ws_token"`
+	MessageID   string `json:"message_id"`
+	Subject     string `json:"subject"`
+	Sender      string `json:"sender"`
+	Recipients  string `json:"recipients"`
+	Attachments string `json:"attachments"`
+	Body        string `json:"body"`
+}
+
+type MailFtsEntry struct {
+	FtsRowid  int64  `json:"fts_rowid"`
+	MessageID string `json:"message_id"`
+}
+
 type MailMessage struct {
 	ID                string `json:"id"`
 	WorkspaceID       string `json:"workspace_id"`
@@ -654,6 +669,10 @@ type MailRemoteImageSender struct {
 	WorkspaceID string `json:"workspace_id"`
 	Address     string `json:"address"`
 	CreatedAt   string `json:"created_at"`
+}
+
+type MailSearchUpdate struct {
+	ID string `json:"id"`
 }
 
 type MailThreadAlias struct {
