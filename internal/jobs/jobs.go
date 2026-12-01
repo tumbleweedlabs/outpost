@@ -1166,3 +1166,50 @@ func (m *Manager) RequeueDriveS3Job(ctx context.Context, job Job) error {
 	m.notifyUpdated(job)
 	return nil
 }
+
+// RunNowTx moves a queued job with this dedupe key forward to run at once,
+// for a job that was scheduled for later or is waiting out a retry backoff.
+// A job that is already running, or none at all, is left as it is. Its pool
+// wakes after the transaction commits.
+func (m *Manager) RunNowTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string) error {
+	now := db.FormatTime(m.clock.Now().UTC())
+	rows, err := q.RunQueuedJobNowByDedupeKey(ctx, sqlcgen.RunQueuedJobNowByDedupeKeyParams{
+		RunAt: now, UpdatedAt: now, WorkspaceID: nullString(workspaceID), DedupeKey: nullString(dedupeKey),
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: run now: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
+// CancelQueuedTx cancels the queued jobs with this dedupe key. A job already
+// running is left to finish; its handler must notice the work is gone.
+func (m *Manager) CancelQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string) error {
+	rows, err := q.CancelQueuedJobsByDedupeKey(ctx, sqlcgen.CancelQueuedJobsByDedupeKeyParams{
+		UpdatedAt: db.FormatTime(m.clock.Now().UTC()), WorkspaceID: nullString(workspaceID), DedupeKey: nullString(dedupeKey),
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: cancel queued: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
+func (m *Manager) afterCommitNotify(ctx context.Context, rows []sqlcgen.Job) {
+	jobs := make([]Job, 0, len(rows))
+	for _, row := range rows {
+		if j, err := jobFromRow(row); err == nil {
+			jobs = append(jobs, j)
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	db.AfterCommit(ctx, func() {
+		for _, j := range jobs {
+			m.wakePool(j.Pool)
+			m.notifyUpdated(j)
+		}
+	})
+}

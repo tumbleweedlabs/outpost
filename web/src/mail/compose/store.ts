@@ -17,6 +17,34 @@ export interface ComposeSeed {
   draft?: DraftRef;
 }
 
+// What the send toast shows: a send still on its way to the server (Undo
+// pressed now waits for it), an Outbox entry it is following, or a send the
+// server never took, with the message to reopen.
+// `since` is when the send began in this tab, so the Undo countdown never
+// outlasts the server's hold.
+export type SendNotice =
+  | { kind: 'submitting'; sendID: string; undo: boolean }
+  | { kind: 'outbox'; outboxID: string; since?: number }
+  | { kind: 'error'; text: string; seed: ComposeSeed };
+
+// The sends Undo was pressed on before the server answered. A send checks
+// for its own ID, so a newer send's toast never takes back an older one, and
+// a toast replaced meanwhile doesn't lose the Undo.
+const undoRequested = new Set<string>();
+
+export function requestUndo(sendID: string) {
+  undoRequested.add(sendID);
+  const notice = useCompose.getState().sending;
+  if (notice?.kind === 'submitting' && notice.sendID === sendID) {
+    useCompose.getState().setSending({ ...notice, undo: true });
+  }
+}
+
+// takeUndoRequest reports whether Undo was pressed on this send, and forgets it.
+export function takeUndoRequest(sendID: string) {
+  return undoRequested.delete(sendID);
+}
+
 export interface ComposeSession {
   // Changes every time a new message opens, so the sheet remounts cleanly.
   key: number;
@@ -29,15 +57,15 @@ interface ComposeState {
   // Saves the open message before the next one replaces it. The open sheet
   // registers this; it resolves once the draft is stored.
   flush: (() => Promise<void>) | null;
-  // The Outbox entry the last send created, shown until it is delivered.
-  sending: string | null;
+  // The last send, followed by the toast until it is delivered.
+  sending: SendNotice | null;
   open: (seed?: ComposeSeed) => Promise<void>;
   // Closes the sheet for session `key` only, so a send that finishes after
   // another message opened never closes the newer one.
   close: (key: number) => void;
   setView: (view: ComposeView) => void;
   setFlush: (flush: (() => Promise<void>) | null) => void;
-  setSending: (outboxID: string | null) => void;
+  setSending: (notice: SendNotice | null) => void;
 }
 
 let nextKey = 0;
@@ -82,7 +110,7 @@ export async function openDraft(id: string) {
 }
 
 // A popped-out window tells the tab that opened it when it sends, so the
-// sending notice shows where the user is.
+// send toast shows where the user is.
 const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
 
 export function announceSent(outboxID: string) {
@@ -90,5 +118,5 @@ export function announceSent(outboxID: string) {
 }
 
 sentChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
-  if (typeof event.data === 'string') useCompose.getState().setSending(event.data);
+  if (typeof event.data === 'string') useCompose.getState().setSending({ kind: 'outbox', outboxID: event.data });
 });
