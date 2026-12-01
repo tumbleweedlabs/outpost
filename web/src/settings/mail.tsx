@@ -1,29 +1,20 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, Mail, Plus } from 'lucide-react';
 import { type CSSProperties, useId, useRef, useState } from 'react';
-import { Field, submit, value } from '../account/controls';
+import { ActionError, Field, submit, useAction, value } from '../account/controls';
+import { apiClient } from '../api/client';
+import { APIError, requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { newIdempotencyKey } from '../notes/api';
 import './settings.css';
 
-type SecurityMode = 'tls' | 'starttls' | 'local_bridge';
+type MailAccount = components['schemas']['MailAccountResource'];
+type SecurityMode = MailAccount['imap_security'];
 
-interface MailAccountView {
-  id: string;
-  name: string;
-  email: string;
-  color: string;
-  imap_host: string;
-  imap_port: number;
-  imap_security: SecurityMode;
-  imap_username: string;
-  smtp_host?: string;
-  smtp_port?: number;
-  smtp_security?: SecurityMode;
-  smtp_username?: string;
-  has_smtp: boolean;
-  state: 'pending' | 'ready' | 'error' | 'reauthorization_required';
-  last_error?: string;
-  last_synced_at?: string;
-  etag: string;
-}
+const mailAccountsPath = '/api/v1/mail/accounts' as const;
+const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
+
+export const mailAccountsKey = (userID: string) => ['mail', userID, 'accounts'];
 
 const accountColorPresets = [
   { label: 'Blue', value: '#3b82f6' },
@@ -32,42 +23,6 @@ const accountColorPresets = [
   { label: 'Rose', value: '#f43f5e' },
   { label: 'Violet', value: '#8b5cf6' },
   { label: 'Cyan', value: '#06b6d4' },
-];
-
-const placeholderAccounts: MailAccountView[] = [
-  {
-    id: 'mac_placeholder_personal',
-    name: 'Personal',
-    email: 'alex@example.com',
-    color: '#3b82f6',
-    imap_host: 'imap.example.com',
-    imap_port: 993,
-    imap_security: 'tls',
-    imap_username: 'alex@example.com',
-    smtp_host: 'smtp.example.com',
-    smtp_port: 465,
-    smtp_security: 'tls',
-    smtp_username: 'alex@example.com',
-    has_smtp: true,
-    state: 'ready',
-    last_synced_at: '2026-11-30T18:10:00Z',
-    etag: '"placeholder-1"',
-  },
-  {
-    id: 'mac_placeholder_work',
-    name: 'Work',
-    email: 'alex@studio.example',
-    color: '#10b981',
-    imap_host: 'mail.studio.example',
-    imap_port: 143,
-    imap_security: 'starttls',
-    imap_username: 'alex@studio.example',
-    has_smtp: false,
-    state: 'error',
-    last_error: 'Could not sign in to mail.studio.example. Check your app password.',
-    last_synced_at: '2026-11-30T16:45:00Z',
-    etag: '"placeholder-2"',
-  },
 ];
 
 function securityLabel(mode: SecurityMode) {
@@ -107,17 +62,41 @@ function swatchStyle(color: string): CSSProperties {
   return { '--mail-account-color': color } as CSSProperties;
 }
 
-export function MailSettings({ userID: _userID }: { userID: string }) {
-  const [accounts, setAccounts] = useState<MailAccountView[]>(placeholderAccounts);
+function plural(n: number, singular: string, many = singular + 's') {
+  return `${n} ${n === 1 ? singular : many}`;
+}
+
+export function useMailAccounts(userID: string) {
+  return useQuery({
+    queryKey: mailAccountsKey(userID),
+    queryFn: async ({ signal }) => {
+      let after: string | undefined;
+      const items: MailAccount[] = [];
+      do {
+        const page = requireData(
+          await apiClient.GET(mailAccountsPath, { signal, params: { query: { after } } }),
+        );
+        items.push(...(page.items ?? []));
+        after = page.next_cursor ?? undefined;
+      } while (after);
+      return items;
+    },
+  });
+}
+
+export function MailSettings({ userID }: { userID: string }) {
+  const accountsQuery = useMailAccounts(userID);
   const [editingID, setEditingID] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+
+  const accounts = accountsQuery.data ?? [];
 
   return (
     <section className="settings-group mail-settings-section" aria-labelledby="mail-settings-title" data-testid="mail-settings">
       <div className="mail-settings-header">
         <h2 id="mail-settings-title">Mail</h2>
         <p className="muted">
-          Connect IMAP and SMTP Mail Accounts to read and send mail in Outpost. Sample data is shown while the Mail Account backend is being wired up.
+          Connect IMAP and SMTP Mail Accounts to read and send mail in Outpost.
         </p>
       </div>
 
@@ -125,23 +104,27 @@ export function MailSettings({ userID: _userID }: { userID: string }) {
 
       <div className="mail-accounts-block" aria-labelledby="mail-connected-heading">
         <h3 id="mail-connected-heading">Connected accounts</h3>
-        {accounts.length === 0 ? (
+        {accountsQuery.isPending && <p role="status">Loading Mail Accounts…</p>}
+        {accountsQuery.isError && <p role="alert" className="inline-error">Could not load Mail Accounts.</p>}
+        {accountsQuery.isSuccess && accounts.length === 0 && (
           <p className="muted">No Mail Accounts connected yet. Add one below to get started.</p>
-        ) : (
+        )}
+        {accounts.length > 0 && (
           <ul className="account-list mail-account-list" aria-label="Connected Mail Accounts">
             {accounts.map((account) => (
               <li key={account.id} className="account-list-item mail-account-card" data-testid={`mail-account-${account.id}`}>
                 <MailAccountCard
+                  userID={userID}
                   account={account}
                   editing={editingID === account.id}
-                  onEdit={() => setEditingID(account.id)}
+                  onEdit={() => {
+                    setNotice('');
+                    setEditingID(account.id);
+                  }}
                   onCancel={() => setEditingID(null)}
-                  onSave={(name, color) => {
-                    setAccounts((prev) =>
-                      prev.map((item) => (item.id === account.id ? { ...item, name, color } : item)),
-                    );
+                  onSaved={(updated) => {
                     setEditingID(null);
-                    setNotice(`Saved changes to ${name}.`);
+                    setNotice(`Saved changes to ${updated.name}.`);
                   }}
                 />
               </li>
@@ -151,8 +134,8 @@ export function MailSettings({ userID: _userID }: { userID: string }) {
       </div>
 
       <AddMailAccountForm
+        userID={userID}
         onCreated={(created) => {
-          setAccounts((prev) => [...prev, created]);
           setNotice(`Added ${created.name} (${created.email}).`);
         }}
       />
@@ -161,18 +144,22 @@ export function MailSettings({ userID: _userID }: { userID: string }) {
 }
 
 function MailAccountCard({
+  userID,
   account,
   editing,
   onEdit,
   onCancel,
-  onSave,
+  onSaved,
 }: {
-  account: MailAccountView;
+  userID: string;
+  account: MailAccount;
   editing: boolean;
   onEdit: () => void;
   onCancel: () => void;
-  onSave: (name: string, color: string) => void;
+  onSaved: (updated: MailAccount) => void;
 }) {
+  const client = useQueryClient();
+  const action = useAction();
   const [draftName, setDraftName] = useState(account.name);
   const [draftColor, setDraftColor] = useState(account.color);
   const formHeadingID = useId();
@@ -195,6 +182,7 @@ function MailAccountCard({
             onClick={() => {
               setDraftName(account.name);
               setDraftColor(account.color);
+              action.clearError();
               onEdit();
             }}
           >
@@ -248,56 +236,94 @@ function MailAccountCard({
           onSubmit={submit(() => {
             const trimmed = draftName.trim();
             if (!trimmed) return;
-            onSave(trimmed, draftColor);
+            void action.run(async () => {
+              let updated: MailAccount;
+              try {
+                updated = requireData(
+                  await apiClient.PATCH('/api/v1/mail/accounts/{id}', {
+                    params: {
+                      path: { id: account.id },
+                      header: { 'If-Match': account.etag },
+                    },
+                    body: { name: trimmed, color: draftColor },
+                  }),
+                );
+              } catch (error) {
+                if (error instanceof APIError && error.status === 412) {
+                  await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+                }
+                throw error;
+              }
+              await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+              onSaved(updated);
+            });
           })}
         >
           <h4 id={formHeadingID} className="sr-only">Edit {account.name}</h4>
-          <Field
-            label="Account name"
-            name="name"
-            required
-            maxLength={128}
-            value={draftName}
-            onChange={(e) => setDraftName(e.currentTarget.value)}
-          />
-          <div className="account-field">
-            <label htmlFor={colorID}>Account color</label>
-            <div className="mail-color-controls">
-              <input
-                id={colorID}
-                name="color"
-                type="color"
-                className="mail-color-input"
-                value={draftColor}
-                onChange={(e) => setDraftColor(e.currentTarget.value)}
-              />
-              <div className="mail-color-presets" role="group" aria-label="Preset colors">
-                {accountColorPresets.map((preset) => (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    className="mail-color-preset"
-                    style={swatchStyle(preset.value)}
-                    aria-label={preset.label}
-                    aria-pressed={draftColor.toLowerCase() === preset.value}
-                    onClick={() => setDraftColor(preset.value)}
-                  />
-                ))}
+          <fieldset className="account-form" disabled={action.pending}>
+            <legend className="sr-only">Account display settings</legend>
+            <Field
+              label="Account name"
+              name="name"
+              required
+              maxLength={128}
+              value={draftName}
+              onChange={(e) => setDraftName(e.currentTarget.value)}
+            />
+            <div className="account-field">
+              <label htmlFor={colorID}>Account color</label>
+              <div className="mail-color-controls">
+                <input
+                  id={colorID}
+                  name="color"
+                  type="color"
+                  className="mail-color-input"
+                  value={draftColor}
+                  onChange={(e) => setDraftColor(e.currentTarget.value)}
+                />
+                <div className="mail-color-presets" role="group" aria-label="Preset colors">
+                  {accountColorPresets.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      className="mail-color-preset"
+                      style={swatchStyle(preset.value)}
+                      aria-label={preset.label}
+                      aria-pressed={draftColor.toLowerCase() === preset.value}
+                      onClick={() => setDraftColor(preset.value)}
+                    />
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="account-actions">
-            <button type="submit" className="primary-button">Save changes</button>
-            <button type="button" className="secondary-button" onClick={onCancel}>Cancel</button>
-          </div>
+            <ActionError error={action.error} />
+            <div className="account-actions">
+              <button type="submit" className="primary-button" disabled={action.pending}>
+                {action.pending ? 'Saving…' : 'Save changes'}
+              </button>
+              <button type="button" className="secondary-button" disabled={action.pending} onClick={onCancel}>
+                Cancel
+              </button>
+            </div>
+          </fieldset>
         </form>
       )}
     </article>
   );
 }
 
-function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountView) => void }) {
+function AddMailAccountForm({
+  userID,
+  onCreated,
+}: {
+  userID: string;
+  onCreated: (account: MailAccount) => void;
+}) {
+  const client = useQueryClient();
+  const action = useAction();
   const formRef = useRef<HTMLFormElement>(null);
+  const retryKey = useRef<string | undefined>(undefined);
+
   const [imapSecurity, setIMAPSecurity] = useState<SecurityMode>('tls');
   const [imapPort, setIMAPPort] = useState('993');
   const [imapPortTouched, setIMAPPortTouched] = useState(false);
@@ -307,8 +333,8 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
   const [color, setColor] = useState('#3b82f6');
   const [showIMAPPassword, setShowIMAPPassword] = useState(false);
   const [showSMTPPassword, setShowSMTPPassword] = useState(false);
-  const [testResult, setTestResult] = useState<string>('');
-  const [formError, setFormError] = useState<string>('');
+  const [testResult, setTestResult] = useState('');
+  const [testingNow, setTestingNow] = useState(false);
 
   const colorID = useId();
   const imapPassID = useId();
@@ -319,7 +345,9 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
     if (!imapPortTouched) {
       setIMAPPort(defaultIMAPPort(next));
     }
+    retryKey.current = undefined;
     setTestResult('');
+    action.clearError();
   }
 
   function selectSMTPSecurity(next: SecurityMode) {
@@ -327,6 +355,8 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
     if (!smtpPortTouched) {
       setSMTPPort(defaultSMTPPort(next));
     }
+    retryKey.current = undefined;
+    action.clearError();
   }
 
   return (
@@ -334,28 +364,49 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
       ref={formRef}
       className="account-form mail-add-form"
       method="post"
-      action="/api/v1/mail/accounts"
+      action={mailAccountsPath}
       aria-labelledby="mail-add-heading"
       onChange={() => {
-        setFormError('');
+        retryKey.current = undefined;
+        action.clearError();
       }}
       onSubmit={(event) => {
         const testing = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test';
         submit((data, form) => {
-          setFormError('');
           setTestResult('');
           const imapHost = value(data, 'imap_host').trim();
           const parsedIMAPPort = Number(value(data, 'imap_port'));
           const imapUsername = value(data, 'imap_username').trim();
           const imapPassword = value(data, 'imap_password');
 
-          if (!imapHost || !parsedIMAPPort || !imapUsername || !imapPassword) {
-            setFormError('Enter the IMAP host, port, username, and password.');
-            return;
-          }
-
           if (testing) {
-            setTestResult(`Preview mode: connection test would verify ${imapHost}:${parsedIMAPPort} (${securityLabel(imapSecurity)}).`);
+            if (!imapHost || !Number.isInteger(parsedIMAPPort) || parsedIMAPPort < 1 || parsedIMAPPort > 65535 || !imapUsername || !imapPassword) {
+              void action.run(async () => {
+                throw new Error('Enter the IMAP host, port, username, and password before testing.');
+              });
+              return;
+            }
+            setTestingNow(true);
+            void action.run(async () => {
+              try {
+                const res = requireData(
+                  await apiClient.POST(mailAccountsTestPath, {
+                    body: {
+                      imap_host: imapHost,
+                      imap_port: parsedIMAPPort,
+                      imap_security: imapSecurity,
+                      imap_username: imapUsername,
+                      imap_password: imapPassword,
+                    },
+                  }),
+                );
+                setTestResult(
+                  `Connected to ${imapHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`,
+                );
+              } finally {
+                setTestingNow(false);
+              }
+            });
             return;
           }
 
@@ -364,39 +415,51 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
           const smtpHost = value(data, 'smtp_host').trim();
           const parsedSMTPPort = Number(value(data, 'smtp_port'));
           const smtpUsername = value(data, 'smtp_username').trim();
+          const smtpPassword = value(data, 'smtp_password');
 
-          if (!name || !email) {
-            setFormError('Enter an account name and email address.');
-            return;
-          }
-
-          onCreated({
-            id: `mac_placeholder_${Date.now()}`,
-            name,
-            email,
-            color,
-            imap_host: imapHost,
-            imap_port: parsedIMAPPort,
-            imap_security: imapSecurity,
-            imap_username: imapUsername,
-            smtp_host: smtpHost || undefined,
-            smtp_port: smtpHost ? parsedSMTPPort || Number(defaultSMTPPort(smtpSecurity)) : undefined,
-            smtp_security: smtpHost ? smtpSecurity : undefined,
-            smtp_username: smtpHost ? smtpUsername || imapUsername : undefined,
-            has_smtp: Boolean(smtpHost),
-            state: 'pending',
-            etag: `"placeholder-${Date.now()}"`,
+          void action.run(async () => {
+            const created = requireData(
+              await apiClient.POST(mailAccountsPath, {
+                params: {
+                  header: { 'Idempotency-Key': (retryKey.current ??= newIdempotencyKey()) },
+                },
+                body: {
+                  name,
+                  email,
+                  color,
+                  provider: 'generic',
+                  imap_host: imapHost,
+                  imap_port: parsedIMAPPort,
+                  imap_security: imapSecurity,
+                  imap_username: imapUsername,
+                  imap_password: imapPassword,
+                  ...(smtpHost
+                    ? {
+                        smtp_host: smtpHost,
+                        smtp_port: parsedSMTPPort || Number(defaultSMTPPort(smtpSecurity)),
+                        smtp_security: smtpSecurity,
+                        ...(smtpUsername ? { smtp_username: smtpUsername } : {}),
+                        ...(smtpPassword ? { smtp_password: smtpPassword } : {}),
+                      }
+                    : {}),
+                },
+              }),
+            );
+            retryKey.current = undefined;
+            form.reset();
+            setIMAPSecurity('tls');
+            setIMAPPort('993');
+            setIMAPPortTouched(false);
+            setSMTPSecurity('tls');
+            setSMTPPort('465');
+            setSMTPPortTouched(false);
+            setColor('#3b82f6');
+            setShowIMAPPassword(false);
+            setShowSMTPPassword(false);
+            setTestResult('');
+            await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+            onCreated(created);
           });
-
-          form.reset();
-          setIMAPSecurity('tls');
-          setIMAPPort('993');
-          setIMAPPortTouched(false);
-          setSMTPSecurity('tls');
-          setSMTPPort('465');
-          setSMTPPortTouched(false);
-          setColor('#3b82f6');
-          setTestResult('');
         })(event);
       }}
     >
@@ -405,7 +468,7 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
         <span>Add a Generic IMAP/SMTP account</span>
       </h3>
 
-      <fieldset className="mail-fieldset">
+      <fieldset className="mail-fieldset" disabled={action.pending}>
         <legend>Account</legend>
         <Field label="Account name" name="name" required maxLength={128} placeholder="Personal" autoComplete="off" />
         <Field
@@ -449,7 +512,7 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
         </div>
       </fieldset>
 
-      <fieldset className="mail-fieldset">
+      <fieldset className="mail-fieldset" disabled={action.pending}>
         <legend>Incoming mail (IMAP)</legend>
         <div className="mail-host-port">
           <Field
@@ -558,7 +621,7 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
         </div>
       </fieldset>
 
-      <fieldset className="mail-fieldset">
+      <fieldset className="mail-fieldset" disabled={action.pending}>
         <legend>Outgoing mail (SMTP, optional)</legend>
         <p className="muted">Leave blank to receive mail only. Add SMTP settings to send mail from this account.</p>
         <div className="mail-host-port">
@@ -664,7 +727,8 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
         </div>
       </fieldset>
 
-      {formError && <p role="alert" className="inline-error">{formError}</p>}
+      <ActionError error={action.error} />
+      {action.pending && <p role="status">{testingNow ? 'Testing IMAP connection…' : 'Adding Mail Account…'}</p>}
       {testResult && (
         <p role="status" className="mail-test-success">
           <CheckCircle2 size={16} aria-hidden="true" />
@@ -673,11 +737,13 @@ function AddMailAccountForm({ onCreated }: { onCreated: (account: MailAccountVie
       )}
 
       <div className="account-actions">
-        <button type="submit" className="secondary-button" value="test" formNoValidate>
+        <button type="submit" className="secondary-button" value="test" formNoValidate disabled={action.pending}>
           <Mail size={15} aria-hidden="true" />
           <span>Test connection</span>
         </button>
-        <button type="submit" className="primary-button">Add account</button>
+        <button type="submit" className="primary-button" disabled={action.pending}>
+          Add account
+        </button>
       </div>
     </form>
   );
