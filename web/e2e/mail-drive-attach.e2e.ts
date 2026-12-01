@@ -102,7 +102,11 @@ test('inserts a password-protected, expiring Share Link into the message', async
   await pickItem(dialog, 'maps.pdf', 'Continue');
   const form = dialog.getByTestId('compose-share-link-form');
   await form.getByLabel('Expiration').selectOption('7d');
-  await form.getByLabel('Password (optional)').fill('trail-mix-42');
+  const password = form.getByLabel('Password (optional)');
+  await password.fill('trail-mix-42');
+  // The send shortcut typed in the dialog stays there: it must not send
+  // the message behind it (which would close the sheet and its dialog).
+  await password.press('ControlOrMeta+Enter');
   await form.getByRole('button', { name: 'Insert Share Link' }).click();
   await expect(dialog).toBeHidden();
 

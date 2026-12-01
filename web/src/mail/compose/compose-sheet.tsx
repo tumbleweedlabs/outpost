@@ -507,6 +507,12 @@ export function ComposeSheet({
       return;
     }
     const editor = editorRef.current;
+    if (editor && !editor.isDestroyed && (editor.isActive('codeBlock') || editor.isActive('code'))) {
+      // Code drops link marks, so write the address out where it can be read.
+      const entry = displayName === link.url ? link.url : `${displayName} <${link.url}>`;
+      editor.chain().focus().insertContent({ type: 'text', text: `${entry} ` }).run();
+      return;
+    }
     if (editor && !editor.isDestroyed) {
       editor
         .chain()

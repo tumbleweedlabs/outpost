@@ -219,8 +219,11 @@ func TestMailAttachFromDriveOverLimitOffersShareLink(t *testing.T) {
 
 	bigBytes := bytes.Repeat([]byte{'Z'}, 5000)
 	bigItem := f.uploadLargeDriveFileTUS(t, "big-deck.bin", bigBytes)
-	medA := f.uploadDriveFile(t, "part-a.bin", bytes.Repeat([]byte{'A'}, 3000))
-	medB := f.uploadDriveFile(t, "part-b.bin", bytes.Repeat([]byte{'B'}, 3000))
+	medA := f.uploadDriveFile(t, "part-a.bin", bytes.Repeat([]byte{'A'}, 1500))
+	medB := f.uploadDriveFile(t, "part-b.bin", bytes.Repeat([]byte{'B'}, 1500))
+	// 4,000 bytes take 5,538 encoded: under 8,000 alone, but not with the
+	// headers and text a sent message adds around it.
+	nearItem := f.uploadDriveFile(t, "near-limit.bin", bytes.Repeat([]byte{'N'}, 4000))
 
 	d := f.createDraft(t, map[string]any{
 		"to":        []map[string]string{{"address": "bob@example.test"}},
@@ -243,8 +246,15 @@ func TestMailAttachFromDriveOverLimitOffersShareLink(t *testing.T) {
 	if msgProblem["share_link_available"] != true {
 		t.Fatalf("share_link_available = %v, want true (problem=%+v)", msgProblem["share_link_available"], msgProblem)
 	}
-	if int64(msgProblem["file_size_bytes"].(float64)) != 3000 || int64(msgProblem["limit_bytes"].(float64)) != 8000 {
+	if int64(msgProblem["file_size_bytes"].(float64)) != 1500 || int64(msgProblem["limit_bytes"].(float64)) != 8000 {
 		t.Fatalf("unexpected message limit extensions: %+v", msgProblem)
+	}
+
+	// A file that fits only without the message around it is offered as a Share Link too.
+	nearDraft := f.createDraft(t, map[string]any{"subject": "Near the limit"})
+	_, nearProblem := f.attachFromDrive(t, nearDraft.ID, nearItem.ID, http.StatusUnprocessableEntity, "message_too_large")
+	if nearProblem["share_link_available"] != true {
+		t.Fatalf("near-limit share_link_available = %v, want true", nearProblem["share_link_available"])
 	}
 
 	// 3. When an Admin pauses Share Links, the over-limit error reports share_link_available=false and creating a Share Link is blocked.

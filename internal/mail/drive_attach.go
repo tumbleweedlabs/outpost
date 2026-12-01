@@ -42,6 +42,21 @@ func (e *DriveAttachmentTooLargeError) Error() string {
 
 func (e *DriveAttachmentTooLargeError) Unwrap() error { return e.Err }
 
+// messageFramingBytes allows for the headers and MIME boundaries a sent
+// message adds around its text and files.
+const messageFramingBytes = 4 << 10
+
+// messageTextEstimate is roughly what a draft's text takes in a sent
+// message: its bodies and quote, with room for quoted-printable escapes
+// and the plain-text copy derived from HTML, plus headers and framing.
+func messageTextEstimate(d sqlcgen.MailDraft) int64 {
+	text := int64(len(d.BodyText))
+	if !d.PlainText {
+		text += int64(len(d.BodyHtml) + len(d.QuoteHtml))
+	}
+	return text*3/2 + messageFramingBytes
+}
+
 func (s *Service) shareLinkAvailable() bool {
 	if s.shares == nil {
 		return false
@@ -94,6 +109,10 @@ func (s *Service) AttachFromDrive(ctx context.Context, workspaceID, userID, draf
 			return fmt.Errorf("%w: a message can hold at most %d files", ErrInvalidDraft, maxDraftAttachments)
 		}
 		msgLimit = s.messageLimit(acct.SmtpMaxMessageBytes)
+		// Count the saved text too, so a file that fits on its own but not
+		// with the message around it gets the Share Link offer now instead
+		// of failing at Send.
+		existingEncoded = messageTextEstimate(draft)
 		for _, r := range rows {
 			existingEncoded += encodedAttachmentSize(r.SizeBytes)
 		}
@@ -137,6 +156,11 @@ func (s *Service) AttachFromDrive(ctx context.Context, workspaceID, userID, draf
 		return MailDraftAttachment{}, readErr
 	}
 	actualSize := int64(len(data))
+	if actualSize != content.Size && actualSize <= fileLimit {
+		// The file changed in place while it was read: never store a
+		// truncated copy as a good one.
+		return MailDraftAttachment{}, drive.ErrContentChanged
+	}
 	if actualSize > fileLimit {
 		return MailDraftAttachment{}, tooLarge(ErrAttachmentTooLarge, actualSize, fileLimit)
 	}
