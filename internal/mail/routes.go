@@ -307,6 +307,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerRemoteImageRoutes(deps)
 	registerMessagePartRoutes(deps)
 	registerAttachmentRoutes(deps)
+	registerDriveSaveRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
