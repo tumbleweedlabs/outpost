@@ -3790,6 +3790,10 @@
           "imap_username": {
             "type": "string"
           },
+          "include_in_all_inboxes": {
+            "description": "True when this account's Inbox shows in the All Inboxes view. Other unified views always include every account.",
+            "type": "boolean"
+          },
           "last_error": {
             "description": "Most recent sync or sign-in error, if any.",
             "type": "string"
@@ -3892,6 +3896,7 @@
           "has_smtp",
           "saves_sent_mail",
           "local_copy_window",
+          "include_in_all_inboxes",
           "has_pinned_cert",
           "state",
           "created_at",
@@ -10496,6 +10501,10 @@
             "description": "Updated display color as #rrggbb.",
             "pattern": "^#[0-9a-fA-F]{6}$",
             "type": "string"
+          },
+          "include_in_all_inboxes": {
+            "description": "Whether this account's Inbox shows in the All Inboxes view.",
+            "type": "boolean"
           },
           "local_copy_window": {
             "description": "How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages.",
@@ -26599,6 +26608,8 @@
               "enum": [
                 "all_inboxes",
                 "flagged",
+                "drafts",
+                "sent",
                 "all_mail"
               ],
               "type": "string"
@@ -28071,6 +28082,8 @@
               "enum": [
                 "all_inboxes",
                 "flagged",
+                "drafts",
+                "sent",
                 "all_mail"
               ],
               "type": "string"

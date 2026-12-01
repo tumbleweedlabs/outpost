@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
-import type { components } from '../api/schema';
+import type { components, operations } from '../api/schema';
 
 export type MailAccount = components['schemas']['MailAccountResource'];
 export type MailFolder = components['schemas']['MailFolderResource'];
@@ -14,7 +14,7 @@ export type MailConversationMessage = components['schemas']['MailConversationMes
 export type MailAddress = components['schemas']['MailAddress'];
 export type MailFolderRole = components['schemas']['MailFolderRoleResource'];
 export type MailFolderRoleChoice = components['schemas']['FolderRoleChoice'];
-export type MailView = 'all_inboxes' | 'flagged' | 'all_mail';
+export type MailView = NonNullable<NonNullable<operations['listMailConversations']['parameters']['query']>['view']>;
 
 export interface MailMessageFilter {
   accountID?: string;
