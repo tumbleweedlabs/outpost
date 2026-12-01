@@ -215,3 +215,55 @@ func TestIMAPWireStreamsLargeLiterals(t *testing.T) {
 		t.Fatalf("Exec error = %v, want errWireTooLong", err)
 	}
 }
+
+func TestStripDualIMAP4rev2(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "untagged capability with both rev1 and rev2",
+			in:   "* CAPABILITY IMAP4rev1 IMAP4rev2 IDLE MOVE UIDPLUS\r\n",
+			want: "* CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS\r\n",
+		},
+		{
+			name: "greeting response code with both",
+			in:   "* OK [CAPABILITY IMAP4rev1 IMAP4rev2 LOGIN-REFERRALS] Dovecot ready.\r\n",
+			want: "* OK [CAPABILITY IMAP4rev1 LOGIN-REFERRALS] Dovecot ready.\r\n",
+		},
+		{
+			name: "tagged login response code with both",
+			in:   "T1 OK [CAPABILITY IMAP4rev1 IMAP4rev2 UIDPLUS SPECIAL-USE] Logged in\r\n",
+			want: "T1 OK [CAPABILITY IMAP4rev1 UIDPLUS SPECIAL-USE] Logged in\r\n",
+		},
+		{
+			name: "preauth response code with both",
+			in:   "* PREAUTH [CAPABILITY IMAP4rev1 IMAP4rev2 IDLE] ready\r\n",
+			want: "* PREAUTH [CAPABILITY IMAP4rev1 IDLE] ready\r\n",
+		},
+		{
+			name: "rev2-only server stays untouched",
+			in:   "* CAPABILITY IMAP4rev2 IDLE MOVE\r\n",
+			want: "* CAPABILITY IMAP4rev2 IDLE MOVE\r\n",
+		},
+		{
+			name: "rev1-only server stays untouched",
+			in:   "* CAPABILITY IMAP4rev1 IDLE MOVE\r\n",
+			want: "* CAPABILITY IMAP4rev1 IDLE MOVE\r\n",
+		},
+		{
+			name: "non-capability line mentioning IMAP4rev2 stays untouched",
+			in:   "* 1 FETCH (ENVELOPE (\"IMAP4rev2 notes\"))\r\n",
+			want: "* 1 FETCH (ENVELOPE (\"IMAP4rev2 notes\"))\r\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(stripDualIMAP4rev2([]byte(tc.in))); got != tc.want {
+				t.Fatalf("stripDualIMAP4rev2(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

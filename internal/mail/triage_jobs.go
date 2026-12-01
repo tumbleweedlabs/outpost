@@ -225,7 +225,6 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 		// the job retrying.
 		return nil, ctx, nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
-	enableIMAPUTF8(client)
 	return &triageSession{client: client, conn: conn, acct: acct}, ctx, func() {
 		logout()
 		cancel()

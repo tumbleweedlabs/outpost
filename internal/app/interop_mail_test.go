@@ -160,6 +160,19 @@ func TestInteropMailSyncIdleAndTriage(t *testing.T) {
 	if len(archive) != 2 || archive["Already archived"].ID == "" || archive["Remove remotely"].ID == "" {
 		t.Fatalf("first sync Archive = %v, want Already archived and Remove remotely", archive)
 	}
+	folderModSeq := func(folderID string) int64 {
+		t.Helper()
+		var ms int64
+		if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT highest_modseq FROM mail_folders WHERE id = ?`, folderID).Scan(&ms); err != nil {
+			t.Fatalf("query highest_modseq for %s: %v", folderID, err)
+		}
+		return ms
+	}
+	beforeArchiveModSeq := folderModSeq(folders["Archive"].ID)
+	if beforeArchiveModSeq <= 0 {
+		t.Fatalf("Archive highest_modseq after first sync = %d, want > 0 (CONDSTORE/QRESYNC)", beforeArchiveModSeq)
+	}
 
 	// 2. Incremental sync (QRESYNC/CONDSTORE): another device adds a message,
 	// stars Already archived, and expunges Remove remotely in Archive (outside
@@ -171,6 +184,9 @@ func TestInteropMailSyncIdleAndTriage(t *testing.T) {
 	d.Expunge(t, interopAliceEmail, "Archive", uidArchExpunge)
 
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if afterArchiveModSeq := folderModSeq(folders["Archive"].ID); afterArchiveModSeq <= beforeArchiveModSeq {
+		t.Fatalf("Archive highest_modseq did not advance on incremental sync: before=%d after=%d", beforeArchiveModSeq, afterArchiveModSeq)
+	}
 	archive = subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
 	if len(archive) != 2 || archive["Already archived"].ID == "" || archive["Incremental note"].ID == "" {
 		t.Fatalf("after incremental sync Archive = %v, want Already archived and Incremental note", archive)
@@ -300,6 +316,10 @@ func TestInteropMailFoldersManage(t *testing.T) {
 
 	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
 	d := stack.Dovecot
+	d.CreateMailbox(t, interopAliceEmail, "R&D")
+	d.AppendMessage(t, interopAliceEmail, "R&D",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Ampersand folder note", "Inside R&D.", localCopyRecent, ""),
+		localCopyRecent)
 	d.CreateMailbox(t, interopAliceEmail, "Projects")
 	d.CreateMailbox(t, interopAliceEmail, "Projects/Outpost")
 	d.AppendMessage(t, interopAliceEmail, "Projects",
@@ -314,6 +334,12 @@ func TestInteropMailFoldersManage(t *testing.T) {
 	acct := createInteropIMAPAccount(t, f, false)
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
 	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["R&D"]; !ok {
+		t.Fatalf("existing R&D folder missing after sync: %v", folderIDs(folders))
+	}
+	if got := subjectsInFolder(t, f, f.aliceCookie, folders["R&D"].ID); len(got) != 1 || got["Ampersand folder note"].ID == "" {
+		t.Fatalf("R&D messages = %v, want Ampersand folder note", got)
+	}
 
 	req := func(method, path string, body any, wantStatus int, wantCode string) []byte {
 		t.Helper()
@@ -322,8 +348,8 @@ func TestInteropMailFoldersManage(t *testing.T) {
 		return raw
 	}
 
-	// 1. Create top-level folder (with non-ASCII characters) and nested child.
-	const topName = "Reçus 2026"
+	// 1. Create top-level folder (with both non-ASCII and '&') and nested child.
+	const topName = "Reçus & Café 2026"
 	var top mail.MailFolderResource
 	if err := json.Unmarshal(req(http.MethodPost, mailFoldersManagePath, map[string]any{
 		"account_id": acct.ID,
@@ -392,6 +418,32 @@ func TestInteropMailFoldersManage(t *testing.T) {
 	boxes = d.Mailboxes(t, interopAliceEmail)
 	if slices.Contains(boxes, "Clients/Q4") || slices.Contains(boxes, topName) {
 		t.Fatalf("deleted folders still present on Dovecot: %v", boxes)
+	}
+
+	// 4. Remote folder create, rename, and delete made by another client on
+	// Dovecot are reflected by account sync.
+	d.CreateMailbox(t, interopAliceEmail, "PhoneFolder")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["PhoneFolder"]; !ok {
+		t.Fatalf("remotely created PhoneFolder missing after sync: %v", folderIDs(folders))
+	}
+
+	d.RenameMailbox(t, interopAliceEmail, "PhoneFolder", "PhoneRenamed")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["PhoneRenamed"]; !ok {
+		t.Fatalf("remotely renamed PhoneRenamed missing after sync: %v", folderIDs(folders))
+	}
+	if _, ok := folders["PhoneFolder"]; ok {
+		t.Fatalf("old PhoneFolder still listed after remote rename: %v", folderIDs(folders))
+	}
+
+	d.DeleteMailbox(t, interopAliceEmail, "PhoneRenamed")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["PhoneRenamed"]; ok {
+		t.Fatalf("remotely deleted PhoneRenamed still listed after sync: %v", folderIDs(folders))
 	}
 }
 
@@ -689,6 +741,9 @@ func TestInteropMailRemoteSearch(t *testing.T) {
 	d.AppendMessage(t, interopAliceEmail, "INBOX",
 		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Unrelated note", "Nothing to see here.", localCopyOld, ""),
 		localCopyOld)
+	uidUTF8 := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Paris itinerary", "Meet at the harbour café at nine.", localCopyOld, ""),
+		localCopyOld)
 
 	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
 	stream := openMailSSE(t, f, f.aliceCookie)
@@ -732,9 +787,16 @@ func TestInteropMailRemoteSearch(t *testing.T) {
 	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "basecamp in:trash"), 1, 1, 0, false)
 	assertSearchSubjects(t, f, f.aliceCookie, "basecamp in:trash", "Discarded trip")
 
+	// Non-ASCII IMAP SEARCH (CHARSET UTF-8) hydrates matching old mail without
+	// marking it \Seen on Dovecot.
+	assertSearchSubjects(t, f, f.aliceCookie, "café")
+	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "café"), 1, 1, 0, false)
+	assertSearchSubjects(t, f, f.aliceCookie, "café", "Paris itinerary")
+	assertDovecotNotSeen(t, d, interopAliceEmail, "INBOX", uidUTF8)
+
 	// Follow-up sync keeps every hydrated message stored exactly once.
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
-	for _, subject := range []string{"Spring trip", "Late arrival", "Discarded trip", "Recent plan"} {
+	for _, subject := range []string{"Spring trip", "Late arrival", "Discarded trip", "Recent plan", "Paris itinerary"} {
 		if n := countMessagesWithSubject(t, f, wsID, subject); n != 1 {
 			t.Fatalf("%q stored %d times after sync, want 1", subject, n)
 		}

@@ -279,7 +279,6 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 		releaseSlot()
 		return nil, nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
-	enableIMAPUTF8(client)
 	cleanup := func() {
 		stopWatch()
 		logoutAndCloseIMAP(client, conn, 5*time.Second)
