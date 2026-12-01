@@ -4507,7 +4507,7 @@
           },
           "excerpt": {
             "$ref": "#/components/schemas/HighlightedText",
-            "description": "Matching text from the sender, recipients, attachment names or body."
+            "description": "Matching text from the body, sender, recipients or attachment names."
           },
           "folder_id": {
             "type": "string"
@@ -10313,6 +10313,14 @@
             "maxItems": 5,
             "type": "array"
           },
+          "mail": {
+            "description": "Email matches in relevance order. Trash and Spam are left out unless the query names them.",
+            "items": {
+              "$ref": "#/components/schemas/MailSearchHit"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
           "notes": {
             "description": "Registered Note matches in relevance order.",
             "items": {
@@ -10326,6 +10334,7 @@
           "calendar",
           "contacts",
           "drive",
+          "mail",
           "notes"
         ],
         "type": "object"
@@ -34920,16 +34929,16 @@
     },
     "/api/v1/search": {
       "get": {
-        "description": "Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.",
+        "description": "Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading mail:, drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.",
         "operationId": "searchWorkspace",
         "parameters": [
           {
-            "description": "Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
+            "description": "Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
             "explode": false,
             "in": "query",
             "name": "q",
             "schema": {
-              "description": "Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
+              "description": "Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
               "maxLength": 1024,
               "type": "string"
             }
@@ -35026,7 +35035,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Search Drive, Notes, Calendar and Contacts in the authenticated Workspace",
+        "summary": "Search Email, Drive, Notes, Calendar and Contacts in the authenticated Workspace",
         "tags": [
           "Search"
         ]
