@@ -65,9 +65,13 @@ func TestKeys(t *testing.T) {
 		t.Fatalf("refs = %v, want %v", refs, want)
 	}
 
-	// In-Reply-To moves to the end, because it names the direct parent.
-	_, refs = Keys(Message{InReplyTo: "<a@x>", References: []string{"<a@x>", "<b@x>"}})
-	if want := []string{"b@x", "a@x"}; !reflect.DeepEqual(refs, want) {
+	// In-Reply-To counts only when References names no valid ID.
+	_, refs = Keys(Message{InReplyTo: "<c@x>", References: []string{"<a@x>", "<b@x>"}})
+	if want := []string{"a@x", "b@x"}; !reflect.DeepEqual(refs, want) {
+		t.Fatalf("refs = %v, want %v", refs, want)
+	}
+	_, refs = Keys(Message{InReplyTo: "<c@x>", References: []string{"not an id", ""}})
+	if want := []string{"c@x"}; !reflect.DeepEqual(refs, want) {
 		t.Fatalf("refs = %v, want %v", refs, want)
 	}
 
@@ -105,6 +109,15 @@ func TestGroupHostileInputs(t *testing.T) {
 		"references to the future": func(i int) Message {
 			refs := []string{fmt.Sprintf("<%d@x>", (i+3)%n), fmt.Sprintf("<%d@x>", (i+2)%n), fmt.Sprintf("<%d@x>", (i+1)%n)}
 			return Message{ID: fmt.Sprint(i), MessageID: fmt.Sprintf("<%d@x>", i), References: refs}
+		},
+		// Half the messages hang placeholders under one parent; the other half
+		// are those placeholders arriving with another parent, so each leaves
+		// a parent with thousands of children.
+		"many children leave one parent": func(i int) Message {
+			if i < n/2 {
+				return Message{ID: fmt.Sprint(i), MessageID: fmt.Sprintf("<h%d@x>", i), References: []string{"<p@x>", fmt.Sprintf("<c%d@x>", i)}}
+			}
+			return Message{ID: fmt.Sprint(i), MessageID: fmt.Sprintf("<c%d@x>", i-n/2), References: []string{"<q@x>"}}
 		},
 		// The same Message-ID on every message, each with other References.
 		"one reused Message-ID": func(i int) Message {

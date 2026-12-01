@@ -7,17 +7,25 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/mail/threading"
 )
 
 // maxRethreadMessages caps how many stored messages one sync batch threads
-// again. A conversation bigger than this (a huge mailing-list thread, or many
-// messages that all name the same parent) is only added to, never regrouped,
-// so a hostile sender cannot make every new batch reread it.
+// again. When a batch reaches more than this (a huge mailing-list thread, or
+// many messages that all name the same parent), each new message joins the
+// conversation of the nearest message it names instead, and nothing is
+// regrouped, so a hostile sender cannot make every new batch reread them.
 const maxRethreadMessages = 2000
 
 // sqlInChunk keeps IN (...) lists well under SQLite's variable limit.
 const sqlInChunk = 500
+
+// KindThreadBackfill threads the mail of every Mail Account stored before
+// conversations existed. Start queues it once while any account still waits,
+// so accounts that cannot sync (one that needs a new password, say) are
+// threaded too.
+const KindThreadBackfill = "maintenance.mail_thread_backfill"
 
 // threadRow is what threading needs from a stored message.
 type threadRow struct {
@@ -47,18 +55,23 @@ func (s *Service) threadMessagesTx(ctx context.Context, q *sqlcgen.Queries, work
 		return err
 	}
 
-	// Messages that share a header ID with the batch, and the conversations
-	// they are in.
+	// Messages that share a header ID with the batch (the batch included),
+	// read only up to the cap.
+	ceiling := maxRethreadMessages + len(batch)
 	related := map[string]struct{}{}
-	for _, chunk := range chunks(keys) {
-		ids, err := q.ListMailMessageIDsByRefs(ctx, sqlcgen.ListMailMessageIDsByRefsParams{
-			WorkspaceID: workspaceID, MailAccountID: accountID, Refs: chunk,
+	for _, key := range keys {
+		ids, err := q.ListMailMessageIDsByRef(ctx, sqlcgen.ListMailMessageIDsByRefParams{
+			WorkspaceID: workspaceID, MailAccountID: accountID, Ref: key,
+			RowLimit: int64(ceiling - len(related) + 1),
 		})
 		if err != nil {
 			return err
 		}
 		for _, id := range ids {
 			related[id] = struct{}{}
+		}
+		if len(related) > ceiling {
+			return s.joinNearestThreads(ctx, q, workspaceID, accountID, batch)
 		}
 	}
 	relatedRows, err := loadThreadRowsByIDs(ctx, q, workspaceID, accountID, setKeys(related))
@@ -83,34 +96,77 @@ func (s *Service) threadMessagesTx(ctx context.Context, q *sqlcgen.Queries, work
 		}
 		size += n
 	}
-
-	isNew := make(map[string]bool, len(batch))
-	for _, r := range batch {
-		isNew[r.ID] = r.ThreadID == ""
-	}
-	rows := mergeRows(batch, relatedRows)
-	onlyNew := false
 	if size > maxRethreadMessages {
-		// Too big to regroup: thread the new messages against the messages
-		// they name, and move only messages that have no conversation yet.
-		onlyNew = true
-	} else {
-		for _, chunk := range chunks(threadIDs) {
-			more, err := q.ListMailThreadingRowsByThreads(ctx, sqlcgen.ListMailThreadingRowsByThreadsParams{
-				WorkspaceID: workspaceID, MailAccountID: accountID, ThreadIds: chunk,
+		return s.joinNearestThreads(ctx, q, workspaceID, accountID, batch)
+	}
+
+	// Regroup every message of every conversation the batch reaches.
+	rows := mergeRows(batch, relatedRows)
+	for _, chunk := range chunks(threadIDs) {
+		more, err := q.ListMailThreadingRowsByThreads(ctx, sqlcgen.ListMailThreadingRowsByThreadsParams{
+			WorkspaceID: workspaceID, MailAccountID: accountID, ThreadIds: chunk,
+		})
+		if err != nil {
+			return err
+		}
+		for _, r := range more {
+			rows = mergeRows(rows, []threadRow{{
+				ID: r.ID, ThreadID: r.ThreadID, MessageID: r.MessageIDHeader,
+				InReplyTo: r.InReplyTo, References: r.ReferencesJson, ReceivedAt: r.ReceivedAt,
+			}})
+		}
+	}
+	return s.assignThreads(ctx, q, workspaceID, accountID, rows)
+}
+
+// joinNearestThreads threads a batch that reaches too many stored messages to
+// regroup. Oldest first, each message with no conversation yet joins the one
+// of the nearest message it names (its parent, then older ancestors, then
+// anything that names it), or starts its own. Conversations never merge here,
+// and each message costs at most one indexed lookup per header ID.
+func (s *Service) joinNearestThreads(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string, batch []threadRow) error {
+	sortThreadRows(batch)
+	now := db.FormatTime(s.clock.Now().UTC())
+	for _, r := range batch {
+		if r.ThreadID != "" {
+			continue
+		}
+		own, refs := threading.Keys(threading.Message{
+			MessageID: r.MessageID, InReplyTo: r.InReplyTo, References: decodeStringSlice(r.References),
+		})
+		lookups := make([]string, 0, len(refs)+1)
+		for i := len(refs) - 1; i >= 0; i-- {
+			lookups = append(lookups, refs[i])
+		}
+		if own != "" {
+			lookups = append(lookups, own)
+		}
+		threadID := ""
+		for _, ref := range lookups {
+			found, err := q.FindMailThreadByRef(ctx, sqlcgen.FindMailThreadByRefParams{
+				WorkspaceID: workspaceID, MailAccountID: accountID, Ref: ref,
 			})
 			if err != nil {
 				return err
 			}
-			for _, r := range more {
-				rows = mergeRows(rows, []threadRow{{
-					ID: r.ID, ThreadID: r.ThreadID, MessageID: r.MessageIDHeader,
-					InReplyTo: r.InReplyTo, References: r.ReferencesJson, ReceivedAt: r.ReceivedAt,
-				}})
+			if len(found) > 0 {
+				threadID = found[0]
+				break
 			}
 		}
+		if threadID == "" {
+			var err error
+			if threadID, err = id.New(id.PrefixThread); err != nil {
+				return err
+			}
+		}
+		if err := q.SetMailMessageThreadID(ctx, sqlcgen.SetMailMessageThreadIDParams{
+			ThreadID: threadID, UpdatedAt: now, WorkspaceID: workspaceID, ID: r.ID,
+		}); err != nil {
+			return err
+		}
 	}
-	return s.assignThreads(ctx, q, workspaceID, rows, func(r threadRow) bool { return !onlyNew || isNew[r.ID] })
+	return nil
 }
 
 // rethreadAccount threads every stored message of a Mail Account from
@@ -123,6 +179,13 @@ func (s *Service) rethreadAccount(ctx context.Context, workspaceID, accountID st
 		return err
 	}
 	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		// The backfill job and a sync can both get here; only the first works.
+		pending, err := q.MailThreadBackfillPending(ctx, sqlcgen.MailThreadBackfillPendingParams{
+			WorkspaceID: workspaceID, MailAccountID: accountID,
+		})
+		if err != nil || !pending {
+			return err
+		}
 		all, err := q.ListMailThreadingRowsForAccount(ctx, sqlcgen.ListMailThreadingRowsForAccountParams{
 			WorkspaceID: workspaceID, MailAccountID: accountID,
 		})
@@ -139,7 +202,7 @@ func (s *Service) rethreadAccount(ctx context.Context, workspaceID, accountID st
 		if _, err := recordThreadRefs(ctx, q, workspaceID, accountID, rows); err != nil {
 			return err
 		}
-		if err := s.assignThreads(ctx, q, workspaceID, rows, func(threadRow) bool { return true }); err != nil {
+		if err := s.assignThreads(ctx, q, workspaceID, accountID, rows); err != nil {
 			return err
 		}
 		return q.DeleteMailThreadBackfill(ctx, sqlcgen.DeleteMailThreadBackfillParams{
@@ -148,17 +211,55 @@ func (s *Service) rethreadAccount(ctx context.Context, workspaceID, accountID st
 	})
 }
 
-// assignThreads groups rows with JWZ and writes a thread ID onto every row
-// that may move. Each group keeps the thread ID most of its rows already
-// carry (ties go to the ID of its oldest such row); bigger groups choose
-// first, and a group whose candidates are all taken gets a new thr_ ID.
-func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspaceID string, rows []threadRow, mayMove func(threadRow) bool) error {
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].ReceivedAt != rows[j].ReceivedAt {
-			return rows[i].ReceivedAt < rows[j].ReceivedAt
-		}
-		return rows[i].ID < rows[j].ID
+// registerThreadJobs registers the one-time backfill job.
+func (s *Service) registerThreadJobs(mgr *jobs.Manager) error {
+	if mgr == nil {
+		return nil
+	}
+	return mgr.Register(KindThreadBackfill, jobs.PoolMaintenance, s.runThreadBackfillJob)
+}
+
+// enqueueThreadBackfill queues the backfill job when some Mail Account still
+// has mail stored before conversations existed.
+func (s *Service) enqueueThreadBackfill(ctx context.Context) error {
+	if s.jobs == nil {
+		return nil
+	}
+	pending, err := s.store.Queries().ListMailThreadBackfill(ctx)
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	_, err = s.jobs.Enqueue(ctx, jobs.EnqueueInput{
+		Pool:        jobs.PoolMaintenance,
+		Kind:        KindThreadBackfill,
+		DedupeKey:   KindThreadBackfill,
+		MaxAttempts: 3,
 	})
+	return err
+}
+
+// runThreadBackfillJob threads every Mail Account still waiting for it.
+func (s *Service) runThreadBackfillJob(ctx context.Context, _ jobs.RunContext) error {
+	pending, err := s.store.Queries().ListMailThreadBackfill(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if err := s.rethreadAccount(ctx, p.WorkspaceID, p.MailAccountID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// assignThreads groups rows with JWZ and writes a thread ID onto every row.
+// The rows must be every message of every conversation they touch. Each group
+// keeps the thread ID most of its rows already carry (ties go to the ID of
+// its oldest such row); bigger groups choose first, and a group whose
+// candidates are all taken gets a new thr_ ID. An ID no group keeps becomes an
+// alias of the conversation most of its messages joined.
+func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string, rows []threadRow) error {
+	sortThreadRows(rows)
 	byID := make(map[string]threadRow, len(rows))
 	msgs := make([]threading.Message, len(rows))
 	for i, r := range rows {
@@ -176,7 +277,13 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 		return len(groups[order[a]].MessageIDs) > len(groups[order[b]].MessageIDs)
 	})
 
+	type successor struct {
+		threadID string
+		votes    int
+	}
 	used := map[string]bool{}
+	movedTo := map[string]successor{} // old thread ID -> where most of it went
+	var oldIDs []string
 	now := db.FormatTime(s.clock.Now().UTC())
 	for _, gi := range order {
 		members := groups[gi].MessageIDs // oldest first
@@ -207,9 +314,17 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 			}
 		}
 		used[threadID] = true
+		for _, c := range candidates {
+			prev, seen := movedTo[c]
+			if !seen {
+				oldIDs = append(oldIDs, c)
+			}
+			if votes[c] > prev.votes {
+				movedTo[c] = successor{threadID: threadID, votes: votes[c]}
+			}
+		}
 		for _, mid := range members {
-			r := byID[mid]
-			if r.ThreadID == threadID || (r.ThreadID != "" && !mayMove(r)) {
+			if byID[mid].ThreadID == threadID {
 				continue
 			}
 			if err := q.SetMailMessageThreadID(ctx, sqlcgen.SetMailMessageThreadIDParams{
@@ -219,7 +334,35 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 			}
 		}
 	}
+
+	for _, old := range oldIDs {
+		if used[old] {
+			continue
+		}
+		to := movedTo[old].threadID
+		if err := q.UpsertMailThreadAlias(ctx, sqlcgen.UpsertMailThreadAliasParams{
+			WorkspaceID: workspaceID, OldThreadID: old, MailAccountID: accountID, ThreadID: to,
+		}); err != nil {
+			return err
+		}
+		if err := q.RepointMailThreadAliases(ctx, sqlcgen.RepointMailThreadAliasesParams{
+			NewThreadID: to, WorkspaceID: workspaceID, OldThreadID: old,
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// sortThreadRows orders rows oldest first, then by ID, so threading the same
+// rows always gives the same result.
+func sortThreadRows(rows []threadRow) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].ReceivedAt != rows[j].ReceivedAt {
+			return rows[i].ReceivedAt < rows[j].ReceivedAt
+		}
+		return rows[i].ID < rows[j].ID
+	})
 }
 
 // recordThreadRefs stores each row's header IDs and returns them all.

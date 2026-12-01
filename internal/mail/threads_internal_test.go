@@ -12,6 +12,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
 )
 
 // threadFixture is a store with one Workspace and the Mail Accounts and
@@ -282,5 +283,162 @@ func TestThreadingHugeConversationOnlyGrows(t *testing.T) {
 	late := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<late@x>", inReplyTo: "<root@x>"})[0]
 	if f.sameThread(ids[0], ids[len(ids)-1], late) != th {
 		t.Fatal("the huge conversation changed its ID")
+	}
+}
+
+func TestThreadingMergedConversationIDStillOpens(t *testing.T) {
+	f := newThreadFixture(t)
+	acct := f.account(f.ws)
+	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
+	x := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<x@x>"})[0]
+	y := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<y@x>", inReplyTo: "<p@x>"})[0]
+	thrX, thrY := f.thread(x), f.thread(y)
+	// p replies to x and is y's parent, so the two conversations merge and
+	// the older one keeps its ID.
+	p := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<p@x>", inReplyTo: "<x@x>"})[0]
+	if f.sameThread(x, y, p) != thrX {
+		t.Fatal("the merged conversation did not keep the oldest ID")
+	}
+	conv, err := f.svc.GetConversation(t.Context(), f.ws, thrY, false)
+	if err != nil {
+		t.Fatalf("old ID %s: %v", thrY, err)
+	}
+	if conv.ID != thrX || len(conv.Messages) != 3 {
+		t.Fatalf("old ID opened %s with %d messages, want %s with 3", conv.ID, len(conv.Messages), thrX)
+	}
+
+	// A bigger conversation absorbs that one; both retired IDs open it.
+	rs := f.sync(f.ws, acct, inbox,
+		seedMsg{messageID: "<r@x>"},
+		seedMsg{messageID: "<r2@x>", inReplyTo: "<r@x>"},
+		seedMsg{messageID: "<r3@x>", inReplyTo: "<r@x>"},
+		seedMsg{messageID: "<r4@x>", inReplyTo: "<r@x>"},
+	)
+	thrR := f.sameThread(rs...)
+	l := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<l@x>", references: []string{"<x@x>", "<r@x>"}})[0]
+	if f.sameThread(append(rs, x, y, p, l)...) != thrR {
+		t.Fatal("the bigger conversation did not keep its ID")
+	}
+	for _, old := range []string{thrX, thrY} {
+		conv, err := f.svc.GetConversation(t.Context(), f.ws, old, false)
+		if err != nil || conv.ID != thrR || len(conv.Messages) != 8 {
+			t.Fatalf("old ID %s opened %s with %d messages (%v), want %s with 8", old, conv.ID, len(conv.Messages), err, thrR)
+		}
+	}
+	// Another Workspace cannot open it through the alias.
+	if _, err := f.svc.GetConversation(t.Context(), f.workspace(), thrY, false); err != ErrConversationNotFound {
+		t.Fatalf("other Workspace: err = %v, want not found", err)
+	}
+}
+
+func TestThreadingRepliesJoinAConversationTooBigToRegroup(t *testing.T) {
+	f := newThreadFixture(t)
+	acct := f.account(f.ws)
+	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
+	msgs := make([]seedMsg, maxRethreadMessages+1)
+	for i := range msgs {
+		msgs[i] = seedMsg{messageID: fmt.Sprintf("<c%d@x>", i)}
+		if i > 0 {
+			msgs[i].inReplyTo = fmt.Sprintf("<c%d@x>", i-1)
+		}
+	}
+	ids := f.sync(f.ws, acct, inbox, msgs...)
+	th := f.sameThread(ids[0], ids[len(ids)-1])
+	// One batch: replies to two distant messages, and a reply to one of them.
+	late := f.sync(f.ws, acct, inbox,
+		seedMsg{messageID: "<early-reply@x>", inReplyTo: "<c5@x>"},
+		seedMsg{messageID: "<late-reply@x>", inReplyTo: "<c1990@x>"},
+		seedMsg{messageID: "<reply-reply@x>", inReplyTo: "<early-reply@x>"},
+	)
+	if f.sameThread(append(late, ids[0])...) != th {
+		t.Fatal("replies left the huge conversation")
+	}
+	// Unrelated mail in the same state still starts its own conversation.
+	other := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<alone@x>"})[0]
+	if f.thread(other) == th {
+		t.Fatal("unrelated mail joined the huge conversation")
+	}
+}
+
+func TestConversationsFlaggedLeavesOutTrashOnlyMessages(t *testing.T) {
+	f := newThreadFixture(t)
+	acct := f.account(f.ws)
+	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
+	trash := f.folder(f.ws, acct, "Trash", "trash")
+	kept := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<kept@x>"})[0]
+	binned := f.sync(f.ws, acct, trash, seedMsg{messageID: "<binned@x>"})[0]
+	f.exec(`UPDATE mail_messages SET is_flagged = 1 WHERE id IN (?, ?)`, kept, binned)
+
+	page, err := f.svc.ListConversations(t.Context(), f.ws, ListConversationsParams{View: "flagged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != f.thread(kept) {
+		t.Fatalf("Flagged lists %+v, want only %s", page.Items, f.thread(kept))
+	}
+}
+
+func TestConversationOrdersMessagesByTheCopyItShows(t *testing.T) {
+	f := newThreadFixture(t)
+	acct := f.account(f.ws)
+	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
+	archive := f.folder(f.ws, acct, "Archive", "archive")
+	a := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<a@x>"})[0]
+	b := f.sync(f.ws, acct, inbox, seedMsg{messageID: "<b@x>", inReplyTo: "<a@x>"})[0]
+	// A later copy of a in Archive: the reader still shows the Inbox copy.
+	f.sync(f.ws, acct, archive, seedMsg{messageID: "<a@x>"})
+	conv, err := f.svc.GetConversation(t.Context(), f.ws, f.sameThread(a, b), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Messages) != 2 || conv.Messages[0].ID != b || conv.Messages[1].ID != a {
+		t.Fatalf("reader order = %v, want [%s %s]", []string{conv.Messages[0].ID, conv.Messages[len(conv.Messages)-1].ID}, b, a)
+	}
+}
+
+func TestThreadingBackfillJobRunsWithoutASync(t *testing.T) {
+	f := newThreadFixture(t)
+	mgr, err := jobs.NewManager(jobs.Options{Store: f.store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.jobs = mgr
+	if err := f.svc.RegisterJobs(mgr); err != nil {
+		t.Fatal(err)
+	}
+	countJobs := func() int {
+		var n int
+		if err := f.store.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM jobs WHERE kind = ?`, KindThreadBackfill).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := f.svc.Start(t.Context()); err != nil || countJobs() != 0 {
+		t.Fatalf("nothing to backfill: err %v, jobs %d", err, countJobs())
+	}
+
+	acct := f.account(f.ws)
+	inbox := f.folder(f.ws, acct, "INBOX", "inbox")
+	ids := f.insert(f.ws, acct, inbox,
+		seedMsg{messageID: "<a@x>"},
+		seedMsg{messageID: "<b@x>", inReplyTo: "<a@x>"},
+	)
+	f.exec(`UPDATE mail_messages SET thread_id = 'thr_' || substr(id, 5) WHERE thread_id = ''`)
+	f.exec(`INSERT INTO mail_thread_backfill (mail_account_id, workspace_id) VALUES (?, ?)`, acct, f.ws)
+	for range 2 { // queued once, however many times the Instance starts
+		if err := f.svc.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := countJobs(); n != 1 {
+		t.Fatalf("backfill jobs queued = %d, want 1", n)
+	}
+	if err := f.svc.runThreadBackfillJob(t.Context(), jobs.RunContext{}); err != nil {
+		t.Fatal(err)
+	}
+	f.sameThread(ids...)
+	var left int
+	if err := f.store.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM mail_thread_backfill`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("backfill rows left = %d, %v", left, err)
 	}
 }

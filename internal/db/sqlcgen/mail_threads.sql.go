@@ -58,6 +58,67 @@ func (q *Queries) DeleteMailThreadBackfill(ctx context.Context, arg DeleteMailTh
 	return err
 }
 
+const findMailThreadByRef = `-- name: FindMailThreadByRef :many
+SELECT m.thread_id
+FROM mail_message_refs r
+JOIN mail_messages m ON m.id = r.message_id AND m.workspace_id = r.workspace_id
+WHERE r.workspace_id = ?1
+  AND r.mail_account_id = ?2
+  AND r.ref = ?3
+  AND m.thread_id <> ''
+LIMIT 1
+`
+
+type FindMailThreadByRefParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	Ref           string `json:"ref"`
+}
+
+// The conversation of any message that links through ref, for threading one
+// new message into a conversation too big to regroup.
+func (q *Queries) FindMailThreadByRef(ctx context.Context, arg FindMailThreadByRefParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, findMailThreadByRef, arg.WorkspaceID, arg.MailAccountID, arg.Ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var thread_id string
+		if err := rows.Scan(&thread_id); err != nil {
+			return nil, err
+		}
+		items = append(items, thread_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getMailThreadAlias = `-- name: GetMailThreadAlias :one
+SELECT thread_id
+FROM mail_thread_aliases
+WHERE workspace_id = ?1
+  AND old_thread_id = ?2
+`
+
+type GetMailThreadAliasParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	OldThreadID string `json:"old_thread_id"`
+}
+
+func (q *Queries) GetMailThreadAlias(ctx context.Context, arg GetMailThreadAliasParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getMailThreadAlias, arg.WorkspaceID, arg.OldThreadID)
+	var thread_id string
+	err := row.Scan(&thread_id)
+	return thread_id, err
+}
+
 const insertMailMessageRef = `-- name: InsertMailMessageRef :exec
 
 INSERT INTO mail_message_refs (message_id, workspace_id, mail_account_id, ref)
@@ -93,7 +154,7 @@ WHERE m.workspace_id = ?1
   AND (
       ?4 = ''
       OR (?4 = 'all_inboxes' AND f.role = 'inbox')
-      OR (?4 = 'flagged' AND m.is_flagged = 1)
+      OR (?4 = 'flagged' AND m.is_flagged = 1 AND f.role NOT IN ('trash', 'spam'))
       OR (?4 = 'all_mail' AND f.role NOT IN ('trash', 'spam'))
   )
   AND (
@@ -114,7 +175,7 @@ WHERE m.workspace_id = ?1
         AND (
             ?4 = ''
             OR (?4 = 'all_inboxes' AND nf.role = 'inbox')
-            OR (?4 = 'flagged' AND n.is_flagged = 1)
+            OR (?4 = 'flagged' AND n.is_flagged = 1 AND nf.role NOT IN ('trash', 'spam'))
             OR (?4 = 'all_mail' AND nf.role NOT IN ('trash', 'spam'))
         )
   )
@@ -379,34 +440,31 @@ func (q *Queries) ListMailConversationStats(ctx context.Context, arg ListMailCon
 	return items, nil
 }
 
-const listMailMessageIDsByRefs = `-- name: ListMailMessageIDsByRefs :many
-SELECT DISTINCT message_id
+const listMailMessageIDsByRef = `-- name: ListMailMessageIDsByRef :many
+SELECT message_id
 FROM mail_message_refs
 WHERE workspace_id = ?1
   AND mail_account_id = ?2
-  AND ref IN (/*SLICE:refs*/?)
+  AND ref = ?3
+LIMIT ?4
 `
 
-type ListMailMessageIDsByRefsParams struct {
-	WorkspaceID   string   `json:"workspace_id"`
-	MailAccountID string   `json:"mail_account_id"`
-	Refs          []string `json:"refs"`
+type ListMailMessageIDsByRefParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	Ref           string `json:"ref"`
+	RowLimit      int64  `json:"row_limit"`
 }
 
-func (q *Queries) ListMailMessageIDsByRefs(ctx context.Context, arg ListMailMessageIDsByRefsParams) ([]string, error) {
-	query := listMailMessageIDsByRefs
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.WorkspaceID)
-	queryParams = append(queryParams, arg.MailAccountID)
-	if len(arg.Refs) > 0 {
-		for _, v := range arg.Refs {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:refs*/?", strings.Repeat(",?", len(arg.Refs))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:refs*/?", "NULL", 1)
-	}
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+// Capped by row_limit, so a header ID that thousands of messages name costs no
+// more than the cap.
+func (q *Queries) ListMailMessageIDsByRef(ctx context.Context, arg ListMailMessageIDsByRefParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listMailMessageIDsByRef,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.Ref,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -418,6 +476,40 @@ func (q *Queries) ListMailMessageIDsByRefs(ctx context.Context, arg ListMailMess
 			return nil, err
 		}
 		items = append(items, message_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailThreadBackfill = `-- name: ListMailThreadBackfill :many
+SELECT workspace_id, mail_account_id
+FROM mail_thread_backfill
+ORDER BY mail_account_id
+`
+
+type ListMailThreadBackfillRow struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+}
+
+func (q *Queries) ListMailThreadBackfill(ctx context.Context) ([]ListMailThreadBackfillRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMailThreadBackfill)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMailThreadBackfillRow{}
+	for rows.Next() {
+		var i ListMailThreadBackfillRow
+		if err := rows.Scan(&i.WorkspaceID, &i.MailAccountID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -628,6 +720,26 @@ func (q *Queries) MailThreadBackfillPending(ctx context.Context, arg MailThreadB
 	return pending, err
 }
 
+const repointMailThreadAliases = `-- name: RepointMailThreadAliases :exec
+UPDATE mail_thread_aliases
+SET thread_id = ?1
+WHERE workspace_id = ?2
+  AND thread_id = ?3
+`
+
+type RepointMailThreadAliasesParams struct {
+	NewThreadID string `json:"new_thread_id"`
+	WorkspaceID string `json:"workspace_id"`
+	OldThreadID string `json:"old_thread_id"`
+}
+
+// Aliases that pointed at a conversation that has just merged into another
+// now point at that one, so every alias resolves in one step.
+func (q *Queries) RepointMailThreadAliases(ctx context.Context, arg RepointMailThreadAliasesParams) error {
+	_, err := q.db.ExecContext(ctx, repointMailThreadAliases, arg.NewThreadID, arg.WorkspaceID, arg.OldThreadID)
+	return err
+}
+
 const setMailMessageThreadID = `-- name: SetMailMessageThreadID :exec
 UPDATE mail_messages
 SET thread_id = ?1,
@@ -651,6 +763,29 @@ func (q *Queries) SetMailMessageThreadID(ctx context.Context, arg SetMailMessage
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,
+	)
+	return err
+}
+
+const upsertMailThreadAlias = `-- name: UpsertMailThreadAlias :exec
+INSERT INTO mail_thread_aliases (workspace_id, old_thread_id, mail_account_id, thread_id)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT (workspace_id, old_thread_id) DO UPDATE SET thread_id = excluded.thread_id
+`
+
+type UpsertMailThreadAliasParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	OldThreadID   string `json:"old_thread_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ThreadID      string `json:"thread_id"`
+}
+
+func (q *Queries) UpsertMailThreadAlias(ctx context.Context, arg UpsertMailThreadAliasParams) error {
+	_, err := q.db.ExecContext(ctx, upsertMailThreadAlias,
+		arg.WorkspaceID,
+		arg.OldThreadID,
+		arg.MailAccountID,
+		arg.ThreadID,
 	)
 	return err
 }
