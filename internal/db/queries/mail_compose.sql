@@ -9,6 +9,20 @@ INSERT INTO mail_drafts (
 )
 RETURNING *;
 
+-- name: RestoreMailDraft :one
+-- Brings back a draft taken out of the Outbox under its old ID, one version
+-- past the one that was sent, so a tab or request still holding that
+-- version's ETag can't overwrite, discard or resend it.
+INSERT INTO mail_drafts (
+    id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
+    in_reply_to, references_json, version, created_at, updated_at
+) VALUES (
+    sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
+    sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
+    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
+)
+RETURNING *;
+
 -- name: GetMailDraft :one
 SELECT *
 FROM mail_drafts

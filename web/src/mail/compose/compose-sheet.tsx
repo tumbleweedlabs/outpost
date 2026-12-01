@@ -13,7 +13,7 @@ import { ComposeEditor } from './editor';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { undoAndReopen } from '../outbox/outbox';
 import { SendToast } from './send-toast';
-import { announceSent, openCompose, useCompose, type ComposeSession } from './store';
+import { announceSent, openCompose, takeUndoRequest, useCompose, type ComposeSession } from './store';
 import './compose.css';
 
 export type { ComposeFields } from './drafts';
@@ -161,8 +161,10 @@ export function ComposeSheet({
     // Docked, the sheet closes at once and the toast takes over; a send the
     // server never takes reopens the message from the toast.
     const docked = mode !== 'window';
+    const sendID = crypto.randomUUID();
+    const since = Date.now();
     if (docked) {
-      setSending({ kind: 'submitting', undo: false });
+      setSending({ kind: 'submitting', sendID, undo: false });
       done();
     } else {
       setBusy(true);
@@ -181,10 +183,20 @@ export function ComposeSheet({
         return;
       }
       const notice = useCompose.getState().sending;
-      const undoWaiting = notice?.kind === 'submitting' && notice.undo;
-      setSending({ kind: 'outbox', outboxID: entry.id });
-      if (undoWaiting) await undoAndReopen(entry.id).then(() => setSending(null), () => undefined);
+      const ours = notice?.kind === 'submitting' && notice.sendID === sendID;
+      if (takeUndoRequest(sendID)) {
+        if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since });
+        await undoAndReopen(entry.id).then(
+          () => { if (ours) setSending(null); },
+          // Too late to take back: show where the message is instead.
+          () => setSending({ kind: 'outbox', outboxID: entry.id, since }),
+        );
+        return;
+      }
+      // A newer send's toast stays up; this one is in the Outbox if it fails.
+      if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since });
     } catch (error) {
+      takeUndoRequest(sendID);
       if (docked) setSending({ kind: 'error', text: errorText(error), seed: { ...message, draft: saved ?? undefined } });
       else setStatus({ text: errorText(error), error: true });
     } finally {
@@ -369,7 +381,7 @@ export function ComposeHost({ userID }: { userID: string }) {
   return (
     <>
       {session && <ComposeSheet key={session.key} userID={userID} session={session} />}
-      {sending && <SendToast key={sending.kind === 'outbox' ? sending.outboxID : sending.kind} userID={userID} notice={sending} />}
+      {sending && <SendToast key={sending.kind === 'outbox' ? sending.outboxID : sending.kind === 'submitting' ? sending.sendID : 'error'} userID={userID} notice={sending} />}
     </>
   );
 }

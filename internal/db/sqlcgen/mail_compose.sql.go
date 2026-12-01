@@ -664,6 +664,72 @@ func (q *Queries) RequeueFailedMailOutbox(ctx context.Context, arg RequeueFailed
 	return i, err
 }
 
+const restoreMailDraft = `-- name: RestoreMailDraft :one
+INSERT INTO mail_drafts (
+    id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
+    in_reply_to, references_json, version, created_at, updated_at
+) VALUES (
+    ?1, ?2, ?3,
+    ?4, ?5, ?6, ?7, ?8,
+    ?9, ?10, ?11, ?12, ?13
+)
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at
+`
+
+type RestoreMailDraftParams struct {
+	ID             string `json:"id"`
+	WorkspaceID    string `json:"workspace_id"`
+	MailAccountID  string `json:"mail_account_id"`
+	ToJson         string `json:"to_json"`
+	CcJson         string `json:"cc_json"`
+	BccJson        string `json:"bcc_json"`
+	Subject        string `json:"subject"`
+	BodyHtml       string `json:"body_html"`
+	InReplyTo      string `json:"in_reply_to"`
+	ReferencesJson string `json:"references_json"`
+	Version        int64  `json:"version"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
+}
+
+// Brings back a draft taken out of the Outbox under its old ID, one version
+// past the one that was sent, so a tab or request still holding that
+// version's ETag can't overwrite, discard or resend it.
+func (q *Queries) RestoreMailDraft(ctx context.Context, arg RestoreMailDraftParams) (MailDraft, error) {
+	row := q.db.QueryRowContext(ctx, restoreMailDraft,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.ToJson,
+		arg.CcJson,
+		arg.BccJson,
+		arg.Subject,
+		arg.BodyHtml,
+		arg.InReplyTo,
+		arg.ReferencesJson,
+		arg.Version,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	var i MailDraft
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.ToJson,
+		&i.CcJson,
+		&i.BccJson,
+		&i.Subject,
+		&i.BodyHtml,
+		&i.InReplyTo,
+		&i.ReferencesJson,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const sendMailOutboxNow = `-- name: SendMailOutboxNow :one
 UPDATE mail_outbox
 SET deliver_at = ?1,

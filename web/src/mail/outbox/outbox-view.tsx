@@ -10,9 +10,11 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
 }
 
+// A failed entry's error says when the server may have taken it anyway
+// ("check Sent"), so the line never claims the message did not go out.
 function stateLine(entry: OutboxEntry): { icon: ReactNode; text: string } {
   if (entry.status === 'failed') {
-    return { icon: <CircleAlert size={14} aria-hidden="true" />, text: `Not sent. ${entry.last_error ?? ''}`.trim() };
+    return { icon: <CircleAlert size={14} aria-hidden="true" />, text: `Couldn't send. ${entry.last_error ?? ''}`.trim() };
   }
   if (entry.status === 'sending') {
     return { icon: <Loader2 size={14} className="outbox-spin" aria-hidden="true" />, text: 'Sending…' };

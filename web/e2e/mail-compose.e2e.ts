@@ -4,8 +4,8 @@ import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMail
 type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
 
 // connectSendingAccount sets Alice up with an account that sends through the
-// fake SMTP server. Sends leave at once unless a test asks for an Undo delay.
-async function connectSendingAccount(context: BrowserContext, origin: string, fakeMail: FakeMailServer, undoSeconds = 0) {
+// fake SMTP server. Sends leave at once unless a test sets an Undo delay.
+async function connectSendingAccount(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
   await post(context, origin, '/auth/setup', admin);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
     name: 'Personal',
@@ -16,7 +16,7 @@ async function connectSendingAccount(context: BrowserContext, origin: string, fa
   const prefs = await context.request.get(origin + '/api/v1/me/preferences');
   await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
     headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
-    data: { mail_undo_send_seconds: undoSeconds },
+    data: { mail_undo_send_seconds: 0 },
   })).toBeOK();
 }
 
@@ -170,8 +170,16 @@ test('pops a draft out into its own window and sends it from there', async ({ pa
 });
 
 test('holds a sent message for the Undo delay, and Undo brings it back as the draft', async ({ page, context, origin, fakeMail }) => {
-  // The longest delay, so Undo is always pressed before the message leaves.
-  await connectSendingAccount(context, origin, fakeMail, 30);
+  await connectSendingAccount(context, origin, fakeMail);
+  // The longest delay, set in Settings, so Undo is always pressed before the
+  // message leaves.
+  await page.goto('/settings/mail');
+  const delay = page.getByRole('combobox', { name: 'Undo Send', exact: true });
+  await expect(delay).toHaveValue('0');
+  const saved = page.waitForResponse((response) => response.url().endsWith('/api/v1/me/preferences')
+    && response.request().method() === 'PATCH' && response.ok());
+  await delay.selectOption('30');
+  await saved;
   await page.goto('/mail');
   const sheet = page.getByTestId('compose-sheet');
   const notice = page.getByTestId('compose-notice');

@@ -503,7 +503,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		if err != nil {
 			return err
 		}
-		draftJSON, err := json.Marshal(outboxDraft{MailDraftResource: draftRes, InReplyTo: draft.InReplyTo, References: refs})
+		draftJSON, err := json.Marshal(outboxDraft{MailDraftResource: draftRes, InReplyTo: draft.InReplyTo, References: refs, DraftVersion: draft.Version})
 		if err != nil {
 			return err
 		}
