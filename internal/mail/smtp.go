@@ -27,7 +27,7 @@ var (
 	// ErrSMTPConnectionFailed indicates a TCP, TLS, STARTTLS, or protocol
 	// failure talking to the outgoing (SMTP) server. It is temporary: a send
 	// that hits it is retried.
-	ErrSMTPConnectionFailed = errors.New("Could not connect to the SMTP server.")
+	ErrSMTPConnectionFailed = errors.New("Could not connect to the SMTP server")
 	// ErrSMTPAuthFailed indicates the SMTP server refused the credentials.
 	ErrSMTPAuthFailed = errors.New("The SMTP server refused the sign-in. Check the SMTP username and password or app password.")
 	// ErrSMTPNotConfigured indicates the Mail Account has no outgoing server.

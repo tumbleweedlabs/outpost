@@ -716,6 +716,15 @@ func (s *Service) commitMessageBatch(
 		}
 
 		for _, m := range batch {
+			// One sent message, two copies in Sent (the provider's and ours): keep the first.
+			if dupID := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID); dupID != "" && !uidValidityChanged {
+				if dup, err := q.SentFolderHasMessageID(ctx, sqlcgen.SentFolderHasMessageIDParams{WorkspaceID: workspaceID, FolderID: folderID, MessageIDHeader: dupID, Uidvalidity: m.uidValidity, Uid: m.uid}); err != nil || dup {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if m.bodyFetched && m.blob.SHA256 != "" {
 				if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{
 					WorkspaceID:     workspaceID,

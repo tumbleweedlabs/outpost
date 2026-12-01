@@ -16,7 +16,7 @@ import (
 
 // ErrInvalidCompose indicates an outgoing message that cannot be built: a bad address,
 // no recipients, or a header that would not be safe to write.
-var ErrInvalidCompose = errors.New("This message can't be sent as it is.")
+var ErrInvalidCompose = errors.New("This message can't be sent as it is")
 
 const (
 	maxComposeRecipients = 500
