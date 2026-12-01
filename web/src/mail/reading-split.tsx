@@ -163,7 +163,9 @@ export function MailReadingSplit({
       }
       return;
     }
-    if (active && readerRef.current?.contains(active)) {
+    // The reader's content (and the Back button with it) may already be gone,
+    // which leaves focus on the body.
+    if (!active || active === document.body || readerRef.current?.contains(active)) {
       const previous = lastListFocusRef.current;
       if (previous?.isConnected && listRef.current?.contains(previous)) previous.focus();
       else listRef.current?.focus({ preventScroll: true });
