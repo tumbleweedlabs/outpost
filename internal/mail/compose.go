@@ -653,15 +653,6 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 			}
 		}
 		now := s.clock.Now().UTC()
-		scheduled := false
-		var deliverAt time.Time
-		if scheduleAt != nil {
-			if scheduleAt.IsZero() || !scheduleAt.After(now) {
-				return ErrScheduleTimePassed
-			}
-			scheduled = true
-			deliverAt = scheduleAt.UTC()
-		}
 		draft, err := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draftID})
 		if errors.Is(err, sql.ErrNoRows) {
 			// The draft is gone. If it was sent, this is a retry: return that entry.
@@ -674,6 +665,15 @@ func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID,
 		}
 		if err != nil {
 			return err
+		}
+		scheduled := false
+		var deliverAt time.Time
+		if scheduleAt != nil {
+			if scheduleAt.IsZero() || !scheduleAt.After(now) {
+				return ErrScheduleTimePassed
+			}
+			scheduled = true
+			deliverAt = scheduleAt.UTC()
 		}
 		draftRes := draftFromRow(draft)
 		if strings.TrimSpace(ifMatch) != "" && !etagMatches(ifMatch, draftRes.ETag) {
