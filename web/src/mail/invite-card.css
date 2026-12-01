@@ -1,0 +1,93 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  .mail-invite-card {
+    @apply grid gap-3 rounded-lg p-3.5;
+    max-inline-size: 70ch;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-subtle);
+  }
+
+  .mail-invite-header {
+    @apply flex items-start gap-2.5;
+    color: var(--accent);
+  }
+
+  .mail-invite-card[data-method="cancel"] .mail-invite-header {
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-title {
+    @apply grid min-w-0 gap-0.5;
+  }
+
+  .mail-invite-kind {
+    @apply m-0 text-xs font-semibold;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-title h3 {
+    @apply m-0 text-base font-semibold;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .mail-invite-card[data-method="cancel"] .mail-invite-title h3 {
+    text-decoration: line-through;
+  }
+
+  .mail-invite-details {
+    @apply m-0 grid items-baseline gap-x-2 gap-y-1 text-sm;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .mail-invite-details dt {
+    @apply flex items-center text-xs font-semibold;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-details dd {
+    @apply m-0 min-w-0;
+    overflow-wrap: anywhere;
+  }
+
+  .mail-invite-clash,
+  .mail-invite-changes {
+    @apply m-0 flex items-start gap-1.5 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-clash svg {
+    flex: none;
+    margin-block-start: 0.2em;
+  }
+
+  .mail-invite-respond {
+    @apply grid gap-1.5;
+  }
+
+  .mail-invite-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .mail-invite-actions button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--text-primary);
+  }
+
+  .mail-invite-actions button[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: progress;
+  }
+
+  .mail-invite-note {
+    @apply m-0 text-xs;
+  }
+
+  @media (forced-colors: active) {
+    .mail-invite-actions button[aria-pressed="true"] {
+      border-color: Highlight;
+    }
+  }
+}

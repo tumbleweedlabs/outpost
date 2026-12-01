@@ -10,6 +10,7 @@ import {
 import { MailAttachments } from './attachments';
 import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
+import { MailInvitation } from './invitation';
 import { MailSourceDialog } from './source-dialog';
 import './conversation-reader.css';
 
@@ -304,6 +305,7 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
           {formatFullDate(message.sent_at || message.received_at)}
         </time>
       </div>
+      <MailInvitation userID={userID} messageID={message.id} />
 
       {message.has_html ? (
         <MailHTMLBody userID={userID} messageID={message.id} subject={message.subject} textBody={message.text_body} />
