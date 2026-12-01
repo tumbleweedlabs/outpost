@@ -29,14 +29,14 @@ func parseCorpus(t *testing.T, name string) Invitation {
 
 func TestParseInvitationCorpus(t *testing.T) {
 	cases := []struct {
-		file                          string
-		method, uid, summary          string
-		start, end, recurrenceID      string
-		sequence                      int
-		organizer, organizerName      string
-		attendees                     int
-		recurring                     bool
-		savable                       bool
+		file                     string
+		method, uid, summary     string
+		start, end, recurrenceID string
+		sequence                 int
+		organizer, organizerName string
+		attendees                int
+		recurring                bool
+		savable                  bool
 	}{
 		{"request-timezone.ics", MethodRequest, "design-review-1@example.com", "Design review",
 			"2026-12-03T17:00:00Z", "2026-12-03T18:00:00Z", "", 0, "ada@example.com", "Ada Organizer", 3, false, true},
