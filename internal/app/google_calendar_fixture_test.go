@@ -32,8 +32,9 @@ const (
 // channels.stop), so tests can send the notifications Google would. It records
 // every request with its body so tests can check what Outpost sent, can fail
 // the next writes with a scripted Google error, and can hold an events request
-// to test fencing. It also serves the read-only People API parts Google
-// Contacts uses, and refuses any write to them.
+// to test fencing. It also serves the People API parts Google Contacts uses:
+// listings, one contact, and createContact, updateContact (etag-checked,
+// replacing only the masked fields) and deleteContact.
 type googleProvider struct {
 	mu        sync.Mutex
 	bearer    string
@@ -63,6 +64,18 @@ type googleProvider struct {
 	contactsGranted bool
 	people          map[string]*googleFakeContact
 	groups          []map[string]any
+	// peopleFailures fail the next People API writes; loseAnswers makes the
+	// next People writes land and then answer 503, as a lost reply would.
+	peopleFailures []googleFailure
+	loseAnswers    int
+	createdPeople  int
+	createdGroups  int
+	// lagFrom, when set, hides writes after that version from sync
+	// listings, as Google can for minutes.
+	lagFrom int
+	// renames maps a contact to the name Google gives it on its next
+	// update, as when an update links it to a profile.
+	renames map[string]string
 }
 
 type googleFakeContact struct {
@@ -140,8 +153,13 @@ func (p *googleProvider) removePerson(resourceName string) {
 func (p *googleProvider) setGroups(groups ...map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.version++
 	p.groups = groups
+	for _, group := range groups {
+		if _, ok := group["etag"]; !ok {
+			p.stampGroup(group)
+		}
+	}
+	p.version++
 }
 
 func (p *googleProvider) calendar(id string) *googleFakeCalendar {
@@ -296,8 +314,7 @@ func (p *googleProvider) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if rest, ok := strings.CutPrefix(req.URL.EscapedPath(), googlePeoplePath); ok {
 		defer p.mu.Unlock()
 		if req.Method != http.MethodGet {
-			// Outpost only reads Google Contacts.
-			googleError(w, http.StatusMethodNotAllowed, "Only reads are expected")
+			p.peopleWrite(w, req, rest, body)
 			return
 		}
 		p.peopleAPI(w, req, rest)
@@ -417,10 +434,14 @@ func googleProblem(w http.ResponseWriter, code int, status, reason, message stri
 	}})
 }
 
-// peopleAPI serves people.connections.list and contactGroups.list.
+// peopleAPI serves people.connections.list, people.get, people.batchGet,
+// contactGroups.list and contactGroups.get.
 func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, rest string) {
 	if !p.contactsGranted {
 		googleProblem(w, http.StatusForbidden, "PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes.")
+		return
+	}
+	if p.groupRead(w, req, rest) {
 		return
 	}
 	query := req.URL.Query()
@@ -433,8 +454,22 @@ func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, res
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
+		return
 	case "people/me/connections":
-		if query.Get("requestSyncToken") != "true" || !strings.Contains(query.Get("personFields"), "memberships") {
+		// Handled below.
+	default:
+		person := p.people[rest]
+		if !strings.HasPrefix(rest, "people/c") || person == nil || person.deleted {
+			googleProblem(w, http.StatusNotFound, "NOT_FOUND", "NOT_FOUND", "Requested entity was not found.")
+			return
+		}
+		writeGoogleJSON(w, person.body)
+		return
+	}
+	switch rest {
+	case "people/me/connections":
+		syncing := query.Get("requestSyncToken") == "true"
+		if syncing && !strings.Contains(query.Get("personFields"), "memberships") {
 			googleProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "BAD_REQUEST", "Outpost must ask for a sync token and memberships")
 			return
 		}
@@ -457,6 +492,8 @@ func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, res
 			person := p.people[name]
 			switch {
 			case since >= 0 && person.version <= since:
+			case since >= 0 && p.lagFrom > 0 && person.version > p.lagFrom:
+				// A sync listing does not show recent writes yet.
 			case person.deleted && since < 0:
 			case person.deleted:
 				listed = append(listed, map[string]any{"resourceName": name, "metadata": map[string]any{"deleted": true}})
@@ -468,8 +505,12 @@ func (p *googleProvider) peopleAPI(w http.ResponseWriter, req *http.Request, res
 		body := map[string]any{"connections": items, "totalItems": len(listed)}
 		if next != "" {
 			body["nextPageToken"] = next
-		} else {
-			body["nextSyncToken"] = fmt.Sprintf("p%d", p.version)
+		} else if syncing {
+			version := p.version
+			if p.lagFrom > 0 {
+				version = p.lagFrom
+			}
+			body["nextSyncToken"] = fmt.Sprintf("p%d", version)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
@@ -938,4 +979,199 @@ func googleNotification(channel googleFakeChannel, state string, number int) htt
 	header.Set("X-Goog-Message-Number", strconv.Itoa(number))
 	header.Set("X-Goog-Channel-Expiration", channel.Expires.UTC().Format(http.TimeFormat))
 	return header
+}
+
+// failPeople fails the next People API writes with Google's error shape;
+// reason doubles as the error status, such as FAILED_PRECONDITION.
+func (p *googleProvider) failPeople(failures ...googleFailure) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.peopleFailures = append(p.peopleFailures, failures...)
+}
+
+// loseNextAnswers makes the next n People writes land on the fake and then
+// answer 503, as Google does when its reply is lost.
+// renameOnUpdate makes Google rename a contact when it is next updated.
+func (p *googleProvider) renameOnUpdate(from, to string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.renames == nil {
+		p.renames = map[string]string{}
+	}
+	p.renames[from] = to
+}
+
+// lagSync makes sync listings stop showing new writes until it is turned off.
+func (p *googleProvider) lagSync(on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lagFrom = 0
+	if on {
+		p.lagFrom = max(p.version, 1)
+	}
+}
+
+func (p *googleProvider) loseNextAnswers(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loseAnswers = n
+}
+
+// person returns a copy of the stored person resource, or nil.
+func (p *googleProvider) person(resourceName string) map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	person := p.people[resourceName]
+	if person == nil || person.deleted {
+		return nil
+	}
+	data, _ := json.Marshal(person.body)
+	var copied map[string]any
+	_ = json.Unmarshal(data, &copied)
+	return copied
+}
+
+// livePeople lists the resource names of the contacts the account has.
+func (p *googleProvider) livePeople() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var names []string
+	for name, person := range p.people {
+		if !person.deleted {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// editPerson changes a contact on Google, as another client would. A nil
+// value removes the field.
+func (p *googleProvider) editPerson(resourceName string, fields map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	person := p.people[resourceName]
+	for key, value := range fields {
+		if value == nil {
+			delete(person.body, key)
+		} else {
+			person.body[key] = value
+		}
+	}
+	p.version++
+	person.version = p.version
+	p.stampPerson(resourceName, person)
+}
+
+// stampPerson gives a changed person a new etag, in the resource and in its
+// contact source, as Google does.
+func (p *googleProvider) stampPerson(resourceName string, person *googleFakeContact) {
+	id := strings.TrimPrefix(resourceName, "people/")
+	etag := fmt.Sprintf("%%%s-v%d", id, person.version)
+	person.body["etag"] = etag
+	person.body["metadata"] = map[string]any{"sources": []map[string]any{{
+		"type": "CONTACT", "id": id, "etag": etag, "updateTime": "2027-02-02T08:30:00Z",
+	}}}
+}
+
+// googlePersonWritable lists the fields createContact and updateContact take.
+var googlePersonWritable = []string{"addresses", "biographies", "birthdays", "clientData", "emailAddresses", "events", "imClients",
+	"memberships", "names", "nicknames", "organizations", "phoneNumbers", "relations", "urls"}
+
+// peopleWrite serves createContact, updateContact and deleteContact, and
+// the contact group writes. Called with p.mu held.
+func (p *googleProvider) peopleWrite(w http.ResponseWriter, req *http.Request, rest string, body map[string]any) {
+	if !p.contactsGranted {
+		googleProblem(w, http.StatusForbidden, "PERMISSION_DENIED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes.")
+		return
+	}
+	if len(p.peopleFailures) > 0 {
+		failure := p.peopleFailures[0]
+		p.peopleFailures = p.peopleFailures[1:]
+		googleProblem(w, failure.status, failure.reason, failure.reason, failure.message)
+		return
+	}
+	lose := p.loseAnswers > 0
+	if lose {
+		p.loseAnswers--
+	}
+	answer := func(person map[string]any) {
+		if lose {
+			googleProblem(w, http.StatusServiceUnavailable, "UNAVAILABLE", "UNAVAILABLE", "The service is currently unavailable.")
+			return
+		}
+		writeGoogleJSON(w, person)
+	}
+	notFound := func() {
+		googleProblem(w, http.StatusNotFound, "NOT_FOUND", "NOT_FOUND", "Requested entity was not found.")
+	}
+	switch {
+	case rest == "people:createContact" && req.Method == http.MethodPost:
+		p.createdPeople++
+		name := fmt.Sprintf("people/c9%03d", p.createdPeople)
+		person := &googleFakeContact{body: map[string]any{"resourceName": name}}
+		for _, field := range googlePersonWritable {
+			if value, ok := body[field]; ok {
+				person.body[field] = value
+			}
+		}
+		if _, ok := person.body["memberships"]; !ok {
+			person.body["memberships"] = []map[string]any{{"contactGroupMembership": map[string]any{"contactGroupResourceName": "contactGroups/myContacts"}}}
+		}
+		p.version++
+		person.version = p.version
+		p.stampPerson(name, person)
+		p.people[name] = person
+		answer(person.body)
+	case strings.HasSuffix(rest, ":updateContact") && req.Method == http.MethodPatch:
+		name := strings.TrimSuffix(rest, ":updateContact")
+		person := p.people[name]
+		if person == nil || person.deleted {
+			notFound()
+			return
+		}
+		if _, ok := body["metadata"]; !ok {
+			googleProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "INVALID_ARGUMENT", "Request person.metadata.sources must be specified.")
+			return
+		}
+		if body["etag"] != person.body["etag"] {
+			googleProblem(w, http.StatusBadRequest, "FAILED_PRECONDITION", "failedPrecondition",
+				"Request person.etag is different than the current person.etag. Clear local cache and get the latest person.")
+			return
+		}
+		for _, field := range strings.Split(req.URL.Query().Get("updatePersonFields"), ",") {
+			if !slices.Contains(googlePersonWritable, field) {
+				googleProblem(w, http.StatusBadRequest, "INVALID_ARGUMENT", "INVALID_ARGUMENT", "Invalid updatePersonFields: "+field)
+				return
+			}
+			if value, ok := body[field]; ok {
+				person.body[field] = value
+			} else {
+				delete(person.body, field)
+			}
+		}
+		p.version++
+		person.version = p.version
+		if renamed := p.renames[name]; renamed != "" {
+			delete(p.renames, name)
+			p.people[name] = &googleFakeContact{body: map[string]any{"resourceName": name}, version: p.version, deleted: true}
+			p.people[renamed], person.body["resourceName"], name = person, renamed, renamed
+		}
+		p.stampPerson(name, person)
+		answer(person.body)
+	case strings.HasSuffix(rest, ":deleteContact") && req.Method == http.MethodDelete:
+		name := strings.TrimSuffix(rest, ":deleteContact")
+		person := p.people[name]
+		if person == nil || person.deleted {
+			notFound()
+			return
+		}
+		p.version++
+		person.deleted, person.version = true, p.version
+		answer(map[string]any{})
+	default:
+		if !p.groupWrite(w, req, rest, body, answer) {
+			googleError(w, http.StatusNotFound, "Not Found")
+		}
+	}
 }

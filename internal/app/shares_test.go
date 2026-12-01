@@ -388,6 +388,8 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 
 	// External move with temporary disappearance: immediately returns 404 while missing,
 	// then resumes under the new name after reconciliation matches content hash.
+	// The item stays missing, not deleted, until the test brings its bytes back.
+	f.ti.Instance.Drive().SetLocalMissingGrace(driveMissingHeld)
 	detached := filepath.Join(t.TempDir(), "moved-out.txt")
 	if err := os.Rename(filepath.Join(root, "Files", "Project", "Spec-v2.txt"), detached); err != nil {
 		t.Fatal(err)
@@ -398,14 +400,22 @@ func TestShareLinksPreservedAcrossReplaceAndMovesAndRevokedOnTrashAndDelete(t *t
 		return getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID).Status == shares.StatusTargetMissing
 	})
 	// Re-create with same bytes in Project folder within grace window -> reconciled by size+hash.
-	driveFixtureFile(t, filepath.Join(root, "Files", "Project", "Spec-v3.txt"), []byte("version two updated"))
+	// Write the copy outside Drive and rename it in whole: a scan that saw the
+	// file created but still empty would index it as a new item.
+	copied := filepath.Join(filepath.Dir(detached), "copied.txt")
+	driveFixtureFile(t, copied, []byte("version two updated"))
+	if err := os.Rename(copied, filepath.Join(root, "Files", "Project", "Spec-v3.txt")); err != nil {
+		t.Fatal(err)
+	}
 	eventuallyDrive(t, "matched external move restores share link", func() bool {
 		got := getShareLinkForTest(t, f.ti, f.aliceCookie, link.ID)
 		if got.Status == shares.StatusRevoked {
-			t.Fatalf("grace window expired before a scan matched the external move: %+v", got)
+			t.Fatalf("a scan deleted the missing item inside its held grace window: %+v", got)
 		}
 		return got.Status == shares.StatusActive
 	})
+	// The final deletion below needs the real window to run out.
+	f.ti.Instance.Drive().SetLocalMissingGrace(drive.LocalMissingGrace)
 	res, raw = doJSONReq(t, f.ti, http.MethodGet, "/api/v1/public/shares/"+token, nil, nil, nil)
 	assertAccountStatus(t, res, raw, http.StatusOK, "")
 	if pub := decodeIsolation[shares.PublicShare](t, raw); pub.Name != "Spec-v3.txt" {

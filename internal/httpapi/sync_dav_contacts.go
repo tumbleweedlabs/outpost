@@ -336,8 +336,17 @@ func applyRemoteCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries,
 		if err != nil {
 			return false, err
 		}
-	} else if person, err = replaceContactCard(ctx, deps, q, person, entry.Card); err != nil {
-		return false, err
+	} else {
+		if providersync.GoogleCardResource(object.Data) != "" {
+			// Google has no field for some vCard properties; the Contact
+			// keeps its own.
+			if kept, err := contacts.InspectDAV(providersync.KeepUnmappedProperties(entry.Card, person.Card)); err == nil {
+				entry = kept
+			}
+		}
+		if person, err = replaceContactCard(ctx, deps, q, person, entry.Card); err != nil {
+			return false, err
+		}
 	}
 	attached[person.ID] = true
 	record.Kind, record.ContactID = "contact", sql.NullString{String: person.ID, Valid: true}

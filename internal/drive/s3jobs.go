@@ -170,7 +170,7 @@ func (s *Service) QueueS3Mutation(ctx context.Context, workspaceID string, req S
 		return "", ErrReadOnly
 	}
 	m := &storageMutation{workspaceID: workspaceID, queries: s.store.Queries(), s3: &s3Mutation{
-		target: target, client: s.newS3Client(target.cfg),
+		target: target, client: s.s3WriteClient(target),
 	}}
 	plans, err := s.planS3Mutation(ctx, m, req)
 	if err != nil {

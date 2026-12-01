@@ -30,7 +30,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   await expect(accounts.getByLabel('App password')).toHaveCount(0);
 
   // Admin: Google's endpoints, the Calendar scope and the Contacts scope are filled in.
-  const scopes = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly';
+  const scopes = 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts';
   const oauth = page.getByRole('region', { name: 'Provider sign-in (OAuth)' });
   await oauth.getByRole('button', { name: 'Add OAuth application' }).click();
   await oauth.getByRole('radio', { name: 'Google' }).check();
@@ -38,7 +38,7 @@ test('sets up Google sign-in, handles a cancelled sign-in, and connects Google C
   await expect(oauth.getByLabel('Authorization URL')).toHaveValue('https://accounts.google.com/o/oauth2/v2/auth');
   await expect(oauth.getByLabel('Token URL')).toHaveValue('https://oauth2.googleapis.com/token');
   await expect(oauth.getByLabel('Scopes')).toHaveValue(scopes);
-  await expect(oauth.getByText('Keep contacts.readonly to offer Google Contacts.')).toBeVisible();
+  await expect(oauth.getByText('Keep contacts to offer Google Contacts', { exact: false })).toBeVisible();
   await oauth.getByLabel('Client ID').fill('outpost-google.apps.googleusercontent.com');
   await oauth.getByLabel('Client secret').fill('google smoke secret');
   await oauth.getByRole('button', { name: 'Save OAuth application' }).click();

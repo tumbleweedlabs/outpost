@@ -1,0 +1,10 @@
+{
+  "contactGroups": [
+    {"resourceName": "contactGroups/5a1b", "etag": "YJ0ZjRsGc9Q=", "metadata": {"updateTime": "2027-01-20T12:00:00.000Z"}, "groupType": "USER_CONTACT_GROUP", "name": "Book club", "formattedName": "Book club"},
+    {"resourceName": "contactGroups/2f9e0c1a8b7d6e5f", "etag": "Qm9va0NsdWIx", "metadata": {"updateTime": "2027-02-03T09:00:00.000Z"}, "groupType": "USER_CONTACT_GROUP", "name": "Locals", "formattedName": "Locals",
+     "clientData": [{"key": "outpost-uid", "value": "urn:uuid:4b0c6a1e-2d3f-4e5a-9b8c-7d6e5f4a3b2c"}]},
+    {"resourceName": "contactGroups/myContacts", "etag": "Hr7dF0TFnmE=", "groupType": "SYSTEM_CONTACT_GROUP", "name": "myContacts", "formattedName": "My Contacts"}
+  ],
+  "totalItems": 3,
+  "nextSyncToken": "EM3e0o6sMx"
+}

@@ -180,7 +180,8 @@ func runDAVJob(ctx context.Context, deps Dependencies, rc jobs.RunContext) error
 		if current.Kind == googleKind {
 			fetchErr = session.doGoogle(ctx, func(client *providersync.GoogleClient) error {
 				var err error
-				fetched, err = fetchGoogleCollections(ctx, deps, client, googleAppAsksForContacts(session.app.Scopes), snapshot, known)
+				fetched, err = fetchGoogleCollections(ctx, deps, client, googleAppAsksForContacts(session.app.Scopes),
+					providersync.GoogleGrantContactWrites(session.credential.Scope), snapshot, known)
 				if err != nil {
 					return err
 				}

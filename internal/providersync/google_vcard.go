@@ -21,6 +21,21 @@ func GoogleUID(resourceName string) string {
 	return "urn:uuid:" + uuid.NewSHA1(googleUIDSpace, []byte(resourceName)).String()
 }
 
+// GoogleResourceProperty names the Google contact or contact group a card
+// mirrors. Only cards built from Google carry it.
+const GoogleResourceProperty = "X-GOOGLE-RESOURCE"
+
+// GoogleCardResource is the Google resource name a card mirrors, or empty
+// for a card that does not come from Google.
+func GoogleCardResource(card string) string {
+	for line := range strings.SplitSeq(card, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), GoogleResourceProperty+":"); ok {
+			return rest
+		}
+	}
+	return ""
+}
+
 // GoogleCards maps an account's contacts and groups to canonical vCards keyed
 // by href under people, the People API address. Contacts become vCard 4.0
 // cards that keep every group membership as an X-GOOGLE-GROUP resource
@@ -45,7 +60,7 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 	members := make(map[string][]string)
 	objects := make([]Object, 0, len(contacts)+len(userGroups))
 	for _, contact := range contacts {
-		uid := GoogleUID(contact.ResourceName)
+		uid := contact.UID()
 		for _, membership := range contact.Memberships {
 			if _, ok := userGroups[membership.Group()]; ok && !slices.Contains(members[membership.Group()], uid) {
 				members[membership.Group()] = append(members[membership.Group()], uid)
@@ -64,6 +79,17 @@ func GoogleCards(people string, contacts []GoogleContact, groups []GoogleContact
 	return objects
 }
 
+// GoogleGroupCard is the card of one of the User's groups with the given
+// member UIDs, as GoogleCards builds it.
+func GoogleGroupCard(people string, group GoogleContactGroup, members []string) Object {
+	return googleCardObject(people+group.ResourceName, googleGroupCard(group, slices.Clone(members)))
+}
+
+// GoogleContactCard is the card of one contact, as GoogleCards builds it.
+func GoogleContactCard(people string, contact GoogleContact) Object {
+	return googleCardObject(people+contact.ResourceName, googleContactCard(contact, contact.UID()))
+}
+
 func googleCardObject(href, data string) Object {
 	sum := sha256.Sum256([]byte(data))
 	return Object{Href: href, ETag: `"` + hex.EncodeToString(sum[:16]) + `"`, Data: data}
@@ -74,14 +100,14 @@ func googleGroupCard(group GoogleContactGroup, members []string) string {
 	var out strings.Builder
 	out.WriteString("BEGIN:VCARD\r\nVERSION:3.0\r\n")
 	name := escapeText(truncateRunes(group.DisplayName(), 128))
-	writeICalLine(&out, "UID:"+GoogleUID(group.ResourceName))
+	writeICalLine(&out, "UID:"+group.UID())
 	writeICalLine(&out, "FN:"+name)
 	writeICalLine(&out, "N:"+name+";;;;")
 	out.WriteString("X-ADDRESSBOOKSERVER-KIND:group\r\n")
 	for _, uid := range members {
 		writeICalLine(&out, "X-ADDRESSBOOKSERVER-MEMBER:"+uid)
 	}
-	writeICalLine(&out, "X-GOOGLE-RESOURCE:"+escapeText(group.ResourceName))
+	writeICalLine(&out, GoogleResourceProperty+":"+escapeText(group.ResourceName))
 	out.WriteString("END:VCARD\r\n")
 	return out.String()
 }
@@ -265,7 +291,7 @@ func googleContactCard(contact GoogleContact, uid string) string {
 			w.line("X-GOOGLE-GROUP:" + escapeText(group))
 		}
 	}
-	w.line("X-GOOGLE-RESOURCE:" + escapeText(contact.ResourceName))
+	w.line(GoogleResourceProperty + ":" + escapeText(contact.ResourceName))
 	if contact.Metadata != nil {
 		for _, source := range contact.Metadata.Sources {
 			if source.Type == "CONTACT" && source.UpdateTime != "" {

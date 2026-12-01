@@ -65,6 +65,9 @@ ORDER BY sc.id;
 -- name: ListGoogleContacts :many
 SELECT * FROM google_contacts WHERE collection_id = ? ORDER BY resource_name;
 
+-- name: GetGoogleContact :one
+SELECT * FROM google_contacts WHERE collection_id = ? AND resource_name = ?;
+
 -- name: UpsertGoogleContact :exec
 INSERT INTO google_contacts (collection_id, resource_name, data) VALUES (?, ?, ?)
 ON CONFLICT (collection_id, resource_name) DO UPDATE SET data = excluded.data;

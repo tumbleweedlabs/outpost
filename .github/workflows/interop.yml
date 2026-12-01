@@ -4,13 +4,12 @@ name: DAV interop
 # "DAV interop"): the sync client against a pinned Radicale server, and the
 # embedded DAV server against the vdirsyncer client. The required go and
 # contract checks never run this; it is not a required check and
-# blocks no merge. It runs every night on master, on release tags, by hand,
-# and on a pull request labeled "interop" (for protocol-heavy changes): when
-# the label is added, and on every push while it stays.
+# blocks no merge. It runs on release tags, by hand, and on a pull request
+# labeled "interop": when the label is added, and on every push while it
+# stays. Nothing runs it on a schedule. A spec that touches sync or DAV server
+# code runs make test-interop locally before its PR opens, or labels the PR
+# (AGENTS.md, "Testing").
 on:
-  schedule:
-    # 11:23 UTC (03:23 Pacific). The checks take a few minutes.
-    - cron: "23 11 * * *"
   push:
     tags: ["v*"]
   workflow_dispatch:

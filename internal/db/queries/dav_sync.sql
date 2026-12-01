@@ -269,9 +269,11 @@ ON CONFLICT (collection_id, href) DO UPDATE SET item_kind = excluded.item_kind, 
     summary = excluded.summary, revision = dav_pushes.revision + 1, attempts = 0, overrides = 0, error = '',
     next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
 
+-- Contacts go before Contact Groups, so a group's new members exist on the
+-- provider when the group reaches it.
 -- name: NextDuePush :one
 SELECT * FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?
-ORDER BY updated_at, collection_id, href LIMIT 1;
+ORDER BY item_kind = 'group', updated_at, collection_id, href LIMIT 1;
 
 -- name: ListDueDAVPushes :many
 SELECT * FROM dav_pushes WHERE connection_id = ? AND next_attempt_at <= ?;
@@ -287,6 +289,15 @@ DELETE FROM dav_pushes WHERE collection_id = ? AND href = ?;
 
 -- name: DeleteDAVPushRevision :execrows
 DELETE FROM dav_pushes WHERE collection_id = ? AND href = ? AND revision = ?;
+
+-- name: MoveDAVPush :execrows
+-- Moves a change to the member URL its provider assigned. A change already
+-- queued there stays, and the moved one is dropped: no row moves.
+UPDATE OR IGNORE dav_pushes SET href = sqlc.arg(new_href)
+WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(old_href);
+
+-- name: MarkDAVPushCreateSent :exec
+UPDATE dav_pushes SET create_sent = TRUE WHERE collection_id = ? AND href = ?;
 
 -- name: RebaseDAVPush :exec
 UPDATE dav_pushes SET base_etag = ?, attempts = 0, error = '' WHERE collection_id = ? AND href = ?;

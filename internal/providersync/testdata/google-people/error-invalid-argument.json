@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": 400,
+    "message": "Invalid person.email_addresses[1].value: not a valid email address.",
+    "status": "INVALID_ARGUMENT"
+  }
+}

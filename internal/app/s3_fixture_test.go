@@ -36,7 +36,10 @@ type fakeS3Server struct {
 	listFail              int
 	beforeWrite           map[string]func()
 	writeFailure          map[string]int
+	writeFailOnce         map[string]int
 	ignoreWriteConditions bool
+	refuseConditions      bool
+	conditionalRefusals   int
 	listStarted           chan struct{}
 	listRelease           chan struct{}
 	getStarted            chan struct{}
@@ -127,6 +130,22 @@ func (f *fakeS3Server) IgnoreWriteConditions() {
 	f.ignoreWriteConditions = true
 }
 
+// RefuseConditionalWrites makes the server answer any PUT or DELETE that
+// carries If-Match or If-None-Match with 501 NotImplemented, as Backblaze B2
+// does. Unconditional writes and conditional reads still work.
+func (f *fakeS3Server) RefuseConditionalWrites() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuseConditions = true
+}
+
+// ConditionalRefusals counts writes refused by RefuseConditionalWrites.
+func (f *fakeS3Server) ConditionalRefusals() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conditionalRefusals
+}
+
 func (f *fakeS3Server) FailWrite(method, key string, status int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -134,6 +153,18 @@ func (f *fakeS3Server) FailWrite(method, key string, status int) {
 		f.writeFailure = make(map[string]int)
 	}
 	f.writeFailure[method+" "+key] = status
+}
+
+// FailWriteOnce answers the next matching write that reaches storage (not one
+// refused by RefuseConditionalWrites) with status, then serves writes again.
+// key "*" matches any key.
+func (f *fakeS3Server) FailWriteOnce(method, key string, status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.writeFailOnce == nil {
+		f.writeFailOnce = make(map[string]int)
+	}
+	f.writeFailOnce[method+" "+key] = status
 }
 
 func (f *fakeS3Server) BeforeWrite(method, key string, run func()) {
@@ -430,8 +461,24 @@ func (f *fakeS3Server) serveWrite(w http.ResponseWriter, r *http.Request, bucket
 	if failure == 0 {
 		failure = f.writeFailure[r.Method+" *"]
 	}
-	delete(f.beforeWrite, requestKey)
+	refuse := f.refuseConditions && (r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "")
+	if refuse {
+		f.conditionalRefusals++
+	} else {
+		delete(f.beforeWrite, requestKey)
+		for _, once := range []string{requestKey, r.Method + " *"} {
+			if status := f.writeFailOnce[once]; status != 0 && failure == 0 {
+				failure = status
+				delete(f.writeFailOnce, once)
+			}
+		}
+	}
 	f.mu.Unlock()
+	if refuse {
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = io.WriteString(w, "<Error><Code>NotImplemented</Code><Message>A header you provided implies functionality that is not implemented</Message></Error>")
+		return
+	}
 	if before != nil {
 		before()
 	}

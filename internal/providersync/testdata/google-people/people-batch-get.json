@@ -1,0 +1,202 @@
+{
+ "responses": [
+  {
+   "httpStatusCode": 200,
+   "requestedResourceName": "people/c1001",
+   "person": {
+    "resourceName": "people/c1001",
+    "etag": "%EgcBAgMJLjc9GgECIgxBZGFFdGFnMQ==",
+    "metadata": {
+     "sources": [
+      {
+       "type": "CONTACT",
+       "id": "c1001",
+       "etag": "#AdaSource1",
+       "updateTime": "2027-02-01T08:30:00.000Z"
+      }
+     ],
+     "objectType": "PERSON"
+    },
+    "names": [
+     {
+      "metadata": {
+       "primary": true,
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "displayName": "Ada Lovelace",
+      "displayNameLastFirst": "Lovelace, Ada",
+      "givenName": "Ada",
+      "familyName": "Lovelace",
+      "phoneticGivenName": "AY-da"
+     }
+    ],
+    "emailAddresses": [
+     {
+      "metadata": {
+       "primary": true,
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "value": "ada@example.test",
+      "type": "work",
+      "formattedType": "Work",
+      "displayName": "Countess"
+     },
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "value": "",
+      "type": "home"
+     }
+    ],
+    "phoneNumbers": [
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "value": "+44 20 7946 0000",
+      "canonicalForm": "+442079460000",
+      "type": "mobile",
+      "formattedType": "Mobile"
+     }
+    ],
+    "photos": [
+     {
+      "metadata": {
+       "primary": true
+      },
+      "url": "https://lh3.googleusercontent.com/contacts/ada"
+     }
+    ],
+    "memberships": [
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "contactGroupMembership": {
+       "contactGroupId": "myContacts",
+       "contactGroupResourceName": "contactGroups/myContacts"
+      }
+     },
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "contactGroupMembership": {
+       "contactGroupId": "5a1b",
+       "contactGroupResourceName": "contactGroups/5a1b"
+      }
+     },
+     {
+      "metadata": {
+       "source": {
+        "type": "DOMAIN_PROFILE",
+        "id": "d1"
+       }
+      },
+      "domainMembership": {
+       "inViewerDomain": true
+      }
+     }
+    ],
+    "clientData": [
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c1001"
+       }
+      },
+      "key": "other-app",
+      "value": "keep me"
+     }
+    ]
+   }
+  },
+  {
+   "httpStatusCode": 200,
+   "requestedResourceName": "people/c2002",
+   "person": {
+    "resourceName": "people/c2002",
+    "etag": "%EgcBAgMJLjc9GgECIgxHcmFjZUV0YWcx",
+    "metadata": {
+     "sources": [
+      {
+       "type": "CONTACT",
+       "id": "c2002",
+       "etag": "#GraceSource1",
+       "updateTime": "2027-02-03T09:00:00.000Z"
+      }
+     ],
+     "objectType": "PERSON"
+    },
+    "names": [
+     {
+      "metadata": {
+       "primary": true,
+       "source": {
+        "type": "CONTACT",
+        "id": "c2002"
+       }
+      },
+      "displayName": "Grace Hopper",
+      "givenName": "Grace",
+      "familyName": "Hopper"
+     }
+    ],
+    "memberships": [
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c2002"
+       }
+      },
+      "contactGroupMembership": {
+       "contactGroupId": "myContacts",
+       "contactGroupResourceName": "contactGroups/myContacts"
+      }
+     }
+    ],
+    "clientData": [
+     {
+      "metadata": {
+       "source": {
+        "type": "CONTACT",
+        "id": "c2002"
+       }
+      },
+      "key": "outpost-uid",
+      "value": "urn:uuid:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"
+     }
+    ]
+   }
+  },
+  {
+   "httpStatusCode": 404,
+   "requestedResourceName": "people/c4040",
+   "status": {
+    "code": 5,
+    "message": "Requested entity was not found."
+   }
+  }
+ ]
+}

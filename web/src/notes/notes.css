@@ -1,4 +1,6 @@
-@layer components {
+@reference "../styles.css";
+
+@layer components.notes {
   .notes-sidebar {
     @apply grid content-start gap-3;
   }
@@ -130,6 +132,12 @@
 
   .notes-pin[aria-pressed="true"] {
     color: var(--accent-text);
+  }
+
+  /* The shared .icon-button:hover colour no longer reaches a pinned note's
+     button, because this sublayer outranks the shared one. */
+  .notes-pin[aria-pressed="true"]:hover {
+    color: var(--text-primary);
   }
 
   @media (hover: hover) {

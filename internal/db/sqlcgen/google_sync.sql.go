@@ -109,6 +109,22 @@ func (q *Queries) GetGoogleChannel(ctx context.Context, id string) (GoogleCalend
 	return i, err
 }
 
+const getGoogleContact = `-- name: GetGoogleContact :one
+SELECT collection_id, resource_name, data FROM google_contacts WHERE collection_id = ? AND resource_name = ?
+`
+
+type GetGoogleContactParams struct {
+	CollectionID string `json:"collection_id"`
+	ResourceName string `json:"resource_name"`
+}
+
+func (q *Queries) GetGoogleContact(ctx context.Context, arg GetGoogleContactParams) (GoogleContact, error) {
+	row := q.db.QueryRowContext(ctx, getGoogleContact, arg.CollectionID, arg.ResourceName)
+	var i GoogleContact
+	err := row.Scan(&i.CollectionID, &i.ResourceName, &i.Data)
+	return i, err
+}
+
 const getGoogleItem = `-- name: GetGoogleItem :one
 SELECT collection_id, google_id, ical_uid, data FROM google_calendar_items WHERE collection_id = ? AND google_id = ?
 `

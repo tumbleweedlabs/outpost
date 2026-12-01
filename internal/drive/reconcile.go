@@ -30,6 +30,21 @@ const (
 	missingRetry      = time.Second
 )
 
+// SetLocalMissingGrace replaces LocalMissingGrace for later local scans; a
+// scan already running may use either value. Tests use it to hold an item
+// missing for as long as a step needs, where the real window would race the
+// clock. Zero or less restores LocalMissingGrace.
+func (s *Service) SetLocalMissingGrace(grace time.Duration) {
+	s.localMissingGrace.Store(int64(max(grace, 0)))
+}
+
+func (s *Service) missingGrace() time.Duration {
+	if grace := time.Duration(s.localMissingGrace.Load()); grace > 0 {
+		return grace
+	}
+	return LocalMissingGrace
+}
+
 type scanOutcome struct {
 	retryAt      time.Time
 	partial      bool
@@ -110,7 +125,7 @@ func (s *Service) scan(ctx context.Context, root *os.Root, workspaceID string, s
 	}
 
 	now := time.Now()
-	outcome, err = s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, LocalMissingGrace)
+	outcome, err = s.reconcileItems(ctx, workspaceID, rows, seen, skipped, started, now, s.missingGrace())
 	if err != nil {
 		return outcome, err
 	}

@@ -177,6 +177,12 @@ type pushResult struct {
 	// and whether any request of a multi-request change already landed.
 	google   *googleItemUpdate
 	progress bool
+	// Google Contacts only: the stored contacts after the change, the member
+	// URL Google gave a new Contact, and whether the local card should show
+	// Google's copy, remote, once the change is recorded.
+	googleContacts *googleContactUpdate
+	href           string
+	mirror         bool
 }
 
 // pushDAV uploads the connection's due local changes one at a time. Each
@@ -210,9 +216,14 @@ func pushDAV(ctx context.Context, deps Dependencies, job jobs.Job, session *davS
 			return err
 		}
 		var result pushResult
-		if session.row.Kind == googleKind {
+		switch {
+		case session.row.Kind == googleKind && push.ItemKind == itemContact:
+			result = sendGoogleContactPush(ctx, deps, session, collection, push)
+		case session.row.Kind == googleKind && push.ItemKind == itemGroup:
+			result = sendGoogleGroupPush(ctx, deps, session, collection, push)
+		case session.row.Kind == googleKind:
 			result = sendGooglePush(ctx, deps, session, collection, push)
-		} else {
+		default:
 			result = sendPush(ctx, session, collection, push)
 		}
 		if errors.Is(result.err, providersync.ErrUnauthorized) || errors.Is(result.err, providersync.ErrOutOfScope) {
@@ -290,6 +301,37 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 			return err
 		}
 	}
+	if result.googleContacts != nil {
+		if err := applyGoogleContacts(ctx, q, collection.ID, *result.googleContacts); err != nil {
+			return err
+		}
+	}
+	if result.href != "" && result.href != sent.Href {
+		// A new, renamed or recreated Contact is named by the resource
+		// Google gave it. A change already queued under that name stays and
+		// moves onto this one's result; the moved change is dropped.
+		moved, err := q.MoveDAVPush(ctx, sqlcgen.MoveDAVPushParams{NewHref: result.href, CollectionID: collection.ID, OldHref: sent.Href})
+		if err != nil {
+			return err
+		}
+		if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+			return err
+		}
+		// A renamed or recreated contact leaves its old member behind.
+		if err := q.DeleteDAVCard(ctx, sqlcgen.DeleteDAVCardParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
+			return err
+		}
+		sent.Href = result.href
+		// Only the moved change is based on the copy the sync attached. A
+		// change that was already waiting there keeps the version it was
+		// queued against, so a change made on Google since still conflicts.
+		if errors.Is(result.err, errPushMoved) {
+			if moved == 0 {
+				return nil
+			}
+			return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: result.etag, CollectionID: collection.ID, Href: sent.Href})
+		}
+	}
 	var rejected providersync.RejectedError
 	switch {
 	case result.err == nil:
@@ -297,7 +339,13 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		if etag == "" && result.remote != nil {
 			etag = result.remote.ETag
 		}
-		return recordUploaded(ctx, deps, q, collection, sent, etag)
+		if err := recordUploaded(ctx, deps, q, collection, sent, etag); err != nil {
+			return err
+		}
+		if result.mirror && result.remote != nil {
+			return mirrorGoogleCard(ctx, deps, q, collection, sent, *result.remote)
+		}
+		return nil
 	case errors.Is(result.err, providersync.ErrPrecondition):
 		switch {
 		case sent.Op == pushDelete && result.remote == nil:
@@ -330,10 +378,17 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 }
 
 // recordPartialPush moves a change that partly reached Google onto the
-// version those requests produced, so the stored pieces, the object version
-// and the queued change agree for the retry.
+// version those requests produced, so the stored pieces or card, the object
+// version and the queued change agree for the retry.
 func recordPartialPush(ctx context.Context, q *sqlcgen.Queries, collection sqlcgen.DavCollection, sent sqlcgen.DavPush, etag string) error {
-	if etag == "" {
+	if isCard(sent.ItemKind) {
+		// A Contact Group reached Google, but not all of its change did.
+		if sent.Op == pushPut {
+			if _, err := recordCardUploaded(ctx, q, collection, sent, etag); err != nil {
+				return err
+			}
+		}
+	} else if etag == "" {
 		if err := q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
 			return err
 		}
@@ -365,7 +420,7 @@ func recordUploaded(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 	// itemID is the local item that mirrors the uploaded copy, if any.
 	var itemID string
 	switch {
-	case sent.ItemKind != itemEvent && sent.ItemKind != "":
+	case isCard(sent.ItemKind):
 		itemID, err = recordCardUploaded(ctx, q, collection, sent, etag)
 	case sent.Op == pushDelete:
 		err = q.DeleteDAVObject(ctx, sqlcgen.DeleteDAVObjectParams{CollectionID: collection.ID, Href: sent.Href})
@@ -431,7 +486,7 @@ func keepRemote(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		}
 		review = policy != policyRemoteWins
 	}
-	if sent.ItemKind != itemEvent && sent.ItemKind != "" {
+	if isCard(sent.ItemKind) {
 		return keepRemoteCard(ctx, deps, q, collection, sent, remote, reason, detail, review)
 	}
 	calendarID := collection.CalendarID.String
@@ -532,7 +587,7 @@ func keepLocal(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, colle
 	if err != nil || davReadOnly(collection, connectionReadOnly) {
 		return false, err
 	}
-	card := sent.ItemKind != itemEvent && sent.ItemKind != ""
+	card := isCard(sent.ItemKind)
 	remoteRaw, etag := "", ""
 	if remote != nil {
 		remoteRaw, etag = calendar.NormalizeRemote(remote.Data), remote.ETag

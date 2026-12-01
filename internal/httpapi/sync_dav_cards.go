@@ -24,7 +24,14 @@ const (
 	itemGroup   = "group"
 )
 
-// cardTarget is the followed collection behind a synced Address Book.
+// isCard reports whether a queued change carries a Contact or Contact Group
+// card rather than an event, which an older change names with no kind.
+func isCard(kind string) bool {
+	return kind != itemEvent && kind != ""
+}
+
+// cardTarget is the followed collection behind a synced Address Book, whose
+// card changes go to its provider.
 func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID string) (sqlcgen.DavCollection, bool, error) {
 	if off, _ := ctx.Value(davPushOff{}).(bool); off {
 		return sqlcgen.DavCollection{}, false, nil
@@ -38,13 +45,7 @@ func cardTarget(ctx context.Context, q *sqlcgen.Queries, workspace, bookID strin
 	if err != nil {
 		return collection, false, err
 	}
-	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: workspace, ID: collection.ConnectionID})
-	if err != nil {
-		return collection, false, err
-	}
-	// Google Contacts is a read-only mirror: even though Google Calendars
-	// take edits, no card change is ever sent to Google.
-	return collection, kind != googleKind, nil
+	return collection, true, nil
 }
 
 // davCard is one Contact or Contact Group as the queue sees it.
@@ -118,7 +119,15 @@ func noteCardDelete(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, 
 		return err
 	}
 	if etag == "" && !known {
-		return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: href})
+		pending, err := q.GetDAVPush(ctx, sqlcgen.GetDAVPushParams{CollectionID: collection.ID, Href: href})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !pending.CreateSent) {
+			return q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: href})
+		}
+		if err != nil {
+			return err
+		}
+		// A create was sent and its answer lost: the contact may be on the
+		// provider, so the change becomes its deletion.
 	}
 	if item.card == "" {
 		// Bulk actions drop large cards; the conflict copy needs the card.
@@ -235,6 +244,9 @@ func cardSummary(raw string) string {
 func sameRemote(kind, remote, sent string) bool {
 	if kind == itemEvent {
 		return calendar.SameRemote(remote, sent)
+	}
+	if kind == itemGroup && strings.HasPrefix(providersync.GoogleCardResource(remote), "contactGroups/") {
+		return sameGoogleGroup(remote, sent)
 	}
 	return contacts.SameRemote(remote, sent)
 }

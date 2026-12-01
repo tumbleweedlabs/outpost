@@ -40,7 +40,39 @@ check-licenses:
 	CGO_ENABLED=0 GOFLAGS=-tags=webui go run github.com/google/go-licenses/v2@v2.0.1 check --allowed_licenses=$(GO_LICENSES) ./cmd/outpost
 	npm --prefix web run check:licenses
 
-.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests preflight
+.PHONY: dev dev-snapshot dev-restore dev-snapshots dev-install dev-uninstall dev-logs dev-address
+
+# The live development Instance: the Go backend and Vite behind one address,
+# with no Docker. UI edits hot-reload and Go edits restart the backend. Its
+# settings are the OUTPOST_DEV_* variables (`go run ./cmd/outpost-dev help`).
+dev:
+	@go build -o bin/outpost-dev ./cmd/outpost-dev && exec bin/outpost-dev run
+
+# Copies of the dev data. `make dev-restore SNAPSHOT=<name>` picks one;
+# without a name it restores the newest.
+dev-snapshot:
+	go run ./cmd/outpost-dev snapshot
+
+dev-restore:
+	go run ./cmd/outpost-dev restore $(SNAPSHOT)
+
+dev-snapshots:
+	go run ./cmd/outpost-dev snapshots
+
+# macOS: start the live Instance at login from this checkout and keep it running.
+dev-install:
+	go run ./cmd/outpost-dev install
+
+dev-uninstall:
+	go run ./cmd/outpost-dev uninstall
+
+dev-logs:
+	tail -n 200 -f "$${OUTPOST_DEV_DATA_DIR:-$$HOME/outpost-dev-data}/.dev/dev.log"
+
+dev-address:
+	@go run ./cmd/outpost-dev address
+
+.PHONY: preflight-setup ci-go ci-contract test-interop interop-setup check-land-group check-renumber-migrations check-interop-scripts check-new-tests test-check-new-tests test-clean-worktrees preflight
 
 # Set PLAYWRIGHT_INSTALL_FLAGS=--with-deps on Linux hosts that need Chromium system libraries.
 preflight-setup:
@@ -51,7 +83,7 @@ preflight-setup:
 # Stream test events and give Go time to print timeout stacks before CI cancels the job.
 # internal/app takes about 11 minutes, over 15 under heavy load; 30m leaves room.
 # The interop vet only type-checks the real-server tests, so a renamed helper
-# breaks this pass instead of the nightly run.
+# breaks this pass instead of the interop run.
 ci-go:
 	go vet ./...
 	go vet -tags=interop $(INTEROP_PACKAGES)
@@ -89,6 +121,10 @@ check-new-tests:
 test-check-new-tests:
 	scripts/check-new-tests.test.sh
 
+# Lints scripts/clean-worktrees and runs it against throwaway repositories.
+test-clean-worktrees:
+	scripts/clean-worktrees.test.sh
+
 # Lints the interop scripts. CI requires shellcheck.
 check-interop-scripts:
 	@if command -v shellcheck >/dev/null 2>&1; then \
@@ -109,4 +145,4 @@ ci-contract:
 	$(MAKE) check-licenses
 	npm --prefix web run test:e2e
 
-preflight: ci-go ci-contract test-check-new-tests
+preflight: ci-go ci-contract test-check-new-tests test-clean-worktrees

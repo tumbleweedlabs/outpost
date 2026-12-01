@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -77,6 +78,7 @@ type Service struct {
 	workspaceRoots sync.Map // Workspace ID -> SQLite-backed localDirectory
 	workspaceS3    sync.Map // Workspace ID -> SQLite-backed s3WorkspaceTarget
 	s3WriteChecks  sync.Map // s3WorkspaceTarget -> *s3WriteCheck
+	s3Locks        s3KeyLocks
 
 	storageUpdates   sync.Mutex // Serialize attachment overlap checks and binding publication.
 	mutationLocksMu  sync.Mutex
@@ -86,6 +88,8 @@ type Service struct {
 	unavailable      sync.Map // Workspace ID -> failed scan
 	notesUnavailable sync.Map // Workspace ID -> Notes provisioning message
 	indexing         sync.Map // Workspace ID -> pending scan
+
+	localMissingGrace atomic.Int64 // Nanoseconds; zero means LocalMissingGrace.
 
 	scanMu             sync.Mutex
 	scanCtx            context.Context
