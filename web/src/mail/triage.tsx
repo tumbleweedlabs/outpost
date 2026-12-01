@@ -1,4 +1,4 @@
-import { Archive, Flag, FlagOff, MailCheck, MailOpen, ShieldAlert, ShieldCheck, Trash2, X, XCircle } from 'lucide-react';
+import { Archive, Flag, FlagOff, FolderInput, MailCheck, MailOpen, ShieldAlert, ShieldCheck, Trash2, X, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { MailMessageAction } from './triage-api';
 import './triage.css';
@@ -163,12 +163,15 @@ export function MailBulkBar({
   pending,
   onAction,
   onClear,
+  onMove,
 }: {
   count: number;
   available: ReadonlySet<MailMessageAction>;
   pending: boolean;
   onAction: (action: MailMessageAction) => void;
   onClear: () => void;
+  /** Opens the folder picker (V). */
+  onMove?: () => void;
 }) {
   return (
     <div className="mail-bulk-bar" role="toolbar" aria-label="Selected messages" data-testid="mail-bulk-bar">
@@ -192,6 +195,18 @@ export function MailBulkBar({
               {b.icon}
             </button>
           ))}
+        {onMove && (
+          <button
+            type="button"
+            className="icon-button mail-action-btn"
+            aria-label="Move to folder"
+            title="Move to folder (V)"
+            aria-disabled={pending || undefined}
+            onClick={() => !pending && onMove()}
+          >
+            <FolderInput size={15} aria-hidden="true" />
+          </button>
+        )}
       </div>
       <span className="mail-bulk-sep" role="separator" aria-orientation="vertical" />
       <div className="mail-bulk-actions" role="group" aria-label="Mark">
