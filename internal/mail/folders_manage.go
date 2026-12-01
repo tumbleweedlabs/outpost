@@ -354,6 +354,9 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 	if err != nil {
 		return MailFolderResource{}, err
 	}
+	if err := s.refuseProtected(ctx, workspaceID, folder); err != nil {
+		return MailFolderResource{}, err
+	}
 	if _, err := cleanFolderName(newName, folder.Delimiter); err != nil {
 		return MailFolderResource{}, err
 	}
@@ -462,8 +465,11 @@ func (s *Service) RenameFolder(ctx context.Context, workspaceID, userID, folderI
 
 // DeleteFolder deletes an empty folder from the server and from Outpost.
 func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderID string) error {
-	acct, _, err := s.folderManageTarget(ctx, workspaceID, userID, "", folderID)
+	acct, folder, err := s.folderManageTarget(ctx, workspaceID, userID, "", folderID)
 	if err != nil {
+		return err
+	}
+	if err := s.refuseProtected(ctx, workspaceID, folder); err != nil {
 		return err
 	}
 	return s.withFolderSession(ctx, workspaceID, acct.ID, func(ctx context.Context, sess *triageSession) error {
@@ -537,6 +543,21 @@ func (s *Service) DeleteFolder(ctx context.Context, workspaceID, userID, folderI
 		s.notifyChanges(changes)
 		return nil
 	})
+}
+
+// refuseProtected refuses a special-use folder before any connection is
+// made; the check runs again on the connection, against current rows.
+func (s *Service) refuseProtected(ctx context.Context, workspaceID string, folder sqlcgen.MailFolder) error {
+	folders, err := s.store.Queries().ListMailFoldersForAccount(ctx, sqlcgen.ListMailFoldersForAccountParams{
+		WorkspaceID: workspaceID, MailAccountID: folder.MailAccountID,
+	})
+	if err != nil {
+		return err
+	}
+	if folderProtected(folder, folders) {
+		return ErrFolderProtected
+	}
+	return nil
 }
 
 func findFolder(folders []sqlcgen.MailFolder, folderID string) (sqlcgen.MailFolder, error) {

@@ -115,8 +115,13 @@
     color: var(--text-primary);
   }
 
+  /* Only an open menu sets display, so a closed popover keeps display: none. */
+  .mail-folder-menu:popover-open {
+    @apply flex flex-col;
+  }
+
   .mail-folder-menu {
-    @apply flex flex-col rounded-md p-1 text-sm;
+    @apply rounded-md p-1 text-sm;
     margin: 0;
     min-inline-size: 11rem;
     position-area: bottom span-left;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ChevronDown,
@@ -114,6 +114,10 @@ export function MailFolderTree({
   const tree = useMemo(() => buildFolderTree(folders), [folders]);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [dropID, setDropID] = useState<string | null>(null);
+  // Drag events cross the folder button's own children, and Chromium gives
+  // them no relatedTarget, so a count of enters minus leaves says when the
+  // pointer has really left the folder.
+  const dropDepth = useRef({ id: '', depth: 0 });
   const openForSelection = useMemo(() => ancestorIDs(folders, selectedID), [folders, selectedID]);
 
   const isExpanded = (id: string) => toggled[id] ?? openForSelection.has(id);
@@ -151,6 +155,8 @@ export function MailFolderTree({
                 onDragEnter={(e) => {
                   if (!takesDrop || !e.dataTransfer.types.includes(MAIL_ROWS_DRAG_TYPE)) return;
                   e.preventDefault();
+                  const d = dropDepth.current;
+                  dropDepth.current = { id: folder.id, depth: d.id === folder.id ? d.depth + 1 : 1 };
                   setDropID(folder.id);
                 }}
                 onDragOver={(e) => {
@@ -159,11 +165,14 @@ export function MailFolderTree({
                   e.dataTransfer.dropEffect = 'move';
                   if (dropID !== folder.id) setDropID(folder.id);
                 }}
-                onDragLeave={(e) => {
-                  if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-                  setDropID((cur) => (cur === folder.id ? null : cur));
+                onDragLeave={() => {
+                  const d = dropDepth.current;
+                  if (d.id !== folder.id) return;
+                  d.depth -= 1;
+                  if (d.depth <= 0) setDropID((cur) => (cur === folder.id ? null : cur));
                 }}
                 onDrop={(e) => {
+                  dropDepth.current = { id: '', depth: 0 };
                   setDropID(null);
                   if (!takesDrop || !e.dataTransfer.types.includes(MAIL_ROWS_DRAG_TYPE)) return;
                   e.preventDefault();
