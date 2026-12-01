@@ -9,7 +9,7 @@ import (
 
 func TestMergeNewestFirst(t *testing.T) {
 	row := func(id, at, thread string) sqlcgen.MailMessage {
-		return sqlcgen.MailMessage{ID: id, ReceivedAt: at, ThreadID: thread}
+		return sqlcgen.MailMessage{ID: id, ReceivedAt: at, SortAt: at, ThreadID: thread}
 	}
 	ids := func(rows []sqlcgen.MailMessage) []string {
 		var out []string

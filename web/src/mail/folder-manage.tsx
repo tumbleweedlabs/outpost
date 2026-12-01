@@ -214,7 +214,8 @@ export function MoveFolderPicker({
     const byID = new Map(folders.map((f) => [f.id, f]));
     const q = query.trim().toLocaleLowerCase();
     return folders
-      .filter((f) => f.account_id === oneAccount && f.selectable && f.id !== excludeFolderID)
+      // Snoozed takes mail only through Snooze, which sets when it comes back.
+      .filter((f) => f.account_id === oneAccount && f.selectable && f.id !== excludeFolderID && f.role !== 'snoozed')
       .map((f) => ({ folder: f, path: folderPath(f, byID) }))
       .filter((o) => !q || o.path.toLocaleLowerCase().includes(q))
       .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'base', numeric: true }));

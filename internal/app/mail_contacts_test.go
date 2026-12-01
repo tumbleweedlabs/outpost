@@ -315,6 +315,7 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 	alterOlder(`ALTER TABLE mail_messages ADD COLUMN modseq INTEGER NOT NULL DEFAULT 0`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN plain_text_default BOOLEAN NOT NULL DEFAULT FALSE`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN smtp_max_message_bytes INTEGER NOT NULL DEFAULT 0`)
+	undoSnooze := snoozeSchemaForOlderSync(alterOlder)
 	stream := openMailSSE(t, older, older.aliceCookie)
 	acct := createMailAccountHTTP(t, older, older.aliceCookie, map[string]any{
 		"name": "Work", "email": "alice@example.test",
@@ -335,6 +336,7 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 		older.alice.WorkspaceID, acct.ID, accepted, accepted, accepted, accepted); err != nil {
 		t.Fatal(err)
 	}
+	undoSnooze()
 	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN plain_text_default`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN smtp_max_message_bytes`)
