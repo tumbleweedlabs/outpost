@@ -68,8 +68,16 @@ type Service struct {
 	blobs         *BlobStore
 	testInFlight  sync.Map
 	flagSyncLocks sync.Map
+	// commandSlots holds each Mail Account's one command connection slot
+	// (connslot.go).
+	commandSlots sync.Map
+	// syncDirty marks accounts whose server reported a change while a sync
+	// was queued or running (connslot.go).
+	syncDirty sync.Map
 	// cache keeps blob eviction away from blobs in use.
 	cache blobCache
+	// idle holds each active account's IDLE connection on INBOX (idle.go).
+	idle *idleCoordinator
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.
@@ -82,7 +90,7 @@ func NewService(opts Options) (*Service, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{
+	s := &Service{
 		config:             opts.Config,
 		store:              opts.Store,
 		crypto:             opts.Crypto,
@@ -96,7 +104,9 @@ func NewService(opts Options) (*Service, error) {
 		providerNetwork:    opts.ProviderNetwork,
 		remoteImageTimeout: opts.RemoteImageTimeout,
 		imageSlots:         make(chan struct{}, remoteImageSlots),
-	}, nil
+	}
+	s.idle = newIdleCoordinator(s)
+	return s, nil
 }
 
 // RegisterJobs registers all Mail background job handlers and periodic
@@ -118,11 +128,16 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 // Start launches Mail's long-lived coordinators after the Instance job manager
 // is running.
 func (s *Service) Start(ctx context.Context) error {
-	return s.enqueueThreadBackfill(ctx)
+	if err := s.enqueueThreadBackfill(ctx); err != nil {
+		return err
+	}
+	s.idle.start()
+	return nil
 }
 
 // Close stops Mail's active background coordinators cleanly. It is idempotent.
 func (s *Service) Close() error {
+	s.idle.stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {

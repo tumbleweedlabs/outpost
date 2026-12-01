@@ -35,7 +35,6 @@ import {
 } from './api';
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
-import { useMailShellSlots } from './shell-slots';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
@@ -143,7 +142,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const accounts = accountsQuery.data ?? [];
   const folders = foldersQuery.data ?? [];
   const markReadDelay = prefsQuery.data?.mail_mark_read_delay ?? 'short_pause';
-  const badgeMode = prefsQuery.data?.mail_badge_mode ?? 'count';
   // Conversations are on unless the User turned grouping off. Wait for the
   // preference so the list doesn't load twice.
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
@@ -190,19 +188,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   }, [folders]);
 
   const allInboxesUnread = useMemo(() => countAllInboxesUnread(accounts, folders), [accounts, folders]);
-
-  const hasAuthWarning = useMemo(
-    () => accounts.some((a) => a.state === 'reauthorization_required'),
-    [accounts],
-  );
-
-  useEffect(() => {
-    useMailShellSlots.getState().setRailBadge({
-      unreadCount: allInboxesUnread,
-      badgeMode,
-      hasAuthWarning,
-    });
-  }, [allInboxesUnread, badgeMode, hasAuthWarning]);
 
   const messageFilter = useMemo(
     () => (selection.kind === 'folder' ? { folderID: selection.id } : { view: selection.id }),

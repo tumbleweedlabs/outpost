@@ -500,3 +500,78 @@ func TestWorkspaceDisconnectStopsSSEReplay(t *testing.T) {
 		t.Fatalf("revoked stream did not close without replaying data: bytes=%d, err=%v", len(raw), err)
 	}
 }
+
+func TestWorkspacePresenceNotifications(t *testing.T) {
+	t.Parallel()
+
+	hub, srv := newTestSSEServer(t, sse.HubOptions{}, func(_ *http.Request) *authctx.Principal {
+		return &authctx.Principal{WorkspaceID: "ws_presence", TokenID: "ses_1"}
+	})
+
+	events := make(chan string, 8)
+	hub.OnWorkspacePresence(func(workspaceID string) {
+		events <- workspaceID
+	})
+
+	open := func() (*http.Response, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(t.Context())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, cancel
+	}
+
+	// Opening the first stream fires presence once.
+	res1, cancel1 := open()
+	defer res1.Body.Close()
+	defer cancel1()
+	select {
+	case ws := <-events:
+		if ws != "ws_presence" {
+			t.Fatalf("presence workspace = %q, want ws_presence", ws)
+		}
+	case <-t.Context().Done():
+		t.Fatal("did not receive presence event on first stream")
+	}
+
+	// Opening a second stream for the same workspace must not fire presence again.
+	res2, cancel2 := open()
+	defer res2.Body.Close()
+	defer cancel2()
+	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_presence") == 2 }, "two connections")
+	select {
+	case ws := <-events:
+		t.Fatalf("unexpected presence event %q on second stream", ws)
+	default:
+	}
+
+	// Closing one of two streams must not fire presence.
+	cancel1()
+	_ = res1.Body.Close()
+	waitUntil(t, func() bool { return hub.WorkspaceConnections("ws_presence") == 1 }, "one connection remaining")
+	select {
+	case ws := <-events:
+		t.Fatalf("unexpected presence event %q while another stream is open", ws)
+	default:
+	}
+
+	// Closing the last stream fires presence once.
+	cancel2()
+	_ = res2.Body.Close()
+	select {
+	case ws := <-events:
+		if ws != "ws_presence" {
+			t.Fatalf("presence workspace = %q, want ws_presence", ws)
+		}
+	case <-t.Context().Done():
+		t.Fatal("did not receive presence event when last stream closed")
+	}
+	if hub.WorkspaceConnected("ws_presence") {
+		t.Fatal("WorkspaceConnected = true after last stream closed")
+	}
+}

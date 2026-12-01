@@ -36,9 +36,6 @@ type blobCache struct {
 	swept map[string]bool
 	// bodyLocks serialise on-demand downloads of one message's body.
 	bodyLocks sync.Map
-	// accountLocks let one on-demand download per account talk to the
-	// mail server at a time.
-	accountLocks sync.Map
 	// slots bounds how many message parts are extracted at once.
 	slotsOnce sync.Once
 	slots     chan struct{}
@@ -324,20 +321,6 @@ func (s *Service) PinBlob(ctx context.Context, workspaceID, sha string, pinned b
 func (s *Service) partSlots() chan struct{} {
 	s.cache.slotsOnce.Do(func() { s.cache.slots = make(chan struct{}, maxConcurrentPartReads) })
 	return s.cache.slots
-}
-
-// lockAccountDownload lets one on-demand body download per account use the
-// mail server at a time, so opening many old messages at once does not open
-// a connection for each.
-func (s *Service) lockAccountDownload(ctx context.Context, accountID string) (func(), error) {
-	val, _ := s.cache.accountLocks.LoadOrStore(accountID, make(chan struct{}, 1))
-	ch := val.(chan struct{})
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 // lockMessageBody serialises on-demand body downloads of one message.

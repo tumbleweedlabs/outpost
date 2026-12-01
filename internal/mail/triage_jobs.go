@@ -153,33 +153,49 @@ type triageSession struct {
 	acct   sqlcgen.GetMailAccountForSyncRow
 }
 
-// openTriageSession connects and logs in to one Mail Account. It returns a
-// nil session when the account or its User is gone, so the job has nothing
-// left to do.
-func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID string) (*triageSession, func(), error) {
+// openTriageSession waits for the account's command connection, then
+// connects and logs in to one Mail Account. The returned context carries the
+// job's time budget, which starts once the connection is ours, so a long
+// sync ahead in the queue never uses it up; use it for the session's work.
+// closeFn logs out and gives the connection back. It returns a nil session
+// when the account or its User is gone, so the job has nothing left to do.
+func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID string) (_ *triageSession, _ context.Context, closeFn func(), err error) {
+	releaseSlot, err := s.acquireCommandSlot(ctx, accountID)
+	if err != nil {
+		return nil, ctx, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
+	defer func() {
+		if closeFn == nil {
+			cancel()
+			releaseSlot()
+		}
+	}()
+	// The account and User are read once the connection is ours, so a User
+	// suspended or an account changed while this waited is seen.
 	acct, err := s.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 		WorkspaceID: workspaceID,
 		ID:          accountID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, nil
+		return nil, ctx, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, ctx, nil, err
 	}
 	if acct.UserStatus != "active" {
-		return nil, nil, nil
+		return nil, ctx, nil, nil
 	}
 	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
 		// Keep the job queued while the User reconnects the Mail Account.
-		return nil, nil, errors.New("mail account requires reconnection before changing mail on the server")
+		return nil, ctx, nil, errors.New("mail account requires reconnection before changing mail on the server")
 	}
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
 		if errors.Is(err, ErrMailAuthFailed) {
 			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
 		}
-		return nil, nil, err
+		return nil, ctx, nil, err
 	}
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
 		WorkspaceID: acct.WorkspaceID,
@@ -191,28 +207,32 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 		Password:    creds.IMAPPassword,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, ctx, nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
 	stopWatch := cancelConnOnDone(ctx, conn)
-	closeFn := func() {
+	logout := func() {
 		stopWatch()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		_ = client.Logout().Wait()
 		_ = client.Close()
 	}
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		closeFn()
+		logout()
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
 			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return nil, nil, ErrMailAuthFailed
+			return nil, ctx, nil, ErrMailAuthFailed
 		}
-		return nil, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		return nil, ctx, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 	}
-	return &triageSession{client: client, conn: conn, acct: acct}, closeFn, nil
+	return &triageSession{client: client, conn: conn, acct: acct}, ctx, func() {
+		logout()
+		cancel()
+		releaseSlot()
+	}, nil
 }
 
 // presentUIDs returns which of uids the selected mailbox still holds.
@@ -366,9 +386,7 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
-	defer cancel()
-	sess, closeFn, err := s.openTriageSession(ctx, ws, p.AccountID)
+	sess, ctx, closeFn, err := s.openTriageSession(ctx, ws, p.AccountID)
 	if err != nil || sess == nil {
 		return err
 	}
@@ -696,9 +714,7 @@ func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayl
 		return s.reconcileFolders(ctx, ws, p.AccountID, []string{p.FolderID})
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
-	defer cancel()
-	sess, closeFn, err := s.openTriageSession(ctx, ws, p.AccountID)
+	sess, ctx, closeFn, err := s.openTriageSession(ctx, ws, p.AccountID)
 	if err != nil || sess == nil {
 		return err
 	}
@@ -825,11 +841,9 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		folders[row.FolderID] = append(folders[row.FolderID], flagTarget{item: it, row: row})
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, triageJobBudget)
-	defer cancel()
 	var runErr error
 	for _, accountID := range sortedKeys(keysOf(byAccount)) {
-		sess, closeFn, err := s.openTriageSession(ctx, ws, accountID)
+		sess, sessCtx, closeFn, err := s.openTriageSession(ctx, ws, accountID)
 		if err != nil {
 			runErr = err
 			break
@@ -837,7 +851,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		if sess == nil {
 			continue
 		}
-		err = s.storeAccountFlags(ctx, sess, byAccount[accountID])
+		err = s.storeAccountFlags(sessCtx, sess, byAccount[accountID])
 		closeFn()
 		if err != nil {
 			runErr = err

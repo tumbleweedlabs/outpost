@@ -31,6 +31,28 @@ WHERE m.protocol = 'imap'
 ORDER BY coalesce(s.last_attempt_at, '') ASC, m.id ASC
 LIMIT 100;
 
+-- name: ListIdleMailAccounts :many
+-- Mail Accounts that may hold an IDLE connection on INBOX: the same accounts
+-- the poll would sync. The caller keeps those whose User is active in Outpost.
+SELECT
+    m.id,
+    m.workspace_id,
+    m.imap_host,
+    m.imap_port,
+    m.imap_security,
+    m.imap_username,
+    m.credential_cipher,
+    m.tls_pinned_cert_sha256,
+    u.id AS user_id
+FROM mail_accounts m
+JOIN workspaces w ON w.id = m.workspace_id
+JOIN users u ON u.id = w.user_id
+WHERE m.protocol = 'imap'
+  AND u.status = 'active'
+  AND m.credential_cipher <> ''
+  AND m.state <> 'reauthorization_required'
+ORDER BY m.workspace_id, m.id;
+
 -- name: UpsertMailAccountSyncJob :exec
 INSERT INTO mail_account_sync_state (mail_account_id, workspace_id, job_id, updated_at)
 VALUES (sqlc.arg(mail_account_id), sqlc.arg(workspace_id), sqlc.arg(job_id), sqlc.arg(updated_at))
