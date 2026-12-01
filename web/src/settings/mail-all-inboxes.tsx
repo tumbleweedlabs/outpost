@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
@@ -16,8 +16,11 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
   const helpID = useId();
   const client = useQueryClient();
   const action = useAction();
+  // The switch shows the new position while it saves, then the saved one.
+  const [saving, setSaving] = useState<boolean | null>(null);
 
   function save(next: boolean) {
+    setSaving(next);
     void action.run(async () => {
       try {
         requireData(
@@ -29,6 +32,7 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
       } finally {
         // Reload on success, and on a stale ETag (412) so the next try uses the current one.
         await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+        setSaving(null);
       }
     });
   }
@@ -39,7 +43,7 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
         <input
           type="checkbox"
           role="switch"
-          checked={account.include_in_all_inboxes}
+          checked={saving ?? account.include_in_all_inboxes}
           disabled={action.pending}
           aria-describedby={helpID}
           onChange={(event) => save(event.currentTarget.checked)}
