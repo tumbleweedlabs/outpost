@@ -243,6 +243,100 @@ func TestMailTriageActionsHTTP(t *testing.T) {
 			t.Fatalf("server Sent = %v, want the sent reply left alone", got)
 		}
 	})
+
+	t.Run("move to a chosen folder and reject cross-account move", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Project brief")
+		})
+		// Second Mail Account on the same fake server.
+		otherServer, err := a.fake.AddAccount("other@example.test", "other-pw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := otherServer.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+			t.Fatal(err)
+		}
+		otherAcct := createMailAccountHTTP(t, a.f, a.f.aliceCookie, map[string]any{
+			"name":          "Work",
+			"email":         "other@example.test",
+			"imap_host":     "imap.example.test",
+			"imap_port":     993,
+			"imap_security": "tls",
+			"imap_username": "other@example.test",
+			"imap_password": "other-pw",
+		})
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, otherAcct.ID, "succeeded")
+		otherFolders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, otherAcct.ID)
+
+		msg := a.local(t, "INBOX")["Project brief"]
+		// Moving into another Mail Account's folder is refused.
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailActionsPath, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{msg.ID},
+			"destination_folder_id": otherFolders["Archive"].ID,
+		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "mail_action_not_allowed")
+
+		// Moving into a folder in the same Mail Account works locally and on the server.
+		a.act(t, map[string]any{
+			"action":                "move",
+			"message_ids":           []string{msg.ID},
+			"destination_folder_id": a.folders["Projects"].ID,
+		})
+		if _, ok := a.local(t, "Projects")["Project brief"]; !ok {
+			t.Fatalf("local Projects = %v, want Project brief", a.local(t, "Projects"))
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		if got := serverSubjects(t, a.server, "Projects"); !slices.Equal(got, []string{"Project brief"}) {
+			t.Fatalf("server Projects = %v, want [Project brief]", got)
+		}
+	})
+
+	t.Run("bulk archive across accounts in All Inboxes", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Personal note")
+		})
+		workServer, err := a.fake.AddAccount("work@example.test", "work-pw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := workServer.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+			t.Fatal(err)
+		}
+		deliverSubject(t, workServer, "INBOX", "Work memo")
+		workAcct := createMailAccountHTTP(t, a.f, a.f.aliceCookie, map[string]any{
+			"name":          "Work",
+			"email":         "work@example.test",
+			"imap_host":     "imap.example.test",
+			"imap_port":     993,
+			"imap_security": "tls",
+			"imap_username": "work@example.test",
+			"imap_password": "work-pw",
+		})
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, workAcct.ID, "succeeded")
+		workFolders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, workAcct.ID)
+
+		m1 := a.local(t, "INBOX")["Personal note"]
+		m2 := subjectsInFolder(t, a.f, a.f.aliceCookie, workFolders["INBOX"].ID)["Work memo"]
+		got := a.act(t, map[string]any{
+			"action":           "archive",
+			"conversation_ids": []string{m1.ThreadID, m2.ThreadID},
+			"view":             "all_inboxes",
+		})
+		if len(got) != 2 {
+			t.Fatalf("changed %d messages, want 2", len(got))
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		if s := serverSubjects(t, a.server, "Archive"); !slices.Equal(s, []string{"Personal note"}) {
+			t.Fatalf("personal server Archive = %v, want [Personal note]", s)
+		}
+		if s := serverSubjects(t, workServer, "Archive"); !slices.Equal(s, []string{"Work memo"}) {
+			t.Fatalf("work server Archive = %v, want [Work memo]", s)
+		}
+	})
 }
 
 // TestMailTriageMoveFallbackHTTP moves mail on servers without MOVE, and
@@ -376,6 +470,38 @@ func TestMailTriageServerWinsHTTP(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a phone marking unread beats a delayed mark read under CONDSTORE", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverSubject(t, s, "INBOX", "Read race")
+		})
+		stored, _ := serverMessage(t, a.server, "INBOX", "Read race")
+		// Another device reads it, then marks it unread again: the flags return
+		// to empty, while the server mod-sequence advances past Outpost's sync.
+		if err := a.server.SetFlags("INBOX", []imap.UID{stored.UID}, imap.StoreFlagsAdd, imap.FlagSeen); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.server.SetFlags("INBOX", []imap.UID{stored.UID}, imap.StoreFlagsDel, imap.FlagSeen); err != nil {
+			t.Fatal(err)
+		}
+		msg := a.local(t, "INBOX")["Read race"]
+		// Test via PATCH /api/v1/mail/messages/{id} (the read-toggle endpoint).
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPatch, "/api/v1/mail/messages/"+msg.ID, map[string]any{
+			"is_read": true,
+		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		a.stream.waitJob(t, "", mail.KindStoreFlags, "succeeded")
+
+		stored, _ = serverMessage(t, a.server, "INBOX", "Read race")
+		if flags := sortedFlags(stored.Flags); len(flags) != 0 {
+			t.Fatalf("server flags = %v, want empty (server's unread state must win)", flags)
+		}
+		got := a.local(t, "INBOX")["Read race"]
+		if got.IsRead {
+			t.Fatal("local message stayed read; want server's unread state after UNCHANGEDSINCE refusal")
+		}
+	})
 }
 
 // sortedFlags drops \Recent and sorts, for comparing flag lists.

@@ -63,14 +63,13 @@ test('triages with the keyboard, row checkboxes and the bulk bar', async ({ page
   await expect(rows).toHaveCount(5);
   await expect(openRow).toContainText('Alder report');
 
-  // Shortcuts stay quiet while typing in the filter.
-  const filter = page.getByLabel('Filter Mail messages');
-  await filter.pressSequentially('ejy');
-  await expect(filter).toHaveValue('ejy');
-  await filter.fill('e');
+  // Shortcuts stay quiet while typing in Search Email.
+  const searchBox = page.getByLabel('Search Email');
+  await searchBox.pressSequentially('ejy');
+  await expect(searchBox).toHaveValue('ejy');
+  await searchBox.fill('');
   await expect(rows).toHaveCount(5);
   await expect(openRow).toContainText('Alder report');
-  await filter.fill('');
   await row('Alder report').click();
 
   // J and K move between messages.
@@ -209,4 +208,36 @@ test('marks spam and not spam from the reader, and offers Delete forever only in
   await rows.first().click();
   await actions.getByRole('button', { name: 'Delete forever' }).click();
   await expect(rows).toHaveCount(0);
+});
+
+test('triages rows in All Inboxes and in search results', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setPreferences(context, origin, { mail_mark_read_delay: 'manual', mail_conversation_grouping: false });
+  const uids = await seedInbox(fakeMail);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const rows = listPane.locator('.mail-message-row');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+  const unifiedNav = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Unified views' });
+
+  // Switch to the All Inboxes unified view and archive one row via bulk selection.
+  await unifiedNav.getByRole('button', { name: /^All Inboxes\b/ }).click();
+  await expect(rows).toHaveCount(5);
+  await listPane.getByRole('checkbox', { name: 'Select Alder report' }).check();
+  const bulkBar = page.getByTestId('mail-bulk-bar');
+  await expect(bulkBar).toContainText('1 selected');
+  await bulkBar.getByRole('button', { name: 'Archive', exact: true }).click();
+  await expect(row('Alder report')).toHaveCount(0);
+  await expect(rows).toHaveCount(4);
+
+  // Search for a message and flag it straight from the search results list.
+  const searchBox = page.getByLabel('Search Email');
+  await searchBox.fill('invoice');
+  await expect(page.getByTestId('mail-search-results')).toBeVisible();
+  await expect(row('Cedar invoice')).toBeVisible();
+  await listPane.getByRole('checkbox', { name: 'Select Cedar invoice' }).check();
+  await bulkBar.getByRole('button', { name: 'Flag', exact: true }).click();
+  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
 });

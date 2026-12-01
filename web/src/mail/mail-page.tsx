@@ -358,8 +358,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets(), allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions) {
     if (rows.length === 0 || !allowed.has(action)) return;
     const ids = rows.map((row) => row.id);
+    const leavesList =
+      movingActions.has(action) &&
+      !((action === 'archive' || action === 'move') && !search.active && selection.kind === 'unified' && (selection.id === 'all_mail' || selection.id === 'flagged'));
     // Archive, trash and the other moves open the next message in the list.
-    if (movingActions.has(action) && selectedMessageID && ids.includes(selectedMessageID)) {
+    if (leavesList && selectedMessageID && ids.includes(selectedMessageID)) {
       const gone = new Set(ids);
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
       const next =

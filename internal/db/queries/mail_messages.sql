@@ -156,6 +156,7 @@ LIMIT 1;
 DELETE FROM mail_messages
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity <> 0
   AND uidvalidity <> sqlc.arg(uidvalidity);
 
 -- name: DeleteMailMessageByID :exec
