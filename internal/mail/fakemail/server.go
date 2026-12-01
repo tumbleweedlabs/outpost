@@ -72,6 +72,9 @@ type Options struct {
 	// SMTPListenAddr is where the plain SMTP listener binds. It defaults to
 	// ListenAddr's host on a free port.
 	SMTPListenAddr string
+	// SMTPMaxMessageBytes is the SIZE the SMTP listeners advertise and
+	// enforce. It defaults to 50 MB.
+	SMTPMaxMessageBytes int64
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }

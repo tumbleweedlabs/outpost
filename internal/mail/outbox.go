@@ -206,7 +206,9 @@ func (s *Service) submitOutbox(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err := json.Unmarshal([]byte(row.RecipientsJson), &rcpts); err != nil || len(rcpts) == 0 {
 		return errNoRecipients
 	}
-	return s.submitSMTP(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	maxSize, err := s.submitSMTPSized(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	s.recordSMTPMaxMessageBytes(ctx, acct.WorkspaceID, acct.ID, maxSize)
+	return err
 }
 
 // sendErrorIsTemporary reports whether another attempt could succeed: a 4xx
