@@ -528,9 +528,11 @@ func TestMailSearchBackfillsExistingMailHTTP(t *testing.T) {
 		}
 	}
 	alterOlder(`ALTER TABLE mail_messages ADD COLUMN modseq INTEGER NOT NULL DEFAULT 0`)
+	undoSnooze := snoozeSchemaForOlderSync(alterOlder)
 	stream := openMailSSE(t, before, cookie)
 	acct := createLocalCopyAccount(t, before)
 	triggerMailSyncAndWaitSSE(t, before, stream, cookie, acct.ID, "succeeded")
+	undoSnooze()
 	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)

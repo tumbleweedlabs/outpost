@@ -704,6 +704,8 @@ type MailMessage struct {
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
 	Modseq            int64  `json:"modseq"`
+	ResurfacedAt      string `json:"resurfaced_at"`
+	SortAt            string `json:"sort_at"`
 }
 
 type MailMessageRef struct {
@@ -751,6 +753,16 @@ type MailRemoteImageSender struct {
 
 type MailSearchUpdate struct {
 	ID string `json:"id"`
+}
+
+type MailSnooze struct {
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ThreadID      string `json:"thread_id"`
+	WakeAt        string `json:"wake_at"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 type MailThreadAlias struct {
