@@ -703,6 +703,7 @@ type MailMessage struct {
 	Version           int64  `json:"version"`
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
+	Modseq            int64  `json:"modseq"`
 }
 
 type MailMessageRef struct {

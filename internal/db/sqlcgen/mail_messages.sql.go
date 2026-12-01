@@ -30,6 +30,7 @@ const deleteMailMessagesForOldUIDValidity = `-- name: DeleteMailMessagesForOldUI
 DELETE FROM mail_messages
 WHERE workspace_id = ?1
   AND folder_id = ?2
+  AND uidvalidity <> 0
   AND uidvalidity <> ?3
 `
 
@@ -258,7 +259,7 @@ func (q *Queries) GetMailFolderByIMAPName(ctx context.Context, arg GetMailFolder
 }
 
 const getMailMessage = `-- name: GetMailMessage :one
-SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
 FROM mail_messages
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -309,83 +310,7 @@ func (q *Queries) GetMailMessage(ctx context.Context, arg GetMailMessageParams) 
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getMailMessageForFlagSync = `-- name: GetMailMessageForFlagSync :one
-SELECT
-    m.id,
-    m.workspace_id,
-    m.mail_account_id,
-    m.folder_id,
-    m.uidvalidity,
-    m.uid,
-    m.is_read,
-    m.version,
-    f.imap_name AS folder_imap_name,
-    a.imap_host,
-    a.imap_port,
-    a.imap_security,
-    a.imap_username,
-    a.credential_cipher,
-    a.state AS account_state,
-    u.id AS user_id,
-    u.status AS user_status
-FROM mail_messages m
-JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
-JOIN mail_accounts a ON a.id = m.mail_account_id AND a.workspace_id = m.workspace_id
-JOIN workspaces w ON w.id = m.workspace_id
-JOIN users u ON u.id = w.user_id
-WHERE m.workspace_id = ?1 AND m.id = ?2
-`
-
-type GetMailMessageForFlagSyncParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	ID          string `json:"id"`
-}
-
-type GetMailMessageForFlagSyncRow struct {
-	ID               string `json:"id"`
-	WorkspaceID      string `json:"workspace_id"`
-	MailAccountID    string `json:"mail_account_id"`
-	FolderID         string `json:"folder_id"`
-	Uidvalidity      int64  `json:"uidvalidity"`
-	Uid              int64  `json:"uid"`
-	IsRead           int64  `json:"is_read"`
-	Version          int64  `json:"version"`
-	FolderImapName   string `json:"folder_imap_name"`
-	ImapHost         string `json:"imap_host"`
-	ImapPort         int64  `json:"imap_port"`
-	ImapSecurity     string `json:"imap_security"`
-	ImapUsername     string `json:"imap_username"`
-	CredentialCipher string `json:"credential_cipher"`
-	AccountState     string `json:"account_state"`
-	UserID           string `json:"user_id"`
-	UserStatus       string `json:"user_status"`
-}
-
-func (q *Queries) GetMailMessageForFlagSync(ctx context.Context, arg GetMailMessageForFlagSyncParams) (GetMailMessageForFlagSyncRow, error) {
-	row := q.db.QueryRowContext(ctx, getMailMessageForFlagSync, arg.WorkspaceID, arg.ID)
-	var i GetMailMessageForFlagSyncRow
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.MailAccountID,
-		&i.FolderID,
-		&i.Uidvalidity,
-		&i.Uid,
-		&i.IsRead,
-		&i.Version,
-		&i.FolderImapName,
-		&i.ImapHost,
-		&i.ImapPort,
-		&i.ImapSecurity,
-		&i.ImapUsername,
-		&i.CredentialCipher,
-		&i.AccountState,
-		&i.UserID,
-		&i.UserStatus,
+		&i.Modseq,
 	)
 	return i, err
 }
@@ -582,7 +507,7 @@ func (q *Queries) ListMailFolders(ctx context.Context, arg ListMailFoldersParams
 }
 
 const listMailMessages = `-- name: ListMailMessages :many
-SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at
+SELECT m.id, m.workspace_id, m.mail_account_id, m.folder_id, m.uidvalidity, m.uid, m.thread_id, m.message_id_header, m.in_reply_to, m.references_json, m.subject, m.from_name, m.from_address, m.from_json, m.to_json, m.cc_json, m.bcc_json, m.reply_to_json, m.sent_at, m.received_at, m.size_bytes, m.flags_json, m.is_read, m.is_flagged, m.is_answered, m.is_draft, m.has_attachments, m.body_structure_json, m.attachments_json, m.snippet, m.text_body, m.has_html, m.raw_blob_sha256, m.body_fetched, m.version, m.created_at, m.updated_at, m.modseq
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = ?1
@@ -668,6 +593,7 @@ func (q *Queries) ListMailMessages(ctx context.Context, arg ListMailMessagesPara
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Modseq,
 		); err != nil {
 			return nil, err
 		}
@@ -827,7 +753,7 @@ SET is_read = ?1,
     version = version + 1,
     updated_at = ?3
 WHERE workspace_id = ?4 AND id = ?5
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
 `
 
 type UpdateMailMessageReadStateParams struct {
@@ -885,6 +811,7 @@ func (q *Queries) UpdateMailMessageReadState(ctx context.Context, arg UpdateMail
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Modseq,
 	)
 	return i, err
 }
@@ -1106,7 +1033,7 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
     version = version + 1,
     updated_at = excluded.updated_at
-RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at
+RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at, modseq
 `
 
 type UpsertMailMessageParams struct {
@@ -1226,6 +1153,7 @@ func (q *Queries) UpsertMailMessage(ctx context.Context, arg UpsertMailMessagePa
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Modseq,
 	)
 	return i, err
 }
