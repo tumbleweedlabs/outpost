@@ -208,6 +208,9 @@ func classifyDialError(err error, localBridge bool) error {
 	if errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &certInvalid) {
 		return fmt.Errorf("%w: TLS certificate verification failed", ErrMailConnectionFailed)
 	}
+	if localBridge {
+		return fmt.Errorf("%w: could not connect to the local bridge; check that it is running and check the host and port", ErrMailConnectionFailed)
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: connection timed out", ErrMailConnectionFailed)
 	}

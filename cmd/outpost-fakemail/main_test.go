@@ -95,4 +95,8 @@ func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("run returned error on clean shutdown: %v", err)
 	}
+
+	if err := run(t.Context(), []string{"-imap-addr", "0.0.0.0:0"}, io.Discard); err == nil {
+		t.Fatal("expected non-loopback -imap-addr to be rejected")
+	}
 }

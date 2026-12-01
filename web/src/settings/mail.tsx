@@ -223,7 +223,7 @@ function MailAccountCard({
       </dl>
 
       {account.last_error && (
-        <p role="alert" className="mail-account-error">
+        <p className="mail-account-error">
           <AlertTriangle size={15} aria-hidden="true" />
           <span>{account.last_error}</span>
         </p>
@@ -368,6 +368,7 @@ function AddMailAccountForm({
       aria-labelledby="mail-add-heading"
       onChange={() => {
         retryKey.current = undefined;
+        setTestResult('');
         action.clearError();
       }}
       onSubmit={(event) => {
@@ -504,7 +505,11 @@ function AddMailAccountForm({
                   style={swatchStyle(preset.value)}
                   aria-label={preset.label}
                   aria-pressed={color.toLowerCase() === preset.value}
-                  onClick={() => setColor(preset.value)}
+                  onClick={() => {
+                    retryKey.current = undefined;
+                    action.clearError();
+                    setColor(preset.value);
+                  }}
                 />
               ))}
             </div>
