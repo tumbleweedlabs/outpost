@@ -2,6 +2,9 @@ package mail_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"net"
 	"strconv"
@@ -238,5 +241,362 @@ func TestMailAccountCredentialsBoundToRecordAndPurpose(t *testing.T) {
 	}
 	if _, err := crypt.DecryptForUser(t.Context(), userID, created.ID, "wrong_purpose", row.CredentialCipher); err == nil {
 		t.Fatal("expected decryption with different purpose to fail")
+	}
+}
+
+func TestProviderPresetsAndSavesSentMailDefaults(t *testing.T) {
+	t.Parallel()
+
+	presets := mail.ProviderPresets()
+	wantOrder := []string{
+		mail.ProviderGmail,
+		mail.ProviderMicrosoft365,
+		mail.ProviderFastmail,
+		mail.ProviderICloud,
+		mail.ProviderGeneric,
+		mail.ProviderPOP3,
+	}
+	if len(presets) != len(wantOrder) {
+		t.Fatalf("len(ProviderPresets()) = %d, want %d", len(presets), len(wantOrder))
+	}
+	for i, wantID := range wantOrder {
+		if presets[i].ID != wantID {
+			t.Fatalf("presets[%d].ID = %q, want %q", i, presets[i].ID, wantID)
+		}
+	}
+
+	// Verify canonical settings and saves_sent_mail defaults.
+	checks := map[string]struct {
+		enabled       bool
+		protocol      string
+		inHost        string
+		inPort        int
+		inSec         string
+		smtpHost      string
+		smtpPort      int
+		smtpSec       string
+		appPassReq    bool
+		savesSentMail bool
+	}{
+		mail.ProviderGmail:        {true, "imap", "imap.gmail.com", 993, mail.SecurityTLS, "smtp.gmail.com", 465, mail.SecurityTLS, true, true},
+		mail.ProviderMicrosoft365: {true, "imap", "outlook.office365.com", 993, mail.SecurityTLS, "smtp.office365.com", 587, mail.SecurityStartTLS, false, true},
+		mail.ProviderFastmail:     {true, "imap", "imap.fastmail.com", 993, mail.SecurityTLS, "smtp.fastmail.com", 465, mail.SecurityTLS, true, true},
+		mail.ProviderICloud:       {true, "imap", "imap.mail.me.com", 993, mail.SecurityTLS, "smtp.mail.me.com", 587, mail.SecurityStartTLS, true, false},
+		mail.ProviderGeneric:      {true, "imap", "", 993, mail.SecurityTLS, "", 465, mail.SecurityTLS, false, false},
+		mail.ProviderPOP3:         {false, "pop3", "", 995, mail.SecurityTLS, "", 465, mail.SecurityTLS, false, false},
+	}
+	for id, want := range checks {
+		got, ok := mail.LookupProviderPreset(id)
+		if !ok {
+			t.Fatalf("LookupProviderPreset(%q) not found", id)
+		}
+		if got.Enabled != want.enabled || got.Protocol != want.protocol ||
+			got.IncomingHost != want.inHost || got.IncomingPort != want.inPort || got.IncomingSecurity != want.inSec ||
+			got.SMTPHost != want.smtpHost || got.SMTPPort != want.smtpPort || got.SMTPSecurity != want.smtpSec ||
+			got.AppPasswordRequired != want.appPassReq || got.SavesSentMail != want.savesSentMail {
+			t.Fatalf("preset %q = %+v, want %+v", id, got, want)
+		}
+		if got.AuthGuidance == "" {
+			t.Fatalf("preset %q has empty AuthGuidance", id)
+		}
+	}
+
+	svc, _, _, userID, workspaceID := newTestMailService(t, nil, false)
+
+	// Fastmail preset defaults saves_sent_mail to true.
+	fm, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:         "Fastmail",
+		Email:        "alice@fastmail.example",
+		Provider:     mail.ProviderFastmail,
+		IMAPHost:     "imap.fastmail.com",
+		IMAPPort:     993,
+		IMAPSecurity: mail.SecurityTLS,
+		IMAPUsername: "alice@fastmail.example",
+		IMAPPassword: "app-password",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(fastmail): %v", err)
+	}
+	if fm.Provider != mail.ProviderFastmail || !fm.SavesSentMail {
+		t.Fatalf("fastmail account = %+v, want provider=fastmail saves_sent_mail=true", fm)
+	}
+
+	// iCloud preset defaults saves_sent_mail to false.
+	ic, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:         "iCloud",
+		Email:        "alice@icloud.example",
+		Provider:     mail.ProviderICloud,
+		IMAPHost:     "imap.mail.me.com",
+		IMAPPort:     993,
+		IMAPSecurity: mail.SecurityTLS,
+		IMAPUsername: "alice@icloud.example",
+		IMAPPassword: "app-password",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(icloud): %v", err)
+	}
+	if ic.Provider != mail.ProviderICloud || ic.SavesSentMail {
+		t.Fatalf("icloud account = %+v, want provider=icloud saves_sent_mail=false", ic)
+	}
+
+	// Explicit saves_sent_mail override is respected on create and update.
+	overrideFalse := false
+	gm, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:          "Gmail Custom",
+		Email:         "alice@gmail.example",
+		Provider:      mail.ProviderGmail,
+		IMAPHost:      "imap.gmail.com",
+		IMAPPort:      993,
+		IMAPSecurity:  mail.SecurityTLS,
+		IMAPUsername:  "alice@gmail.example",
+		IMAPPassword:  "app-password",
+		SavesSentMail: &overrideFalse,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(gmail override): %v", err)
+	}
+	if gm.SavesSentMail {
+		t.Fatalf("expected explicit saves_sent_mail=false override to hold")
+	}
+
+	overrideTrue := true
+	updated, err := svc.UpdateAccount(t.Context(), workspaceID, userID, gm.ID, mail.UpdateAccountParams{
+		SavesSentMail: &overrideTrue,
+		IfMatch:       gm.ETag,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAccount(saves_sent_mail): %v", err)
+	}
+	if !updated.SavesSentMail {
+		t.Fatalf("expected UpdateAccount to toggle saves_sent_mail=true")
+	}
+
+	// Disabled POP3 preset and unknown provider are rejected.
+	for _, badProvider := range []string{mail.ProviderPOP3, "yahoo"} {
+		_, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+			Name:         "Bad",
+			Email:        "alice@example.test",
+			Provider:     badProvider,
+			IMAPHost:     "imap.example.test",
+			IMAPPort:     993,
+			IMAPSecurity: mail.SecurityTLS,
+			IMAPUsername: "alice@example.test",
+			IMAPPassword: "pw",
+		})
+		if !errors.Is(err, mail.ErrInvalidAccount) {
+			t.Fatalf("CreateAccount(provider=%q) err = %v, want ErrInvalidAccount", badProvider, err)
+		}
+	}
+}
+
+func certToPEM(raw []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw}))
+}
+
+func TestParsePinnedCertPEM(t *testing.T) {
+	t.Parallel()
+
+	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+
+	validPEM := certToPEM(fake.Certificate().Raw)
+	parsed, err := mail.ParsePinnedCertPEM("\n  " + validPEM + "\n")
+	if err != nil {
+		t.Fatalf("ParsePinnedCertPEM(valid): %v", err)
+	}
+	wantSum := sha256.Sum256(fake.Certificate().Raw)
+	wantHex := hex.EncodeToString(wantSum[:])
+	if parsed.SHA256 != wantHex {
+		t.Fatalf("SHA256 = %q, want %q", parsed.SHA256, wantHex)
+	}
+	if parsed.Subject == "" || parsed.NotAfter.IsZero() {
+		t.Fatalf("expected subject and expiry, got %+v", parsed)
+	}
+
+	for name, bad := range map[string]string{
+		"empty":         "",
+		"not pem":       "not a certificate",
+		"private key":   string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("abc")})),
+		"corrupt der":   string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-asn1")})),
+		"two certs":     validPEM + "\n" + validPEM,
+		"trailing text": validPEM + "\nextra-garbage",
+		"oversized":     strings.Repeat("A", 20000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := mail.ParsePinnedCertPEM(bad); !errors.Is(err, mail.ErrInvalidAccount) {
+				t.Fatalf("ParsePinnedCertPEM(%s) err = %v, want ErrInvalidAccount", name, err)
+			}
+		})
+	}
+}
+
+func TestPinnedCertificateScopedToAccountAndRefusesDifferentCert(t *testing.T) {
+	t.Parallel()
+
+	fake1, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	if err != nil {
+		t.Fatalf("fakemail.Start(1): %v", err)
+	}
+	t.Cleanup(func() { _ = fake1.Close() })
+	if _, err := fake1.AddAccount("alice@example.test", "secret-pw"); err != nil {
+		t.Fatalf("fake1.AddAccount: %v", err)
+	}
+
+	fake2, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	if err != nil {
+		t.Fatalf("fakemail.Start(2): %v", err)
+	}
+	t.Cleanup(func() { _ = fake2.Close() })
+
+	cert1PEM := certToPEM(fake1.Certificate().Raw)
+	cert2PEM := certToPEM(fake2.Certificate().Raw)
+	cert1Sum := sha256.Sum256(fake1.Certificate().Raw)
+	cert1SHA := hex.EncodeToString(cert1Sum[:])
+
+	// trustCert=false: standard TLS verification rejects fake1's self-signed cert.
+	svc, _, _, userID, workspaceID := newTestMailService(t, fake1, false)
+
+	// 1. Pinned matching cert succeeds over implicit TLS (993) and STARTTLS (143).
+	for _, tc := range []struct {
+		name string
+		port int
+		sec  string
+	}{
+		{"tls", 993, mail.SecurityTLS},
+		{"starttls", 143, mail.SecurityStartTLS},
+	} {
+		res, err := svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
+			Host: "imap.example.test", Port: tc.port, Security: tc.sec,
+			Username: "alice@example.test", Password: "secret-pw",
+			PinnedCertPEM: cert1PEM,
+		})
+		if err != nil {
+			t.Fatalf("pinned cert1 %s failed: %v", tc.name, err)
+		}
+		if !res.OK {
+			t.Fatalf("pinned cert1 %s not OK: %+v", tc.name, res)
+		}
+
+		// Different pinned cert (cert2) is refused against fake1.
+		_, err = svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
+			Host: "imap.example.test", Port: tc.port, Security: tc.sec,
+			Username: "alice@example.test", Password: "secret-pw",
+			PinnedCertPEM: cert2PEM,
+		})
+		if !errors.Is(err, mail.ErrMailConnectionFailed) {
+			t.Fatalf("mismatched cert2 %s err = %v, want ErrMailConnectionFailed", tc.name, err)
+		}
+	}
+
+	// 2. Even when ProviderNetwork trusts fake1's cert, pinning a different cert (cert2)
+	// must still refuse fake1 (no fallback to network/system roots).
+	trustedSvc, _, _, _, _ := newTestMailService(t, fake1, true)
+	if _, err := trustedSvc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
+		Host: "imap.example.test", Port: 993, Security: mail.SecurityTLS,
+		Username: "alice@example.test", Password: "secret-pw",
+		PinnedCertPEM: cert2PEM,
+	}); !errors.Is(err, mail.ErrMailConnectionFailed) {
+		t.Fatalf("mismatched pin against trusted network root err = %v, want ErrMailConnectionFailed", err)
+	}
+
+	// 3. Pinned cert with Local bridge is rejected as invalid.
+	if _, err := svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
+		Host: "127.0.0.1", Port: 1143, Security: mail.SecurityLocalBridge,
+		Username: "alice@example.test", Password: "secret-pw",
+		PinnedCertPEM: cert1PEM,
+	}); !errors.Is(err, mail.ErrInvalidAccount) {
+		t.Fatalf("pinned cert with local_bridge err = %v, want ErrInvalidAccount", err)
+	}
+
+	// 4. Create Account A with pinned cert1 and Account B without a pinned cert.
+	acctA, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:             "Self-Signed",
+		Email:            "alice@example.test",
+		IMAPHost:         "imap.example.test",
+		IMAPPort:         993,
+		IMAPSecurity:     mail.SecurityTLS,
+		IMAPUsername:     "alice@example.test",
+		IMAPPassword:     "secret-pw",
+		TLSPinnedCertPEM: cert1PEM,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(A): %v", err)
+	}
+	if !acctA.HasPinnedCert || acctA.TLSPinnedCertSHA256 != cert1SHA || acctA.TLSPinnedCertSubject == "" || acctA.TLSPinnedCertNotAfter == "" {
+		t.Fatalf("acctA pinned fields unexpected: %+v", acctA)
+	}
+
+	acctB, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:         "Unpinned",
+		Email:        "alice@example.test",
+		IMAPHost:     "imap.example.test",
+		IMAPPort:     993,
+		IMAPSecurity: mail.SecurityTLS,
+		IMAPUsername: "alice@example.test",
+		IMAPPassword: "secret-pw",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(B): %v", err)
+	}
+	if acctB.HasPinnedCert || acctB.TLSPinnedCertSHA256 != "" {
+		t.Fatalf("acctB should have no pinned cert: %+v", acctB)
+	}
+
+	// Saved Account A connects through Service.DialIMAP using its pinned cert.
+	resA, err := svc.TestSavedAccountConnection(t.Context(), workspaceID, userID, acctA.ID)
+	if err != nil || !resA.OK {
+		t.Fatalf("TestSavedAccountConnection(A) = %+v, %v", resA, err)
+	}
+
+	// Saved Account B (same host, same service, no pin) is refused.
+	if _, err := svc.TestSavedAccountConnection(t.Context(), workspaceID, userID, acctB.ID); !errors.Is(err, mail.ErrMailConnectionFailed) {
+		t.Fatalf("TestSavedAccountConnection(B) err = %v, want ErrMailConnectionFailed", err)
+	}
+
+	// Direct DialIMAP with AccountID+WorkspaceID picks up Account A's pinned cert automatically.
+	clientA, _, err := svc.DialIMAP(t.Context(), mail.IMAPConnectConfig{
+		WorkspaceID: workspaceID,
+		AccountID:   acctA.ID,
+		Host:        "imap.example.test",
+		Port:        993,
+		Security:    mail.SecurityTLS,
+	})
+	if err != nil {
+		t.Fatalf("DialIMAP(acctA): %v", err)
+	}
+	_ = clientA.Close()
+
+	// Replacing Account A's pin with cert2 causes saved connection to fake1 to fail.
+	updatedA, err := svc.UpdateAccount(t.Context(), workspaceID, userID, acctA.ID, mail.UpdateAccountParams{
+		TLSPinnedCertPEM: &cert2PEM,
+		IfMatch:          acctA.ETag,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAccount(cert2): %v", err)
+	}
+	if !updatedA.HasPinnedCert || updatedA.TLSPinnedCertSHA256 == cert1SHA {
+		t.Fatalf("expected updated fingerprint, got %+v", updatedA)
+	}
+	if _, err := svc.TestSavedAccountConnection(t.Context(), workspaceID, userID, acctA.ID); !errors.Is(err, mail.ErrMailConnectionFailed) {
+		t.Fatalf("TestSavedAccountConnection(A with cert2) err = %v, want ErrMailConnectionFailed", err)
+	}
+
+	// Clearing Account A's pin reverts to standard verified TLS (which refuses fake1).
+	empty := ""
+	clearedA, err := svc.UpdateAccount(t.Context(), workspaceID, userID, acctA.ID, mail.UpdateAccountParams{
+		TLSPinnedCertPEM: &empty,
+		IfMatch:          updatedA.ETag,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAccount(clear pin): %v", err)
+	}
+	if clearedA.HasPinnedCert || clearedA.TLSPinnedCertSHA256 != "" || clearedA.TLSPinnedCertSubject != "" {
+		t.Fatalf("expected cleared pinned cert, got %+v", clearedA)
+	}
+	if _, err := svc.TestSavedAccountConnection(t.Context(), workspaceID, userID, acctA.ID); !errors.Is(err, mail.ErrMailConnectionFailed) {
+		t.Fatalf("TestSavedAccountConnection(A cleared) err = %v, want ErrMailConnectionFailed", err)
 	}
 }
