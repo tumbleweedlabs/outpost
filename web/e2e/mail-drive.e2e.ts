@@ -74,9 +74,8 @@ test('saves one attachment or all of them to a Drive folder chosen in a picker',
   await expect(saved).toContainText('Saved route.pdf to Drive.');
   expect(await namesIn(receipts.id)).toEqual(['route.pdf']);
 
-  // Saving it again keeps both.
+  // Saving it again opens at the folder used last, and keeps both files.
   await list.getByRole('button', { name: 'Save route.pdf to Drive', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Receipts', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Drive / Receipts', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Save here', exact: true }).click();
   await expect(dialog).toHaveCount(0);
@@ -93,18 +92,26 @@ test('saves one attachment or all of them to a Drive folder chosen in a picker',
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
-  // Save all to Drive puts every attachment at the top of Drive.
+  // New folder makes a folder where the picker is, to save every
+  // attachment into.
   await list.getByRole('button', { name: 'Save all to Drive', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Save all attachments to Drive', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('heading', { name: 'Drive', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Drive / Receipts', exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'New folder', exact: true }).click();
+  await dialog.getByLabel('New folder name').fill('Race day');
+  await dialog.getByRole('button', { name: 'Create folder', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Drive / Receipts / Race day', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Save here', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(saved).toContainText('Saved 2 attachments to Drive.');
-  expect(await namesIn()).toEqual(expect.arrayContaining(['route.pdf', 'trail.png']));
-  expect(await namesIn(receipts.id)).toEqual(['route (1).pdf', 'route.pdf']);
+  const receiptsList = await context.request.get(origin + '/api/v1/drive/items', { params: { parent_id: receipts.id } });
+  const raceDay = ((await receiptsList.json()) as { items: DriveItem[] }).items.find((item) => item.name === 'Race day');
+  expect(raceDay).toBeDefined();
+  expect(await namesIn(raceDay!.id)).toEqual(['route.pdf', 'trail.png']);
+  expect(await namesIn(receipts.id)).toEqual(['Race day', 'route (1).pdf', 'route.pdf']);
 
   // The notice links to where the files went.
   await saved.getByRole('link', { name: 'Open in Drive', exact: true }).click();
-  await expect(page).toHaveURL(/\/drive/);
-  await expect(page.getByRole('link', { name: 'trail.png' }).or(page.getByText('trail.png', { exact: true })).first()).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/drive.*${raceDay!.id}`));
+  await expect(page.getByText('trail.png', { exact: true }).first()).toBeVisible();
 });

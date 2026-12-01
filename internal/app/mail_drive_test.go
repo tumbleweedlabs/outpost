@@ -188,4 +188,14 @@ func TestMailSaveAttachmentsToDriveHTTP(t *testing.T) {
 	if n := len(inFolder()); n != 2+len(fixtures) {
 		t.Fatalf("Alice's folder after Bob's saves holds %d items, want %d", n, 2+len(fixtures))
 	}
+
+	// A finished Save all still answers its retry after the message is gone.
+	if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM mail_messages WHERE id = ?`, msgID); err != nil {
+		t.Fatalf("delete message: %v", err)
+	}
+	saveToDrive(t, f, onePath, folder.ID, "", http.StatusNotFound, "not_found")
+	afterDelete := saveToDrive(t, f, allPath, folder.ID, allKey, http.StatusCreated, "")
+	if got, want := driveNames(afterDelete), driveNames(savedAll); len(got) != len(want) || got[0] != want[0] || afterDelete[0].ID != savedAll[0].ID {
+		t.Fatalf("save all retry after delete = %v, want %v", got, want)
+	}
 }
