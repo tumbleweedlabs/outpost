@@ -330,6 +330,7 @@ func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAc
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", classified.Error())
 		return mailboxSyncResult{}, classified
 	}
+	enableIMAPUTF8(client)
 
 	syncResult, err := s.syncAccountFolders(ctx, client, conn, acct)
 	if err != nil {

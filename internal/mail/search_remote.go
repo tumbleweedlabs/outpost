@@ -632,6 +632,7 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 		c.abort()
 		return nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
+	enableIMAPUTF8(client)
 	return c, nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 // imapWire sits between go-imap's client and the (already decrypted) server
@@ -438,4 +439,16 @@ func canonicalFlag(f imap.Flag) imap.Flag {
 		}
 	}
 	return f
+}
+
+// enableIMAPUTF8 sends ENABLE UTF8=ACCEPT when a server advertises both
+// IMAP4rev2 and UTF8=ACCEPT. go-imap/v2 switches its mailbox encoder and SEARCH
+// command to raw UTF-8 whenever IMAP4rev2 is advertised, whereas servers that
+// also speak IMAP4rev1 (such as Dovecot 2.4+) stay in mUTF-7 mode until
+// UTF8=ACCEPT is explicitly enabled.
+func enableIMAPUTF8(client *imapclient.Client) {
+	caps := client.Caps()
+	if caps.Has(imap.CapIMAP4rev2) && caps.Has(imap.CapUTF8Accept) {
+		_, _ = client.Enable(imap.CapUTF8Accept).Wait()
+	}
 }
