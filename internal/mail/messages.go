@@ -62,6 +62,9 @@ type MailMessageSummary struct {
 	Snippet        string        `json:"snippet"`
 	SentAt         string        `json:"sent_at,omitempty"`
 	ReceivedAt     string        `json:"received_at"`
+	SortAt         string        `json:"sort_at" doc:"Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later."`
+	ResurfacedAt   string        `json:"resurfaced_at,omitempty" doc:"When the message last came back from Snooze."`
+	SnoozedUntil   string        `json:"snoozed_until,omitempty" doc:"When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder."`
 	IsRead         bool          `json:"is_read"`
 	IsFlagged      bool          `json:"is_flagged"`
 	IsAnswered     bool          `json:"is_answered"`
@@ -136,7 +139,7 @@ func (s *Service) ListFolders(ctx context.Context, workspaceID, accountID string
 }
 
 // ListMessages returns a keyset-paginated slice of message summaries ordered newest-first
-// by (received_at DESC, id DESC) so new mail arriving mid-scroll never skips or repeats rows.
+// by (sort_at DESC, id DESC) so new mail arriving mid-scroll never skips or repeats rows.
 func (s *Service) ListMessages(ctx context.Context, workspaceID string, params ListMessagesParams) (pagination.Page[MailMessageSummary], error) {
 	normLimit, err := pagination.NormalizeLimit(params.Limit)
 	if err != nil {
@@ -157,8 +160,21 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 	for _, r := range rows {
 		items = append(items, messageSummaryFromRow(r))
 	}
+	if f.listsSnoozed() {
+		threadIDs := make([]string, 0, len(items))
+		for _, m := range items {
+			threadIDs = append(threadIDs, m.ThreadID)
+		}
+		until, err := s.snoozedUntil(ctx, workspaceID, threadIDs)
+		if err != nil {
+			return pagination.Page[MailMessageSummary]{}, err
+		}
+		for i := range items {
+			items[i].SnoozedUntil = until[items[i].ThreadID]
+		}
+	}
 	return pagination.BuildPage(items, normLimit, func(m MailMessageSummary) pagination.Cursor {
-		return pagination.Cursor{Timestamp: m.ReceivedAt, ID: m.ID}
+		return pagination.Cursor{Timestamp: m.SortAt, ID: m.ID}
 	})
 }
 
@@ -166,8 +182,8 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 type messageFilter struct {
 	accountID, folderID, view string
 	// folderRole is the role of folderID, empty for a view.
-	folderRole                 string
-	cursorReceivedAt, cursorID string
+	folderRole             string
+	cursorSortAt, cursorID string
 }
 
 // resolveMessageFilter checks the account, folder, view and cursor of a list
@@ -216,7 +232,7 @@ func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, account
 		if err != nil || !id.IsValid(id.PrefixMessage, c.ID) {
 			return messageFilter{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidMessage)
 		}
-		f.cursorReceivedAt = c.Timestamp
+		f.cursorSortAt = c.Timestamp
 		f.cursorID = c.ID
 	}
 	return f, nil
@@ -466,6 +482,8 @@ func messageSummaryFromRow(r sqlcgen.MailMessage) MailMessageSummary {
 		Snippet:        r.Snippet,
 		SentAt:         r.SentAt,
 		ReceivedAt:     r.ReceivedAt,
+		SortAt:         firstNonEmpty(r.SortAt, r.ReceivedAt),
+		ResurfacedAt:   r.ResurfacedAt,
 		IsRead:         r.IsRead != 0,
 		IsFlagged:      r.IsFlagged != 0,
 		IsAnswered:     r.IsAnswered != 0,

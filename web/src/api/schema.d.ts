@@ -1896,6 +1896,42 @@ export interface paths {
         patch: operations["renameMailFolder"];
         trace?: never;
     };
+    "/api/v1/mail/identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List every Sending Identity of the Workspace's Mail Accounts, each account's own address first */
+        get: operations["listMailIdentities"];
+        put?: never;
+        /** Add an address a Mail Account sends as */
+        post: operations["createMailIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/identities/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a Sending Identity. The account's own address can't be removed */
+        delete: operations["deleteMailIdentity"];
+        options?: never;
+        head?: never;
+        /** Change a Sending Identity. If-Match is required */
+        patch: operations["updateMailIdentity"];
+        trace?: never;
+    };
     "/api/v1/mail/messages": {
         parameters: {
             query?: never;
@@ -2382,6 +2418,57 @@ export interface paths {
         put?: never;
         /** Search the mail servers and copy older matching mail into the authenticated Workspace */
         post: operations["searchMailRemote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/snoozes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Snooze mail conversations until a set time, or change when snoozed ones come back */
+        post: operations["snoozeMail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/snoozes/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count the snoozed mail the Snoozed view lists */
+        get: operations["getMailSnoozeCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/snoozes/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bring snoozed mail conversations back to the Inbox now */
+        post: operations["wakeSnoozedMail"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4417,6 +4504,20 @@ export interface components {
             /** @description Folder (mfl_...) to create it inside. Omit for the top of the account. */
             parent_folder_id?: string;
         };
+        CreateMailIdentityBody: {
+            /** @description The Mail Account that sends as this address (mac_...). */
+            account_id: string;
+            /** @description The From name. Empty sends with the User's own display name. */
+            display_name?: string;
+            /** @description The From address. The account's mail server must let it send as this address. */
+            email: string;
+            /** @description The Reply-To address, or empty for none. */
+            reply_to?: string;
+            /** @description The signature as HTML. It is cleaned like a composed body. */
+            signature_html?: string;
+            /** @description Also add the signature to replies and forwards. Defaults to true. */
+            signature_on_replies?: boolean;
+        };
         CreateNoteInputBody: {
             /** @description Number the filename when a collision exists. */
             auto_number?: boolean;
@@ -5158,10 +5259,16 @@ export interface components {
             is_flagged: boolean;
             is_read: boolean;
             received_at: string;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
             thread_id: string;
@@ -5189,8 +5296,14 @@ export interface components {
             message_count: number;
             /** @description Distinct senders, oldest first, at most four. */
             participants: components["schemas"]["MailAddress"][] | null;
+            /** @description When the conversation last came back from Snooze. */
+            resurfaced_at?: string;
             /** @description Preview of the newest message in the folder or view. */
             snippet: string;
+            /** @description When the conversation comes back to the Inbox, while it is snoozed. */
+            snoozed_until?: string;
+            /** @description Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later. */
+            sort_at: string;
             /** @description Subject of the conversation's first message. */
             subject: string;
             /** Format: int64 */
@@ -5221,6 +5334,8 @@ export interface components {
             /** @description The body in plain-text mode. */
             body_text?: string;
             cc?: components["schemas"]["MailAddress"][] | null;
+            /** @description The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address. */
+            identity_id?: string;
             /** @description Send body_text as text/plain only. Left out, a new draft takes the account's plain_text_default and a saved one keeps its mode. */
             plain_text?: boolean;
             /** @description The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it. */
@@ -5253,6 +5368,8 @@ export interface components {
             etag: string;
             /** @description Draft identifier (drf_...). */
             id: string;
+            /** @description The Sending Identity the draft sends as (sid_...). Empty, or one removed since, sends as the account's own address. */
+            identity_id: string;
             /** @description The message is plain text: body_text is sent as text/plain only, and body_html is not used. */
             plain_text: boolean;
             /** @description The quoted original of a reply or forward, sent below body_html. Empty when there is none. */
@@ -5348,6 +5465,32 @@ export interface components {
             name: string;
             value: string;
         };
+        MailIdentityListOutputBody: {
+            items: components["schemas"]["MailIdentityResource"][] | null;
+        };
+        MailIdentityResource: {
+            /** @description The Mail Account that sends as this address (mac_...). */
+            account_id: string;
+            created_at: string;
+            /** @description The From name. Empty sends with the User's own display name. */
+            display_name: string;
+            /** @description The From address. */
+            email: string;
+            etag: string;
+            /** @description Identity identifier (sid_...). */
+            id: string;
+            /** @description The account's own address. It can't be removed and its email can't change. */
+            is_primary: boolean;
+            /** @description The Reply-To address, or empty for none. */
+            reply_to: string;
+            /** @description The signature, cleaned like a composed body. */
+            signature_html: string;
+            /** @description Also add the signature to replies and forwards, not only new messages. */
+            signature_on_replies: boolean;
+            /** @description The signature as plain text, for plain-text messages. */
+            signature_text: string;
+            updated_at: string;
+        };
         MailInlineImageRef: {
             /** @description Content-ID of the inline part, without angle brackets. */
             content_id: string;
@@ -5434,7 +5577,7 @@ export interface components {
              * @description The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.
              * @enum {string}
              */
-            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
         };
         MailMessageActionResult: {
             /** @description Every stored message (msg_...) the action changed, moved or deleted. */
@@ -5463,10 +5606,16 @@ export interface components {
             received_at: string;
             references: string[] | null;
             reply_to: components["schemas"]["MailAddress"][] | null;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             text_body: string;
             /** @description Conversation (thr_...) the message belongs to. */
@@ -5524,10 +5673,16 @@ export interface components {
             is_flagged: boolean;
             is_read: boolean;
             received_at: string;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
             thread_id: string;
@@ -5621,11 +5776,17 @@ export interface components {
             matched: number;
         };
         MailReplySeed: {
-            /** @description The Mail Account that received the message (mac_...). The reply starts from it. */
+            /** @description The Mail Account the reply starts from (mac_...): the one whose address the message was sent to, else the one that received it. */
             account_id: string;
             /** @description Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply. */
             attachments: components["schemas"]["MailAttachmentMeta"][];
+            /** @description What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty. */
+            body_html: string;
+            /** @description What the reply's body starts with in plain text: the signature after a "-- " line, or empty. */
+            body_text: string;
             cc: components["schemas"]["MailAddress"][] | null;
+            /** @description The Sending Identity the reply starts from (sid_...): the address the message was sent to, else the account's own. */
+            identity_id: string;
             /** @description The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts. */
             quote_html: string;
             /** @enum {string} */
@@ -5654,10 +5815,16 @@ export interface components {
             is_flagged: boolean;
             is_read: boolean;
             received_at: string;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             subject_highlight: components["schemas"]["HighlightedText"];
             /** @description Conversation (thr_...) the message belongs to. */
@@ -5678,6 +5845,48 @@ export interface components {
              * @description Total matching messages in the authenticated Workspace.
              */
             total_count: number;
+        };
+        MailSnoozeCounts: {
+            /**
+             * Format: int64
+             * @description Snoozed conversations, as the Snoozed view lists them with conversations on.
+             */
+            conversation_count: number;
+            /**
+             * Format: int64
+             * @description Snoozed messages, as the Snoozed view lists them with conversations off.
+             */
+            message_count: number;
+        };
+        MailSnoozeRequest: {
+            /** @description Conversations to snooze (thr_...). Only their messages in folder_id or view move. */
+            conversation_ids?: string[] | null;
+            /** @description The folder the User is looking at (mfl_...), which scopes conversation_ids. */
+            folder_id?: string;
+            /** @description Messages to snooze (msg_...). Each one's whole conversation wakes together. */
+            message_ids?: string[] | null;
+            /**
+             * @description The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.
+             * @enum {string}
+             */
+            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
+            /**
+             * Format: date-time
+             * @description When the conversations come back to the Inbox. Must be in the future. Snoozed mail takes the new time.
+             */
+            wake_at: string;
+        };
+        MailSnoozeResult: {
+            /** @description Every stored message (msg_...) now snoozed, moved or with a changed wake time. */
+            message_ids: string[] | null;
+            /** @description When the conversations come back to the Inbox. */
+            wake_at?: string;
+        };
+        MailUnsnoozeRequest: {
+            /** @description Snoozed conversations (thr_...). */
+            conversation_ids?: string[] | null;
+            /** @description Snoozed messages (msg_...); each one's conversation comes back. */
+            message_ids?: string[] | null;
         };
         MasterKeyBackupOutputBody: {
             auto_generated: boolean;
@@ -7576,6 +7785,16 @@ export interface components {
              * @description Days mail stays on the server when retention is days.
              */
             retention_days: number;
+        };
+        UpdateMailIdentityBody: {
+            display_name?: string;
+            /** @description The From address. The primary identity's address can't change. */
+            email?: string;
+            /** @description An empty value removes the Reply-To. */
+            reply_to?: string;
+            /** @description An empty value removes the signature. */
+            signature_html?: string;
+            signature_on_replies?: boolean;
         };
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
@@ -18564,7 +18783,7 @@ export interface operations {
                 /** @description Optional Mail Folder identifier (mfl_...). */
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
-                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum conversations per page (default 50, max 200). */
@@ -20339,6 +20558,479 @@ export interface operations {
             };
         };
     };
+    listMailIdentities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailIdentityListOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createMailIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMailIdentityBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailIdentityResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMailIdentity: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional ETag; when set, the identity is only removed if it still matches. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Identity identifier (sid_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateMailIdentity: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The identity's current ETag. Required: a change without it is refused with 428. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Identity identifier (sid_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMailIdentityBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailIdentityResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailMessages: {
         parameters: {
             query?: {
@@ -20347,7 +21039,7 @@ export interface operations {
                 /** @description Optional Mail Folder identifier (mfl_...). */
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
-                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum messages per page (default 50, max 200). */
@@ -23704,6 +24396,347 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailRemoteSearchResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    snoozeMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailSnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSnoozeResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailSnoozeCounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSnoozeCounts"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    wakeSnoozedMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailUnsnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailMessageActionResult"];
                 };
             };
             /** @description Bad Request */

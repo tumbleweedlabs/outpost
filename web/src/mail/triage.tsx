@@ -164,6 +164,7 @@ export function MailBulkBar({
   onAction,
   onClear,
   onMove,
+  children,
 }: {
   count: number;
   available: ReadonlySet<MailMessageAction>;
@@ -172,6 +173,8 @@ export function MailBulkBar({
   onClear: () => void;
   /** Opens the folder picker (V). */
   onMove?: () => void;
+  /** More move controls, such as Snooze, after the move buttons. */
+  children?: ReactNode;
 }) {
   return (
     <div className="mail-bulk-bar" role="toolbar" aria-label="Selected messages" data-testid="mail-bulk-bar">
@@ -207,6 +210,7 @@ export function MailBulkBar({
             <FolderInput size={15} aria-hidden="true" />
           </button>
         )}
+        {children}
       </div>
       <span className="mail-bulk-sep" role="separator" aria-orientation="vertical" />
       <div className="mail-bulk-actions" role="group" aria-label="Mark">

@@ -16,6 +16,8 @@ const (
 	ViewDrafts     = "drafts"
 	ViewSent       = "sent"
 	ViewAllMail    = "all_mail"
+	// ViewSnoozed lists the mail in each account's Snoozed folder.
+	ViewSnoozed = "snoozed"
 )
 
 // viewFolderRole is the folder role a role-based view reads in each account.
@@ -23,28 +25,29 @@ var viewFolderRole = map[string]string{
 	ViewAllInboxes: RoleInbox,
 	ViewDrafts:     RoleDrafts,
 	ViewSent:       RoleSent,
+	ViewSnoozed:    RoleSnoozed,
 }
 
 func validMailView(view string) bool {
 	switch view {
-	case ViewAllInboxes, ViewFlagged, ViewDrafts, ViewSent, ViewAllMail:
+	case ViewAllInboxes, ViewFlagged, ViewDrafts, ViewSent, ViewAllMail, ViewSnoozed:
 		return true
 	}
 	return false
 }
 
 // The bound the first page of a view starts below: later than any stored
-// received_at (db.TimestampFormat), and an ID above any typed ID.
+// received_at or sort_at (db.TimestampFormat), and an ID above any typed ID.
 const (
 	firstPageReceivedAt = "9999-12-31T23:59:59.999999Z"
 	firstPageID         = "~"
 )
 
-func (f messageFilter) before() (receivedAt, id string) {
-	if f.cursorReceivedAt == "" {
+func (f messageFilter) before() (sortAt, id string) {
+	if f.cursorSortAt == "" {
 		return firstPageReceivedAt, firstPageID
 	}
-	return f.cursorReceivedAt, f.cursorID
+	return f.cursorSortAt, f.cursorID
 }
 
 // listMessageRows returns up to pageSize messages of a folder or view, newest
@@ -53,13 +56,13 @@ func (s *Service) listMessageRows(ctx context.Context, workspaceID string, f mes
 	q := s.store.Queries()
 	if f.folderID != "" {
 		return q.ListMailMessages(ctx, sqlcgen.ListMailMessagesParams{
-			WorkspaceID:      workspaceID,
-			AccountID:        f.accountID,
-			FolderID:         f.folderID,
-			ViewFilter:       f.view,
-			CursorReceivedAt: f.cursorReceivedAt,
-			CursorID:         f.cursorID,
-			PageSize:         pageSize,
+			WorkspaceID:  workspaceID,
+			AccountID:    f.accountID,
+			FolderID:     f.folderID,
+			ViewFilter:   f.view,
+			CursorSortAt: f.cursorSortAt,
+			CursorID:     f.cursorID,
+			PageSize:     pageSize,
 		})
 	}
 	beforeAt, beforeID := f.before()
@@ -67,18 +70,18 @@ func (s *Service) listMessageRows(ctx context.Context, workspaceID string, f mes
 	case ViewAllMail:
 		return q.ListMailAllMailMessagesBefore(ctx, sqlcgen.ListMailAllMailMessagesBeforeParams{
 			WorkspaceID: workspaceID, AccountID: f.accountID,
-			BeforeReceivedAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
+			BeforeSortAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
 		})
 	case ViewFlagged:
 		return q.ListMailFlaggedMessagesBefore(ctx, sqlcgen.ListMailFlaggedMessagesBeforeParams{
 			WorkspaceID: workspaceID, AccountID: f.accountID,
-			BeforeReceivedAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
+			BeforeSortAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
 		})
 	}
 	return s.mergeViewFolders(ctx, workspaceID, f, pageSize, false, func(folderID string) ([]sqlcgen.MailMessage, error) {
 		return q.ListMailFolderMessagesBefore(ctx, sqlcgen.ListMailFolderMessagesBeforeParams{
 			WorkspaceID: workspaceID, FolderID: folderID,
-			BeforeReceivedAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
+			BeforeSortAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
 		})
 	})
 }
@@ -90,13 +93,13 @@ func (s *Service) listConversationHeadRows(ctx context.Context, workspaceID stri
 	q := s.store.Queries()
 	if f.folderID != "" {
 		return q.ListMailConversationHeads(ctx, sqlcgen.ListMailConversationHeadsParams{
-			WorkspaceID:      workspaceID,
-			AccountID:        f.accountID,
-			FolderID:         f.folderID,
-			ViewFilter:       f.view,
-			CursorReceivedAt: f.cursorReceivedAt,
-			CursorID:         f.cursorID,
-			PageSize:         pageSize,
+			WorkspaceID:  workspaceID,
+			AccountID:    f.accountID,
+			FolderID:     f.folderID,
+			ViewFilter:   f.view,
+			CursorSortAt: f.cursorSortAt,
+			CursorID:     f.cursorID,
+			PageSize:     pageSize,
 		})
 	}
 	beforeAt, beforeID := f.before()
@@ -104,18 +107,18 @@ func (s *Service) listConversationHeadRows(ctx context.Context, workspaceID stri
 	case ViewAllMail:
 		return q.ListMailAllMailConversationHeadsBefore(ctx, sqlcgen.ListMailAllMailConversationHeadsBeforeParams{
 			WorkspaceID: workspaceID, AccountID: f.accountID,
-			BeforeReceivedAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
+			BeforeSortAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
 		})
 	case ViewFlagged:
 		return q.ListMailFlaggedConversationHeadsBefore(ctx, sqlcgen.ListMailFlaggedConversationHeadsBeforeParams{
 			WorkspaceID: workspaceID, AccountID: f.accountID,
-			BeforeReceivedAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
+			BeforeSortAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
 		})
 	}
 	return s.mergeViewFolders(ctx, workspaceID, f, pageSize, true, func(folderID string) ([]sqlcgen.MailMessage, error) {
 		return q.ListMailFolderConversationHeadsBefore(ctx, sqlcgen.ListMailFolderConversationHeadsBeforeParams{
 			WorkspaceID: workspaceID, FolderID: folderID,
-			BeforeReceivedAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
+			BeforeSortAt: beforeAt, BeforeID: beforeID, PageSize: pageSize,
 		})
 	})
 }
@@ -160,7 +163,7 @@ func (s *Service) mergeViewFolders(
 }
 
 // mergeNewestFirst merges two lists already ordered newest first by
-// (received_at, id) and keeps the first limit rows. With oneRowPerThread set,
+// (sort_at, id) and keeps the first limit rows. With oneRowPerThread set,
 // a later row of a conversation already kept is dropped.
 func mergeNewestFirst(a, b []sqlcgen.MailMessage, limit int, oneRowPerThread bool) []sqlcgen.MailMessage {
 	out := make([]sqlcgen.MailMessage, 0, min(limit, len(a)+len(b)))
@@ -187,8 +190,8 @@ func mergeNewestFirst(a, b []sqlcgen.MailMessage, limit int, oneRowPerThread boo
 }
 
 func newerRow(a, b sqlcgen.MailMessage) bool {
-	if a.ReceivedAt != b.ReceivedAt {
-		return a.ReceivedAt > b.ReceivedAt
+	if a.SortAt != b.SortAt {
+		return a.SortAt > b.SortAt
 	}
 	return a.ID > b.ID
 }

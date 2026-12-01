@@ -37,6 +37,9 @@ type MailConversationSummary struct {
 	HasAttachments bool   `json:"has_attachments"`
 	LatestAt       string `json:"latest_at" doc:"When the newest message in the folder or view arrived."`
 	LatestID       string `json:"latest_message_id" doc:"The newest message in the folder or view (msg_...). Pages are keyed on it."`
+	SortAt         string `json:"sort_at" doc:"Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later."`
+	ResurfacedAt   string `json:"resurfaced_at,omitempty" doc:"When the conversation last came back from Snooze."`
+	SnoozedUntil   string `json:"snoozed_until,omitempty" doc:"When the conversation comes back to the Inbox, while it is snoozed."`
 }
 
 // MailConversation is the reading-pane view of GET /api/v1/mail/conversations/{id}.
@@ -106,8 +109,17 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 	for _, h := range heads {
 		items = append(items, conversationSummary(h, byThread[h.ThreadID]))
 	}
+	if f.listsSnoozed() {
+		until, err := s.snoozedUntil(ctx, workspaceID, threadIDs)
+		if err != nil {
+			return pagination.Page[MailConversationSummary]{}, err
+		}
+		for i := range items {
+			items[i].SnoozedUntil = until[items[i].ID]
+		}
+	}
 	return pagination.BuildPage(items, limit, func(c MailConversationSummary) pagination.Cursor {
-		return pagination.Cursor{Timestamp: c.LatestAt, ID: c.LatestID}
+		return pagination.Cursor{Timestamp: c.SortAt, ID: c.LatestID}
 	})
 }
 
@@ -216,6 +228,8 @@ func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConve
 		HasAttachments: head.HasAttachments != 0,
 		LatestAt:       head.ReceivedAt,
 		LatestID:       head.ID,
+		SortAt:         headSum.SortAt,
+		ResurfacedAt:   head.ResurfacedAt,
 	}
 	if len(stats) == 0 {
 		// A message not yet in a conversation stands alone.

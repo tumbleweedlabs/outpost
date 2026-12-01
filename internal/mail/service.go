@@ -122,6 +122,9 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 	if err := s.registerThreadJobs(mgr); err != nil {
 		return err
 	}
+	if err := s.registerSnoozeJobs(mgr); err != nil {
+		return err
+	}
 	return s.registerTriageJobs(mgr)
 }
 

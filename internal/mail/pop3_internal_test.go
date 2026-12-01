@@ -889,3 +889,49 @@ func TestPOP3LocalUIDSkipsUIDsDraftsHold(t *testing.T) {
 		t.Fatalf("next UID = %d, want 42", next)
 	}
 }
+
+// Snoozing POP3 mail makes a local Snoozed folder and moves the mail there
+// and back without dialling anything.
+func TestPOP3SnoozeStaysLocal(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	h.deliver("Later")
+	h.mustSync()
+	msg := h.messages()[0]
+	ctx := t.Context()
+	logins := logCount(h.fake.POP3Log(), "USER")
+
+	if _, err := h.svc.Snooze(ctx, h.ws, h.userID, SnoozeParams{
+		MessageIDs: []string{msg.ID}, WakeAt: h.clk.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("Snooze: %v", err)
+	}
+	snoozed := h.folder(RoleSnoozed)
+	got, err := h.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FolderID != snoozed.ID || got.Uidvalidity != localUIDValidity {
+		t.Fatalf("snoozed message in folder %s uidvalidity %d, want local Snoozed", got.FolderID, got.Uidvalidity)
+	}
+
+	if _, err := h.svc.Unsnooze(ctx, h.ws, h.userID, UnsnoozeParams{MessageIDs: []string{msg.ID}}); err != nil {
+		t.Fatalf("Unsnooze: %v", err)
+	}
+	if got, err = h.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{WorkspaceID: h.ws, ID: msg.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if inbox := h.folder(RoleInbox); got.FolderID != inbox.ID {
+		t.Fatalf("unsnoozed message in folder %s, want Inbox", got.FolderID)
+	}
+	if n := logCount(h.fake.POP3Log(), "USER"); n != logins {
+		t.Fatalf("snooze signed in to the POP3 server %d times", n-logins)
+	}
+	acct, err := h.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: h.ws, ID: h.acctID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acct.LastError != "" {
+		t.Fatalf("account error = %q", acct.LastError)
+	}
+}

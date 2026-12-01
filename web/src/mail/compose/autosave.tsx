@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
+import type { MailIdentity } from '../identities';
 import { deleteDraft, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
 
 // How often the draft saves by itself while it is being changed.
@@ -44,7 +45,11 @@ const keepers = new Map<number, DraftKeeper>();
 // Every save carries the version it last saw. When another tab or device
 // saved in between, the save fails instead of overwriting, and the sheet asks
 // which copy to keep.
-export function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields) {
+// signature is the From identity's signature while the message carries it:
+// left untouched, it does not count as something typed.
+export function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields, signature?: MailIdentity) {
+  const signatureRef = useRef(signature);
+  signatureRef.current = signature;
   const [keeper] = useState(() => {
     const existing = keepers.get(sessionKey);
     if (existing) return existing;
@@ -73,7 +78,7 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
       if (keeper.discarded) return null;
       const snapshot = JSON.stringify(fields);
       if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
-      const untouched = isBlank(fields) || snapshot === keeper.openedWith;
+      const untouched = isBlank(fields, signatureRef.current) || snapshot === keeper.openedWith;
       if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
       setState({ kind: 'saving' });
       try {
