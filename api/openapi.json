@@ -26499,6 +26499,126 @@
         ]
       }
     },
+    "/api/v1/mail/messages/{id}/attachments.zip": {
+      "get": {
+        "description": "Streams a .zip of every attachment the message's attachments list names, decoded. Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, and with (2), (3) and so on added to names that would collide. When the message body is not stored on the Instance it is downloaded first, without marking the message read. With check=true it answers 204 once the archive is ready, without sending it. Returns 404 when the message has no attachments.",
+        "operationId": "getMailMessageAttachmentsZip",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true to check the download would succeed, answering 204 with no body.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The .zip archive.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment, named after the message subject.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "check=true: the archive is ready."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Download every attachment of a mail message as a .zip",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/messages/{id}/html": {
       "get": {
         "description": "Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.",
@@ -26999,7 +27119,7 @@
     },
     "/api/v1/mail/messages/{id}/parts/{part_id}": {
       "get": {
-        "description": "Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for and its bytes are a PNG, JPEG, GIF or WebP image or plain text. Types a browser could run, such as HTML and SVG, are served as application/octet-stream. Supports Range, If-Range and If-None-Match.",
+        "description": "Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for. Then its type comes from its bytes, as getMailMessagePartMetadata reports, under the Drive preview rules: images, PDF, audio and video with their own type, text, tables and HTML as text/plain, SVG inline only when loaded as an image (Sec-Fetch-Dest: image), and anything else as an application/octet-stream attachment. Without disposition=inline, types a browser could run, such as HTML and SVG, are served as application/octet-stream. With check=true it answers 204 once the part is ready, without sending it. Supports Range, If-Range, If-Match and If-None-Match.",
         "operationId": "getMailMessagePart",
         "parameters": [
           {
@@ -27030,6 +27150,30 @@
                 "inline",
                 "attachment"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "true to check the download would succeed, answering 204 with no body.",
+            "in": "query",
+            "name": "check",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Set by the browser. image lets an SVG show inline.",
+            "in": "header",
+            "name": "Sec-Fetch-Dest",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send the part only if this strong ETag still matches.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
               "type": "string"
             }
           },
@@ -27121,6 +27265,9 @@
                 }
               }
             }
+          },
+          "204": {
+            "description": "check=true: the part is ready."
           },
           "206": {
             "content": {
@@ -27275,6 +27422,166 @@
           }
         ],
         "summary": "Download an attachment or inline part of a mail message",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/parts/{part_id}/metadata": {
+      "get": {
+        "description": "Inspects the part's bytes with the Drive preview pipeline and returns the same preview details as a Drive file, so the Drive lightbox can show it. The declared type is not trusted. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Load the bytes from getMailMessagePart with disposition=inline.",
+        "operationId": "getMailMessagePartMetadata",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Message identifier (msg_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The part_id from the message's attachments list.",
+            "in": "path",
+            "name": "part_id",
+            "required": true,
+            "schema": {
+              "description": "The part_id from the message's attachments list.",
+              "pattern": "^[1-9][0-9]{0,4}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewDetails"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Describe how to preview an attachment of a mail message",
         "tags": [
           "Mail"
         ]

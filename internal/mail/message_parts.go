@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
@@ -35,7 +35,8 @@ type MessagePart struct {
 	Size        int64
 	ContentType string // declared type, lowercased, without parameters
 	Filename    string
-	ETag        string // strong: the message blob never changes for a digest
+	ETag        string    // strong: the message blob never changes for a digest
+	Date        time.Time // when the message arrived
 	path        string
 }
 
@@ -117,6 +118,7 @@ func (s *Service) OpenMessagePart(ctx context.Context, workspaceID, messageID, p
 		ContentType: strings.ToLower(meta.ContentType),
 		Filename:    meta.Filename,
 		ETag:        `"` + row.RawBlobSha256[:32] + "-" + partID + `"`,
+		Date:        messageTime(row),
 		path:        f.Name(),
 	}
 	ok := false
@@ -198,14 +200,6 @@ func (b *BlobStore) partTempFile() (*os.File, error) {
 	return os.CreateTemp(dir, "part-*")
 }
 
-// partInlineTypes are the types a part may be shown as inline: raster images
-// and plain text, checked against the part's bytes. Everything else
-// downloads.
-var partInlineTypes = map[string]bool{
-	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
-	"text/plain": true,
-}
-
 // partActiveTypes are declared types a browser could run as a document.
 // They are served as application/octet-stream.
 func partActiveType(ct string) bool {
@@ -221,22 +215,11 @@ func partActiveType(ct string) bool {
 	return false
 }
 
-// partResponseType decides the Content-Type and Content-Disposition for a
-// part. A part is inline only when the caller asks for it and its bytes are
-// a raster image or plain text.
-func partResponseType(p *MessagePart, wantInline bool) (contentType, disposition string) {
-	head := make([]byte, 512)
-	n, _ := p.File.ReadAt(head, 0)
-	sniffed, _, _ := mime.ParseMediaType(http.DetectContentType(head[:n]))
+// partAttachmentType decides the Content-Type of a part sent as a
+// download. Types a browser could run are sent as application/octet-stream.
+// Previews use the Drive rules instead (MessagePart.PreviewDetails).
+func partAttachmentType(p *MessagePart) (contentType, disposition string) {
 	declared := p.ContentType
-	if wantInline {
-		switch {
-		case strings.HasPrefix(sniffed, "image/") && partInlineTypes[sniffed]:
-			return sniffed, "inline"
-		case declared == "text/plain" && strings.HasPrefix(sniffed, "text/plain"):
-			return "text/plain; charset=utf-8", "inline"
-		}
-	}
 	switch {
 	case declared == "" || partActiveType(declared):
 		contentType = "application/octet-stream"
