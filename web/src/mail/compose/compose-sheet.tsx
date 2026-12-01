@@ -10,10 +10,11 @@ import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
-import { AttachButton, AttachmentChips, encodedSize, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
+import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
 import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
+import { pinCursor } from './inline-image';
 import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
 import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
@@ -263,6 +264,8 @@ export function ComposeSheet({
   }, [account, accountNote, done, draft, mode, session, setSending]);
 
   const close = useCallback(async () => {
+    // A file still uploading is added to this sheet only, so it waits.
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     try {
       await draft.save(latest.current);
       done();
@@ -287,6 +290,7 @@ export function ComposeSheet({
   }, [draft, setView]);
 
   const popOut = useCallback(async () => {
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     // Open the window inside the click so the browser allows it, then point it
     // at the draft once that is stored.
     const popup = window.open('', `outpost-compose-${session.key}`, 'popup,width=760,height=720');
@@ -324,6 +328,15 @@ export function ComposeSheet({
     const sending = items.filter(({ file }) => !tooBig(file));
     if (sending.length === 0) return;
     uploading.current += sending.length;
+    // Pasted or dropped images go where the cursor is now, in order, once
+    // all of them are stored.
+    const insert = inline && editorRef.current ? pinCursor(editorRef.current) : null;
+    const images: ({ src: string; alt: string } | null)[] = sending.map(() => null);
+    let waiting = sending.length;
+    const settle = () => {
+      waiting -= 1;
+      if (waiting === 0) insert?.(editorRef.current, images.filter((image) => image !== null));
+    };
     let ref: DraftRef | null = null;
     try {
       ref = await draft.save(latest.current, true);
@@ -331,13 +344,16 @@ export function ComposeSheet({
     } catch (error) {
       uploading.current -= sending.length;
       for (const { key } of sending) setUpload(key, { error: errorText(error) });
+      insert?.(null, []);
       return;
     }
-    for (const { file, key } of sending) {
-      uploadAttachment(ref.id, file, inline, (loaded) => setUpload(key, { loaded }), (outcome) => {
+    const draftID = ref.id;
+    sending.forEach(({ file, key }, index) => {
+      uploadAttachment(draftID, file, inline, (loaded) => setUpload(key, { loaded }), (outcome) => {
         uploading.current -= 1;
         if (outcome.kind === 'error') {
           setUpload(key, { error: outcome.detail });
+          settle();
           return;
         }
         setUploads((list) => list.filter((item) => item.key !== key));
@@ -346,12 +362,13 @@ export function ComposeSheet({
           setFields((value) => ({
             ...value, inlineImages: [...value.inlineImages, { url: stored.content_url, sizeBytes: stored.size_bytes }],
           }));
-          editorRef.current?.chain().focus().insertInlineImage({ src: stored.content_url, alt: stored.filename }).run();
+          images[index] = { src: stored.content_url, alt: stored.filename };
+          settle();
         } else {
           setFields((value) => ({ ...value, attachments: [...value.attachments, attachmentFromDraft(stored)] }));
         }
       });
-    }
+    });
   }, [draft, maxFileBytes]);
   const addFiles = useCallback((files: File[]) => void upload(files, false), [upload]);
   const addImages = useCallback((files: File[]) => {
@@ -384,12 +401,20 @@ export function ComposeSheet({
   const messageBytes = [...fields.attachments, ...shownImages, ...uploads.filter((item) => !item.error)]
     .reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0) +
     (plain ? fields.bodyText.length : fields.bodyHTML.length * 2) + fields.quoteHTML.length * 2;
-  const limitBytes = account?.smtp_max_message_bytes || maxFileBytes;
+  const limitBytes = messageLimit(account?.smtp_max_message_bytes, maxFileBytes);
 
+  // In plain text the quote joins the text, its quoted lines marked "> ".
   const quoteInline = useCallback(() => {
+    if (plain) {
+      setFields((value) => ({
+        ...value, quoteHTML: '',
+        bodyText: [value.bodyText.trimEnd(), htmlToPlainText(value.quoteHTML)].filter(Boolean).join('\n\n'),
+      }));
+      return;
+    }
     setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML || '<p></p>'}${value.quoteHTML}`, quoteHTML: '' }));
     setEditorKey((value) => value + 1);
-  }, []);
+  }, [plain]);
 
   const replyKind = session.seed.reply?.kind;
   const title = mode === 'inline' && replyKind ? replyTitles[replyKind] : fields.subject.trim() || 'New message';
@@ -438,7 +463,7 @@ export function ComposeSheet({
         {sendable.length > 1 || needsAccountChoice ? (
           <select id={`${titleID}-from`} className="compose-from" value={accountID}
             aria-describedby={needsAccountChoice ? `${titleID}-from-note` : undefined}
-            onChange={(event) => update({ accountID: event.target.value })}>
+            onChange={(event) => update({ accountID: event.target.value, plainText: plain })}>
             {cannotSend && (
               <option value={cannotSend.id} disabled>{cannotSend.name} &lt;{cannotSend.email}&gt; (cannot send)</option>
             )}
@@ -481,7 +506,9 @@ export function ComposeSheet({
       <span id={bodyLabelID} className="sr-only">Message</span>
       {draft.state.kind === 'conflict' && (
         <SaveConflict gone={draft.state.gone}
-          onKeepMine={() => void draft.keepMine(latest.current).then(() => {
+          onKeepMine={() => void draft.keepMine(latest.current).then((kept) => {
+            setFields((value) => ({ ...value, attachments: kept.attachments, inlineImages: kept.inlineImages, bodyHTML: kept.bodyHTML }));
+            if (kept.bodyHTML !== latest.current.bodyHTML) setEditorKey((k) => k + 1);
             closeFailed.current = false;
             setStatus(null);
           }, (error) => setStatus({ text: errorText(error), error: true }))}

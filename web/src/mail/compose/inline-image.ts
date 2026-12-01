@@ -1,4 +1,5 @@
-import { mergeAttributes, Node } from '@tiptap/react';
+import { mergeAttributes, Node, type Editor } from '@tiptap/react';
+import type { Transaction } from '@tiptap/pm/state';
 
 // The address of an image stored on a draft. The server serves it only to
 // the draft's own Workspace, and swaps it for a cid: reference when the
@@ -55,3 +56,25 @@ export const InlineImage = Node.create({
     };
   },
 });
+
+// pinCursor remembers where the cursor is and follows that place as the text
+// changes, so images that finish uploading later land where they were pasted
+// or dropped. insert puts the stored images there, in order, and lets go.
+// When the editor was replaced meanwhile, they go at its cursor instead.
+export function pinCursor(editor: Editor) {
+  let at = editor.state.selection.from;
+  const follow = ({ transaction }: { transaction: Transaction }) => {
+    at = transaction.mapping.map(at, -1);
+  };
+  editor.on('transaction', follow);
+  return (current: Editor | null, images: { src: string; alt: string }[]) => {
+    editor.off('transaction', follow);
+    const nodes = images.filter((image) => isDraftImageURL(image.src)).map((attrs) => ({ type: 'inlineImage', attrs }));
+    if (!current || nodes.length === 0) return;
+    if (current === editor && !editor.isDestroyed) {
+      current.chain().focus().insertContentAt(Math.min(at, current.state.doc.content.size), nodes).run();
+    } else {
+      current.chain().focus().insertContent(nodes).run();
+    }
+  };
+}

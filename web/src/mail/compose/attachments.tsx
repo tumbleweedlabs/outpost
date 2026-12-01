@@ -20,6 +20,14 @@ export function encodedSize(bytes: number) {
   return Math.ceil(bytes / 57) * 78;
 }
 
+// messageLimit is the largest message an account sends: its SMTP server's
+// limit once known, until then a message holding one file as large as the
+// upload limit plus room for the text, as the server reckons it.
+export function messageLimit(smtpMaxBytes: number | undefined, maxFileBytes: number) {
+  if (smtpMaxBytes) return smtpMaxBytes;
+  return maxFileBytes > 0 ? encodedSize(maxFileBytes) + (1 << 20) : 0;
+}
+
 // The share of the limit at which the composer starts warning.
 const nearLimitShare = 0.8;
 

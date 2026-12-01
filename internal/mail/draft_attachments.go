@@ -90,13 +90,19 @@ func (s *Service) MaxSimpleUploadBytes() int64 {
 	return drive.MaxSimpleUploadBytes
 }
 
+// messageHeadroomBytes is the room left for the text and headers when the
+// limit comes from the upload limit.
+const messageHeadroomBytes = 1 << 20
+
 // messageLimit is the largest message the account can send: its SMTP
-// server's SIZE once known, the upload limit until then.
+// server's SIZE once known. Until then it is a message holding one file as
+// large as the upload limit, so that file always fits; the first send
+// learns the real SIZE.
 func (s *Service) messageLimit(smtpMaxMessageBytes int64) int64 {
 	if smtpMaxMessageBytes > 0 {
 		return smtpMaxMessageBytes
 	}
-	return s.MaxSimpleUploadBytes()
+	return encodedAttachmentSize(s.MaxSimpleUploadBytes()) + messageHeadroomBytes
 }
 
 // composeImageTypes are the image types a body may show. They are checked
@@ -441,17 +447,12 @@ func (s *Service) placeAttachmentsTx(
 	if len(forwarded) == 0 {
 		return nil
 	}
-	// Forwarded files are stored here, not uploaded, so check the total again.
+	// Forwarded files are stored here, not uploaded, so count them again. Their
+	// size is not checked: a forward too large to send still saves, so the
+	// note is kept, and the send refuses it until a file is removed.
 	stored, err := q.ListMailDraftAttachmentInfo(ctx, sqlcgen.ListMailDraftAttachmentInfoParams{WorkspaceID: workspaceID, DraftID: draft.ID})
 	if err != nil {
 		return err
-	}
-	var total int64
-	for _, r := range stored {
-		total += encodedAttachmentSize(r.SizeBytes)
-	}
-	if total > s.messageLimit(acct.SmtpMaxMessageBytes) {
-		return ErrMessageTooLarge
 	}
 	if len(stored) > maxDraftAttachments {
 		return fmt.Errorf("%w: a message can hold at most %d files", ErrInvalidDraft, maxDraftAttachments)
