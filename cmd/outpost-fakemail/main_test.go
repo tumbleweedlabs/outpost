@@ -9,10 +9,13 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-sasl"
+	"github.com/emersion/go-smtp"
 )
 
 func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
@@ -108,6 +111,45 @@ func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
 	}
 	_ = client.Logout().Wait()
 	_ = client.Close()
+
+	// Send over plain SMTP (Local bridge) and read it back from the control API.
+	if ev.SMTPAddr == "" || ev.SMTPPort <= 0 {
+		cancel()
+		t.Fatalf("listening event has no SMTP address: %+v", ev)
+	}
+	smtpClient, err := smtp.Dial(ev.SMTPAddr)
+	if err != nil {
+		cancel()
+		t.Fatalf("dial SMTP: %v", err)
+	}
+	err = smtpClient.Auth(sasl.NewPlainClient("", "bob@example.test", "bob-pass"))
+	if err == nil {
+		err = smtpClient.SendMail("bob@example.test", []string{"carol@example.test"}, strings.NewReader("Subject: Hi\r\n\r\nHello\r\n"))
+	}
+	_ = smtpClient.Close()
+	if err != nil {
+		cancel()
+		t.Fatalf("SMTP send: %v", err)
+	}
+	smtpResp, err := http.Get(ev.ControlURL + "/smtp/messages")
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /smtp/messages: %v", err)
+	}
+	var sent struct {
+		Messages []struct {
+			Username string   `json:"username"`
+			To       []string `json:"to"`
+			Data     string   `json:"data"`
+		} `json:"messages"`
+	}
+	err = json.NewDecoder(smtpResp.Body).Decode(&sent)
+	_ = smtpResp.Body.Close()
+	if err != nil || len(sent.Messages) != 1 || sent.Messages[0].Username != "bob@example.test" ||
+		!slices.Equal(sent.Messages[0].To, []string{"carol@example.test"}) || !strings.Contains(sent.Messages[0].Data, "Hello") {
+		cancel()
+		t.Fatalf("GET /smtp/messages = %+v, %v", sent, err)
+	}
 
 	cancel()
 	if err := <-done; err != nil {

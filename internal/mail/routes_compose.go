@@ -1,0 +1,259 @@
+package mail
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+)
+
+const (
+	mailDraftsPath = "/api/v1/mail/drafts"
+	mailOutboxPath = "/api/v1/mail/outbox"
+	// A draft body may be up to maxDraftBodyBytes; leave room for the JSON
+	// escaping and the other fields.
+	maxDraftRequestBytes = maxDraftBodyBytes + maxDraftBodyBytes/4 + 64<<10
+)
+
+// mailDraftBody is what the composer saves. Addresses may be half typed: they
+// are checked when the draft is sent, not while it is saved.
+type mailDraftBody struct {
+	AccountID string        `json:"account_id" minLength:"1" maxLength:"64" doc:"Mail Account the draft sends from (mac_...)."`
+	To        []MailAddress `json:"to,omitempty" maxItems:"500"`
+	Cc        []MailAddress `json:"cc,omitempty" maxItems:"500"`
+	Bcc       []MailAddress `json:"bcc,omitempty" maxItems:"500"`
+	Subject   string        `json:"subject,omitempty" maxLength:"998"`
+	BodyHTML  string        `json:"body_html,omitempty" doc:"The composer's HTML. The server cleans it when the message is sent."`
+}
+
+func (b mailDraftBody) params() DraftParams {
+	return DraftParams{AccountID: b.AccountID, To: b.To, Cc: b.Cc, Bcc: b.Bcc, Subject: b.Subject, BodyHTML: b.BodyHTML}
+}
+
+type createMailDraftInput struct {
+	Body mailDraftBody
+}
+
+type mailDraftIDInput struct {
+	ID string `path:"id" doc:"Draft identifier (drf_...)."`
+}
+
+type updateMailDraftInput struct {
+	ID      string `path:"id" doc:"Draft identifier (drf_...)."`
+	IfMatch string `header:"If-Match" required:"false" doc:"The draft's current ETag. Required: a save without it is refused with 428."`
+	Body    mailDraftBody
+}
+
+type deleteMailDraftInput struct {
+	ID      string `path:"id" doc:"Draft identifier (drf_...)."`
+	IfMatch string `header:"If-Match" required:"false" doc:"Optional ETag; when set, the draft is only deleted if it still matches."`
+}
+
+type sendMailDraftInput struct {
+	ID             string `path:"id" doc:"Draft identifier (drf_...)."`
+	IfMatch        string `header:"If-Match" required:"false" doc:"Optional ETag; when set, the draft is only sent if it still matches."`
+	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"UUID retry key. A retried send with the same key returns the same Outbox entry and never sends twice."`
+}
+
+type mailListLimitInput struct {
+	Limit int `query:"limit" minimum:"0" maximum:"200" doc:"Maximum number of items (default 50)."`
+}
+
+type mailOutboxIDInput struct {
+	ID string `path:"id" doc:"Outbox entry identifier (obx_...)."`
+}
+
+type mailDraftOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         MailDraftResource
+}
+
+type mailDraftCreateOutput struct {
+	Location     string `header:"Location"`
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         MailDraftResource
+}
+
+type mailDraftListOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Items []MailDraftResource `json:"items"`
+	}
+}
+
+type mailOutboxOutput struct {
+	Location     string `header:"Location"`
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         MailOutboxResource
+}
+
+type mailOutboxListOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
+		Items []MailOutboxResource `json:"items"`
+	}
+}
+
+func registerComposeRoutes(deps RouteDeps) {
+	draftOp := func(opID, method, path, summary string) huma.Operation {
+		op := mailOperation(opID, method, path, summary)
+		op.MaxBodyBytes = maxDraftRequestBytes
+		op.Errors = append(op.Errors, http.StatusPreconditionRequired)
+		return op
+	}
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"listMailDrafts", http.MethodGet, mailDraftsPath,
+		"List the Workspace's drafts, most recently saved first",
+	), func(ctx context.Context, in *mailListLimitInput) (*mailDraftListOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		items, err := svc.ListDrafts(ctx, principal.WorkspaceID, in.Limit)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		out := &mailDraftListOutput{CacheControl: privateNoStore}
+		out.Body.Items = items
+		return out, nil
+	})
+
+	createOp := draftOp("createMailDraft", http.MethodPost, mailDraftsPath, "Save a new draft")
+	createOp.DefaultStatus = http.StatusCreated
+	huma.Register(deps.AuthedAPI, createOp, func(ctx context.Context, in *createMailDraftInput) (*mailDraftCreateOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		d, err := svc.CreateDraft(ctx, principal.WorkspaceID, principal.UserID, in.Body.params())
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailDraftCreateOutput{Location: mailDraftsPath + "/" + d.ID, ETag: d.ETag, CacheControl: privateNoStore, Body: d}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"getMailDraft", http.MethodGet, mailDraftsPath+"/{id}", "Get one draft",
+	), func(ctx context.Context, in *mailDraftIDInput) (*mailDraftOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		d, err := svc.GetDraft(ctx, principal.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailDraftOutput{ETag: d.ETag, CacheControl: privateNoStore, Body: d}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, draftOp(
+		"updateMailDraft", http.MethodPut, mailDraftsPath+"/{id}",
+		"Overwrite a draft. If-Match is required, so a stale tab never overwrites a newer save",
+	), func(ctx context.Context, in *updateMailDraftInput) (*mailDraftOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		d, err := svc.UpdateDraft(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, in.Body.params())
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailDraftOutput{ETag: d.ETag, CacheControl: privateNoStore, Body: d}, nil
+	})
+
+	deleteOp := mailOperation("deleteMailDraft", http.MethodDelete, mailDraftsPath+"/{id}", "Discard a draft")
+	deleteOp.DefaultStatus = http.StatusNoContent
+	huma.Register(deps.AuthedAPI, deleteOp, func(ctx context.Context, in *deleteMailDraftInput) (*struct{}, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.DeleteDraft(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch); err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return nil, nil
+	})
+
+	sendOp := mailOperation(
+		"sendMailDraft", http.MethodPost, mailDraftsPath+"/{id}/send",
+		"Send a draft: it becomes an Outbox entry and is handed to SMTP in the background",
+	)
+	sendOp.DefaultStatus = http.StatusAccepted
+	sendOp.Middlewares = huma.Middlewares{func(hc huma.Context, next func(huma.Context)) {
+		r, _ := humachi.Unwrap(hc)
+		if len(r.Header.Values("Idempotency-Key")) > 1 {
+			p := newProblem(hc.Context(), http.StatusUnprocessableEntity, "invalid_idempotency_key", ErrInvalidIdempotencyKey.Error())
+			_ = huma.WriteErr(deps.AuthedAPI, hc, p.Status, p.Detail, p)
+			return
+		}
+		next(hc)
+	}}
+	huma.Register(deps.AuthedAPI, sendOp, func(ctx context.Context, in *sendMailDraftInput) (*mailOutboxOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		o, _, err := svc.SendDraft(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, in.IdempotencyKey)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailOutboxOutput{Location: mailOutboxPath + "/" + o.ID, ETag: o.ETag, CacheControl: privateNoStore, Body: o}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"listMailOutbox", http.MethodGet, mailOutboxPath,
+		"List the Workspace's Outbox entries, newest first",
+	), func(ctx context.Context, in *mailListLimitInput) (*mailOutboxListOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		items, err := svc.ListOutbox(ctx, principal.WorkspaceID, in.Limit)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		out := &mailOutboxListOutput{CacheControl: privateNoStore}
+		out.Body.Items = items
+		return out, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"getMailOutbox", http.MethodGet, mailOutboxPath+"/{id}", "Get one Outbox entry and its delivery state",
+	), func(ctx context.Context, in *mailOutboxIDInput) (*mailOutboxOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		o, err := svc.GetOutbox(ctx, principal.WorkspaceID, in.ID)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailOutboxOutput{ETag: o.ETag, CacheControl: privateNoStore, Body: o}, nil
+	})
+}
+
+func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
+	var rejected *SMTPRejectedError
+	var conflict *VersionConflictError
+	switch {
+	case errors.As(err, &conflict):
+		return newProblem(ctx, http.StatusPreconditionFailed, "version_conflict", "This draft was changed by another save. Reload it and try again.").
+			withExtension("current_etag", conflict.CurrentETag)
+	case errors.Is(err, ErrDraftNotFound), errors.Is(err, ErrOutboxNotFound):
+		return newProblem(ctx, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, ErrInvalidDraft), errors.Is(err, ErrInvalidCompose):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, ErrIfMatchRequired):
+		return newProblem(ctx, http.StatusPreconditionRequired, "if_match_required", err.Error())
+	case errors.As(err, &rejected):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_rejected", rejected.Error())
+	default:
+		return mapMessageError(ctx, deps, err)
+	}
+}

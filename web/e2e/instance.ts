@@ -22,8 +22,13 @@ export type FakeMailServer = {
   imapHost: string;
   imapPort: number;
   controlURL: string;
+  /** Plain SMTP on loopback, for an account's Local bridge outgoing server. */
+  smtpHost: string;
+  smtpPort: number;
   username: string;
   password: string;
+  /** What the fake SMTP server accepted, oldest first. `data` is the raw message. */
+  smtpMessages: () => Promise<{ username: string; from: string; to: string[]; data: string }[]>;
   addAccount: (username: string, password: string, mailboxes?: string[]) => Promise<void>;
   deliverMessage: (input: {
     username?: string;
@@ -35,6 +40,8 @@ export type FakeMailServer = {
     raw?: string;
     flags?: string[];
     headers?: Record<string, string>;
+    /** RFC 3339 time for the Date header and the IMAP arrival time. */
+    date?: string;
   }) => Promise<{ uid: number }>;
   messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
   /** Creates a mailbox, with optional SPECIAL-USE attributes such as '\\Archive'. */
@@ -183,7 +190,9 @@ export const test = base.extend<{
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let logs = '';
-    let ready: { imap_addr: string; imap_host: string; imap_port: number; control_url: string } | undefined;
+    let ready: {
+      imap_addr: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; control_url: string;
+    } | undefined;
     const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
     child.on('error', (error) => { logs += error.message + '\n'; });
     child.stderr.on('data', (data) => { logs += String(data); });
@@ -215,8 +224,18 @@ export const test = base.extend<{
         imapHost: info.imap_host,
         imapPort: info.imap_port,
         controlURL: info.control_url,
+        smtpHost: info.smtp_host,
+        smtpPort: info.smtp_port,
         username: defaultUsername,
         password: defaultPassword,
+        async smtpMessages() {
+          const response = await fetch(info.control_url + '/smtp/messages');
+          if (!response.ok) {
+            throw new Error(`fakemail smtpMessages failed (${response.status}): ${await response.text()}`);
+          }
+          const body = await response.json() as { messages: { username: string; from: string; to: string[]; data: string }[] };
+          return body.messages;
+        },
         async addAccount(username, password, mailboxes = []) {
           const response = await fetch(info.control_url + '/accounts', {
             method: 'POST',
@@ -241,6 +260,7 @@ export const test = base.extend<{
               raw: input.raw,
               flags: input.flags,
               headers: input.headers,
+              date: input.date,
             }),
           });
           if (!response.ok) {

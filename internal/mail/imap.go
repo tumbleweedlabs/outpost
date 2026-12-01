@@ -63,6 +63,8 @@ type IMAPTestResult struct {
 	OK           bool     `json:"ok"`
 	Mailboxes    int      `json:"mailboxes"`
 	Capabilities []string `json:"capabilities"`
+	// SMTP is the outgoing server's result, when the saved account has one.
+	SMTP *SMTPTestResult `json:"smtp,omitempty"`
 }
 
 // DialIMAP opens a verified TLS, STARTTLS, or loopback-only Local bridge IMAP
@@ -238,7 +240,25 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	if err != nil {
 		return IMAPTestResult{}, err
 	}
-	return s.testIMAPConnection(ctx, cfg, false)
+	res, err := s.testIMAPConnection(ctx, cfg, false)
+	if err != nil {
+		return res, err
+	}
+	// The outgoing server is checked too, so a wrong SMTP password shows up
+	// here instead of on the first send.
+	smtpCfg, err := s.SMTPConfigForAccount(ctx, workspaceID, userID, accountID)
+	if errors.Is(err, ErrSMTPNotConfigured) {
+		return res, nil
+	}
+	if err != nil {
+		return IMAPTestResult{}, err
+	}
+	smtpRes, err := s.TestSMTPConnection(ctx, smtpCfg)
+	if err != nil {
+		return IMAPTestResult{}, err
+	}
+	res.SMTP = &smtpRes
+	return res, nil
 }
 
 // TestIMAPConnection connects to an IMAP server, signs in with the supplied

@@ -1,0 +1,16 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Cleaned",
+    "html": "<p onclick=\"steal()\" style=\"position:fixed\" class=\"x\">Click <a href=\"javascript:alert(1)\">here</a> or <a href=\"https://example.test/a?b=1&amp;c=2\" target=\"_blank\" onmouseover=\"x()\">there</a>.</p><script>alert(1)</script><style>p{color:red}</style><img src=\"https://tracker.example.test/p.gif\"><iframe src=\"https://example.test\"></iframe><svg><a href=\"https://x.test\">svg</a></svg><form><input value=\"pw\"></form><!-- comment --><span data-x=\"1\">kept text</span>"
+  },
+  "want": {
+    "subject": "Cleaned",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "Click here or there <https://example.test/a?b=1&c=2>.\n\nkept text",
+    "html_contains": ["<a href=\"https://example.test/a?b=1&amp;c=2\">there</a>", "kept text"],
+    "html_excludes": ["onclick", "onmouseover", "javascript:", "<script", "alert(", "<style", "color:red", "<img", "tracker", "<iframe", "<svg", "<form", "<input", "comment", "data-x", "class=", "target=", "position:fixed", "<span"]
+  }
+}

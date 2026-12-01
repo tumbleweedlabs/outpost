@@ -19,20 +19,24 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
+import { ComposeButton } from './compose/compose-button';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
+  useMailConversations,
   useMailFolders,
   useMailMessage,
   useMailMessages,
   useSyncMailAccount,
   useUpdateMailMessageRead,
   type MailAccount,
-  type MailAddress,
+  type MailConversationSummary,
   type MailFolder,
   type MailMessageSummary,
   type MailView,
 } from './api';
+import { ConversationReader } from './conversation-reader';
+import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
 import { useMailShellSlots } from './shell-slots';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailAttachments } from './attachments';
@@ -45,6 +49,59 @@ import './mail.css';
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
 
 const SHORT_PAUSE_READ_DELAY_MS = 1500;
+
+/** One row of the message list: a conversation, or a single message when grouping is off. */
+interface ListRow {
+  /** thr_ for a conversation, msg_ for a message. */
+  id: string;
+  /** The newest message the row shows. */
+  messageID: string;
+  accountID: string;
+  senders: string;
+  senderAddresses: string;
+  subject: string;
+  snippet: string;
+  receivedAt: string;
+  isRead: boolean;
+  isFlagged: boolean;
+  hasAttachments: boolean;
+  count: number;
+}
+
+function conversationRow(c: MailConversationSummary): ListRow {
+  const people = c.participants?.length ? c.participants : c.from ? [c.from] : [];
+  return {
+    id: c.id,
+    messageID: c.latest_message_id,
+    accountID: c.account_id,
+    senders: people.length ? people.map((p) => formatAddressDisplay(p)).join(', ') : formatAddressDisplay(null),
+    senderAddresses: people.map((p) => p.address ?? '').join(' '),
+    subject: c.subject,
+    snippet: c.snippet,
+    receivedAt: c.latest_at,
+    isRead: c.is_read,
+    isFlagged: c.is_flagged,
+    hasAttachments: c.has_attachments,
+    count: c.message_count,
+  };
+}
+
+function messageRow(m: MailMessageSummary): ListRow {
+  return {
+    id: m.id,
+    messageID: m.id,
+    accountID: m.account_id,
+    senders: formatAddressDisplay(m.from),
+    senderAddresses: m.from?.address ?? '',
+    subject: m.subject,
+    snippet: m.snippet,
+    receivedAt: m.received_at,
+    isRead: m.is_read,
+    isFlagged: m.is_flagged,
+    hasAttachments: m.has_attachments,
+    count: 1,
+  };
+}
 
 type Selection =
   | { kind: 'unified'; id: MailView }
@@ -59,52 +116,6 @@ const unifiedViews: readonly {
   { id: 'flagged', label: 'Flagged', icon: Star },
   { id: 'all_mail', label: 'All Mail', icon: Mail },
 ];
-
-function formatAddressDisplay(addr?: MailAddress | null): string {
-  if (!addr) return 'Unknown sender';
-  return addr.name?.trim() || addr.address?.trim() || 'Unknown sender';
-}
-
-function formatAddressList(addrs?: MailAddress[] | null): string {
-  if (!addrs || addrs.length === 0) return '';
-  return addrs
-    .map((a) => (a.name?.trim() ? `${a.name.trim()} <${a.address}>` : a.address))
-    .join(', ');
-}
-
-function senderInitial(addr?: MailAddress | null): string {
-  const label = formatAddressDisplay(addr);
-  return Array.from(label)[0]?.toUpperCase() ?? 'M';
-}
-
-function formatShortDate(iso: string): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date);
-  }
-  const sameYear = date.getFullYear() === now.getFullYear();
-  if (sameYear) {
-    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(date);
-  }
-  return new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' }).format(date);
-}
-
-function formatFullDate(iso: string): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(date);
-}
 
 export function MailPage({ userID }: { userID: string }) {
   const [filter, setFilter] = useState('');
@@ -125,6 +136,10 @@ export function MailPage({ userID }: { userID: string }) {
   const folders = foldersQuery.data ?? [];
   const markReadDelay = prefsQuery.data?.mail_mark_read_delay ?? 'short_pause';
   const badgeMode = prefsQuery.data?.mail_badge_mode ?? 'count';
+  // Conversations are on unless the User turned grouping off. Wait for the
+  // preference so the list doesn't load twice.
+  const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
+  const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
   const autoSyncedRef = useRef<Set<string>>(new Set());
@@ -178,26 +193,38 @@ export function MailPage({ userID }: { userID: string }) {
     return { view: selection.id };
   }, [selection]);
 
-  const messagesQuery = useMailMessages(userID, messageFilter, accounts.length > 0);
-  const allMessages = useMemo(
-    () => messagesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? [],
-    [messagesQuery.data],
-  );
+  const listEnabled = accounts.length > 0 && prefsSettled;
+  const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
+  const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
+  const listQuery = grouping ? conversationsQuery : messagesQuery;
+  const allRows = useMemo<ListRow[]>(() => {
+    if (!grouping) {
+      return messagesQuery.data?.pages.flatMap((page) => (page.items ?? []).map(messageRow)) ?? [];
+    }
+    // A conversation whose newest message moved can come back on a later page; show it once.
+    const seen = new Set<string>();
+    const rows: ListRow[] = [];
+    for (const page of conversationsQuery.data?.pages ?? []) {
+      for (const c of page.items ?? []) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        rows.push(conversationRow(c));
+      }
+    }
+    return rows;
+  }, [grouping, messagesQuery.data, conversationsQuery.data]);
 
   const query = filter.trim().toLowerCase();
-  const visibleMessages = useMemo(() => {
-    if (!query) return allMessages;
-    return allMessages.filter((msg) => {
-      const sender = formatAddressDisplay(msg.from).toLowerCase();
-      const addr = msg.from?.address?.toLowerCase() ?? '';
-      return (
-        msg.subject.toLowerCase().includes(query) ||
-        sender.includes(query) ||
-        addr.includes(query) ||
-        msg.snippet.toLowerCase().includes(query)
-      );
-    });
-  }, [allMessages, query]);
+  const visibleRows = useMemo(() => {
+    if (!query) return allRows;
+    return allRows.filter(
+      (row) =>
+        row.subject.toLowerCase().includes(query) ||
+        row.senders.toLowerCase().includes(query) ||
+        row.senderAddresses.toLowerCase().includes(query) ||
+        row.snippet.toLowerCase().includes(query),
+    );
+  }, [allRows, query]);
 
   // In the split layouts on desktop, select the first message once messages load if nothing is selected.
   // Full-width List and narrow screens open on the list instead.
@@ -205,20 +232,21 @@ export function MailPage({ userID }: { userID: string }) {
   useEffect(() => {
     if (selectedMessageID !== null) return;
     if (!splitShowsReader || isStackedViewport()) return;
-    const first = visibleMessages[0];
+    const first = visibleRows[0];
     if (first) {
       setSelectedMessageID(first.id);
       setSelectionSeq((n) => n + 1);
     }
-  }, [selectedMessageID, splitShowsReader, visibleMessages]);
+  }, [selectedMessageID, splitShowsReader, visibleRows]);
 
   // If the selected message disappears from the current view (e.g., switched folders), clear or reselect.
-  const selectedSummary: MailMessageSummary | null = useMemo(
-    () => visibleMessages.find((m) => m.id === selectedMessageID) ?? null,
-    [visibleMessages, selectedMessageID],
+  const selectedSummary: ListRow | null = useMemo(
+    () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
+    [visibleRows, selectedMessageID],
   );
 
-  const activeMessageQuery = useMailMessage(userID, selectedSummary?.id ?? null);
+  // With grouping on, the conversation reader loads its own messages.
+  const activeMessageQuery = useMailMessage(userID, grouping ? null : (selectedSummary?.id ?? null));
   const activeMessage = activeMessageQuery.data ?? null;
 
   // Track whether the user manually marked the current selection unread so auto-read doesn't override it.
@@ -256,6 +284,11 @@ export function MailPage({ userID }: { userID: string }) {
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
+
+  // Trash and Spam show the messages there; other places leave them out of conversations.
+  const selectedFolderRole =
+    selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
+  const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
 
   function selectView(next: Selection) {
     setSelection(next);
@@ -307,6 +340,7 @@ export function MailPage({ userID }: { userID: string }) {
       pillar={mailPillar}
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
+          <ComposeButton />
           <label className="filter-field">
             <Search aria-hidden="true" size={16} />
             <input
@@ -434,7 +468,7 @@ export function MailPage({ userID }: { userID: string }) {
                 <header className="mail-list-header">
                   <div className="mail-list-title">
                     <h2>{headingLabel}</h2>
-                    <span className="mail-list-count">{visibleMessages.length}</span>
+                    <span className="mail-list-count">{visibleRows.length}</span>
                   </div>
                   <MailLayoutPicker
                     prefs={readingLayout}
@@ -468,34 +502,34 @@ export function MailPage({ userID }: { userID: string }) {
                   </div>
                 )}
 
-                {messagesQuery.isPending ? (
+                {listQuery.isPending ? (
                   <div className="mail-list-empty" role="status">
                     <p>Loading messages…</p>
                   </div>
-                ) : messagesQuery.isError ? (
+                ) : listQuery.isError ? (
                   <div className="mail-list-empty" role="alert">
                     <p>Could not load messages.</p>
                   </div>
-                ) : visibleMessages.length === 0 ? (
+                ) : visibleRows.length === 0 ? (
                   <div className="mail-list-empty" role="status">
                     <p>{query ? 'No messages match this filter.' : 'No messages in this folder yet.'}</p>
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
                     <ul className="mail-message-list" role="list">
-                      {visibleMessages.map((msg) => {
-                        const isSelected = selectedSummary?.id === msg.id;
-                        const senderLabel = formatAddressDisplay(msg.from);
-                        const msgAccount = accountsByID.get(msg.account_id);
+                      {visibleRows.map((row) => {
+                        const isSelected = selectedSummary?.id === row.id;
+                        const msgAccount = accountsByID.get(row.accountID);
                         return (
-                          <li key={msg.id}>
+                          <li key={row.id}>
                             <button
                               type="button"
                               className="mail-message-row"
-                              data-message-id={msg.id}
-                              data-unread={msg.is_read ? 'false' : 'true'}
+                              data-message-id={row.messageID}
+                              data-conversation-id={grouping ? row.id : undefined}
+                              data-unread={row.isRead ? 'false' : 'true'}
                               aria-current={isSelected ? 'true' : undefined}
-                              onClick={() => handleSelectMessage(msg.id)}
+                              onClick={() => handleSelectMessage(row.id)}
                             >
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
@@ -508,30 +542,35 @@ export function MailPage({ userID }: { userID: string }) {
                                       aria-hidden="true"
                                     />
                                   )}
-                                  <span>{senderLabel}</span>
+                                  <span className="mail-row-senders">{row.senders}</span>
+                                  {row.count > 1 && (
+                                    <span className="mail-row-count" title={`${row.count} messages`}>
+                                      {row.count}
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="mail-row-meta">
-                                  {msg.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
-                                  {msg.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
-                                  <time dateTime={msg.received_at}>{formatShortDate(msg.received_at)}</time>
+                                  {row.isFlagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
+                                  {row.hasAttachments && <Paperclip size={13} aria-label="Has attachment" />}
+                                  <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
                                 </span>
                               </span>
-                              <span className="mail-row-subject">{msg.subject || '(No subject)'}</span>
-                              {msg.snippet && <span className="mail-row-snippet">{msg.snippet}</span>}
+                              <span className="mail-row-subject">{row.subject || '(No subject)'}</span>
+                              {row.snippet && <span className="mail-row-snippet">{row.snippet}</span>}
                             </button>
                           </li>
                         );
                       })}
                     </ul>
-                    {messagesQuery.hasNextPage && (
+                    {listQuery.hasNextPage && (
                       <div className="mail-load-more">
                         <button
                           type="button"
                           className="secondary-button"
-                          disabled={messagesQuery.isFetchingNextPage}
-                          onClick={() => void messagesQuery.fetchNextPage()}
+                          disabled={listQuery.isFetchingNextPage}
+                          onClick={() => void listQuery.fetchNextPage()}
                         >
-                          {messagesQuery.isFetchingNextPage ? 'Loading more…' : 'Load more messages'}
+                          {listQuery.isFetchingNextPage ? 'Loading more…' : 'Load more messages'}
                         </button>
                       </div>
                     )}
@@ -541,7 +580,22 @@ export function MailPage({ userID }: { userID: string }) {
             }
             reader={
               <section className="mail-reading-pane" aria-label="Reading pane" data-testid="mail-reading-pane">
-                {selectedSummary ? (
+                {selectedSummary && grouping ? (
+                  <ConversationReader
+                    key={selectedSummary.id}
+                    userID={userID}
+                    threadID={selectedSummary.id}
+                    includeTrash={includeTrash}
+                    selectionSeq={selectionSeq}
+                    markReadDelay={markReadDelay}
+                    accountsByID={accountsByID}
+                    showAccount={showMultipleAccounts}
+                    onBack={() => {
+                      setSelectedMessageID(null);
+                      setSourceOpen(false);
+                    }}
+                  />
+                ) : selectedSummary ? (
                   <article className="mail-reader">
                     <header className="mail-reader-toolbar">
                       <button
@@ -677,13 +731,15 @@ export function MailPage({ userID }: { userID: string }) {
         )}
       </div>
 
-      <MailSourceDialog
-        userID={userID}
-        messageID={activeMessage?.id ?? null}
-        subject={activeMessage?.subject ?? ''}
-        open={sourceOpen}
-        onClose={() => setSourceOpen(false)}
-      />
+      {!grouping && (
+        <MailSourceDialog
+          userID={userID}
+          messageID={activeMessage?.id ?? null}
+          subject={activeMessage?.subject ?? ''}
+          open={sourceOpen}
+          onClose={() => setSourceOpen(false)}
+        />
+      )}
     </PillarLayout>
   );
 }
