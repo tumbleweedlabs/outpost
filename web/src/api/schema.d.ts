@@ -4595,6 +4595,8 @@ export interface components {
             /** @enum {string} */
             imap_security: "tls" | "starttls" | "local_bridge";
             imap_username: string;
+            /** @description True when this account's Inbox shows in the All Inboxes view. Other unified views always include every account. */
+            include_in_all_inboxes: boolean;
             /** @description Most recent sync or sign-in error, if any. */
             last_error?: string;
             /** @description Last successful sync timestamp (UTC RFC 3339), if synced. */
@@ -6662,6 +6664,8 @@ export interface components {
         UpdateMailAccountInputBody: {
             /** @description Updated display color as #rrggbb. */
             color?: string;
+            /** @description Whether this account's Inbox shows in the All Inboxes view. */
+            include_in_all_inboxes?: boolean;
             /**
              * @description How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages.
              * @enum {string}
@@ -17415,7 +17419,7 @@ export interface operations {
                 /** @description Optional Mail Folder identifier (mfl_...). */
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
-                view?: "all_inboxes" | "flagged" | "all_mail";
+                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum conversations per page (default 50, max 200). */
@@ -17768,7 +17772,7 @@ export interface operations {
                 /** @description Optional Mail Folder identifier (mfl_...). */
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
-                view?: "all_inboxes" | "flagged" | "all_mail";
+                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum messages per page (default 50, max 200). */

@@ -102,6 +102,7 @@ type MailAccountResource struct {
 	HasSMTP               bool   `json:"has_smtp" doc:"True when outgoing SMTP settings are configured."`
 	SavesSentMail         bool   `json:"saves_sent_mail" doc:"True when the provider automatically saves sent mail so Outpost skips appending to Sent."`
 	LocalCopyWindow       string `json:"local_copy_window" enum:"30d,90d,1y,all" doc:"How far back Outpost keeps full messages from this account: mail received in the last 30 days, 90 days, year, or all mail. Older messages download when opened."`
+	IncludeInAllInboxes   bool   `json:"include_in_all_inboxes" doc:"True when this account's Inbox shows in the All Inboxes view. Other unified views always include every account."`
 	HasPinnedCert         bool   `json:"has_pinned_cert" doc:"True when a custom TLS certificate is pinned for this Mail Account."`
 	TLSPinnedCertSHA256   string `json:"tls_pinned_cert_sha256,omitempty" doc:"Lowercase hex SHA-256 fingerprint of the pinned custom TLS certificate, if set."`
 	TLSPinnedCertSubject  string `json:"tls_pinned_cert_subject,omitempty" doc:"Subject common name of the pinned custom TLS certificate, if set."`
@@ -141,6 +142,7 @@ type UpdateAccountParams struct {
 	SavesSentMail    *bool
 	TLSPinnedCertPEM *string
 	LocalCopyWindow  *string
+	IncludeInAll     *bool
 	IfMatch          string
 }
 
@@ -439,7 +441,7 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 	if !id.IsValid(id.PrefixMailAccount, accountID) {
 		return MailAccountResource{}, ErrAccountNotFound
 	}
-	if in.Name == nil && in.Color == nil && in.SavesSentMail == nil && in.TLSPinnedCertPEM == nil && in.LocalCopyWindow == nil {
+	if in.Name == nil && in.Color == nil && in.SavesSentMail == nil && in.TLSPinnedCertPEM == nil && in.LocalCopyWindow == nil && in.IncludeInAll == nil {
 		return MailAccountResource{}, fmt.Errorf("%w: provide at least one field to update", ErrInvalidAccount)
 	}
 	if in.Name != nil {
@@ -516,6 +518,10 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 		if in.LocalCopyWindow != nil {
 			window = *in.LocalCopyWindow
 		}
+		includeInAll := existing.IncludeInAllInboxes
+		if in.IncludeInAll != nil {
+			includeInAll = *in.IncludeInAll
+		}
 		pinnedPEM := existing.TlsPinnedCertPem
 		pinnedSHA := existing.TlsPinnedCertSha256
 		if updatePinnedCert {
@@ -533,6 +539,7 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 			TlsPinnedCertPem:    pinnedPEM,
 			TlsPinnedCertSha256: pinnedSHA,
 			LocalCopyWindow:     window,
+			IncludeInAllInboxes: includeInAll,
 			UpdatedAt:           nowStr,
 			WorkspaceID:         workspaceID,
 			ID:                  accountID,
@@ -591,6 +598,7 @@ func accountFromRow(r sqlcgen.MailAccount) MailAccountResource {
 		HasSMTP:             r.SmtpHost != "",
 		SavesSentMail:       r.SavesSentMail,
 		LocalCopyWindow:     r.LocalCopyWindow,
+		IncludeInAllInboxes: r.IncludeInAllInboxes,
 		HasPinnedCert:       r.TlsPinnedCertPem != "",
 		TLSPinnedCertSHA256: r.TlsPinnedCertSha256,
 		State:               r.State,
