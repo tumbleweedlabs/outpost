@@ -21,12 +21,54 @@ export type ShortcutActionId =
   | 'drive.hiddenFiles'
   | 'drive.details';
 
-export interface ShortcutDefinition {
-  id: ShortcutActionId;
+export type SharedShortcutScope = 'Global' | 'Shell' | 'Navigation';
+export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts';
+export type ShortcutScope = SharedShortcutScope | PillarShortcutScope;
+
+export const shortcutScopes: readonly ShortcutScope[] = [
+  'Global',
+  'Shell',
+  'Navigation',
+  'Email',
+  'Drive',
+  'Notes',
+  'Calendar',
+  'Contacts',
+];
+
+export interface ShortcutDefinition<Id extends string = ShortcutActionId> {
+  id: Id;
   label: string;
-  scope: 'Global' | 'Shell' | 'Navigation' | 'Drive' | 'Calendar';
+  scope: ShortcutScope;
   description: string;
   binding: string;
+}
+
+export function isSharedShortcutScope(scope: ShortcutScope): scope is SharedShortcutScope {
+  return scope === 'Global' || scope === 'Shell' || scope === 'Navigation';
+}
+
+export function scopesConflict(a: ShortcutScope, b: ShortcutScope): boolean {
+  return a === b || isSharedShortcutScope(a) || isSharedShortcutScope(b);
+}
+
+const pillarScopeByPrefix: readonly (readonly [string, PillarShortcutScope])[] = [
+  ['/mail', 'Email'],
+  ['/drive', 'Drive'],
+  ['/notes', 'Notes'],
+  ['/calendar', 'Calendar'],
+  ['/contacts', 'Contacts'],
+];
+
+export function pillarScopeForPath(pathname: string): PillarShortcutScope | null {
+  for (const [prefix, scope] of pillarScopeByPrefix) {
+    if (pathname === prefix || pathname.startsWith(prefix + '/')) return scope;
+  }
+  return null;
+}
+
+export function isScopeActive(scope: ShortcutScope, activePillar: PillarShortcutScope | null): boolean {
+  return isSharedShortcutScope(scope) || (activePillar !== null && scope === activePillar);
 }
 
 export const shortcuts: readonly ShortcutDefinition[] = [
@@ -103,28 +145,43 @@ function isReserved(stroke: string) {
   return reservedKey.test(key) || browserShortcut.test(stroke) || systemShortcut.test(stroke);
 }
 
-function conflictingShortcut(definition: ShortcutDefinition, definitions: readonly ShortcutDefinition[]) {
-  return definitions.find((other) => other.id !== definition.id && bindingConflicts(definition.binding, other.binding));
+function conflictingShortcut<Id extends string>(
+  definition: ShortcutDefinition<Id>,
+  definitions: readonly ShortcutDefinition<Id>[],
+) {
+  return definitions.find((other) =>
+    other.id !== definition.id &&
+    scopesConflict(definition.scope, other.scope) &&
+    bindingConflicts(definition.binding, other.binding),
+  );
 }
 
-export function configuredShortcuts(overrides?: Record<string, string>): readonly ShortcutDefinition[] {
-  if (!overrides) return shortcuts;
-  let definitions = shortcuts.map((definition) => {
+export function configuredShortcuts<Id extends string = ShortcutActionId>(
+  overrides?: Record<string, string>,
+  base: readonly ShortcutDefinition<Id>[] = shortcuts as readonly ShortcutDefinition<Id>[],
+): readonly ShortcutDefinition<Id>[] {
+  if (!overrides) return base;
+  let definitions = base.map((definition) => {
     const binding = parseBinding(overrides[definition.id] ?? '');
     return binding && !binding.some(isReserved) ? { ...definition, binding: binding.join(' ') } : definition;
   });
   // Older clients can write preferences without checking collisions. Resolve
   // them together so a valid swap between two shortcuts still works.
   for (;;) {
-    const resolved = definitions.map((definition, index) => conflictingShortcut(definition, definitions) ? shortcuts[index]! : definition);
+    const resolved = definitions.map((definition, index) =>
+      conflictingShortcut(definition, definitions) ? base[index]! : definition,
+    );
     if (resolved.every((definition, index) => definition === definitions[index])) return resolved;
     definitions = resolved;
   }
 }
 
-export function validateBindings(overrides: Partial<Record<ShortcutActionId, string>>) {
-  const errors: Partial<Record<ShortcutActionId, string>> = {};
-  const definitions = shortcuts.map((definition) => ({
+export function validateBindings<Id extends string = ShortcutActionId>(
+  overrides: Partial<Record<Id, string>>,
+  base: readonly ShortcutDefinition<Id>[] = shortcuts as readonly ShortcutDefinition<Id>[],
+) {
+  const errors: Partial<Record<Id, string>> = {};
+  const definitions = base.map((definition) => ({
     ...definition, binding: overrides[definition.id] ?? definition.binding,
   }));
   for (const definition of definitions) {
@@ -141,8 +198,12 @@ export function validateBindings(overrides: Partial<Record<ShortcutActionId, str
   return errors;
 }
 
-export function createShortcutMatcher(definitions: readonly ShortcutDefinition[]) {
-  const bindings = definitions.flatMap(({ id, binding }) => {
+export function createShortcutMatcher<Id extends string = ShortcutActionId>(
+  definitions: readonly ShortcutDefinition<Id>[],
+  activePillar: PillarShortcutScope | null = null,
+) {
+  const bindings = definitions.flatMap(({ id, scope, binding }) => {
+    if (!isScopeActive(scope, activePillar)) return [];
     const strokes = parseBinding(binding);
     return strokes ? [{ id, first: strokes[0]!, second: strokes[1] }] : [];
   });
@@ -150,7 +211,7 @@ export function createShortcutMatcher(definitions: readonly ShortcutDefinition[]
 
   return {
     reset() { pending = undefined; },
-    press(stroke: string, now: number): { action: ShortcutActionId } | { pending: true } | null {
+    press(stroke: string, now: number): { action: Id } | { pending: true } | null {
       const prefix = pending;
       pending = undefined;
       if (prefix && now < prefix.expiresAt) {
