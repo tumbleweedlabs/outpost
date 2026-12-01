@@ -4,6 +4,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { apiClient } from '../../api/client';
 import { preferencesQuery } from '../../api/queries';
 import { requireData } from '../../api/result';
+import type { Item } from '../../drive/listing';
+import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
@@ -11,7 +13,8 @@ import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/regi
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
+import { attachFromDrive, attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef, type DriveAttachOutcome } from './drafts';
+import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
 import { chosenIdentity, FromPicker, type FromChoice } from './from-picker';
@@ -476,6 +479,56 @@ export function ComposeSheet({
     (plain ? fields.bodyText.length : fields.bodyHTML.length * 2) + fields.quoteHTML.length * 2;
   const limitBytes = messageLimit(account?.smtp_max_message_bytes, maxFileBytes);
 
+  const attachDriveItem = useCallback(async (item: Item): Promise<DriveAttachOutcome> => {
+    uploading.current += 1;
+    try {
+      const ref = await draft.save(latest.current, true);
+      if (!ref) throw new Error('Choose an account that can send mail first.');
+      const outcome = await attachFromDrive(ref.id, item.id);
+      if (outcome.kind === 'attached') {
+        setFields((value) => ({ ...value, attachments: [...value.attachments, attachmentFromDraft(outcome.attachment)] }));
+      }
+      return outcome;
+    } finally {
+      uploading.current -= 1;
+    }
+  }, [draft]);
+
+  const insertShareLink = useCallback((link: ShareLink) => {
+    if (!link.url) return;
+    const displayName = link.label || link.item_name || link.url;
+    if (plainRef.current) {
+      const entry = displayName === link.url ? link.url : `${displayName} <${link.url}>`;
+      setFields((value) => {
+        const before = value.bodyText;
+        const sep = before === '' || /\s$/u.test(before) ? '' : '\n';
+        return { ...value, bodyText: `${before}${sep}${entry}` };
+      });
+      return;
+    }
+    const editor = editorRef.current;
+    if (editor && !editor.isDestroyed && (editor.isActive('codeBlock') || editor.isActive('code'))) {
+      // Code drops link marks, so write the address out where it can be read.
+      const entry = displayName === link.url ? link.url : `${displayName} <${link.url}>`;
+      editor.chain().focus().insertContent({ type: 'text', text: `${entry} ` }).run();
+      return;
+    }
+    if (editor && !editor.isDestroyed) {
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          { type: 'text', text: displayName, marks: [{ type: 'link', attrs: { href: link.url } }] },
+          { type: 'text', text: ' ' },
+        ])
+        .run();
+      return;
+    }
+    const escapedURL = link.url.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+    const escapedLabel = displayName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML}<p><a href="${escapedURL}">${escapedLabel}</a></p>` }));
+  }, []);
+
   // In plain text the quote joins the text, its quoted lines marked "> ".
   const quoteInline = useCallback(() => {
     if (plain) {
@@ -615,7 +668,18 @@ export function ComposeSheet({
             onSchedule={schedule}
           />
         </div>
-        <AttachButton onFiles={addFiles} disabled={busy} />
+        <div className="compose-attach-actions">
+          <AttachButton onFiles={addFiles} disabled={busy} />
+          <ComposeDriveActions
+            userID={userID}
+            disabled={busy}
+            maxFileBytes={maxFileBytes}
+            messageBytes={messageBytes}
+            limitBytes={limitBytes}
+            onAttachDriveItem={attachDriveItem}
+            onInsertShareLink={insertShareLink}
+          />
+        </div>
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
           {status?.text ?? <SaveStatus state={draft.state} />}

@@ -215,6 +215,31 @@ export type UploadOutcome =
   | { kind: 'stored'; attachment: MailDraftAttachment }
   | { kind: 'error'; detail: string };
 
+export type DriveAttachOutcome =
+  | { kind: 'attached'; attachment: MailDraftAttachment }
+  | { kind: 'too_large'; detail: string; shareLinkAvailable: boolean };
+
+// attachFromDrive copies a visible Drive file into the draft on the server.
+// An oversized file returns too_large so the composer can offer a Share Link.
+export async function attachFromDrive(draftID: string, itemID: string): Promise<DriveAttachOutcome> {
+  const result = await apiClient.POST('/api/v1/mail/drafts/{id}/attachments/from-drive', {
+    params: { path: { id: draftID } },
+    body: { item_id: itemID },
+  });
+  if (result.response.ok && result.data) {
+    return { kind: 'attached', attachment: result.data };
+  }
+  const problem = result.error as (Problem & { share_link_available?: boolean }) | undefined;
+  if (problem?.code === 'payload_too_large' || problem?.code === 'message_too_large') {
+    return {
+      kind: 'too_large',
+      detail: problem.detail ?? 'This file is too large to attach.',
+      shareLinkAvailable: problem.share_link_available ?? false,
+    };
+  }
+  return { kind: 'attached', attachment: requireData(result) };
+}
+
 // uploadAttachment stores one file on a draft, reporting how much has gone.
 // It returns a function that cancels the upload.
 export function uploadAttachment(
