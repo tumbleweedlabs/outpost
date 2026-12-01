@@ -4580,6 +4580,22 @@ export interface components {
             /** @enum {string} */
             drive_root_layout?: "default" | "list" | "grid";
             /** @enum {string} */
+            mail_badge_mode?: "count" | "dot" | "off";
+            mail_conversation_grouping?: boolean;
+            mail_desktop_notifications?: boolean;
+            /** @description Calendar ID for email invitations. An empty string clears the saved choice. */
+            mail_invite_calendar_id?: string;
+            /** @enum {string} */
+            mail_layout?: "right_split" | "bottom_split" | "list";
+            /** @enum {string} */
+            mail_mark_read_delay?: "short_pause" | "immediate" | "manual";
+            mail_tab_title_count?: boolean;
+            /**
+             * Format: int64
+             * @enum {integer}
+             */
+            mail_undo_send_seconds?: 0 | 5 | 10 | 30;
+            /** @enum {string} */
             mode?: "system" | "light" | "dark";
             notes_attachment_destination?: components["schemas"]["NotesAttachmentDestination"];
             /** @enum {string} */
@@ -4623,6 +4639,35 @@ export interface components {
              */
             drive_root_layout: "default" | "list" | "grid";
             etag: string;
+            /**
+             * @description Email rail unread badge style.
+             * @enum {string}
+             */
+            mail_badge_mode: "count" | "dot" | "off";
+            /** @description Group replies into conversations in Email. */
+            mail_conversation_grouping: boolean;
+            /** @description Allow desktop Email notifications while an Outpost tab is open and browser permission is granted. */
+            mail_desktop_notifications: boolean;
+            /** @description Last Calendar chosen when answering an email invitation. */
+            mail_invite_calendar_id?: string;
+            /**
+             * @description Desktop Email reading-pane layout.
+             * @enum {string}
+             */
+            mail_layout: "right_split" | "bottom_split" | "list";
+            /**
+             * @description When opening an unread email marks it read.
+             * @enum {string}
+             */
+            mail_mark_read_delay: "short_pause" | "immediate" | "manual";
+            /** @description Show the Unified Inbox unread count in the browser tab title. */
+            mail_tab_title_count: boolean;
+            /**
+             * Format: int64
+             * @description Undo Send hold duration in seconds (0, 5, 10, or 30).
+             * @enum {integer}
+             */
+            mail_undo_send_seconds: 0 | 5 | 10 | 30;
             mode: string;
             notes_attachment_destination: components["schemas"]["NotesAttachmentDestination"];
             /** @enum {string} */

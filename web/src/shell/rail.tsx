@@ -3,11 +3,13 @@ import {
   ChevronsUpDown, Compass, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings, Shield,
 } from 'lucide-react';
 import { Menu, MenuItem, MenuTrigger } from '../components/ui/menu';
+import { MailRailBadge, useMailRailAriaLabel } from '../mail/shell-slots';
 import { shortcutLabel } from '../shortcuts/registry';
 import { pillars } from './pillars';
 import { useShellState } from './state';
 
 interface RailProps {
+  userID: string;
   paletteBinding: string;
   userName: string;
   email: string;
@@ -16,13 +18,14 @@ interface RailProps {
   signOut: () => void;
 }
 
-export function Rail({ paletteBinding, userName, email, isAdmin, signingOut, signOut }: RailProps) {
+export function Rail({ userID, paletteBinding, userName, email, isAdmin, signingOut, signOut }: RailProps) {
   const expanded = useShellState((s) => s.railExpanded);
   const toggleRail = useShellState((s) => s.toggleRail);
   const setOverlay = useShellState((s) => s.setOverlay);
   const PanelIcon = expanded ? PanelLeftClose : PanelLeftOpen;
   const triggerLabel = expanded ? 'Collapse navigation rail' : 'Expand navigation rail';
   const initials = Array.from(userName.trim())[0]?.toUpperCase() ?? 'U';
+  const mailAriaLabel = useMailRailAriaLabel('Mail');
 
   return (
     <div className="rail" data-expanded={expanded} data-testid="navigation-rail">
@@ -41,12 +44,16 @@ export function Rail({ paletteBinding, userName, email, isAdmin, signingOut, sig
         <kbd className="rail-key">{shortcutLabel(paletteBinding)}</kbd>
       </button>
       <nav className="rail-pillars" aria-label="Workspace navigation">
-        {pillars.map(({ path, title, icon: Icon }) => (
-          <Link key={path} to={path} search={path === '/drive' ? {} : undefined} className="rail-entry pillar-link" title={title} aria-label={title}
-            activeProps={{ 'aria-current': 'page' }} data-testid={'nav-' + path.slice(1)}>
-            <Icon size={18} aria-hidden="true" /><span className="rail-label">{title}</span>
-          </Link>
-        ))}
+        {pillars.map(({ path, title, icon: Icon }) => {
+          const entryLabel = path === '/mail' ? mailAriaLabel : title;
+          return (
+            <Link key={path} to={path} search={path === '/drive' ? {} : undefined} className="rail-entry pillar-link" title={entryLabel} aria-label={entryLabel}
+              activeProps={{ 'aria-current': 'page' }} data-testid={'nav-' + path.slice(1)}>
+              <Icon size={18} aria-hidden="true" /><span className="rail-label">{title}</span>
+              {path === '/mail' && <MailRailBadge userID={userID} />}
+            </Link>
+          );
+        })}
       </nav>
       <div className="rail-account">
         <nav className="rail-settings" aria-label="Settings navigation">
