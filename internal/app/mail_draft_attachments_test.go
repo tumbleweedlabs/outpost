@@ -139,6 +139,40 @@ func TestMailDraftAttachmentIsSentAsAFile(t *testing.T) {
 	}
 }
 
+// TestMailFirstSendLearnsTheServerLimit covers an account whose SMTP server
+// has not said how large a message it takes yet: a file as large as the
+// upload limit still fits, and a send the server is too small for fails
+// with a plain reason, before the message is handed over.
+func TestMailFirstSendLearnsTheServerLimit(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixtureWith(t, fakemail.Options{SMTPMaxMessageBytes: 8000}, nil,
+		testutil.WithEnv(map[string]string{"OUTPOST_DRIVE_MAX_SIMPLE_UPLOAD_BYTES": "7000"}))
+	d := f.createDraft(t, map[string]any{
+		"to":        []map[string]string{{"address": "bob@example.test"}},
+		"subject":   "One big file",
+		"body_html": "<p>One file.</p>",
+	})
+	file := f.uploadAttachment(t, d.ID, "big.bin", "application/octet-stream", bytes.Repeat([]byte{'a'}, 7000), false, http.StatusCreated, "")
+	d = f.saveDraft(t, d, map[string]any{
+		"account_id": f.account.ID, "to": []map[string]string{{"address": "bob@example.test"}},
+		"subject": "One big file", "body_html": "<p>One file.</p>", "attachments": attachmentRefs(file.ID),
+	})
+
+	o := f.send(t, d.ID, "", http.StatusAccepted, "")
+	f.stream.waitJob(t, "", mail.KindSendMessage, "failed")
+	if got := f.outbox(t, o.ID); got.Status != mail.OutboxFailed || !strings.Contains(got.LastError, "larger than this account's mail server accepts") {
+		t.Fatalf("outbox = %+v, want failed as too large", got)
+	}
+	if n := len(f.fake.SMTPMessages()); n != 0 {
+		t.Fatalf("SMTP received %d messages, want none", n)
+	}
+	resp, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/mail/accounts/"+f.account.ID, nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	if acct := decodeIsolation[mail.MailAccountResource](t, raw); acct.SMTPMaxMessageBytes != 8000 {
+		t.Fatalf("smtp_max_message_bytes = %d, want 8000", acct.SMTPMaxMessageBytes)
+	}
+}
+
 func TestMailDraftAttachmentLimits(t *testing.T) {
 	t.Parallel()
 	f := newComposeFixtureWith(t, fakemail.Options{SMTPMaxMessageBytes: 8000}, nil,
@@ -350,6 +384,41 @@ func TestMailForwardSendsTheOriginalFiles(t *testing.T) {
 	if p := parts[2]; p.filename != "figures.pdf" || p.contentType != "application/pdf" || string(p.body) != "%PDF-1.4\nfigures\n" {
 		t.Fatalf("forwarded file = %+v (%q)", p, p.body)
 	}
+}
+
+// A forward of files too large for the account still saves, so the note
+// is never lost; only the send is refused until a file is removed.
+func TestMailOversizedForwardStillSaves(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixtureWith(t, fakemail.Options{SMTPMaxMessageBytes: 8000}, nil)
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/mail/accounts/"+f.account.ID+"/test", nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	big := "From: Bob <bob@example.test>\r\nTo: alice@example.test\r\nSubject: Survey\r\n" +
+		"Date: Mon, 30 Nov 2026 09:00:00 +0000\r\nMessage-ID: <survey@example.test>\r\nMIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n" +
+		"--b1\r\nContent-Type: text/plain\r\n\r\nThe survey.\r\n" +
+		"--b1\r\nContent-Type: text/plain; name=\"survey.txt\"\r\nContent-Disposition: attachment; filename=\"survey.txt\"\r\n\r\n" +
+		strings.Repeat("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd\r\n", 100) +
+		"--b1--\r\n"
+	if _, err := f.box.Deliver("INBOX", []byte(big)); err != nil {
+		t.Fatal(err)
+	}
+	original := f.inboxBySubject(t)["Survey"]
+	if original.ID == "" {
+		t.Fatal("the original message did not sync")
+	}
+	seed := f.replySeed(t, original.ID, mail.ReplyKindForward)
+	fields := draftFromSeed(seed, "<p>Have a look.</p>")
+	fields["to"] = []map[string]string{{"address": "carol@example.test"}}
+	if len(seed.Attachments) != 1 {
+		t.Fatalf("forward seed attachments = %+v", seed.Attachments)
+	}
+	fields["attachments"] = []map[string]string{{"source_part_id": seed.Attachments[0].PartID}}
+	d := f.createDraft(t, fields)
+	if len(d.Attachments) != 1 || d.Attachments[0].Filename != "survey.txt" {
+		t.Fatalf("forward draft attachments = %+v", d.Attachments)
+	}
+	f.send(t, d.ID, "", http.StatusUnprocessableEntity, "message_too_large")
 }
 
 func (f composeFixture) attachmentStatus(t *testing.T, a mail.MailDraftAttachment) int {

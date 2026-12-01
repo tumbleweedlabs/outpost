@@ -584,6 +584,18 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 		if err != nil {
 			return err
 		}
+		// The files are read after the draft. Files change only with a save,
+		// which bumps the version, so an unchanged version means they belong to
+		// the draft read above and to its account. Otherwise start over, so a
+		// file never goes to the account the draft just moved away from.
+		if cur, err := s.store.Queries().GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		} else if cur.Version != targetVersion {
+			continue
+		}
 		built, err := BuildDraftMessage(OutgoingMessage{
 			From:        MailAddress{Name: user.DisplayName, Address: acct.Email},
 			To:          draftRes.To,

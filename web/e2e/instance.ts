@@ -55,7 +55,7 @@ export const test = base.extend<{
   origin: string; httpsProxy: boolean; dataDir: string; driveSeed: DriveSeed | null;
   driveArchiveMaxEntries: number | null; managedStorageSlug: string | null;
   driveMaxSimpleUploadBytes: number | null; driveTUSChunkBytes: number | null;
-  fakeMail: FakeMailServer;
+  fakeMailSMTPMaxMessageBytes: number | null; fakeMail: FakeMailServer;
 }>({
   httpsProxy: [false, { option: true }],
   driveSeed: [null, { option: true }],
@@ -63,6 +63,7 @@ export const test = base.extend<{
   managedStorageSlug: [null, { option: true }],
   driveMaxSimpleUploadBytes: [null, { option: true }],
   driveTUSChunkBytes: [null, { option: true }],
+  fakeMailSMTPMaxMessageBytes: [null, { option: true }],
   dataDir: async ({}, use) => {
     const dataDir = await mkdtemp(join(tmpdir(), 'outpost-smoke-'));
     try {
@@ -183,10 +184,11 @@ export const test = base.extend<{
     expect(externalRequests, 'Browser requests must stay on the Outpost origin').toEqual([]);
   },
 
-  fakeMail: async ({}, use, testInfo) => {
+  fakeMail: async ({ fakeMailSMTPMaxMessageBytes }, use, testInfo) => {
     const defaultUsername = 'alice@example.test';
     const defaultPassword = 'test-app-password';
-    const child = spawn(fakeMailBinary, ['-user', defaultUsername, '-password', defaultPassword], {
+    const sizeArgs = fakeMailSMTPMaxMessageBytes === null ? [] : ['-smtp-max-message-bytes', String(fakeMailSMTPMaxMessageBytes)];
+    const child = spawn(fakeMailBinary, ['-user', defaultUsername, '-password', defaultPassword, ...sizeArgs], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let logs = '';

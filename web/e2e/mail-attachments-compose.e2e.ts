@@ -130,12 +130,13 @@ test('attaches a file and pastes an image, and sends them as an attachment and a
   expect(raw).not.toContain('/api/v1/');
 });
 
-test.describe('with a small upload limit', () => {
-  // Until its SMTP server reports one, an account's limit is the upload limit.
-  test.use({ driveMaxSimpleUploadBytes: 10_000 });
+test.describe('with small limits', () => {
+  test.use({ driveMaxSimpleUploadBytes: 10_000, fakeMailSMTPMaxMessageBytes: 10_000 });
 
   test('warns as the message nears the limit and refuses a file that would pass it', async ({ page, context, origin, fakeMail }) => {
-    await connect(context, origin, fakeMail);
+    const account = await connect(context, origin, fakeMail);
+    // Testing the connection records what the SMTP server accepts.
+    await post(context, origin, `/mail/accounts/${account.id}/test`, {});
     const sheet = await startMessage(page, 'Big files');
     await expect(sheet.getByTestId('compose-size-warning')).toHaveCount(0);
 
@@ -260,4 +261,61 @@ test('forwards the original files as chips the User can remove', async ({ page, 
   // The PDF's bytes, as Bob sent them.
   expect(raw).toContain('JVBERi0xLjQKZmlndXJlcwo=');
   expect(raw).not.toContain('raw.csv');
+});
+
+test('quotes the original inline as text in a plain-text message', async ({ page, context, origin, fakeMail }) => {
+  await fakeMail.deliverMessage({ subject: 'Figures', body: '', raw: figuresRaw });
+  await connect(context, origin, fakeMail);
+  await page.goto('/mail');
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Figures/ }).click();
+  await expect(page.getByTestId('mail-reading-pane').getByRole('heading', { name: 'Figures', exact: true })).toBeVisible();
+
+  await page.keyboard.press('f');
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet.getByTestId('compose-attachment')).toHaveCount(2);
+  await sheet.getByRole('switch', { name: 'Plain text' }).click();
+  const text = sheet.getByTestId('compose-plain-body');
+  await expect(text).toBeVisible();
+
+  await sheet.getByRole('button', { name: 'Quote inline', exact: true }).click();
+  await expect(sheet.locator('details.compose-quote')).toHaveCount(0);
+  await expect(text).toHaveValue(/The figures are attached\./u);
+  await addRecipient(sheet, 'carol@example.test');
+
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  const raw = await sentMessage(fakeMail);
+  expect(raw).toContain('The figures are attached.');
+  expect(raw).not.toContain('text/html');
+});
+
+test('puts a pasted image where it was pasted, even when typing goes on while it uploads', async ({ page, context, origin, fakeMail }) => {
+  await connect(context, origin, fakeMail);
+  const sheet = await startMessage(page, 'Typing on');
+  const body = sheet.getByTestId('compose-body');
+  await body.click();
+  await page.keyboard.type('Before');
+
+  // The upload waits until the User has typed on.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/attachments\?.*inline=true/u, async (route) => {
+    await held;
+    await route.continue();
+  });
+  const uploadStarted = page.waitForRequest(/\/attachments\?.*inline=true/u);
+  await pasteImage(body, 'first.png');
+  await uploadStarted;
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('After');
+  release();
+
+  const image = body.locator('img.compose-inline-image');
+  await expect(image).toHaveCount(1);
+  const [before, at, after] = await body.evaluate((element) => {
+    const html = element.innerHTML;
+    return [html.indexOf('Before'), html.indexOf('compose-inline-image'), html.indexOf('After')] as const;
+  });
+  expect(before).toBeLessThan(at);
+  expect(at).toBeLessThan(after);
 });

@@ -222,7 +222,7 @@ func sendErrorIsTemporary(err error) bool {
 	case errors.Is(err, ErrSMTPAuthFailed), errors.Is(err, ErrSMTPNotConfigured),
 		errors.Is(err, ErrMailDestinationBlocked), errors.Is(err, ErrAccountNotFound),
 		errors.Is(err, ErrMailAuthFailed), errors.Is(err, ErrInvalidAccount), errors.Is(err, errNoRecipients),
-		errors.Is(err, ErrSMTPOutcomeUnknown):
+		errors.Is(err, ErrSMTPOutcomeUnknown), errors.Is(err, ErrMessageTooLarge):
 		return false
 	}
 	return true

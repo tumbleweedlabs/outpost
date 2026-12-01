@@ -138,7 +138,8 @@ func (s *Service) TestSMTPConnection(ctx context.Context, cfg SMTPConnectConfig)
 // submitSMTP hands raw to the SMTP server for every recipient in rcpts. A
 // refused recipient fails the whole submission, so nobody gets a partial send.
 // The returned error is ErrSMTPConnectionFailed (temporary), ErrSMTPAuthFailed,
-// ErrMailDestinationBlocked, ErrInvalidAccount, or an *SMTPRejectedError.
+// ErrMailDestinationBlocked, ErrInvalidAccount, ErrMessageTooLarge (larger than
+// the server's SIZE, refused before it is handed over), or an *SMTPRejectedError.
 func (s *Service) submitSMTP(ctx context.Context, cfg SMTPConnectConfig, from string, rcpts []string, raw []byte) error {
 	_, err := s.submitSMTPSized(ctx, cfg, from, rcpts, raw)
 	return err
@@ -155,6 +156,9 @@ func (s *Service) submitSMTPSized(ctx context.Context, cfg SMTPConnectConfig, fr
 	err = s.withSMTP(submitCtx, cfg, func(c *smtp.Client) error {
 		if size, ok := c.MaxMessageSize(); ok {
 			maxSize = int64(size)
+			if size > 0 && len(raw) > size {
+				return ErrMessageTooLarge
+			}
 		}
 		opts := &smtp.MailOptions{Size: int64(len(raw))}
 		if needsSMTPUTF8(from, rcpts) {
@@ -223,7 +227,7 @@ func (s *Service) withSMTP(ctx context.Context, cfg SMTPConnectConfig, fn func(*
 	}
 	if err := fn(c); err != nil {
 		var rejected *SMTPRejectedError
-		if errors.As(err, &rejected) || errors.Is(err, ErrSMTPOutcomeUnknown) {
+		if errors.As(err, &rejected) || errors.Is(err, ErrSMTPOutcomeUnknown) || errors.Is(err, ErrMessageTooLarge) {
 			return err
 		}
 		return smtpSessionError(ctx, err, localBridge)

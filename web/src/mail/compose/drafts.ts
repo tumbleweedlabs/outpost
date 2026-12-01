@@ -95,6 +95,35 @@ export function attachmentFromDraft(file: MailDraftAttachment): ComposeAttachmen
   };
 }
 
+// keptFiles is the sheet's copy trimmed to the files that still exist, for
+// keeping it over a newer stored one. A file removed elsewhere is gone for
+// good. When the draft itself is gone (`stored` is null), its uploads went
+// with it: forwarded files are copied from the original again, and images
+// stored on the old draft leave the body.
+export function keptFiles(fields: ComposeFields, stored: MailDraft | null): ComposeFields {
+  if (stored) {
+    const ids = new Set((stored.attachments ?? []).map((file) => file.id));
+    const urls = new Set((stored.attachments ?? []).map((file) => file.content_url));
+    return {
+      ...fields,
+      attachments: fields.attachments.filter((file) => !file.id || ids.has(file.id)),
+      inlineImages: fields.inlineImages.filter((image) => urls.has(image.url)),
+    };
+  }
+  let bodyHTML = fields.bodyHTML;
+  if (fields.inlineImages.length > 0) {
+    const doc = new DOMParser().parseFromString(bodyHTML, 'text/html');
+    doc.body.querySelectorAll('img').forEach((img) => img.remove());
+    bodyHTML = doc.body.innerHTML;
+  }
+  return {
+    ...fields,
+    bodyHTML,
+    attachments: fields.attachments.filter((file) => file.sourcePartID).map((file) => ({ ...file, id: '' })),
+    inlineImages: [],
+  };
+}
+
 // An editor with nothing typed still holds an empty paragraph.
 export function isBlank(fields: ComposeFields): boolean {
   const text = fields.plainText ? fields.bodyText.trim() : fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
