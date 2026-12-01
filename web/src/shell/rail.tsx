@@ -50,7 +50,7 @@ export function Rail({ userID, paletteBinding, userName, email, isAdmin, signing
             <Link key={path} to={path} search={path === '/drive' ? {} : undefined} className="rail-entry pillar-link" title={entryLabel} aria-label={entryLabel}
               activeProps={{ 'aria-current': 'page' }} data-testid={'nav-' + path.slice(1)}>
               <Icon size={18} aria-hidden="true" /><span className="rail-label">{title}</span>
-              {path === '/mail' && <MailRailBadge userID={userID} />}
+              {path === '/mail' && <MailRailBadge />}
             </Link>
           );
         })}
