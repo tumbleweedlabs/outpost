@@ -1,0 +1,733 @@
+package app_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/httpapi"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+)
+
+const (
+	mailOAuthStartPath = "/api/v1/mail/oauth/authorizations"
+	mailOAuthAppsPath  = "/api/v1/mail/oauth-applications"
+	mailOAuthTokenHost = "oauth.example.test"
+	mailOAuthTokenIP   = "93.184.216.35"
+	// tokenLifetime is how long the fake provider's access tokens last.
+	tokenLifetime = time.Hour
+)
+
+// mailTokenEndpoint is a fake Google or Microsoft token endpoint. Each access
+// token it issues becomes the only one the fake mailbox accepts, so a sign-in
+// passes only with the newest token, as at the provider.
+type mailTokenEndpoint struct {
+	mu        sync.Mutex
+	box       *fakemail.Account
+	challenge string
+	codes     int
+	refreshes int
+	// refresh is the refresh token the endpoint accepts now.
+	refresh string
+	// rotate issues a new refresh token on every refresh and retires the old
+	// one, as Microsoft does. Google keeps the refresh token.
+	rotate bool
+	// revoked refuses the refresh token (invalid_grant), as after the User
+	// removes Outpost's access.
+	revoked bool
+	// down answers 503, as during a provider outage.
+	down     bool
+	requests int
+	// issued lists every access and refresh token handed out.
+	issued []string
+	// gate, when set, holds each refresh until it is closed, so a test can
+	// line up connections that all need a new token.
+	gate chan struct{}
+}
+
+func (e *mailTokenEndpoint) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.ParseForm() == nil && req.PostForm.Get("grant_type") == "refresh_token" {
+		e.mu.Lock()
+		gate := e.gate
+		e.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-req.Context().Done():
+				return
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.requests++
+	fail := func(status int, code string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
+	}
+	if err := req.ParseForm(); err != nil || req.Method != http.MethodPost || req.URL.Path != "/token" {
+		fail(http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if e.down {
+		fail(http.StatusServiceUnavailable, "temporarily_unavailable")
+		return
+	}
+	if req.PostForm.Get("client_id") != "outpost-client" || req.PostForm.Get("client_secret") != "client secret" {
+		fail(http.StatusUnauthorized, "invalid_client")
+		return
+	}
+	grantType := req.PostForm.Get("grant_type")
+	switch grantType {
+	case "authorization_code":
+		sum := sha256.Sum256([]byte(req.PostForm.Get("code_verifier")))
+		if req.PostForm.Get("code") != "fixture-code" || e.challenge == "" ||
+			base64.RawURLEncoding.EncodeToString(sum[:]) != e.challenge ||
+			!strings.HasSuffix(req.PostForm.Get("redirect_uri"), mail.OAuthCallbackPath) {
+			fail(http.StatusBadRequest, "invalid_grant")
+			return
+		}
+		e.challenge = "" // a code works once
+		e.codes++
+		e.revoked = false
+		e.refresh = fmt.Sprintf("mail-refresh-%d-0", e.codes)
+	case "refresh_token":
+		if e.revoked || e.refresh == "" || req.PostForm.Get("refresh_token") != e.refresh {
+			fail(http.StatusBadRequest, "invalid_grant")
+			return
+		}
+		e.refreshes++
+		if e.rotate {
+			e.refresh = fmt.Sprintf("mail-refresh-%d-%d", e.codes, e.refreshes)
+		}
+	default:
+		fail(http.StatusBadRequest, "unsupported_grant_type")
+		return
+	}
+	access := fmt.Sprintf("mail-access-%d-%d", e.codes, e.refreshes)
+	e.box.SetAccessToken(access)
+	e.issued = append(e.issued, access, e.refresh)
+	body := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": int(tokenLifetime.Seconds())}
+	if grantType == "authorization_code" || e.rotate {
+		body["refresh_token"] = e.refresh
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func (e *mailTokenEndpoint) set(fn func(*mailTokenEndpoint)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fn(e)
+}
+
+func (e *mailTokenEndpoint) counts() (requests, refreshes int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.requests, e.refreshes
+}
+
+func (e *mailTokenEndpoint) tokens() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.issued)
+}
+
+// mailOAuthNetwork routes the fake token host to the token endpoint and the
+// mail hosts to the fake mail server. Nothing reaches Google or Microsoft.
+func mailOAuthNetwork(fake *fakemail.Server, token *httptest.Server) outbound.Network {
+	mailNet := fake.ProviderNetwork(true, "imap.example.test", "smtp.example.test")
+	return outbound.Network{
+		RootCAs: mailNet.RootCAs,
+		LookupIP: func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+			if strings.EqualFold(strings.TrimSuffix(host, "."), mailOAuthTokenHost) {
+				return []netip.Addr{netip.MustParseAddr(mailOAuthTokenIP)}, nil
+			}
+			return mailNet.LookupIP(ctx, network, host)
+		},
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if host, _, err := net.SplitHostPort(address); err == nil && host == mailOAuthTokenIP {
+				return (&net.Dialer{}).DialContext(ctx, network, token.Listener.Addr().String())
+			}
+			return mailNet.Dial(ctx, network, address)
+		},
+	}
+}
+
+type mailOAuthFixture struct {
+	isolationFixture
+	provider string
+	fake     *fakemail.Server
+	box      *fakemail.Account
+	token    *mailTokenEndpoint
+	stream   *mailSSEStream
+	appID    string
+	// imapSessions receives one value per IMAP connection the fake opens.
+	imapSessions chan struct{}
+}
+
+// newMailOAuthFixture starts a fake mail server that offers mechs, a fake
+// token endpoint, and an Instance where an Admin set up an OAuth application
+// for provider (gmail or microsoft365).
+func newMailOAuthFixture(t *testing.T, provider string, mechs []string, rotate bool) *mailOAuthFixture {
+	t.Helper()
+	sessions := make(chan struct{}, 1024)
+	fake, err := fakemail.Start(fakemail.Options{
+		Hostnames:       []string{"imap.example.test", "smtp.example.test"},
+		OAuthMechanisms: mechs,
+		OnIMAPSession: func() {
+			select {
+			case sessions <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	// The mailbox has a password only because the fake needs one; OAuth
+	// accounts never send it.
+	box, err := fake.AddAccount("alice@example.test", "never-sent-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.CreateMailbox("Sent", imap.MailboxAttrSent); err != nil {
+		t.Fatal(err)
+	}
+	token := &mailTokenEndpoint{box: box, rotate: rotate}
+	server := httptest.NewServer(token)
+	t.Cleanup(server.Close)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(mailOAuthNetwork(fake, server)))
+	appProvider, scopes := mail.OAuthProviderGoogle, "https://www.googleapis.com/auth/calendar"
+	if provider == "microsoft365" {
+		appProvider, scopes = mail.OAuthProviderMicrosoft365, "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access"
+	}
+	stepUpAccount(t, f.ti, f.adminCookie, isolationPassword)
+	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, "/api/v1/admin/sync/oauth-applications", map[string]any{
+		"provider": appProvider, "name": "Company sign-in", "authorization_url": "https://login.example.test/authorize",
+		"token_url": "http://" + mailOAuthTokenHost + ":" + port + "/token", "client_id": "outpost-client",
+		"client_secret": "client secret", "scopes": scopes,
+	}, f.adminCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	app := decodeIsolation[httpapi.SyncOAuthApplication](t, body)
+	if app.Provider != appProvider || !app.ClientSecretSet {
+		t.Fatalf("created OAuth application = %s", body)
+	}
+	return &mailOAuthFixture{
+		isolationFixture: f, provider: provider, fake: fake, box: box, token: token,
+		stream: openMailSSE(t, f, f.aliceCookie), appID: app.ID, imapSessions: sessions,
+	}
+}
+
+// followCallback opens a callback address with cookie and returns where it
+// sends the browser.
+func followCallback(t *testing.T, ti *testutil.TestInstance, path string, cookie *http.Cookie) *url.URL {
+	t.Helper()
+	client := *ti.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.Jar = nil // only the given session
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ti.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(cookie)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	location, err := resp.Location()
+	if resp.StatusCode != http.StatusFound || err != nil {
+		t.Fatalf("callback returned %d %v", resp.StatusCode, err)
+	}
+	return location
+}
+
+// signIn starts a provider sign-in as Alice, checks the provider page it
+// sends her to, and comes back through the shared callback as the provider
+// would. Bob cannot finish Alice's sign-in, and the same return cannot be
+// used twice. It returns where the callback sent Alice.
+func (f *mailOAuthFixture) signIn(t *testing.T, request map[string]any) *url.URL {
+	t.Helper()
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailOAuthStartPath, request, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	authorization, err := url.Parse(decodeIsolation[struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}](t, body).AuthorizationURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := authorization.Query()
+	wantScope := "https://mail.google.com/"
+	if f.provider == "microsoft365" {
+		wantScope = "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access"
+	}
+	if authorization.Host != "login.example.test" || authorization.Path != "/authorize" ||
+		q.Get("client_id") != "outpost-client" || q.Get("response_type") != "code" ||
+		q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" || q.Get("state") == "" ||
+		!strings.HasSuffix(q.Get("redirect_uri"), mail.OAuthCallbackPath) || q.Get("scope") != wantScope ||
+		q.Get("access_type") != "offline" || q.Get("login_hint") != "alice@example.test" ||
+		(q.Get("prompt") == "consent") != (f.provider == "gmail") || q.Has("client_secret") {
+		t.Fatalf("unexpected provider sign-in page: %s", authorization)
+	}
+	f.token.set(func(e *mailTokenEndpoint) { e.challenge = q.Get("code_challenge") })
+	callback := mail.OAuthCallbackPath + "?" + url.Values{"state": {q.Get("state")}, "code": {"fixture-code"}}.Encode()
+
+	if got := followCallback(t, f.ti, callback, f.bobCookie); got.Path != "/settings/mail" || got.Query().Get("oauth_error") != "expired" {
+		t.Fatalf("Bob's session finished Alice's sign-in: %s", got)
+	}
+	location := followCallback(t, f.ti, callback, f.aliceCookie)
+	if location.Path != "/settings/mail" || location.Query().Get("oauth_error") != "" {
+		t.Fatalf("callback sent Alice to %s", location)
+	}
+	if again := followCallback(t, f.ti, callback, f.aliceCookie); again.Query().Get("oauth_error") == "" {
+		t.Fatalf("the same return was accepted twice: %s", again)
+	}
+	return location
+}
+
+// accountRequest is a new OAuth account's details, as Settings → Mail keeps
+// them while the User signs in.
+func (f *mailOAuthFixture) accountRequest(grantID string) map[string]any {
+	return map[string]any{
+		"name": "Work", "email": "alice@example.test", "provider": f.provider, "imap_username": "alice@example.test",
+		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
+		"smtp_host": "smtp.example.test", "smtp_port": 587, "smtp_security": "starttls",
+		"oauth_grant_id": grantID,
+	}
+}
+
+// addAccount signs in and creates the account with the grant it returns.
+func (f *mailOAuthFixture) addAccount(t *testing.T) mail.MailAccountResource {
+	t.Helper()
+	location := f.signIn(t, map[string]any{"provider": f.provider, "login_hint": "alice@example.test"})
+	grant := location.Query().Get("oauth_grant")
+	if !id.IsValid(id.PrefixOAuthGrant, grant) || location.Query().Get("provider") != f.provider {
+		t.Fatalf("callback sent Alice to %s", location)
+	}
+	acct := createMailAccountHTTP(t, f.isolationFixture, f.aliceCookie, f.accountRequest(grant))
+	if acct.AuthKind != "oauth" || acct.Provider != f.provider || acct.IMAPUsername != "alice@example.test" {
+		t.Fatalf("created account = %+v", acct)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, acct.ID, "succeeded")
+	return acct
+}
+
+// assertNoTokenLeaked checks no access or refresh token the provider issued
+// appears in the given API responses and event frames, the logs, or any
+// database column in the clear.
+func (f *mailOAuthFixture) assertNoTokenLeaked(t *testing.T, seen ...string) {
+	t.Helper()
+	tokens := f.token.tokens()
+	if len(tokens) == 0 {
+		t.Fatal("the provider issued no tokens")
+	}
+	logs := f.ti.Logs.String()
+	for _, token := range tokens {
+		for _, s := range seen {
+			if strings.Contains(s, token) {
+				t.Fatalf("a token reached the API or event stream: %s", s)
+			}
+		}
+		if strings.Contains(logs, token) {
+			t.Fatalf("a token was logged: %s", token)
+		}
+	}
+	ctx := t.Context()
+	rows, err := f.ti.DB.Reader().QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		rows, err := f.ti.DB.Reader().QueryContext(ctx, `SELECT * FROM "`+table+`"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		values := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range values {
+			ptrs[i] = &values[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range values {
+				var text string
+				switch v := v.(type) {
+				case []byte:
+					text = string(v)
+				case string:
+					text = v
+				default:
+					continue
+				}
+				for _, token := range tokens {
+					if strings.Contains(text, token) {
+						t.Fatalf("%s.%s stores a token in the clear", table, cols[i])
+					}
+				}
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// assertRefused checks a 422 validation_failed answer gives reason.
+func assertRefused(t *testing.T, resp *http.Response, body []byte, reason string) {
+	t.Helper()
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+	if !strings.Contains(string(body), reason) {
+		t.Fatalf("refused for the wrong reason, want %q: %s", reason, body)
+	}
+}
+
+func framesText(frames []sseFrame) string {
+	var b strings.Builder
+	for _, fr := range frames {
+		b.WriteString(fr.Data)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// TestMailOAuthGmailSignInHTTP adds a Gmail account with Sign in with Google:
+// only an Admin's application is offered, the sign-in returns through the
+// shared callback for Alice alone, the account is created from the grant
+// once, and it syncs over IMAP and sends over SMTP with the access token. No
+// token reaches the browser, the event stream, the logs or the database in
+// the clear.
+func TestMailOAuthGmailSignInHTTP(t *testing.T) {
+	t.Parallel()
+	f := newMailOAuthFixture(t, "gmail", []string{fakemail.MechXOAuth2, fakemail.MechOAuthBearer}, false)
+	var seen []string
+
+	// Users see which sign-ins exist, never the client ID or secret.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, mailOAuthAppsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	apps := decodeIsolation[struct{ Items []mail.OAuthApplicationChoice }](t, body).Items
+	if len(apps) != 1 || apps[0].ID != f.appID || apps[0].Provider != "gmail" || strings.Contains(string(body), "outpost-client") {
+		t.Fatalf("Mail sign-in choices = %s", body)
+	}
+	// Microsoft 365 has no application yet.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailOAuthStartPath, map[string]any{"provider": "microsoft365"}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+
+	location := f.signIn(t, map[string]any{"provider": "gmail", "application_id": f.appID, "login_hint": "alice@example.test"})
+	grant := location.Query().Get("oauth_grant")
+	if !id.IsValid(id.PrefixOAuthGrant, grant) || location.Query().Get("provider") != "gmail" {
+		t.Fatalf("callback sent Alice to %s", location)
+	}
+	if f.box.LoginAttempts() != 0 {
+		t.Fatal("finishing the sign-in signed in to the mail server before the account was saved")
+	}
+
+	// Bob cannot create an account from Alice's sign-in, and a grant is for
+	// the provider it was started for.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, f.accountRequest(grant), f.bobCookie, sameOriginHeaders(f.ti))
+	assertRefused(t, resp, body, "the sign-in expired")
+	other := f.accountRequest(grant)
+	other["provider"] = "microsoft365"
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, other, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertRefused(t, resp, body, "the sign-in expired")
+	// An OAuth account takes no password.
+	withPassword := f.accountRequest(grant)
+	withPassword["imap_password"] = "an-app-password"
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, withPassword, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertRefused(t, resp, body, "takes no password")
+
+	// The sign-in is checked against IMAP and SMTP before the account is saved.
+	headers := sameOriginHeaders(f.ti)
+	headers["Idempotency-Key"] = "6f1d2c1e-3b0a-4c7e-9a51-2f6b8d0e4a17"
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, f.accountRequest(grant), f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	seen = append(seen, string(body))
+	acct := decodeIsolation[mail.MailAccountResource](t, body)
+	if acct.AuthKind != "oauth" || acct.IMAPUsername != "alice@example.test" || acct.SMTPUsername != "alice@example.test" {
+		t.Fatalf("created account = %s", body)
+	}
+	if f.box.LoginAttempts() != 1 || f.box.SMTPAuthAttempts() != 1 {
+		t.Fatalf("creating the account signed in IMAP=%d SMTP=%d times, want 1 each", f.box.LoginAttempts(), f.box.SMTPAuthAttempts())
+	}
+	// A retry with the same key gets the same account; the grant makes one.
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, f.accountRequest(grant), f.aliceCookie, headers)
+	if resp.StatusCode/100 != 2 || decodeIsolation[mail.MailAccountResource](t, body).ID != acct.ID {
+		t.Fatalf("retried create = %d %s", resp.StatusCode, body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, f.accountRequest(grant), f.aliceCookie, sameOriginHeaders(f.ti))
+	assertRefused(t, resp, body, "the sign-in expired")
+
+	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
+	frames := f.stream.collectUntilJob(t, mail.KindSyncAccount, "succeeded")
+	findFrame(t, frames, sse.EventSyncStatus, syncStatus(acct.ID, "ready"))
+	seen = append(seen, framesText(frames))
+
+	// Sending signs in to SMTP with the token.
+	cf := composeFixture{isolationFixture: f.isolationFixture, fake: f.fake, box: f.box, stream: f.stream, account: acct}
+	cf.setUndoDelay(t, 0)
+	d := cf.createDraft(t, map[string]any{"to": []map[string]string{{"address": "bob@example.test"}}, "subject": "Signed in with Google"})
+	cf.send(t, d.ID, "", http.StatusAccepted, "")
+	frames = f.stream.collectUntilJob(t, mail.KindSendMessage, "succeeded")
+	seen = append(seen, framesText(frames))
+	if msgs := f.fake.SMTPMessages(); len(msgs) != 1 {
+		t.Fatalf("SMTP received %d messages, want 1", len(msgs))
+	}
+	if errs := f.fake.SASLFramingErrors(); len(errs) > 0 {
+		t.Fatalf("the mail server saw badly framed sign-ins: %q", errs)
+	}
+
+	got, raw := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
+	if got.State != "ready" {
+		t.Fatalf("account after sync = %+v", got)
+	}
+	resp, list := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, list, http.StatusOK, "")
+	var grants int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM sync_oauth_grants`).Scan(&grants); err != nil {
+		t.Fatal(err)
+	}
+	if grants != 0 {
+		t.Fatalf("%d sign-in grants left after the account was created", grants)
+	}
+	f.assertNoTokenLeaked(t, append(seen, string(raw), string(list))...)
+}
+
+// TestMailOAuthMicrosoftRefreshHTTP signs in to Microsoft 365, which offers
+// XOAUTH2 only and replaces the refresh token on every use. The token is
+// refreshed before it expires, again when the server refuses it early, and
+// once when several connections find it expired together: a second refresh
+// with the retired refresh token would be refused and pause the account.
+func TestMailOAuthMicrosoftRefreshHTTP(t *testing.T) {
+	t.Parallel()
+	f := newMailOAuthFixture(t, "microsoft365", []string{fakemail.MechXOAuth2}, true)
+
+	// A Microsoft 365 application is for Mail; Calendar sync does not offer it.
+	resp, body := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/sync/oauth-applications", nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if strings.Contains(string(body), f.appID) {
+		t.Fatalf("Calendar sync offers the Microsoft 365 application: %s", body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, "/api/v1/sync/oauth/authorizations", map[string]any{"application_id": f.appID}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_oauth_application")
+
+	acct := f.addAccount(t)
+	if _, refreshes := f.token.counts(); refreshes != 0 {
+		t.Fatalf("a fresh token was refreshed %d times", refreshes)
+	}
+
+	// Close to expiry, the next sign-in refreshes first and never presents
+	// the old token.
+	before := len(f.box.OAuthTokensSeen())
+	advanceAfterPollQueued(t, f.isolationFixture, tokenLifetime-30*time.Second)
+	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
+	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	if _, refreshes := f.token.counts(); refreshes != 1 {
+		t.Fatalf("refreshes before expiry = %d, want 1", refreshes)
+	}
+	for _, token := range f.box.OAuthTokensSeen()[before:] {
+		if token != "mail-access-1-1" {
+			t.Fatalf("a sign-in after the refresh presented %q", token)
+		}
+	}
+
+	// The provider stops accepting the access token early: the sign-in
+	// refreshes once and succeeds on the same connection.
+	f.box.SetAccessToken("revoked-early")
+	attempts := f.box.LoginAttempts()
+	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
+	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	if _, refreshes := f.token.counts(); refreshes != 2 {
+		t.Fatalf("refreshes after a refused token = %d, want 2", refreshes)
+	}
+	if got := f.box.LoginAttempts(); got != attempts+2 {
+		t.Fatalf("a refused token took %d sign-ins, want 2", got-attempts)
+	}
+
+	// Several connections find the token expired at once: one refreshes and
+	// the others use the token it saved. The provider holds the refresh until
+	// four more IMAP connections are open; a sync the poll starts may be
+	// one of them.
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	f.token.set(func(e *mailTokenEndpoint) { e.gate = gate })
+	for len(f.imapSessions) > 0 {
+		<-f.imapSessions
+	}
+	advanceAfterPollQueued(t, f.isolationFixture, tokenLifetime)
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Go(func() {
+			client, conn, _, err := f.ti.Mail.DialAccountIMAP(t.Context(), f.alice.WorkspaceID, f.alice.ID, acct.ID)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_ = client.Close()
+			_ = conn.Close()
+		})
+	}
+	for range 4 {
+		select {
+		case <-f.imapSessions:
+		case <-t.Context().Done():
+			t.Fatal("timed out waiting for the connections to open")
+		}
+	}
+	release()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("a connection could not sign in after the token expired: %v", err)
+	}
+	if _, refreshes := f.token.counts(); refreshes != 3 {
+		t.Fatalf("refreshes for one expiry = %d, want 3 in all", refreshes)
+	}
+	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State == "reauthorization_required" {
+		t.Fatalf("concurrent refreshes paused the account: %+v", got)
+	}
+	if errs := f.fake.SASLFramingErrors(); len(errs) > 0 {
+		t.Fatalf("the mail server saw badly framed sign-ins: %q", errs)
+	}
+	f.assertNoTokenLeaked(t)
+}
+
+// TestMailOAuthTokenEndpointDownKeepsRetryingHTTP shows a provider whose token
+// endpoint is down does not pause the account: the sync fails with an error,
+// nothing signs in with the expired token, and the next poll recovers by
+// itself.
+func TestMailOAuthTokenEndpointDownKeepsRetryingHTTP(t *testing.T) {
+	t.Parallel()
+	f := newMailOAuthFixture(t, "gmail", []string{fakemail.MechOAuthBearer}, false)
+	acct := f.addAccount(t)
+
+	f.token.set(func(e *mailTokenEndpoint) { e.down = true })
+	attempts := f.box.LoginAttempts()
+	advanceAfterPollQueued(t, f.isolationFixture, tokenLifetime)
+	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
+	f.stream.waitJob(t, "", mail.KindSyncAccount, "failed")
+	got, raw := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
+	if got.State != "error" || !strings.Contains(got.LastError, "try again") {
+		t.Fatalf("account while the token endpoint is down = %+v, want state error", got)
+	}
+	if n := f.box.LoginAttempts(); n != attempts {
+		t.Fatalf("Outpost signed in %d times with an expired token", n-attempts)
+	}
+
+	f.token.set(func(e *mailTokenEndpoint) { e.down = false })
+	advanceAfterPollQueued(t, f.isolationFixture, time.Hour)
+	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State != "ready" {
+		t.Fatalf("account after the token endpoint recovered = %+v", got)
+	}
+	f.assertNoTokenLeaked(t, string(raw))
+}
+
+// TestMailOAuthRevokedPausesUntilReconnectHTTP revokes Outpost's access at
+// the provider. The next sign-in pauses the account, nothing dials the mail
+// server or the token endpoint again, password Reconnect does not apply, and
+// Reconnect signs in with Google again and resumes sync and IDLE.
+func TestMailOAuthRevokedPausesUntilReconnectHTTP(t *testing.T) {
+	t.Parallel()
+	f := newMailOAuthFixture(t, "gmail", []string{fakemail.MechXOAuth2, fakemail.MechOAuthBearer}, false)
+	acct := f.addAccount(t)
+	if _, err := f.box.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Idling == 1 }); err != nil {
+		t.Fatalf("wait for IDLE: %v", err)
+	}
+
+	f.token.set(func(e *mailTokenEndpoint) { e.revoked = true })
+	f.box.SetAccessToken("")
+	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusAccepted, "")
+	frames := f.stream.collectUntilJob(t, mail.KindSyncAccount, "failed")
+	findFrame(t, frames, sse.EventSyncStatus, syncStatus(acct.ID, "auth_error"))
+	paused, raw := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
+	if paused.State != "reauthorization_required" || paused.LastError != mail.ErrMailAuthFailed.Error() {
+		t.Fatalf("account after access was revoked = %+v", paused)
+	}
+	if _, err := f.box.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Idling == 0 && s.Open == 0 }); err != nil {
+		t.Fatalf("wait for IDLE to close: %v (stats=%+v)", err, f.box.Connections())
+	}
+
+	// A paused account dials nothing: not the mail server, not the token
+	// endpoint, not even hours later.
+	attempts, smtpAttempts := f.box.LoginAttempts(), f.box.SMTPAuthAttempts()
+	requests, _ := f.token.counts()
+	postSyncNow(t, f.isolationFixture, acct.ID, http.StatusUnprocessableEntity, "mail_auth_failed")
+	polls := countSucceededPollJobs(t, f.isolationFixture)
+	advanceAfterPollQueued(t, f.isolationFixture, 3*time.Hour)
+	waitForPollJobCount(t, f.isolationFixture, polls+1)
+	waitForNoPendingJobs(t, f.isolationFixture, mail.KindSyncAccount, mail.KindSyncDraft, mail.KindSendMessage)
+	if f.box.LoginAttempts() != attempts || f.box.SMTPAuthAttempts() != smtpAttempts {
+		t.Fatal("a paused account signed in again")
+	}
+	if got, _ := f.token.counts(); got != requests {
+		t.Fatalf("a paused account asked the token endpoint %d more times", got-requests)
+	}
+
+	// A password does not reconnect an account that signs in with Google,
+	// and Bob cannot start a sign-in for Alice's account.
+	reconnectHTTP(t, f.isolationFixture, acct.ID, map[string]any{"imap_password": "a-password"}, http.StatusUnprocessableEntity, "validation_failed")
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailOAuthStartPath, map[string]any{"account_id": acct.ID}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+
+	// Reconnect signs in again, checks the new token and resumes the account.
+	location := f.signIn(t, map[string]any{"account_id": acct.ID, "login_hint": "alice@example.test"})
+	if location.Query().Get("reconnected") != acct.ID {
+		t.Fatalf("Reconnect sent Alice to %s", location)
+	}
+	f.stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
+	resumed, raw2 := getMailAccountHTTP(t, f.isolationFixture, acct.ID)
+	if resumed.State == "reauthorization_required" || resumed.LastError != "" || resumed.AuthKind != "oauth" {
+		t.Fatalf("account after Reconnect = %+v", resumed)
+	}
+	if _, err := f.box.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Idling == 1 }); err != nil {
+		t.Fatalf("wait for IDLE after Reconnect: %v", err)
+	}
+	var grants int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM sync_oauth_grants`).Scan(&grants); err != nil {
+		t.Fatal(err)
+	}
+	if grants != 0 {
+		t.Fatalf("%d sign-in grants left after Reconnect", grants)
+	}
+	f.assertNoTokenLeaked(t, string(raw), string(raw2), framesText(frames))
+}

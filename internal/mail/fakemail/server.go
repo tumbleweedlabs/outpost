@@ -77,6 +77,14 @@ type Options struct {
 	// SMTPListenAddr is where the plain SMTP listener binds. It defaults to
 	// ListenAddr's host on a free port.
 	SMTPListenAddr string
+
+	// OAuthMechanisms are the OAuth sign-ins (MechOAuthBearer, MechXOAuth2)
+	// offered over IMAP and SMTP beside passwords. See oauth.go.
+	OAuthMechanisms []string
+
+	// OnIMAPSession, when set, is called as each IMAP connection opens,
+	// before it signs in.
+	OnIMAPSession func()
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -111,6 +119,9 @@ type Server struct {
 	tlsAddr      string
 
 	smtp smtpState
+
+	saslMu     sync.Mutex
+	saslErrors []string
 }
 
 // Account is one mailbox user on a Server, with helpers for seeding mailboxes
@@ -219,6 +230,9 @@ func Start(opts Options) (*Server, error) {
 	// front of it handles TLS and STARTTLS.
 	s.inner = imapserver.New(&imapserver.Options{
 		NewSession: func(conn *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			if s.opts.OnIMAPSession != nil {
+				s.opts.OnIMAPSession()
+			}
 			sess := &serverSession{server: s, inner: s.mem.NewSession()}
 			if p, ok := s.proxies.Load(conn.NetConn()); ok {
 				sess.proxy = p.(*proxy)
@@ -817,6 +831,11 @@ func (s *serverSession) Login(username, password string) error {
 		}
 		password = memPassword
 	}
+	return s.signIn(username, password)
+}
+
+// signIn signs the in-memory backend in with its own password.
+func (s *serverSession) signIn(username, password string) error {
 	if err := s.inner.Login(username, password); err != nil {
 		return err
 	}

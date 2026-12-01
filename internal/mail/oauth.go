@@ -261,8 +261,14 @@ func (s *Service) refreshOAuthToken(ctx context.Context, row sqlcgen.MailAccount
 	if err != nil {
 		return "", err
 	}
-	n, err := s.store.Queries().SaveRefreshedMailCredentials(context.WithoutCancel(ctx), sqlcgen.SaveRefreshedMailCredentialsParams{
-		CredentialCipher: cipher, WorkspaceID: creds.workspaceID, ID: creds.accountID, PreviousCipher: creds.sealed,
+	// The provider may already have retired the old refresh token, so the
+	// save finishes even when the caller gives up.
+	var n int64
+	err = s.store.WriteTx(context.WithoutCancel(ctx), func(ctx context.Context, q *sqlcgen.Queries) error {
+		n, err = q.SaveRefreshedMailCredentials(ctx, sqlcgen.SaveRefreshedMailCredentialsParams{
+			CredentialCipher: cipher, WorkspaceID: creds.workspaceID, ID: creds.accountID, PreviousCipher: creds.sealed,
+		})
+		return err
 	})
 	if err != nil {
 		return "", err
