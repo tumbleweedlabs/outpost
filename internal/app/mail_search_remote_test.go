@@ -235,7 +235,9 @@ func TestMailSearchRemoteCharsetUnsupportedHTTP(t *testing.T) {
 // accounts searches nothing, and the request needs a session.
 func TestMailSearchRemoteWorkspaceIsolationHTTP(t *testing.T) {
 	t.Parallel()
-	fake, aliceMail := seedFolderAccount(t, fakemail.Options{})
+	// No IDLE: a live watch would fetch the late deliveries by itself, and
+	// this test needs the server search to be the only thing that stores them.
+	fake, aliceMail := seedFolderAccount(t, fakemail.Options{DisableIdle: true})
 	bobMail, err := fake.AddAccount("bob@example.test", "bob-folders-pw")
 	if err != nil {
 		t.Fatal(err)

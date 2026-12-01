@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
+import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
 import { openDraft } from './compose/store';
 import { PillarLayout } from '../shell/pillar-frame';
@@ -549,6 +550,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         />
                       )}
                     </button>
+                    <AccountReconnectHint account={account} />
                     {expanded && (
                       <ul className="mail-nav-list">
                         {acctFolders.length === 0 ? (
