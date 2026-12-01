@@ -16,6 +16,11 @@ export interface ComposeFields {
   bcc: string[];
   subject: string;
   bodyHTML: string;
+  // The original message quoted below the reply. Empty once the user quotes
+  // it inline or removes it, and for a new message.
+  quoteHTML: string;
+  // The message this answers. Fixed when the draft is first stored.
+  source: { messageID: string; kind: 'reply' | 'reply_all' | 'forward' } | null;
 }
 
 // The stored draft the sheet is writing to, and the version it last saw.
@@ -43,13 +48,16 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
     bcc: (draft.bcc ?? []).map(fromAddress),
     subject: draft.subject,
     bodyHTML: draft.body_html,
+    quoteHTML: '',
+    source: null,
   };
 }
 
 // An editor with nothing typed still holds an empty paragraph.
 export function isBlank(fields: ComposeFields): boolean {
   const text = fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
-  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text;
+  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
+    !fields.quoteHTML;
 }
 
 function draftBody(fields: ComposeFields) {

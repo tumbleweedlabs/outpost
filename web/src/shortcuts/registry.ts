@@ -20,7 +20,10 @@ export type ShortcutActionId =
   | 'nav.settings'
   | 'drive.hiddenFiles'
   | 'drive.details'
-  | 'email.compose';
+  | 'email.compose'
+  | 'email.reply'
+  | 'email.replyAll'
+  | 'email.forward';
 
 export type SharedShortcutScope = 'Global' | 'Shell' | 'Navigation';
 export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts';
@@ -95,6 +98,9 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
   { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Write a new message', binding: 'c' },
+  { id: 'email.reply', label: 'Reply', scope: 'Email', description: 'Reply to the open conversation', binding: 'r' },
+  { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to everyone in the open conversation', binding: 'a' },
+  { id: 'email.forward', label: 'Forward', scope: 'Email', description: 'Forward the open conversation’s newest message', binding: 'f' },
 ];
 
 export function shortcutBinding(action: ShortcutActionId, definitions = shortcuts): string {
