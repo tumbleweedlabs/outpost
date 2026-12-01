@@ -1,0 +1,147 @@
+package app_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/auth"
+)
+
+func TestMailPreferencesHTTP(t *testing.T) {
+	t.Parallel()
+	f := newIsolationFixture(t)
+	const path = "/api/v1/me/preferences"
+
+	getPrefs := func(cookie *http.Cookie) auth.Preferences {
+		t.Helper()
+		resp, body := doJSONReq(t, f.ti, http.MethodGet, path, nil, cookie, nil)
+		assertAccountStatus(t, resp, body, 200, "")
+		return decodeIsolation[auth.Preferences](t, body)
+	}
+
+	assertDefaults := func(t *testing.T, prefs auth.Preferences) {
+		t.Helper()
+		if prefs.MailLayout != "right_split" {
+			t.Errorf("MailLayout = %q, want right_split", prefs.MailLayout)
+		}
+		if !prefs.MailConversationGrouping {
+			t.Errorf("MailConversationGrouping = false, want true")
+		}
+		if prefs.MailMarkReadDelay != "short_pause" {
+			t.Errorf("MailMarkReadDelay = %q, want short_pause", prefs.MailMarkReadDelay)
+		}
+		if prefs.MailUndoSendSeconds != 5 {
+			t.Errorf("MailUndoSendSeconds = %d, want 5", prefs.MailUndoSendSeconds)
+		}
+		if prefs.MailBadgeMode != "count" {
+			t.Errorf("MailBadgeMode = %q, want count", prefs.MailBadgeMode)
+		}
+		if prefs.MailTabTitleCount {
+			t.Errorf("MailTabTitleCount = true, want false")
+		}
+		if prefs.MailDesktopNotifications {
+			t.Errorf("MailDesktopNotifications = true, want false")
+		}
+		if prefs.MailInviteCalendarID != "" {
+			t.Errorf("MailInviteCalendarID = %q, want empty", prefs.MailInviteCalendarID)
+		}
+	}
+
+	// Fresh User gets all Mail defaults.
+	prefs := getPrefs(f.aliceCookie)
+	assertDefaults(t, prefs)
+
+	// Saving an unrelated preference preserves all Mail defaults (including non-zero ones).
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = prefs.ETag
+	resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{"mode": "dark"}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	prefs = getPrefs(f.aliceCookie)
+	assertDefaults(t, prefs)
+
+	// Create a Calendar for Alice so we can save mail_invite_calendar_id.
+	cal := createCalendarHTTP(t, f)
+
+	// Update every Mail preference, including falsy/zero overrides (false, 0) that must not revert to defaults.
+	headers["If-Match"] = prefs.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_layout":                "bottom_split",
+		"mail_conversation_grouping": false,
+		"mail_mark_read_delay":       "immediate",
+		"mail_undo_send_seconds":     0,
+		"mail_badge_mode":            "dot",
+		"mail_tab_title_count":       true,
+		"mail_desktop_notifications": true,
+		"mail_invite_calendar_id":    cal.ID,
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+
+	updated := getPrefs(f.aliceCookie)
+	if updated.MailLayout != "bottom_split" ||
+		updated.MailConversationGrouping ||
+		updated.MailMarkReadDelay != "immediate" ||
+		updated.MailUndoSendSeconds != 0 ||
+		updated.MailBadgeMode != "dot" ||
+		!updated.MailTabTitleCount ||
+		!updated.MailDesktopNotifications ||
+		updated.MailInviteCalendarID != cal.ID {
+		t.Fatalf("Mail preferences did not persist: %+v", updated)
+	}
+
+	// Exercise remaining valid enum values and clearing mail_invite_calendar_id.
+	headers["If-Match"] = updated.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_layout":             "list",
+		"mail_mark_read_delay":    "manual",
+		"mail_undo_send_seconds":  30,
+		"mail_badge_mode":         "off",
+		"mail_invite_calendar_id": "",
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+
+	updated = getPrefs(f.aliceCookie)
+	if updated.MailLayout != "list" ||
+		updated.MailMarkReadDelay != "manual" ||
+		updated.MailUndoSendSeconds != 30 ||
+		updated.MailBadgeMode != "off" ||
+		updated.MailInviteCalendarID != "" {
+		t.Fatalf("second Mail preferences patch did not persist: %+v", updated)
+	}
+
+	// Verify 10s undo delay is also accepted.
+	headers["If-Match"] = updated.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_undo_send_seconds": 10,
+	}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, body, 200, "")
+	if got := getPrefs(f.aliceCookie).MailUndoSendSeconds; got != 10 {
+		t.Fatalf("MailUndoSendSeconds = %d, want 10", got)
+	}
+
+	// Invalid enum / undo values are rejected with 422.
+	for name, payload := range map[string]map[string]any{
+		"bad layout":     {"mail_layout": "three_column"},
+		"bad read delay": {"mail_mark_read_delay": "5s"},
+		"bad undo delay": {"mail_undo_send_seconds": 15},
+		"bad badge mode": {"mail_badge_mode": "number"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, body := doJSONReq(t, f.ti, http.MethodPatch, path, payload, f.aliceCookie, sameOriginHeaders(f.ti))
+			if resp.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("%s: status = %d, want 422; body=%s", name, resp.StatusCode, body)
+			}
+		})
+	}
+
+	// Isolation: Bob and Admin still have defaults, and Bob cannot reference Alice's Calendar.
+	assertDefaults(t, getPrefs(f.bobCookie))
+	assertDefaults(t, getPrefs(f.adminCookie))
+
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, path, map[string]any{
+		"mail_invite_calendar_id": cal.ID,
+	}, f.bobCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusNotFound, "not_found")
+	if got := getPrefs(f.bobCookie).MailInviteCalendarID; got != "" {
+		t.Fatalf("Bob saved Alice's Calendar ID: %q", got)
+	}
+}

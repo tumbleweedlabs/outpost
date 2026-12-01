@@ -25,6 +25,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/jobs"
 	"github.com/tumbleweedlabs/outpost/internal/logging"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 	"github.com/tumbleweedlabs/outpost/internal/shares"
 	"github.com/tumbleweedlabs/outpost/internal/sse"
@@ -110,6 +111,7 @@ type Instance struct {
 	cryptoSvc              *crypto.Service
 	authSvc                *auth.Service
 	driveSvc               *drive.Service
+	mailSvc                *mail.Service
 	sharesSvc              *shares.Service
 	syncSvc                *wsync.Service
 	jobsMgr                *jobs.Manager
@@ -184,6 +186,7 @@ func New(opts Options) (*Instance, error) {
 		Authenticator:   inst.Authenticator,
 		Auth:            inst.Auth,
 		Drive:           inst.Drive,
+		Mail:            inst.Mail,
 		Shares:          inst.Shares,
 		Store:           inst.DB,
 		Crypto:          inst.Crypto,
@@ -464,6 +467,27 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: schedule upload pruning job: %w", err)
 	}
+	mailSvc, err := mail.NewService(mail.Options{
+		Config:          i.Config,
+		Store:           store,
+		Crypto:          cryptoSvc,
+		Clock:           i.clock,
+		Logger:          i.logger,
+		Sync:            syncSvc,
+		Jobs:            jobsMgr,
+		SSE:             sseHub,
+		Drive:           driveSvc,
+		Shares:          sharesSvc,
+		ProviderNetwork: i.opts.ProviderNetwork,
+	})
+	if err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: init mail service: %w", err)
+	}
+	if err := mailSvc.RegisterJobs(jobsMgr); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: register mail jobs: %w", err)
+	}
 	if i.opts.RegisterJobs != nil {
 		if err := i.opts.RegisterJobs(jobsMgr); err != nil {
 			_ = i.Close()
@@ -473,6 +497,7 @@ func (i *Instance) Start(ctx context.Context) error {
 
 	i.mu.Lock()
 	i.authSvc = authSvc
+	i.mailSvc = mailSvc
 	i.syncSvc = syncSvc
 	i.sseHub = sseHub
 	i.jobsMgr = jobsMgr
@@ -515,6 +540,10 @@ func (i *Instance) Start(ctx context.Context) error {
 	if err := jobsMgr.Start(context.Background()); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: start jobs manager: %w", err)
+	}
+	if err := mailSvc.Start(ctx); err != nil {
+		_ = i.Close()
+		return fmt.Errorf("app: start mail service: %w", err)
 	}
 
 	if err := driveSvc.StartInitialScan(ctx); err != nil {
@@ -659,6 +688,13 @@ func (i *Instance) Drive() *drive.Service {
 	return i.driveSvc
 }
 
+// Mail returns the Email domain Service (nil before Start).
+func (i *Instance) Mail() *mail.Service {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.mailSvc
+}
+
 // Shares returns the Share Links Service (nil before Start).
 func (i *Instance) Shares() *shares.Service {
 	i.mu.Lock()
@@ -791,6 +827,14 @@ func (i *Instance) drain(srv *http.Server) error {
 			hub.Shutdown()
 		}
 	}()
+	mailDone := make(chan error, 1)
+	go func() {
+		if svc := i.Mail(); svc != nil {
+			mailDone <- svc.Close()
+			return
+		}
+		mailDone <- nil
+	}()
 	jobsDone := make(chan error, 1)
 	go func() {
 		if mgr := i.Jobs(); mgr != nil {
@@ -806,11 +850,15 @@ func (i *Instance) drain(srv *http.Server) error {
 		httpErr = fmt.Errorf("app: drain HTTP requests: %w", httpErr)
 	}
 	<-streamsDone
+	mailErr := <-mailDone
+	if mailErr != nil {
+		mailErr = fmt.Errorf("app: drain mail service: %w", mailErr)
+	}
 	jobErr := <-jobsDone
 	if jobErr != nil {
 		jobErr = fmt.Errorf("app: drain jobs: %w", jobErr)
 	}
-	return errors.Join(httpErr, jobErr)
+	return errors.Join(httpErr, mailErr, jobErr)
 }
 
 // Close marks the Instance not ready, shuts down SSE streams and background
@@ -823,6 +871,7 @@ func (i *Instance) Close() error {
 	mgr := i.jobsMgr
 	cryptoSvc := i.cryptoSvc
 	driveSvc := i.driveSvc
+	mailSvc := i.mailSvc
 	sharesSvc := i.sharesSvc
 	store := i.store
 	i.sseHub = nil
@@ -830,11 +879,15 @@ func (i *Instance) Close() error {
 	i.cryptoSvc = nil
 	i.authSvc = nil
 	i.driveSvc = nil
+	i.mailSvc = nil
 	i.sharesSvc = nil
 	i.syncSvc = nil
 	i.store = nil
 	i.mu.Unlock()
 
+	if mailSvc != nil {
+		_ = mailSvc.Close()
+	}
 	if hub != nil {
 		hub.Shutdown()
 	}

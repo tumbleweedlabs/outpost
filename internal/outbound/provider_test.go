@@ -1,14 +1,17 @@
 package outbound
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 )
 
@@ -179,5 +182,250 @@ func TestClientReachesServerThatPrefersHTTP2(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMultiStatus || resp.Header.Get("X-Proto") != "HTTP/1.1" {
 		t.Fatalf("got %d over %q, want 207 over HTTP/1.1", resp.StatusCode, resp.Header.Get("X-Proto"))
+	}
+}
+
+func TestDialContextTCPAndTLSWithDNSRebinding(t *testing.T) {
+	t.Parallel()
+
+	// Start a plain TCP echo listener for TCP dial tests.
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tcpLn.Close() })
+	go func() {
+		for {
+			conn, err := tcpLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "+OK ready\r\n")
+			}(conn)
+		}
+	}()
+
+	// Start a TLS server (using httptest for a clean self-signed cert for example.com).
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(tlsSrv.Close)
+	tlsRoots := x509.NewCertPool()
+	tlsRoots.AddCert(tlsSrv.Certificate())
+
+	var lookups atomic.Int32
+	var dials atomic.Int32
+	policy := Policy{
+		PrivateOrigins: []string{"https://lan.example.test:993"},
+		Network: Network{
+			LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				switch host {
+				case "example.com.":
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				case "rebind.example.test.":
+					// First lookup returns a public IP; subsequent dial-time lookup returns a private IP.
+					if lookups.Add(1) == 1 {
+						return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+					}
+					return []netip.Addr{netip.MustParseAddr("192.168.1.50")}, nil
+				case "lan.example.test.":
+					return []netip.Addr{netip.MustParseAddr("192.168.1.20")}, nil
+				case "loop.example.test.":
+					return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+				case "meta.example.test.":
+					return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+				default:
+					return nil, errors.New("unknown host")
+				}
+			},
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				dials.Add(1)
+				_, port, err := net.SplitHostPort(address)
+				if err != nil {
+					return nil, err
+				}
+				if port == "993" {
+					return (&net.Dialer{}).DialContext(ctx, network, tlsSrv.Listener.Addr().String())
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, tcpLn.Addr().String())
+			},
+		},
+	}
+
+	// Plain TCP to a public host succeeds through ProviderNetwork.
+	conn, err := policy.DialContext(t.Context(), "tcp", "example.com:143")
+	if err != nil {
+		t.Fatalf("DialContext public host: %v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	_ = conn.Close()
+	if err != nil || line != "+OK ready\r\n" {
+		t.Fatalf("TCP read = %q, %v; want +OK ready", line, err)
+	}
+
+	// Implicit TLS verifies the original hostname even though the dialer receives the vetted IP.
+	tlsConn, err := policy.DialTLSContext(t.Context(), "tcp", "example.com:993", &tls.Config{RootCAs: tlsRoots})
+	if err != nil {
+		t.Fatalf("DialTLSContext public host: %v", err)
+	}
+	_ = tlsConn.Close()
+
+	// Approved private origin unlocks exact host:port, not other ports.
+	lanTLS, err := policy.DialTLSContext(t.Context(), "tcp", "lan.example.test:993", &tls.Config{
+		RootCAs:    tlsRoots,
+		ServerName: "example.com",
+	})
+	if err != nil {
+		t.Fatalf("DialTLSContext approved private host:port: %v", err)
+	}
+	_ = lanTLS.Close()
+
+	beforeBlocked := dials.Load()
+	if _, err := policy.DialContext(t.Context(), "tcp", "lan.example.test:143"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("unapproved port on private host: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialContext(t.Context(), "tcp", "loop.example.test:143"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("loopback host: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialContext(t.Context(), "tcp", "meta.example.test:143"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("metadata host: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialContext(t.Context(), "tcp", "127.0.0.1:143"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("loopback literal: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialContext(t.Context(), "tcp", "example.com:0"); !errors.Is(err, ErrAddress) {
+		t.Fatalf("port 0: err = %v, want ErrAddress", err)
+	}
+
+	// DNS rebinding: first lookup (check/first connection) sees a public IP; dial-time lookup returns private and is refused.
+	firstConn, err := policy.DialContext(t.Context(), "tcp", "rebind.example.test:143")
+	if err != nil {
+		t.Fatalf("first dial of rebind host (public IP): %v", err)
+	}
+	_ = firstConn.Close()
+	beforeRebind := dials.Load()
+	if _, err := policy.DialContext(t.Context(), "tcp", "rebind.example.test:143"); !errors.Is(err, ErrDestination) {
+		t.Fatalf("rebound TCP dial: err = %v, want ErrDestination", err)
+	}
+	if _, err := policy.DialTLSContext(t.Context(), "tcp", "rebind.example.test:993", &tls.Config{RootCAs: tlsRoots}); !errors.Is(err, ErrDestination) {
+		t.Fatalf("rebound TLS dial: err = %v, want ErrDestination", err)
+	}
+	if dials.Load() != beforeRebind {
+		t.Fatalf("rebound host dialed %d times after private rebind, want 0", dials.Load()-beforeRebind)
+	}
+	// Verify none of the blocked hosts above triggered a dial before the first rebind connection.
+	if beforeRebind != beforeBlocked+1 {
+		t.Fatalf("blocked hosts triggered unexpected dials: beforeBlocked=%d beforeRebind=%d", beforeBlocked, beforeRebind)
+	}
+}
+
+func TestDialLocalBridgeLoopbackOnly(t *testing.T) {
+	t.Parallel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "* OK local bridge\r\n")
+			}(conn)
+		}
+	}()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Real system dialer (Network.Dial == nil) connects to 127.0.0.1 and refuses non-loopback.
+	systemPolicy := Policy{
+		PrivateOrigins: []string{"https://lan.example.test:" + port},
+	}
+	conn, err := systemPolicy.DialLocalBridge(t.Context(), "tcp", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		t.Fatalf("DialLocalBridge(127.0.0.1) error = %v", err)
+	}
+	greeting, err := bufio.NewReader(conn).ReadString('\n')
+	_ = conn.Close()
+	if err != nil || greeting != "* OK local bridge\r\n" {
+		t.Fatalf("Local bridge read = %q, %v", greeting, err)
+	}
+
+	// Fake DNS tests for Local bridge: loopback hostnames succeed, any non-loopback (even private/approved) is refused.
+	var rebindCount atomic.Int32
+	var dials atomic.Int32
+	fakePolicy := Policy{
+		PrivateOrigins: []string{"https://lan.example.test:" + port},
+		Network: Network{
+			LookupIP: func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				switch host {
+				case "localhost", "bridge.localhost.":
+					return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+				case "mixed.localhost.":
+					return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.168.1.5")}, nil
+				case "lan.example.test.":
+					return []netip.Addr{netip.MustParseAddr("192.168.1.5")}, nil
+				case "public.example.test.":
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				case "rebind.localhost.":
+					if rebindCount.Add(1) == 1 {
+						return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+					}
+					return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+				default:
+					return nil, errors.New("unknown host")
+				}
+			},
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				dials.Add(1)
+				return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+			},
+		},
+	}
+
+	for _, allowed := range []string{"localhost:" + port, "bridge.localhost:" + port, "127.0.0.1:" + port, "[::1]:" + port} {
+		c, err := fakePolicy.DialLocalBridge(t.Context(), "tcp", allowed)
+		if err != nil {
+			t.Fatalf("DialLocalBridge(%q) error = %v", allowed, err)
+		}
+		_ = c.Close()
+	}
+
+	beforeRefused := dials.Load()
+	for _, refused := range []string{
+		"mixed.localhost:" + port,
+		"lan.example.test:" + port,
+		"public.example.test:" + port,
+		"192.168.1.5:" + port,
+		"93.184.216.34:" + port,
+		"169.254.169.254:" + port,
+		"0.0.0.0:" + port,
+		"[::]:" + port,
+	} {
+		if _, err := fakePolicy.DialLocalBridge(t.Context(), "tcp", refused); !errors.Is(err, ErrDestination) {
+			t.Errorf("DialLocalBridge(%q) error = %v, want ErrDestination", refused, err)
+		}
+	}
+	if dials.Load() != beforeRefused {
+		t.Fatalf("refused Local bridge targets dialed %d times, want 0", dials.Load()-beforeRefused)
+	}
+
+	// Rebinding from loopback to private is refused at dial time.
+	c, err := fakePolicy.DialLocalBridge(t.Context(), "tcp", "rebind.localhost:"+port)
+	if err != nil {
+		t.Fatalf("first DialLocalBridge(rebind.localhost) = %v", err)
+	}
+	_ = c.Close()
+	if _, err := fakePolicy.DialLocalBridge(t.Context(), "tcp", "rebind.localhost:"+port); !errors.Is(err, ErrDestination) {
+		t.Fatalf("second DialLocalBridge(rebind.localhost) = %v, want ErrDestination", err)
 	}
 }

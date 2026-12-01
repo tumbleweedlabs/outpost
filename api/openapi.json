@@ -5072,6 +5072,54 @@
             ],
             "type": "string"
           },
+          "mail_badge_mode": {
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
+          "mail_conversation_grouping": {
+            "type": "boolean"
+          },
+          "mail_desktop_notifications": {
+            "type": "boolean"
+          },
+          "mail_invite_calendar_id": {
+            "description": "Calendar ID for email invitations. An empty string clears the saved choice.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "mail_layout": {
+            "enum": [
+              "right_split",
+              "bottom_split",
+              "list"
+            ],
+            "type": "string"
+          },
+          "mail_mark_read_delay": {
+            "enum": [
+              "short_pause",
+              "immediate",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "mail_tab_title_count": {
+            "type": "boolean"
+          },
+          "mail_undo_send_seconds": {
+            "enum": [
+              0,
+              5,
+              10,
+              30
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
           "mode": {
             "enum": [
               "system",
@@ -5199,6 +5247,60 @@
           "etag": {
             "type": "string"
           },
+          "mail_badge_mode": {
+            "description": "Email rail unread badge style.",
+            "enum": [
+              "count",
+              "dot",
+              "off"
+            ],
+            "type": "string"
+          },
+          "mail_conversation_grouping": {
+            "description": "Group replies into conversations in Email.",
+            "type": "boolean"
+          },
+          "mail_desktop_notifications": {
+            "description": "Allow desktop Email notifications while an Outpost tab is open and browser permission is granted.",
+            "type": "boolean"
+          },
+          "mail_invite_calendar_id": {
+            "description": "Last Calendar chosen when answering an email invitation.",
+            "type": "string"
+          },
+          "mail_layout": {
+            "description": "Desktop Email reading-pane layout.",
+            "enum": [
+              "right_split",
+              "bottom_split",
+              "list"
+            ],
+            "type": "string"
+          },
+          "mail_mark_read_delay": {
+            "description": "When opening an unread email marks it read.",
+            "enum": [
+              "short_pause",
+              "immediate",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "mail_tab_title_count": {
+            "description": "Show the Unified Inbox unread count in the browser tab title.",
+            "type": "boolean"
+          },
+          "mail_undo_send_seconds": {
+            "description": "Undo Send hold duration in seconds (0, 5, 10, or 30).",
+            "enum": [
+              0,
+              5,
+              10,
+              30
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
           "mode": {
             "type": "string"
           },
@@ -5279,6 +5381,13 @@
           "calendar_timezone",
           "calendar_birthdays_hidden",
           "calendar_desktop_notifications",
+          "mail_layout",
+          "mail_conversation_grouping",
+          "mail_mark_read_delay",
+          "mail_undo_send_seconds",
+          "mail_badge_mode",
+          "mail_tab_title_count",
+          "mail_desktop_notifications",
           "show_hidden_files",
           "shortcuts",
           "etag"
