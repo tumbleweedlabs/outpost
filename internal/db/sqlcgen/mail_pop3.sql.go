@@ -114,6 +114,66 @@ func (q *Queries) ForgetMailPOP3Message(ctx context.Context, arg ForgetMailPOP3M
 	return err
 }
 
+const getMailPOP3Seen = `-- name: GetMailPOP3Seen :one
+SELECT id, workspace_id, mail_account_id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested, server_deleted_at
+FROM mail_pop3_seen
+WHERE workspace_id = ?1 AND mail_account_id = ?2
+  AND id = ?3
+`
+
+type GetMailPOP3SeenParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ID            int64  `json:"id"`
+}
+
+func (q *Queries) GetMailPOP3Seen(ctx context.Context, arg GetMailPOP3SeenParams) (MailPop3Seen, error) {
+	row := q.db.QueryRowContext(ctx, getMailPOP3Seen, arg.WorkspaceID, arg.MailAccountID, arg.ID)
+	var i MailPop3Seen
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.Uidl,
+		&i.Fingerprint,
+		&i.MailMessageID,
+		&i.DownloadedAt,
+		&i.DeleteRequested,
+		&i.ServerDeletedAt,
+	)
+	return i, err
+}
+
+const getMailPOP3SeenByUIDL = `-- name: GetMailPOP3SeenByUIDL :one
+SELECT id, workspace_id, mail_account_id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested, server_deleted_at
+FROM mail_pop3_seen
+WHERE workspace_id = ?1 AND mail_account_id = ?2
+  AND uidl = ?3 AND uidl <> ''
+`
+
+type GetMailPOP3SeenByUIDLParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	Uidl          string `json:"uidl"`
+}
+
+func (q *Queries) GetMailPOP3SeenByUIDL(ctx context.Context, arg GetMailPOP3SeenByUIDLParams) (MailPop3Seen, error) {
+	row := q.db.QueryRowContext(ctx, getMailPOP3SeenByUIDL, arg.WorkspaceID, arg.MailAccountID, arg.Uidl)
+	var i MailPop3Seen
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.Uidl,
+		&i.Fingerprint,
+		&i.MailMessageID,
+		&i.DownloadedAt,
+		&i.DeleteRequested,
+		&i.ServerDeletedAt,
+	)
+	return i, err
+}
+
 const insertMailPOP3Seen = `-- name: InsertMailPOP3Seen :one
 INSERT INTO mail_pop3_seen (
     workspace_id, mail_account_id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested
@@ -150,7 +210,7 @@ func (q *Queries) InsertMailPOP3Seen(ctx context.Context, arg InsertMailPOP3Seen
 }
 
 const listMailPOP3Seen = `-- name: ListMailPOP3Seen :many
-SELECT id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested, server_deleted_at
+SELECT id, workspace_id, mail_account_id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested, server_deleted_at
 FROM mail_pop3_seen
 WHERE workspace_id = ?1 AND mail_account_id = ?2
 ORDER BY id ASC
@@ -161,27 +221,69 @@ type ListMailPOP3SeenParams struct {
 	MailAccountID string `json:"mail_account_id"`
 }
 
-type ListMailPOP3SeenRow struct {
-	ID              int64  `json:"id"`
-	Uidl            string `json:"uidl"`
-	Fingerprint     string `json:"fingerprint"`
-	MailMessageID   string `json:"mail_message_id"`
-	DownloadedAt    string `json:"downloaded_at"`
-	DeleteRequested bool   `json:"delete_requested"`
-	ServerDeletedAt string `json:"server_deleted_at"`
-}
-
-func (q *Queries) ListMailPOP3Seen(ctx context.Context, arg ListMailPOP3SeenParams) ([]ListMailPOP3SeenRow, error) {
+func (q *Queries) ListMailPOP3Seen(ctx context.Context, arg ListMailPOP3SeenParams) ([]MailPop3Seen, error) {
 	rows, err := q.db.QueryContext(ctx, listMailPOP3Seen, arg.WorkspaceID, arg.MailAccountID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListMailPOP3SeenRow{}
+	items := []MailPop3Seen{}
 	for rows.Next() {
-		var i ListMailPOP3SeenRow
+		var i MailPop3Seen
 		if err := rows.Scan(
 			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
+			&i.Uidl,
+			&i.Fingerprint,
+			&i.MailMessageID,
+			&i.DownloadedAt,
+			&i.DeleteRequested,
+			&i.ServerDeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailPOP3SeenByFingerprint = `-- name: ListMailPOP3SeenByFingerprint :many
+SELECT id, workspace_id, mail_account_id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested, server_deleted_at
+FROM mail_pop3_seen
+WHERE workspace_id = ?1 AND mail_account_id = ?2
+  AND fingerprint = ?3
+ORDER BY id ASC
+LIMIT 64
+`
+
+type ListMailPOP3SeenByFingerprintParams struct {
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	Fingerprint   string `json:"fingerprint"`
+}
+
+// Records that share a fingerprint, oldest first, capped: a sync matches a
+// server message to at most one of them.
+func (q *Queries) ListMailPOP3SeenByFingerprint(ctx context.Context, arg ListMailPOP3SeenByFingerprintParams) ([]MailPop3Seen, error) {
+	rows, err := q.db.QueryContext(ctx, listMailPOP3SeenByFingerprint, arg.WorkspaceID, arg.MailAccountID, arg.Fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MailPop3Seen{}
+	for rows.Next() {
+		var i MailPop3Seen
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.MailAccountID,
 			&i.Uidl,
 			&i.Fingerprint,
 			&i.MailMessageID,
@@ -237,11 +339,22 @@ func (q *Queries) MarkMailPOP3ServerDeleted(ctx context.Context, arg MarkMailPOP
 }
 
 const nextLocalMailUID = `-- name: NextLocalMailUID :one
-SELECT CAST(COALESCE(MAX(uid), 0) + 1 AS INTEGER) AS next_uid
-FROM mail_messages
-WHERE workspace_id = ?1
-  AND folder_id = ?2
-  AND uidvalidity = 1
+SELECT CAST(MAX(
+    (SELECT COALESCE(MAX(m.uid), 0)
+     FROM mail_messages m
+     WHERE m.workspace_id = ?1
+       AND m.folder_id = ?2
+       AND m.uidvalidity = 1),
+    (SELECT COALESCE(MAX(d.remote_uid), 0)
+     FROM mail_drafts d
+     JOIN mail_folders f
+       ON f.workspace_id = d.workspace_id
+      AND f.mail_account_id = d.remote_account_id
+      AND f.imap_name = d.remote_folder_name
+     WHERE f.workspace_id = ?1
+       AND f.id = ?2
+       AND d.remote_uidvalidity = 1)
+) + 1 AS INTEGER) AS next_uid
 `
 
 type NextLocalMailUIDParams struct {
@@ -249,12 +362,40 @@ type NextLocalMailUIDParams struct {
 	FolderID    string `json:"folder_id"`
 }
 
-// The next UID for a message filed into a local folder.
+// The next UID for a message filed into a local folder. It is above every
+// UID a draft still names in that folder too, so a message opened in the
+// composer (its row gone, its UID kept on the draft) never has its UID
+// handed to another message.
 func (q *Queries) NextLocalMailUID(ctx context.Context, arg NextLocalMailUIDParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, nextLocalMailUID, arg.WorkspaceID, arg.FolderID)
 	var next_uid int64
 	err := row.Scan(&next_uid)
 	return next_uid, err
+}
+
+const rekeyMailPOP3Seen = `-- name: RekeyMailPOP3Seen :exec
+UPDATE mail_pop3_seen
+SET uidl = ?1, server_deleted_at = ''
+WHERE workspace_id = ?2 AND mail_account_id = ?3
+  AND id = ?4
+`
+
+type RekeyMailPOP3SeenParams struct {
+	Uidl          string `json:"uidl"`
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ID            int64  `json:"id"`
+}
+
+// A message seen before turned up under a new UIDL: the record follows it.
+func (q *Queries) RekeyMailPOP3Seen(ctx context.Context, arg RekeyMailPOP3SeenParams) error {
+	_, err := q.db.ExecContext(ctx, rekeyMailPOP3Seen,
+		arg.Uidl,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.ID,
+	)
+	return err
 }
 
 const updateMailAccountPOP3Retention = `-- name: UpdateMailAccountPOP3Retention :one

@@ -95,6 +95,9 @@ type Options struct {
 	// POP3DisableSTLS hides STLS on the STLS listener and refuses it, as a
 	// server (or an attacker stripping it) would.
 	POP3DisableSTLS bool
+	// POP3DisableTOP makes the POP3 server answer TOP with -ERR, as a
+	// server without the optional TOP command does.
+	POP3DisableTOP bool
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }

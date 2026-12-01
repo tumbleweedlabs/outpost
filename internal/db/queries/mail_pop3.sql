@@ -16,18 +16,54 @@ ON CONFLICT(mail_account_id, imap_name) DO NOTHING
 RETURNING *;
 
 -- name: NextLocalMailUID :one
--- The next UID for a message filed into a local folder.
-SELECT CAST(COALESCE(MAX(uid), 0) + 1 AS INTEGER) AS next_uid
-FROM mail_messages
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND folder_id = sqlc.arg(folder_id)
-  AND uidvalidity = 1;
+-- The next UID for a message filed into a local folder. It is above every
+-- UID a draft still names in that folder too, so a message opened in the
+-- composer (its row gone, its UID kept on the draft) never has its UID
+-- handed to another message.
+SELECT CAST(MAX(
+    (SELECT COALESCE(MAX(m.uid), 0)
+     FROM mail_messages m
+     WHERE m.workspace_id = sqlc.arg(workspace_id)
+       AND m.folder_id = sqlc.arg(folder_id)
+       AND m.uidvalidity = 1),
+    (SELECT COALESCE(MAX(d.remote_uid), 0)
+     FROM mail_drafts d
+     JOIN mail_folders f
+       ON f.workspace_id = d.workspace_id
+      AND f.mail_account_id = d.remote_account_id
+      AND f.imap_name = d.remote_folder_name
+     WHERE f.workspace_id = sqlc.arg(workspace_id)
+       AND f.id = sqlc.arg(folder_id)
+       AND d.remote_uidvalidity = 1)
+) + 1 AS INTEGER) AS next_uid;
 
 -- name: ListMailPOP3Seen :many
-SELECT id, uidl, fingerprint, mail_message_id, downloaded_at, delete_requested, server_deleted_at
+SELECT *
 FROM mail_pop3_seen
 WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_account_id)
 ORDER BY id ASC;
+
+-- name: GetMailPOP3Seen :one
+SELECT *
+FROM mail_pop3_seen
+WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_account_id)
+  AND id = sqlc.arg(id);
+
+-- name: GetMailPOP3SeenByUIDL :one
+SELECT *
+FROM mail_pop3_seen
+WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_account_id)
+  AND uidl = sqlc.arg(uidl) AND uidl <> '';
+
+-- name: ListMailPOP3SeenByFingerprint :many
+-- Records that share a fingerprint, oldest first, capped: a sync matches a
+-- server message to at most one of them.
+SELECT *
+FROM mail_pop3_seen
+WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_account_id)
+  AND fingerprint = sqlc.arg(fingerprint)
+ORDER BY id ASC
+LIMIT 64;
 
 -- name: InsertMailPOP3Seen :one
 INSERT INTO mail_pop3_seen (
@@ -70,3 +106,10 @@ RETURNING *;
 SELECT COUNT(*)
 FROM mail_messages
 WHERE workspace_id = sqlc.arg(workspace_id) AND raw_blob_sha256 = sqlc.arg(sha256);
+
+-- name: RekeyMailPOP3Seen :exec
+-- A message seen before turned up under a new UIDL: the record follows it.
+UPDATE mail_pop3_seen
+SET uidl = sqlc.arg(uidl), server_deleted_at = ''
+WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_account_id)
+  AND id = sqlc.arg(id);
