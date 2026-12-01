@@ -60,7 +60,7 @@ var providerPresets = []ProviderPreset{
 		SMTPSecurity:        SecurityTLS,
 		RecommendedAuth:     RecommendedAuthOAuth,
 		AppPasswordRequired: true,
-		AuthGuidance:        "Gmail works best with OAuth sign-in (coming soon). Until OAuth is enabled, turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.",
+		AuthGuidance:        "Sign in with Google when your Admin has set it up. Otherwise turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.",
 		SavesSentMail:       true,
 	},
 	{
@@ -76,7 +76,7 @@ var providerPresets = []ProviderPreset{
 		SMTPSecurity:        SecurityStartTLS,
 		RecommendedAuth:     RecommendedAuthOAuth,
 		AppPasswordRequired: false,
-		AuthGuidance:        "Microsoft 365 and Outlook.com require OAuth sign-in for IMAP and SMTP (coming soon). Server settings are pre-filled below.",
+		AuthGuidance:        "Microsoft 365 and Outlook.com need Sign in with Microsoft for IMAP and SMTP, which your Admin sets up once for the Instance. Server settings are pre-filled below.",
 		SavesSentMail:       true,
 	},
 	{

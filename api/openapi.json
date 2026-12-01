@@ -1818,8 +1818,8 @@
             "type": "string"
           },
           "imap_password": {
+            "description": "Required unless oauth_grant_id is set.",
             "maxLength": 1024,
-            "minLength": 1,
             "type": "string",
             "writeOnly": true
           },
@@ -1846,6 +1846,11 @@
             "description": "User-chosen display name for the Mail Account.",
             "maxLength": 128,
             "minLength": 1,
+            "type": "string"
+          },
+          "oauth_grant_id": {
+            "description": "A completed Sign in with Google or Microsoft (ogr_...). The account then signs in with OAuth and takes no password.",
+            "maxLength": 64,
             "type": "string"
           },
           "provider": {
@@ -1903,8 +1908,7 @@
           "imap_host",
           "imap_port",
           "imap_security",
-          "imap_username",
-          "imap_password"
+          "imap_username"
         ],
         "type": "object"
       },
@@ -5305,6 +5309,25 @@
         ],
         "type": "object"
       },
+      "MailOAuthApplicationsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "OAuth applications an Admin set up for Gmail and Microsoft 365 sign-in.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthApplicationChoice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "MailOutboxListOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6454,6 +6477,31 @@
         },
         "required": [
           "location"
+        ],
+        "type": "object"
+      },
+      "OAuthApplicationChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "description": "Mail provider this application signs in to.",
+            "enum": [
+              "gmail",
+              "microsoft365"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "name"
         ],
         "type": "object"
       },
@@ -9671,6 +9719,48 @@
         ],
         "type": "object"
       },
+      "StartMailOAuthInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Mail Account to sign in again (Reconnect). Leave it out to sign in for a new account.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "application_id": {
+            "description": "OAuth application to sign in through. Defaults to the account's own, or the first one set up for the provider.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "login_hint": {
+            "description": "Email address to suggest on the provider's sign-in page.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "provider": {
+            "description": "Mail provider to sign in to. Required unless account_id is set.",
+            "enum": [
+              "gmail",
+              "microsoft365"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "StartMailOAuthOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_url": {
+            "description": "Provider sign-in page to send the User to. The provider returns them to Settings → Mail.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorization_url"
+        ],
+        "type": "object"
+      },
       "StartSyncOAuthRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10637,7 +10727,8 @@
             "enum": [
               "fastmail",
               "generic",
-              "google"
+              "google",
+              "microsoft365"
             ],
             "type": "string"
           },
@@ -10700,7 +10791,8 @@
             "enum": [
               "fastmail",
               "generic",
-              "google"
+              "google",
+              "microsoft365"
             ],
             "type": "string"
           },
@@ -32076,6 +32168,288 @@
           }
         ],
         "summary": "Get the original RFC 5322 message source and headers",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/oauth-applications": {
+      "get": {
+        "operationId": "listMailOAuthApplications",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailOAuthApplicationsOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List the OAuth applications Mail Accounts can sign in with",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/oauth/authorizations": {
+      "post": {
+        "operationId": "startMailOAuth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartMailOAuthInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartMailOAuthOutputBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Start a Sign in with Google or Microsoft for a new or existing Mail Account",
         "tags": [
           "Mail"
         ]

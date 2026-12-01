@@ -485,7 +485,7 @@ func (s *Service) idleSession(ctx context.Context, w *idleWorker, userID string)
 	defer stopWatch()
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
-	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
 		classified := s.loginFailed(ctx, w.workspaceID, w.accountID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 		if errors.Is(classified, ErrMailAuthFailed) {
 			return time.Time{}, errIdleAuth
