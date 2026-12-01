@@ -149,14 +149,22 @@ export function ComposeSheet({
   const [editorKey, setEditorKey] = useState(0);
   const sendingNow = useRef(false);
   const closeFailed = useRef(false);
-  // A reply starts from the account that received the message. When that
-  // account cannot send it stays chosen, and the User picks another one
-  // themselves, so a reply never goes out from an address they did not pick.
+  // A reply or reopened draft keeps the account it started from. If that
+  // account cannot send or is no longer connected, it stays chosen and the
+  // User picks another one themselves, so a message never goes out from an
+  // address they did not pick.
   const cannotSend = (accounts ?? []).find(({ id, has_smtp }) => id === fields.accountID && !has_smtp);
-  const accountID = accounts === undefined || cannotSend || sendable.some(({ id }) => id === fields.accountID)
+  const missingAccount = accounts !== undefined && fields.accountID !== '' && !accounts.some(({ id }) => id === fields.accountID);
+  const accountID = fields.accountID !== ''
     ? fields.accountID
     : sendable[0]?.id ?? '';
   const account = sendable.find(({ id }) => id === accountID);
+  const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
+  const accountNote = cannotSend
+    ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
+    : missingAccount
+      ? 'The original account is no longer available. Choose the account to send from.'
+      : '';
   const current = useMemo(() => ({ ...fields, accountID }), [fields, accountID]);
   // Handlers read the latest fields through this ref, so a save started by a
   // shortcut or by another sheet opening never stores a stale copy.
@@ -223,9 +231,7 @@ export function ComposeSheet({
     const invalid = recipients.find((entry) => !isValidRecipient(entry));
     if (!account) {
       return setStatus({
-        text: cannotSend
-          ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
-          : 'Add an account that can send mail in Settings → Mail.',
+        text: accountNote || 'Add an account that can send mail in Settings → Mail.',
         error: true,
       });
     }
@@ -288,7 +294,7 @@ export function ComposeSheet({
       sendingNow.current = false;
       if (!docked) setBusy(false);
     }
-  }, [account, cannotSend, done, draft, mode, session, setSending]);
+  }, [account, accountNote, done, draft, mode, session, setSending]);
 
   const close = useCallback(async () => {
     try {
@@ -387,12 +393,15 @@ export function ComposeSheet({
     <div className="compose-form" hidden={minimized}>
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
-        {sendable.length > 1 || (cannotSend && sendable.length > 0) ? (
+        {sendable.length > 1 || needsAccountChoice ? (
           <select id={`${titleID}-from`} className="compose-from" value={accountID}
-            aria-describedby={cannotSend ? `${titleID}-from-note` : undefined}
+            aria-describedby={needsAccountChoice ? `${titleID}-from-note` : undefined}
             onChange={(event) => update({ accountID: event.target.value })}>
             {cannotSend && (
               <option value={cannotSend.id} disabled>{cannotSend.name} &lt;{cannotSend.email}&gt; (cannot send)</option>
+            )}
+            {missingAccount && (
+              <option value={accountID} disabled>Original account (unavailable)</option>
             )}
             {sendable.map((option) => <option key={option.id} value={option.id}>{option.name} &lt;{option.email}&gt;</option>)}
           </select>
@@ -402,9 +411,9 @@ export function ComposeSheet({
           </output>
         )}
       </div>
-      {cannotSend && sendable.length > 0 && (
+      {needsAccountChoice && (
         <p id={`${titleID}-from-note`} className="compose-from-note">
-          {cannotSend.name} cannot send mail. Choose the account to send from.
+          {accountNote}
         </p>
       )}
       <RecipientField
