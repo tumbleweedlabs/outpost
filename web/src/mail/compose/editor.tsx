@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { InlineImage } from './inline-image';
+import { Signature } from './signature-node';
 
 const allowedLink = /^(?:https?:\/\/|mailto:)/iu;
 
@@ -47,6 +48,7 @@ function extensions(onSubmit: () => void) {
   return [
     messageFormatting(),
     InlineImage,
+    Signature,
     Placeholder.configure({ placeholder: 'Write your message' }),
     // Mod-Enter is a hard break in StarterKit; here it sends.
     Extension.create({
@@ -160,7 +162,7 @@ const buttons: readonly MarkButton[] = [
   { name: 'code', label: 'Code', icon: Code, run: (e) => e.chain().focus().toggleCode().run(), active: (e) => e.isActive('code') },
 ];
 
-function Toolbar({ editor }: { editor: Editor }) {
+export function Toolbar({ editor }: { editor: Editor }) {
   const active = useEditorState({
     editor,
     selector: ({ editor: current }) => ({
