@@ -287,6 +287,14 @@
 }
 
 @layer components.mail {
+  /* The send toast sits in the top layer, so it clears the composer and dialogs. */
+  .compose-notice[popover] {
+    margin: 0;
+    overflow: visible;
+  }
+
+  .compose-notice .text-button { @apply shrink-0 px-1.5 text-sm font-semibold; }
+
   /* A reply inline at the top of its conversation: part of the page, so it
      grows with what is typed and scrolls with the messages below it. */
   .compose-sheet[data-view="inline"] {

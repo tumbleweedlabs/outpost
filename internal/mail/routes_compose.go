@@ -240,7 +240,7 @@ func registerComposeRoutes(deps RouteDeps) {
 
 	huma.Register(deps.AuthedAPI, mailOperation(
 		"listMailOutbox", http.MethodGet, mailOutboxPath,
-		"List the Workspace's Outbox entries, newest first",
+		"List the Workspace's Outbox entries that have not been sent yet (held, retrying or failed), newest first",
 	), func(ctx context.Context, in *mailListLimitInput) (*mailOutboxListOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
@@ -268,6 +268,52 @@ func registerComposeRoutes(deps RouteDeps) {
 		}
 		return &mailOutboxOutput{ETag: o.ETag, CacheControl: privateNoStore, Body: o}, nil
 	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"sendMailOutboxNow", http.MethodPost, mailOutboxPath+"/{id}/send-now",
+		"Send an Outbox entry now: skip the rest of its Undo delay or its wait before the next retry, or hand a failed entry to the mail server again. An entry already sending or sent is returned unchanged",
+	), func(ctx context.Context, in *mailOutboxIDInput) (*mailOutboxOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		o, err := svc.SendOutboxNow(ctx, principal.WorkspaceID, principal.UserID, in.ID)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailOutboxOutput{ETag: o.ETag, CacheControl: privateNoStore, Body: o}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"undoMailOutbox", http.MethodPost, mailOutboxPath+"/{id}/undo",
+		"Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way",
+	), func(ctx context.Context, in *mailOutboxIDInput) (*mailDraftOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		d, err := svc.UndoSend(ctx, principal.WorkspaceID, principal.UserID, in.ID)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailDraftOutput{ETag: d.ETag, CacheControl: privateNoStore, Body: d}, nil
+	})
+
+	discardOp := mailOperation(
+		"discardMailOutbox", http.MethodDelete, mailOutboxPath+"/{id}",
+		"Discard an Outbox entry the mail server does not have yet. No draft is kept. 409 once it is on its way",
+	)
+	discardOp.DefaultStatus = http.StatusNoContent
+	huma.Register(deps.AuthedAPI, discardOp, func(ctx context.Context, in *mailOutboxIDInput) (*struct{}, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if err := svc.DiscardOutbox(ctx, principal.WorkspaceID, principal.UserID, in.ID); err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return nil, nil
+	})
 }
 
 func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
@@ -283,6 +329,10 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, ErrIfMatchRequired):
 		return newProblem(ctx, http.StatusPreconditionRequired, "if_match_required", err.Error())
+	case errors.Is(err, ErrOutboxAlreadySent):
+		return newProblem(ctx, http.StatusConflict, "already_sent", err.Error())
+	case errors.Is(err, ErrOutboxBusy):
+		return newProblem(ctx, http.StatusConflict, "outbox_busy", err.Error())
 	case errors.As(err, &rejected):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_rejected", rejected.Error())
 	default:

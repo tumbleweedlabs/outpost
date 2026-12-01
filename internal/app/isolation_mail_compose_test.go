@@ -42,6 +42,18 @@ func init() {
 			target:  mailOutboxIsolationTarget,
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, mailOutboxPath + "/{id}/send-now"}: {
+			target:  mailOutboxIsolationTarget,
+			allowed: http.StatusOK,
+		},
+		{http.MethodPost, mailOutboxPath + "/{id}/undo"}: {
+			target:  mailOutboxIsolationTarget,
+			allowed: http.StatusOK,
+		},
+		{http.MethodDelete, mailOutboxPath + "/{id}"}: {
+			target:  mailOutboxIsolationTarget,
+			allowed: http.StatusNoContent,
+		},
 	})
 }
 
@@ -110,8 +122,11 @@ func mailOutboxIsolationTarget(t *testing.T, f isolationFixture) isolationTarget
 			t.Helper()
 			resp, body := doJSONReq(t, f.ti, http.MethodGet, mailOutboxPath+"/"+o.ID, nil, f.aliceCookie, nil)
 			assertAccountStatus(t, resp, body, http.StatusOK, "")
-			if got := decodeIsolation[mail.MailOutboxResource](t, body); got.DraftID != draft.id {
-				t.Fatalf("Alice's Outbox entry changed: %+v", got)
+			// The default Undo delay holds the entry, and the test clock
+			// never runs it out, so any change came from the call.
+			if got := decodeIsolation[mail.MailOutboxResource](t, body); got.DraftID != draft.id ||
+				got.Status != o.Status || got.DeliverAt != o.DeliverAt || got.ETag != o.ETag {
+				t.Fatalf("Alice's Outbox entry changed: %+v, was %+v", got, o)
 			}
 		},
 	}
