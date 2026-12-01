@@ -1,0 +1,19 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Plain",
+    "plain_text": true,
+    "html": "<p><strong>This HTML is never sent</strong></p>",
+    "text": "Hi Bob,\n\nNo formatting here.\n> quoted line"
+  },
+  "want": {
+    "subject": "Plain",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "Hi Bob,\n\nNo formatting here.\n> quoted line",
+    "structure": "text/plain",
+    "no_html": true,
+    "raw_excludes": ["text/html", "never sent"]
+  }
+}

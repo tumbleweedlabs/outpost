@@ -30,12 +30,24 @@ type mailDraftBody struct {
 
 	SourceMessageID string `json:"source_message_id,omitempty" maxLength:"64" doc:"Creating a reply or forward: the message it answers (msg_...), from the reply seed. The server sets In-Reply-To and References from it. Ignored on update."`
 	SourceKind      string `json:"source_kind,omitempty" enum:"reply,reply_all,forward" doc:"Creating a reply or forward: which one. Ignored on update."`
+
+	Attachments []DraftAttachmentRef `json:"attachments,omitempty" maxItems:"100" doc:"The files to send, in order: uploads by id, and a forward's original files by source_part_id. Leave it out to keep the draft's files; an empty list removes them. Inline images are sent when body_html shows them."`
+	PlainText   *bool                `json:"plain_text,omitempty" doc:"Send body_text as text/plain only. Left out, a new draft takes the account's plain_text_default and a saved one keeps its mode."`
+	BodyText    string               `json:"body_text,omitempty" doc:"The body in plain-text mode."`
+}
+
+func attachmentRefsParam(refs []DraftAttachmentRef) *[]DraftAttachmentRef {
+	if refs == nil {
+		return nil
+	}
+	return &refs
 }
 
 func (b mailDraftBody) params() DraftParams {
 	return DraftParams{
 		AccountID: b.AccountID, To: b.To, Cc: b.Cc, Bcc: b.Bcc, Subject: b.Subject, BodyHTML: b.BodyHTML,
 		QuoteHTML: b.QuoteHTML, SourceMessageID: b.SourceMessageID, SourceKind: b.SourceKind,
+		Attachments: attachmentRefsParam(b.Attachments), PlainText: b.PlainText, BodyText: b.BodyText,
 	}
 }
 
@@ -372,10 +384,14 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 	case errors.As(err, &conflict):
 		return newProblem(ctx, http.StatusPreconditionFailed, "version_conflict", "This draft was changed by another save. Reload it and try again.").
 			withExtension("current_etag", conflict.CurrentETag)
-	case errors.Is(err, ErrDraftNotFound), errors.Is(err, ErrOutboxNotFound):
+	case errors.Is(err, ErrDraftNotFound), errors.Is(err, ErrOutboxNotFound), errors.Is(err, ErrDraftAttachmentNotFound):
 		return newProblem(ctx, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrInvalidDraft), errors.Is(err, ErrInvalidCompose):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, ErrAttachmentTooLarge):
+		return newProblem(ctx, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
+	case errors.Is(err, ErrMessageTooLarge):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "message_too_large", err.Error())
 	case errors.Is(err, ErrIfMatchRequired):
 		return newProblem(ctx, http.StatusPreconditionRequired, "if_match_required", err.Error())
 	case errors.Is(err, ErrOutboxAlreadySent):

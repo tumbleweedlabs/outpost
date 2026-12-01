@@ -1,0 +1,23 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Files",
+    "html": "<p>Both files attached.</p>",
+    "attachments": [
+      {"filename": "Résumé – final.pdf", "content_type": "application/pdf", "data": "%PDF-1.7 not really a pdf but bytes all the same, long enough to wrap the base64 line at seventy-six characters"},
+      {"filename": "notes.txt", "content_type": "text/plain", "data": "line one\nline two\n"}
+    ]
+  },
+  "want": {
+    "subject": "Files",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "Both files attached.",
+    "structure": "multipart/mixed(multipart/alternative(text/plain,text/html),application/pdf,text/plain)",
+    "attachments": [
+      {"filename": "Résumé – final.pdf", "content_type": "application/pdf", "data": "%PDF-1.7 not really a pdf but bytes all the same, long enough to wrap the base64 line at seventy-six characters"},
+      {"filename": "notes.txt", "content_type": "text/plain", "data": "line one\nline two\n"}
+    ]
+  }
+}

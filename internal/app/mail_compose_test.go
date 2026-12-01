@@ -34,9 +34,16 @@ type composeFixture struct {
 	account mail.MailAccountResource
 }
 
-func newComposeFixture(t *testing.T, accountFields map[string]any) composeFixture {
+func newComposeFixture(t *testing.T, accountFields map[string]any, opts ...testutil.Option) composeFixture {
 	t.Helper()
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test", "smtp.example.test"}})
+	return newComposeFixtureWith(t, fakemail.Options{}, accountFields, opts...)
+}
+
+// newComposeFixtureWith is newComposeFixture with fake mail server options.
+func newComposeFixtureWith(t *testing.T, fakeOpts fakemail.Options, accountFields map[string]any, opts ...testutil.Option) composeFixture {
+	t.Helper()
+	fakeOpts.Hostnames = []string{"imap.example.test", "smtp.example.test"}
+	fake, err := fakemail.Start(fakeOpts)
 	if err != nil {
 		t.Fatalf("fakemail.Start: %v", err)
 	}
@@ -48,7 +55,7 @@ func newComposeFixture(t *testing.T, accountFields map[string]any) composeFixtur
 	if err := box.CreateMailbox("Sent", imap.MailboxAttrSent); err != nil {
 		t.Fatal(err)
 	}
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test", "smtp.example.test")))
+	f := newIsolationFixture(t, append([]testutil.Option{testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test", "smtp.example.test"))}, opts...)...)
 	stream := openMailSSE(t, f, f.aliceCookie)
 	payload := map[string]any{
 		"name":          "Work",

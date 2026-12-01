@@ -155,35 +155,15 @@ func BuildDraftMessage(m OutgoingMessage) (BuiltMessage, error) {
 	}
 	h.Set("MIME-Version", "1.0")
 
-	htmlDoc, text := composeBody(m.HTML)
-
-	var buf bytes.Buffer
-	w, err := gomail.CreateInlineWriter(&buf, h)
+	body, text, err := composeMIMEBody(m, from.Address)
 	if err != nil {
 		return BuiltMessage{}, err
 	}
-	for _, part := range []struct{ contentType, body string }{
-		{"text/plain", text + "\r\n"},
-		{"text/html", htmlDoc + "\r\n"},
-	} {
-		var ph gomail.InlineHeader
-		ph.SetContentType(part.contentType, map[string]string{"charset": "utf-8"})
-		ph.Set("Content-Transfer-Encoding", "quoted-printable")
-		pw, err := w.CreatePart(ph)
-		if err != nil {
-			return BuiltMessage{}, err
-		}
-		if _, err := pw.Write([]byte(strings.ReplaceAll(part.body, "\n", "\r\n"))); err != nil {
-			return BuiltMessage{}, err
-		}
-		if err := pw.Close(); err != nil {
-			return BuiltMessage{}, err
-		}
-	}
-	if err := w.Close(); err != nil {
+	raw, err := writeComposedMessage(h, body)
+	if err != nil {
 		return BuiltMessage{}, err
 	}
-	return BuiltMessage{Raw: buf.Bytes(), MessageID: messageID, Text: text}, nil
+	return BuiltMessage{Raw: raw, MessageID: messageID, Text: text}, nil
 }
 
 // composeEditorHTML cleans HTML from a remote draft against the composer's own
@@ -269,7 +249,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 	if err != nil {
 		return nil, nil, err
 	}
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -294,7 +274,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 		stopWatch()
 		_ = client.Close()
 		releaseSlot()
-		return nil, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		return nil, nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	cleanup := func() {
 		stopWatch()
@@ -600,17 +580,37 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 		if err != nil {
 			updatedAt = s.clock.Now().UTC()
 		}
+		files, inline, err := outgoingPartsTx(ctx, s.store.Queries(), workspaceID, draft.ID)
+		if err != nil {
+			return err
+		}
+		// The files are read after the draft. Files change only with a save,
+		// which bumps the version, so an unchanged version means they belong to
+		// the draft read above and to its account. Otherwise start over, so a
+		// file never goes to the account the draft just moved away from.
+		if cur, err := s.store.Queries().GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return err
+		} else if cur.Version != targetVersion {
+			continue
+		}
 		built, err := BuildDraftMessage(OutgoingMessage{
-			From:       MailAddress{Name: user.DisplayName, Address: acct.Email},
-			To:         draftRes.To,
-			Cc:         draftRes.Cc,
-			Bcc:        draftRes.Bcc,
-			Subject:    draft.Subject,
-			HTML:       draft.BodyHtml + draft.QuoteHtml,
-			Date:       updatedAt,
-			MessageID:  msgID,
-			InReplyTo:  draft.InReplyTo,
-			References: refs,
+			From:        MailAddress{Name: user.DisplayName, Address: acct.Email},
+			To:          draftRes.To,
+			Cc:          draftRes.Cc,
+			Bcc:         draftRes.Bcc,
+			Subject:     draft.Subject,
+			HTML:        draft.BodyHtml + draft.QuoteHtml,
+			PlainText:   draft.PlainText,
+			Text:        draftSendText(draft),
+			Attachments: files,
+			Inline:      inline,
+			Date:        updatedAt,
+			MessageID:   msgID,
+			InReplyTo:   draft.InReplyTo,
+			References:  refs,
 		})
 		if err != nil {
 			return jobs.Permanent(err)

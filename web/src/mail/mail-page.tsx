@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
+import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
 import { openDraft } from './compose/store';
 import { PillarLayout } from '../shell/pillar-frame';
@@ -36,6 +37,7 @@ import {
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
+import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
 import { MailPeople, MailPerson } from './people/mail-person';
@@ -329,6 +331,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     search.active ? `search:${filter.trim()}` : `${selection.kind}:${selection.id}:${grouping}`,
   );
   const mailAction = useMailAction(userID);
+  const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
+  const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
+  const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
+  const dragAccountIDs = useMemo(() => [...new Set((dragRows ?? []).map((row) => row.accountID))], [dragRows]);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
 
   const selectedRow = useMemo(
@@ -367,6 +373,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     return actions;
   }, [search.active, actions, visibleRows, checked]);
 
+  // The checked rows, which a folder's menu can move into it when they share
+  // one account.
+  const checkedRows = useMemo(() => visibleRows.filter((row) => checked.has(row.id)), [visibleRows, checked]);
+  const checkedAccountIDs = useMemo(() => [...new Set(checkedRows.map((row) => row.accountID))], [checkedRows]);
+
   /** The checked rows, or the open row when nothing is checked. */
   function actionTargets(): ListRow[] {
     if (checked.ids.size > 0) return visibleRows.filter((row) => checked.has(row.id));
@@ -377,8 +388,14 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     return [];
   }
 
-  function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets(), allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions) {
-    if (rows.length === 0 || !allowed.has(action)) return;
+  function runAction(
+    action: MailMessageAction,
+    rows: ListRow[] = actionTargets(),
+    allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions,
+    destinationFolderID?: string,
+  ) {
+    // A move to a folder the User chose goes through the same action and job.
+    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return;
     const ids = rows.map((row) => row.id);
     if (movingActions.has(action)) leaveRows(ids);
     mailAction.mutate({
@@ -386,6 +403,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       rowIDs: ids,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
+      destinationFolderID,
     });
   }
 
@@ -447,6 +465,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     );
   }
 
+  function openMovePicker() {
+    const rows = actionTargets();
+    if (rows.length > 0) setMoveRows(rows);
+  }
+
   function moveOpenRow(step: 1 | -1) {
     if (visibleRows.length === 0) return;
     const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
@@ -460,7 +483,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
 
   const overlay = useShellState((state) => state.overlay);
   const triageShortcutIDs = useMemo(
-    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.snooze']),
+    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
     [],
   );
   const emailShortcuts = useMemo(
@@ -481,9 +504,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
         break;
       case 'mail.select': if (selectedRow) checked.toggle(selectedRow.id, false); break;
+      case 'mail.move': openMovePicker(); break;
       case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
     }
-  }, overlay !== null || outboxOpen, emailShortcuts);
+  }, overlay !== null || outboxOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
     setOutboxOpen(false);
@@ -584,6 +608,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         />
                       )}
                     </button>
+                    <AccountReconnectHint account={account} />
                     {expanded && (
                       <ul className="mail-nav-list">
                         {acctFolders.length === 0 ? (
@@ -595,6 +620,20 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             folders={acctFolders}
                             selectedID={selection.kind === 'folder' ? selection.id : undefined}
                             onSelect={(id) => selectView({ kind: 'folder', id })}
+                            manage={{
+                              onNewFolder: (parent) => setFolderDialog({ kind: 'create', accountID: account.id, parent }),
+                              onRename: (folder) => setFolderDialog({ kind: 'rename', folder }),
+                              onDelete: (folder) => setFolderDialog({ kind: 'delete', folder }),
+                              dragAccountID: dragAccountIDs.length === 1 ? dragAccountIDs[0]! : null,
+                              dragFromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+                              onDropRows: (folder) => {
+                                if (dragRows) runAction('move', dragRows, undefined, folder.id);
+                                setDragRows(null);
+                              },
+                              checkedCount: checkedAccountIDs.length === 1 ? checkedRows.length : 0,
+                              checkedAccountID: checkedAccountIDs.length === 1 ? checkedAccountIDs[0]! : null,
+                              onMoveChecked: (folder) => runAction('move', checkedRows, undefined, folder.id),
+                            }}
                           />
                         )}
                       </ul>
@@ -681,6 +720,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     pending={mailAction.isPending}
                     onAction={(action) => runAction(action, actionTargets(), bulkActions)}
                     onClear={checked.clear}
+                    onMove={openMovePicker}
                   >
                     {snoozeMenu('icon', actionTargets())}
                   </MailBulkBar>
@@ -743,6 +783,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             className="mail-row-item"
                             data-row-id={row.id}
                             data-selected={checked.has(row.id) ? 'true' : undefined}
+                            draggable
+                            onDragStart={(e) => {
+                              // The row item is what drags: Chromium starts no drag from a
+                              // button. Dragging a checked row moves every checked row.
+                              const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+                              e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+                              setDragRows(rows);
+                            }}
+                            onDragEnd={() => setDragRows(null)}
                           >
                             <RowCheckbox
                               checked={checked.has(row.id)}
@@ -1013,6 +1064,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           subject={activeMessage?.subject ?? ''}
           open={sourceOpen}
           onClose={() => setSourceOpen(false)}
+        />
+      )}
+      {folderDialog && <FolderDialog userID={userID} state={folderDialog} onClose={() => setFolderDialog(null)} />}
+      {moveRows && (
+        <MoveFolderPicker
+          folders={folders}
+          accountIDs={[...new Set(moveRows.map((row) => row.accountID))]}
+          count={moveRows.length}
+          excludeFolderID={!search.active && selection.kind === 'folder' ? selection.id : undefined}
+          onMove={(folder) => runAction('move', moveRows, undefined, folder.id)}
+          onClose={() => setMoveRows(null)}
         />
       )}
     </PillarLayout>

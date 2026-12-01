@@ -206,7 +206,14 @@ func (s *Service) submitOutbox(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err := json.Unmarshal([]byte(row.RecipientsJson), &rcpts); err != nil || len(rcpts) == 0 {
 		return errNoRecipients
 	}
-	return s.submitSMTP(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	maxSize, err := s.submitSMTPSized(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	s.recordSMTPMaxMessageBytes(ctx, acct.WorkspaceID, acct.ID, maxSize)
+	if isPermanentSignInRejection(err) {
+		// One Reconnect fixes both passwords, so a refused outgoing sign-in
+		// pauses the whole account rather than failing every send.
+		s.pauseAccountForSignIn(ctx, acct.WorkspaceID, acct.ID, cfg.sealed, ErrSMTPAuthFailed.Error())
+	}
+	return err
 }
 
 // sendErrorIsTemporary reports whether another attempt could succeed: a 4xx
@@ -220,7 +227,7 @@ func sendErrorIsTemporary(err error) bool {
 	case errors.Is(err, ErrSMTPAuthFailed), errors.Is(err, ErrSMTPNotConfigured),
 		errors.Is(err, ErrMailDestinationBlocked), errors.Is(err, ErrAccountNotFound),
 		errors.Is(err, ErrMailAuthFailed), errors.Is(err, ErrInvalidAccount), errors.Is(err, errNoRecipients),
-		errors.Is(err, ErrSMTPOutcomeUnknown):
+		errors.Is(err, ErrSMTPOutcomeUnknown), errors.Is(err, ErrMessageTooLarge):
 		return false
 	}
 	return true
@@ -261,7 +268,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 		return SentCopyPending, err
 	}
 	// The Sent copy uses the account's one command connection.
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return SentCopyPending, err
 	}
@@ -286,7 +293,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	defer stopWatch()
 
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		return SentCopyPending, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		return SentCopyPending, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	// An earlier attempt may have appended before it failed: look first.
 	if _, err := client.Select(sentName, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
