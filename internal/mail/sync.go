@@ -144,8 +144,12 @@ func (s *Service) enqueueSyncAccountTx(ctx context.Context, q *sqlcgen.Queries, 
 
 // runPollAccountsJob enqueues a sync for every account that is due: every
 // activePollInterval while someone in the Workspace has Outpost open, every
-// poll interval (DefaultPollInterval unless set) otherwise.
+// poll interval (DefaultPollInterval unless set) otherwise. IDLE (idle.go)
+// brings INBOX changes sooner; the active poll keeps the other folders
+// current. Each run also lets the IDLE coordinator start and stop
+// connections as Users come and go.
 func (s *Service) runPollAccountsJob(ctx context.Context, _ jobs.RunContext) error {
+	s.idle.poke()
 	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		rows, err := q.ListDueMailAccounts(ctx)
 		if err != nil {
@@ -203,6 +207,31 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 		return err
 	}
 
+	// The sync uses the account's one command connection, so it waits here
+	// behind a body download or flag write-back instead of opening another.
+	// Release the connection and slot before finishAccountSync so the server
+	// has freed the slot before the job completes or IDLE is poked.
+	syncResult, syncErr := s.runSyncAccountIMAP(ctx, acct, creds)
+	if syncErr != nil {
+		if syncResult.progressMade {
+			// Made forward progress before hitting a transient error or budget;
+			// keep the account healthy and re-enqueue immediately to continue.
+			return s.finishAccountSync(ctx, rc, acct, true)
+		}
+		return syncErr
+	}
+	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
+}
+
+func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
+	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	if err != nil {
+		return mailboxSyncResult{}, err
+	}
+	defer releaseSlot()
+	// This run reads everything the IDLE connection has reported so far.
+	s.takeSyncDirty(acct.ID)
+
 	if s.sse != nil {
 		s.sse.PublishSyncStatus(acct.WorkspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",
@@ -224,7 +253,7 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	cancelConnect()
 	if err != nil {
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", err.Error())
-		return err
+		return mailboxSyncResult{}, err
 	}
 	defer func() { _ = client.Close() }()
 
@@ -236,36 +265,32 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
 			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return jobs.Permanent(ErrMailAuthFailed)
+			return mailboxSyncResult{}, jobs.Permanent(ErrMailAuthFailed)
 		}
 		classified := classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", classified.Error())
-		return classified
+		return mailboxSyncResult{}, classified
 	}
 
 	syncResult, err := s.syncAccountFolders(ctx, client, conn, acct)
 	if err != nil {
 		if syncResult.progressMade {
-			// Made forward progress before hitting a transient error or budget;
-			// keep the account healthy and re-enqueue immediately to continue.
-			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			_ = client.Logout().Wait()
-			return s.finishAccountSync(ctx, rc, acct, true)
+			logoutAndCloseIMAP(client, conn, 5*time.Second)
+			return syncResult, err
 		}
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", err.Error())
-		return err
+		return syncResult, err
 	}
 
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	_ = client.Logout().Wait()
-
-	return s.finishAccountSync(ctx, rc, acct, syncResult.hasMore)
+	logoutAndCloseIMAP(client, conn, 10*time.Second)
+	return syncResult, nil
 }
 
 func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acct sqlcgen.GetMailAccountForSyncRow, reEnqueue bool) error {
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var acctChange wsync.Change
 	var changed bool
+	var published bool
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: acct.WorkspaceID,
@@ -309,12 +334,25 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		acctChange = ch
 		changed = true
 
-		if reEnqueue && s.jobs != nil {
-			if rc.CompleteTx != nil {
-				if err := rc.CompleteTx(ctx, q, nil); err != nil {
-					return err
-				}
+		// Mail the IDLE connection reported while this run was going set
+		// the dirty flag, and runs the sync again now.
+		if s.takeSyncDirty(acct.ID) {
+			reEnqueue = true
+		}
+		// Registered before CompleteTx, so the account change and the
+		// sync status reach clients before the job's "succeeded" event.
+		published = true
+		db.AfterCommit(ctx, func() { s.publishAccountSyncFinished(acct, acctChange, true, reEnqueue) })
+
+		// Complete the job in this transaction, so new mail the IDLE
+		// connection reports after this point enqueues a fresh sync instead
+		// of finding this one still running.
+		if rc.CompleteTx != nil {
+			if err := rc.CompleteTx(ctx, q, nil); err != nil {
+				return err
 			}
+		}
+		if reEnqueue && s.jobs != nil {
 			if _, err := s.enqueueSyncAccountTx(ctx, q, acct.WorkspaceID, acct.ID); err != nil {
 				return err
 			}
@@ -323,10 +361,19 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	}); err != nil {
 		return err
 	}
+	if !published {
+		s.publishAccountSyncFinished(acct, acctChange, changed, reEnqueue)
+	}
+	return nil
+}
 
+// publishAccountSyncFinished tells clients a sync run ended and lets the IDLE
+// coordinator start a connection for a new or recovered account.
+func (s *Service) publishAccountSyncFinished(acct sqlcgen.GetMailAccountForSyncRow, acctChange wsync.Change, changed, reEnqueue bool) {
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(acctChange)
 	}
+	s.idle.poke()
 	if s.sse != nil {
 		state := "ready"
 		if reEnqueue {
@@ -338,7 +385,6 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 			State:        state,
 		})
 	}
-	return nil
 }
 
 type mailboxSyncResult struct {
@@ -1044,6 +1090,27 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	if err != nil {
 		return err
 	}
+
+	// Wait for the account's command connection before the command timeout
+	// starts, so a long sync ahead in the queue never fails the write-back.
+	// The account and User are read again once it is ours, so a User
+	// suspended or an account changed while this waited is seen.
+	releaseSlot, err := s.acquireCommandSlot(ctx, row.MailAccountID)
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+
+	row, err = s.store.Queries().GetMailMessageForFlagSync(ctx, sqlcgen.GetMailMessageForFlagSyncParams{
+		WorkspaceID: rc.Job.WorkspaceID,
+		ID:          payload.MessageID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	if row.UserStatus != "active" {
 		return nil
 	}
@@ -1099,7 +1166,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	}
 	if int64(selectData.UIDValidity) != row.Uidvalidity {
 		// UIDVALIDITY changed on the server; do not mutate an unrelated UID.
-		_ = client.Logout().Wait()
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
 		return nil
 	}
 
@@ -1130,7 +1197,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		current = fresh
 	}
 
-	_ = client.Logout().Wait()
+	logoutAndCloseIMAP(client, conn, 5*time.Second)
 	return nil
 }
 
@@ -1154,6 +1221,10 @@ func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, acc
 			UpdatedAt:     nowStr,
 		})
 	})
+	if accountState == "reauthorization_required" {
+		// The account's IDLE connection closes until the User signs in again.
+		s.idle.poke()
+	}
 	if s.sse != nil {
 		s.sse.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",

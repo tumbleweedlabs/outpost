@@ -369,10 +369,15 @@ func (i *Instance) Start(ctx context.Context) error {
 			SaltLength:  i.argon2.SaltLength,
 			KeyLength:   i.argon2.KeyLength,
 		},
-		RateLimit:          i.opts.LoginRateLimit,
-		OnSessionRevoked:   sseHub.DisconnectToken,
-		OnWorkspaceRevoked: sseHub.DisconnectWorkspace,
-		OnWorkspaceChange:  syncSvc.NotifyChange,
+		RateLimit:        i.opts.LoginRateLimit,
+		OnSessionRevoked: sseHub.DisconnectToken,
+		OnWorkspaceRevoked: func(workspaceID string) {
+			sseHub.DisconnectWorkspace(workspaceID)
+			if svc := i.Mail(); svc != nil {
+				svc.RevokeWorkspace(workspaceID)
+			}
+		},
+		OnWorkspaceChange: syncSvc.NotifyChange,
 	})
 	if err != nil {
 		_ = i.Close()

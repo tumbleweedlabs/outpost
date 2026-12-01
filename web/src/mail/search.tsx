@@ -11,7 +11,7 @@ import './search.css';
 export type MailSearchHit = components['schemas']['MailSearchHit'];
 type SearchQuery = NonNullable<operations['searchMail']['parameters']['query']>;
 
-const messageIDPattern = /^msg_[0-9a-f-]{36}$/;
+const messageIDPattern = /^(msg|thr)_[0-9a-f-]{36}$/;
 
 export async function searchMailRequest(query: SearchQuery, signal: AbortSignal) {
   return requireData(await apiClient.GET('/api/v1/mail/search', { params: { query }, signal }));

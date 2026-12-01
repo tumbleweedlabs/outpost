@@ -619,5 +619,11 @@
     .mail-back-button {
       display: inline-flex;
     }
+
+    /* The actions wrap onto several rows here. Keep Back to list on the
+       first row, where a short reading pane still shows it. */
+    .mail-reader-toolbar {
+      align-items: flex-start;
+    }
   }
 }

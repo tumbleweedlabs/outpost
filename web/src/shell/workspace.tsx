@@ -10,6 +10,7 @@ import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyAppearance } from '../appearance/use-appearance';
 import { AdminStorageNotice } from '../admin/storage-usage';
 import { DriveUploads, useDriveCapabilities } from '../drive/uploads';
+import { MailLiveHost, mailTabTitle } from '../mail/live-mail';
 import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
@@ -60,14 +61,15 @@ function WorkspaceChrome({ user }: { user: User }) {
   const setOverlay = useShellState((s) => s.setOverlay);
   const setSidebarOpen = useShellState((s) => s.setSidebarOpen);
   const toggleRail = useShellState((s) => s.toggleRail);
+  const titleUnreadCount = useMailShellSlots((s) => s.titleUnreadCount);
 
   useEffect(() => {
     if (prefs) applyAppearance({ theme: prefs.theme, mode: prefs.mode, surface: prefs.surface });
   }, [prefs]);
   useEffect(() => {
     const page = currentPillar?.title ?? (path.startsWith('/admin') ? 'Admin' : 'User Settings');
-    document.title = page + ' | Outpost';
-  }, [currentPillar, path]);
+    document.title = mailTabTitle(page + ' | Outpost', titleUnreadCount);
+  }, [currentPillar, path, titleUnreadCount]);
   useEffect(() => () => {
     setOverlay(null);
     useMailShellSlots.getState().resetMailShellSlots();
@@ -169,6 +171,7 @@ function WorkspaceChrome({ user }: { user: User }) {
             </div>
           </main>
           <MailDockedComposerMount userID={user.id} />
+          {capabilities?.features.mail && <MailLiveHost userID={user.id} />}
           {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
             timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
             desktop={prefs.calendar_desktop_notifications} />}
