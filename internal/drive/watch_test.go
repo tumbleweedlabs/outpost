@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -75,6 +76,7 @@ func TestDrivePollMatchesMoveWhenSourcePathIsReused(t *testing.T) {
 	if err := os.WriteFile(source, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	requireLocalIncarnation(t, root, "source.txt")
 	monitor := &workspaceMonitor{wake: make(chan struct{}, 1), startup: true}
 	watchCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -203,6 +205,26 @@ func provisionWatchTestWorkspace(t *testing.T, service *Service, slug string) sq
 		t.Fatal(err)
 	}
 	return workspace
+}
+
+// requireLocalIncarnation skips a test that needs an inode match to prove a
+// move. Without an incarnation, such as on macOS without root or a Linux
+// filesystem without birth time, a bare device and inode cannot prove one,
+// so identical content stays ambiguous by design (ADR-0006).
+func requireLocalIncarnation(t *testing.T, dir, name string) {
+	t.Helper()
+	parent, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	info, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(localIdentityAt(parent, name, info), "@") {
+		t.Skip("this filesystem reports no file incarnation, so an inode match cannot prove a move")
+	}
 }
 
 func awaitMonitorCheck(t *testing.T, check func() bool) {

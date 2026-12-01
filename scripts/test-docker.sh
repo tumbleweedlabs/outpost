@@ -7,7 +7,16 @@ scratch=$(mktemp -d)
 export OUTPOST_HOST_PORT=0
 export OUTPOST_PUBLIC_URL=http://localhost:8080
 export OUTPOST_TRUSTED_PROXIES=
-compose=(docker compose --env-file /dev/null -f compose.yaml -p "$project")
+compose=(docker compose --env-file /dev/null -f compose.yaml)
+build=(--build)
+# OUTPOST_IMAGE runs the smoke on an image that is already built, such as a
+# release candidate loaded with `docker load`, instead of building one.
+if [[ -n ${OUTPOST_IMAGE:-} ]]; then
+    printf 'services:\n  outpost:\n    image: "%s"\n    pull_policy: never\n' "$OUTPOST_IMAGE" >"$scratch/image.yaml"
+    compose+=(-f "$scratch/image.yaml")
+    build=()
+fi
+compose+=(-p "$project")
 
 cleanup() {
     local status=$?
@@ -18,6 +27,9 @@ cleanup() {
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
+if [[ -n ${OUTPOST_IMAGE:-} ]]; then
+    docker image inspect -- "$OUTPOST_IMAGE" >/dev/null
+fi
 
 request() {
     curl --fail --silent --show-error --max-time 10 --noproxy '*' \
@@ -38,7 +50,7 @@ wait_for_outpost() {
     done
 }
 
-"${compose[@]}" up --build -d
+"${compose[@]}" up ${build[@]+"${build[@]}"} -d
 wait_for_outpost
 
 echo "Checking the embedded SPA and fresh Instance"
@@ -98,8 +110,9 @@ verify_persistence
 
 echo "Checking embedded PDF text search in the packaged image"
 drive_items="$OUTPOST_PUBLIC_URL/api/v1/drive/items"
-files_id=$(request -b "$scratch/cookies" "$drive_items" |
-    jq -er '.items[] | select(.name == "Files" and .kind == "folder") | .id')
+# A new Workspace starts with only Notes, so the smoke makes its own folder.
+files_id=$(request -b "$scratch/cookies" -H 'Content-Type: application/json' -d '{"name":"Files"}' \
+    "$drive_items/folders" | jq -er 'select(.kind == "folder") | .id')
 pdf_id=$(request -b "$scratch/cookies" -H 'Content-Type: application/octet-stream' \
     --data-binary @testdata/search/embedded-text.pdf \
     "$drive_items/upload?parent_id=$files_id&name=itinerary.pdf" | jq -er '.id')
@@ -180,6 +193,40 @@ for layout in tail front; do
         jq -e '.video.width == 640 and .video.height == 360 and .video.duration_seconds == 8 and .video.video_codec == "h264"'
 done
 
+echo "Checking Calendar, Contacts, and native DAV in the packaged image"
+api="$OUTPOST_PUBLIC_URL/api/v1"
+post_json() {
+    request -b "$scratch/cookies" -H 'Content-Type: application/json' -d "$2" "$api$1"
+}
+calendar=$(post_json /calendars '{"name":"Docker calendar"}')
+calendar_slug=$(jq -er '.slug' <<<"$calendar")
+event_id=$(post_json /calendar/events "$(jq -nc --arg id "$(jq -r '.id' <<<"$calendar")" \
+    '{calendar_id: $id, summary: "Docker smoke tidepoolsignal", start: "2027-03-14"}')" | jq -er '.id')
+address_book=$(post_json /address-books '{"name":"Docker contacts"}')
+book_slug=$(jq -er '.slug' <<<"$address_book")
+contact_id=$(post_json "/address-books/$(jq -r '.id' <<<"$address_book")/contacts" \
+    '{"first_name":"Wren","last_name":"Tidepoolsignal"}' | jq -er '.id')
+request -b "$scratch/cookies" "$api/search?q=tidepoolsignal" |
+    jq -e --arg event "$event_id" --arg contact "$contact_id" \
+        '(.calendar | map(.id) | index($event)) != null and (.contacts | map(.id) | index($contact)) != null'
+dav_user=$(request -b "$scratch/cookies" "$api/me/dav" | jq -er '.username')
+dav_password=$(post_json /me/app-passwords '{"label":"Docker smoke"}' | jq -er '.password')
+dav() {
+    request -u "$dav_user:$dav_password" "$@"
+}
+test "$(request -o /dev/null -w '%{http_code} %{redirect_url}' "$OUTPOST_PUBLIC_URL/.well-known/caldav")" = \
+    "307 $OUTPOST_PUBLIC_URL/dav/"
+dav -X OPTIONS -D "$scratch/dav.headers" -o /dev/null "$OUTPOST_PUBLIC_URL/dav/"
+grep -qi '^dav: .*calendar-access, addressbook' "$scratch/dav.headers"
+propfind='<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>'
+dav -X PROPFIND -H 'Depth: 1' -H 'Content-Type: application/xml' -d "$propfind" \
+    "$OUTPOST_PUBLIC_URL/dav/$dav_user/calendars/" | grep -q "/dav/$dav_user/calendars/$calendar_slug/"
+dav "$OUTPOST_PUBLIC_URL/dav/$dav_user/calendars/$calendar_slug/$event_id.ics" | grep -q 'SUMMARY:Docker smoke tidepoolsignal'
+dav -X PROPFIND -H 'Depth: 1' -H 'Content-Type: application/xml' -d "$propfind" \
+    "$OUTPOST_PUBLIC_URL/dav/$dav_user/contacts/" | grep -q "/dav/$dav_user/contacts/$book_slug/"
+dav "$OUTPOST_PUBLIC_URL/dav/$dav_user/contacts/$book_slug/$contact_id.vcf" | grep -q 'FN:Wren Tidepoolsignal'
+
 echo "Checking persistence after container replacement"
 "${compose[@]}" up -d --force-recreate outpost
 verify_persistence
+dav "$OUTPOST_PUBLIC_URL/dav/$dav_user/calendars/$calendar_slug/$event_id.ics" | grep -q 'SUMMARY:Docker smoke tidepoolsignal'

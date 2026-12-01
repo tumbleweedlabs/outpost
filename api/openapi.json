@@ -48,6 +48,10 @@
           "name": {
             "type": "string"
           },
+          "photos_writable": {
+            "description": "Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts.",
+            "type": "boolean"
+          },
           "slug": {
             "type": "string"
           },
@@ -65,7 +69,8 @@
           "name",
           "slug",
           "writable",
-          "dav_exposed"
+          "dav_exposed",
+          "photos_writable"
         ],
         "type": "object"
       },

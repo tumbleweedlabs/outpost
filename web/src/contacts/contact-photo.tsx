@@ -21,6 +21,10 @@ export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; 
   const inputID = useId();
   const errorID = useId();
   const [file, setFile] = useState<File>();
+  // Each pick opens its own crop dialog. Picking again right after a cancel
+  // can reach React before the cancel's update renders, and a dialog that
+  // stayed mounted would not open again.
+  const [pick, setPick] = useState(0);
   const [error, setError] = useState('');
   return (
     <fieldset className="contact-photo-editor">
@@ -37,12 +41,13 @@ export function ContactPhotoEditor({ src, hasPhoto, onChange }: { src?: string; 
           if (selected) {
             setError('');
             setFile(selected);
+            setPick((n) => n + 1);
           }
         }} />
       {error && <p id={errorID} role="alert">{error}</p>}
       {hasPhoto && <button type="button" onClick={() => { onChange(''); setError(''); }}>Remove photo</button>}
       {file && (
-        <PhotoCrop file={file} onClose={() => setFile(undefined)} onUse={onChange} onError={setError} />
+        <PhotoCrop key={pick} file={file} onClose={() => setFile(undefined)} onUse={onChange} onError={setError} />
       )}
     </fieldset>
   );

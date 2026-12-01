@@ -10,6 +10,7 @@ import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
 import { formatSize } from '../drive/views';
 import { UsageCategories, UsageMeter } from '../settings/storage';
+import '../settings/settings.css';
 
 const instanceURL = '/api/v1/admin/storage/usage' as const;
 const defaultURL = '/api/v1/admin/settings/storage/threshold' as const;

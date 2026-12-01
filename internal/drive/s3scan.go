@@ -138,7 +138,7 @@ func (s *Service) ensureS3Notes(ctx context.Context, workspaceID string, target 
 		s.recordNotesAvailability(workspaceID, location, ErrReadOnly)
 		return seen
 	}
-	m := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}
+	m := &storageMutation{workspaceID: workspaceID, s3: &s3Mutation{target: target, client: s.s3WriteClient(target)}}
 	_, err := m.createS3Folder(ctx, "", notesRoot, false)
 	s.recordNotesAvailability(workspaceID, location, err)
 	if err != nil {

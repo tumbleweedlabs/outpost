@@ -1,0 +1,8 @@
+{
+  "resourceName": "people/c2002",
+  "etag": "%EgcBAgMJLjc9GgECIgxHcmFjZUV0YWcx",
+  "metadata": {"sources": [{"type": "CONTACT", "id": "c2002", "etag": "#GraceSource1", "updateTime": "2027-02-03T09:00:00.000Z"}], "objectType": "PERSON"},
+  "names": [{"metadata": {"primary": true, "source": {"type": "CONTACT", "id": "c2002"}}, "displayName": "Grace Hopper", "givenName": "Grace", "familyName": "Hopper"}],
+  "memberships": [{"metadata": {"source": {"type": "CONTACT", "id": "c2002"}}, "contactGroupMembership": {"contactGroupId": "myContacts", "contactGroupResourceName": "contactGroups/myContacts"}}],
+  "clientData": [{"metadata": {"source": {"type": "CONTACT", "id": "c2002"}}, "key": "outpost-uid", "value": "urn:uuid:9c1f3a52-5d0e-4c1b-8e7a-1f2b3c4d5e6f"}]
+}

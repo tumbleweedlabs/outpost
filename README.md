@@ -16,10 +16,62 @@ Fonts, icons, and scripts are served by the Instance. A plain Go build,
 including `go test -race ./...`, uses the committed placeholder and can
 run without Node or generated assets.
 
-For web development, run `npm --prefix web ci` and
-`npm --prefix web run dev` alongside a running Outpost API. Vite proxies
-`/api` to `http://127.0.0.1:8080` by default. Set `OUTPOST_DEV_BACKEND`
-to use a different API origin, and use the Vite origin as the API's
+### Live development
+
+`make dev` runs a live Instance with no Docker: the Go backend and the Vite
+dev server behind one HTTPS address. It prints the address, which by default
+uses this machine's network IP on port 5173 so a phone or another computer
+can open it too. A UI edit shows in the browser as you save. A Go edit rebuilds
+and restarts the backend in a few seconds; if the build fails, the previous
+backend keeps running and the error is printed. A backend that stops by
+itself is started again. It needs Go and Node. Previews use `ffmpeg`, `vips` and `pdftoppm` when they are installed.
+
+The data lives in `~/outpost-dev-data` and survives restarts, so you set the
+Instance up once. Before the backend applies a migration this data has not
+seen, `make dev` saves a snapshot of the whole folder. `make dev-snapshot`
+saves one by hand, `make dev-snapshots` lists them, and `make dev-restore`
+puts the newest back (`SNAPSHOT=<name>` for another). The five newest are
+kept. Stop a `make dev` running in a terminal before you snapshot or restore.
+
+The address is always HTTPS, with a certificate `make dev` signs itself, so
+sessions, cookies and origin checks behave as they do on a real Instance.
+The first run makes a certificate authority in
+`~/outpost-dev-data/.dev/tls` (`ca.crt` and `ca.key`) and keeps it for good:
+restarts, restores and a new network address all reuse it, and only the
+server certificate is issued again. A browser warns about the address until
+its device trusts `ca.crt`. Trust it once per device: on macOS, add it to
+Keychain Access and set it to "Always Trust"; on iOS, install it as a
+profile, then turn it on under Settings → General → About → Certificate
+Trust Settings. To reuse an authority your devices already trust, put its
+`ca.crt` and `ca.key` in that folder before the first run. `make dev` uses
+an authority it finds there and never replaces one.
+
+On macOS, `make dev-install` starts the live Instance at login from the
+checkout it is run in and keeps it running. `make dev-logs` follows its log
+and `make dev-uninstall` removes it. Run it from a checkout that stays on
+the branch you want to see. The service keeps the `PATH` and the `OUTPOST_*`
+settings of the shell that installed it, so run `make dev-install` again to
+change them. It also runs the copy of the runner built at install time, so
+run `make dev-install` again after an update to `cmd/outpost-dev`, such as
+the one that moved the address to HTTPS. One data folder runs one live Instance at a time: with the
+service installed, `make dev` needs its own `OUTPOST_DEV_DATA_DIR` and ports.
+
+| Setting                    | Default              | Meaning                                                               |
+| -------------------------- | -------------------- | --------------------------------------------------------------------- |
+| `OUTPOST_DEV_DATA_DIR`     | `~/outpost-dev-data` | Where the dev data, snapshots and logs live                           |
+| `OUTPOST_DEV_HOST`         | `auto`               | Host in the address: `auto` (network IP), `localhost`, or a host name |
+| `OUTPOST_DEV_PORT`         | `5173`               | Port of the address                                                   |
+| `OUTPOST_DEV_BACKEND_PORT` | `18080`              | Loopback port the backend listens on behind Vite                      |
+
+Signing in with Google needs `OUTPOST_DEV_HOST=localhost` or a host name,
+because Google does not redirect to a bare IP address. Register the redirect
+with the `https://` address. Other `OUTPOST_*`
+settings in the environment reach the backend unchanged. Docker is for
+releases, and day-to-day work does not need the image.
+
+To run the two halves yourself, start `npm --prefix web run dev` alongside
+an Outpost API. Started this way, Vite serves plain HTTP. It proxies API and
+DAV requests to `http://127.0.0.1:8080`, or to `OUTPOST_DEV_BACKEND`. Use the Vite origin as the API's
 `OUTPOST_PUBLIC_URL` so cookie-authenticated writes pass the origin check.
 Run `npm --prefix web test` for the frontend logic tests.
 
@@ -65,7 +117,60 @@ Run the **Docker smoke** GitHub Actions workflow manually, or run
 `bash scripts/test-docker.sh` locally with Docker Compose, curl, and jq. It builds
 the image, tests actual HEIC, TIFF, PDF, and video previews, and checks setup
 and sign-in across a restart and container replacement using a disposable
-Compose project. The regular PR workflow runs independently.
+Compose project. It also creates a Calendar event and a Contact, finds them
+through search, and reads them over CalDAV and CardDAV with an App Password.
+Set `OUTPOST_IMAGE` to an image tag to test that image instead of building
+one. The regular PR workflow runs independently.
+
+## Upgrading
+
+1. Stop Outpost. Back up the data directory, the Master Key and the storage
+   root (or note the S3 bucket and prefix).
+2. Replace the binary, or pull or load the new image. With Compose, keep the
+   named volume.
+3. Start the new version on the same data. Before it changes the database,
+   Outpost saves a copy in
+   `<data.dir>/backups/pre-migration/outpost-pre-migration-v<old schema>-*.db`.
+
+To go back, stop the new version, restore all three backups and start the
+old version. The automatic copy holds only the database. To use it instead,
+leave the Master Key and storage in place, delete `outpost.db`,
+`outpost.db-wal` and `outpost.db-shm` in the data directory, and copy the
+snapshot to `<data.dir>/outpost.db`. Either way, anything created after the
+upgrade is lost. Each release's notes in `docs/releases/` list
+what changes. See
+[upgrading from v0.1.0-alpha](docs/releases/v0.2.0-alpha.md#upgrading-from-v010-alpha).
+
+## Calendar, Contacts and sync
+
+Calendar and Contacts are ready after setup or upgrade. To sync them with a
+native app such as Apple Calendar and Contacts, DAVx⁵ or Thunderbird, create
+an App Password in **Settings → Security → App Passwords** and enter the
+server URL and username shown there. Apps find the Calendars and Address
+Books from `/.well-known/caldav` and `/.well-known/carddav`. Apple devices
+need an HTTPS `OUTPOST_PUBLIC_URL`.
+
+Users connect other accounts in **Settings → Sync & DAV**:
+
+- **iCloud, Fastmail or another CalDAV/CardDAV server** with an
+  app-specific password, or with OAuth when an Admin has added an OAuth
+  application for the provider.
+- **Google Calendar and Contacts** after an Admin adds a Google OAuth
+  application there. In Google Cloud, create an OAuth client for a web
+  application with the redirect URI
+  `<OUTPOST_PUBLIC_URL>/api/v1/sync/oauth/callback`, and turn on the Google
+  Calendar API and the People API.
+- **Published iCalendar feeds** (`https://` or `webcal://`) as read-only
+  subscriptions.
+
+Changes sync both ways. Outpost polls about every 3 minutes while a User has
+it open and every 20 minutes otherwise; Admins change both in **Instance sync
+settings**. Instant Google Calendar updates are off by default and need an
+HTTPS `OUTPOST_PUBLIC_URL` on a public host name. When the same item changed
+on both sides, Outpost keeps both as a Sync Conflict for the User to settle.
+Followed provider collections stay hidden from native apps until the User
+turns them on. Feeds and providers on private networks are refused unless an
+Admin allows their exact origin in Instance sync settings.
 
 ## Drive search
 
@@ -346,14 +451,26 @@ through Admin encrypt both credentials in SQLite.
 
 Workspace assignments require **Read** (`s3:ListBucket` for the effective
 prefix and `s3:GetObject` under it). **Write** enables uploads and edits
-with conditional `s3:PutObject`. **Delete** requires Write and conditional
-`s3:DeleteObject`. Trash, restore, rename, and move require both Write
+with `s3:PutObject`. **Delete** requires Write and `s3:DeleteObject`. Trash, restore, rename, and move require both Write
 and Delete because they copy and remove the original object. Before saving,
 Outpost verifies the selected permissions against the proposed bucket and
 prefix. A failed check identifies the operation to fix and leaves the
-current assignment active. A blank override prefix selects the bucket root,
-subject to the same overlap checks. Backblaze B2 calls the access key ID
-`keyID` and the secret access key `applicationKey`.
+current assignment active. A 403 means the key is missing a permission,
+and the message names it. A blank override prefix selects the bucket root,
+subject to the same overlap checks.
+
+Backblaze B2 works for Read, Write and Delete. B2 calls the access key ID
+`keyID` and the secret access key `applicationKey`. B2 doesn't support
+conditional writes (`If-Match` and `If-None-Match`), so Outpost locks the
+object, checks its ETag with `HeadObject`, and then writes. That is safe
+against Outpost itself and its own clients: two saves to one file never both
+win, and an edit from a stale copy is still refused. It does not protect
+against another program writing the same key under the prefix at the same
+instant. On B2 the overwritten version stays in the bucket's version history,
+so it can be restored there. A permanent delete in Outpost removes the file
+from Drive, but B2 only hides it behind a delete marker and keeps its old
+versions until the bucket's lifecycle rules remove them. Providers that
+support conditional writes keep using them.
 
 The Workspace storage API accepts optional `s3.write` and `s3.delete` flags.
 New overrides with both flags omitted are Read-only. Omitting both on an
@@ -362,8 +479,8 @@ when the other is supplied, except disabling Write also clears Delete. Legacy, I
 config-managed assignments retain the existing combined PUT/DELETE checks
 for write access. Write-only assignments reuse reserved verification objects
 under `.outpost/` because their credentials may have no Delete access.
-Large uploads also require multipart upload permissions and conditional
-completion. A bucket lifecycle rule can abort incomplete multipart uploads.
+Large uploads also require multipart upload permissions, and a conditional
+completion where the provider supports it. A bucket lifecycle rule can abort incomplete multipart uploads.
 
 Drive infers folders from object keys and stores explicit empty folders as
 zero-byte trailing-slash markers. Uploads stage locally before publishing
@@ -446,10 +563,11 @@ run `scripts/interop/lock`. The lock leaves out releases from the last seven
 days.
 
 The `DAV interop` workflow (`.github/workflows/interop.yml`) runs
-`make test-interop` every night on `master`, on `v*` tags, and on a pull
-request from this repository when someone adds the `interop` label, and again
-on each push while the label stays. Add it to protocol-heavy changes. It is not
-a required check. To run it by hand on a
+`make test-interop` on `v*` tags, and on a pull request from this repository
+when someone adds the `interop` label, and again on each push while the label
+stays. Nothing runs it on a schedule. A spec that touches sync or DAV server
+code runs `make test-interop` locally before its PR opens, or adds the label
+(`AGENTS.md`, "Testing"). It is not a required check. To run it by hand on a
 branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
 
 Real calendar and contacts apps are checked by hand before a release with

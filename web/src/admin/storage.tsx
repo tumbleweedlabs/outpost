@@ -5,6 +5,7 @@ import { useStepUp } from '../account/step-up';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
+import '../settings/settings.css';
 
 type Settings = components['schemas']['StorageSettingsView'];
 type Patch = components['schemas']['StorageSettingsPatch'];

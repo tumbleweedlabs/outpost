@@ -129,9 +129,9 @@ const (
 var errGoogleContactsNotAsked = errors.New("Outpost's Google sign-in option no longer asks for contacts. Ask an Admin to add the Contacts scope, then sign in again.")
 
 // googleAppAsksForContacts reports whether a Google sign-in option asks for
-// the Contacts scope.
+// a Contacts scope.
 func googleAppAsksForContacts(scopes string) bool {
-	return slices.Contains(strings.Fields(scopes), providersync.GoogleContactsScope)
+	return providersync.GoogleAsksForContacts(scopes)
 }
 
 // googleContactsAccess checks whether a signed-in Google account lets Outpost
@@ -214,9 +214,10 @@ func googleRemindersTag(defaults []providersync.GoogleReminder) string {
 
 // fetchGoogleCollections lists the account's calendars and Address Book and
 // the changes of every followed one. contacts reports whether the sign-in
-// option asks for contacts. known maps each followed collection's object
-// hrefs to the etags already applied.
-func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, contacts bool,
+// option asks for contacts, and contactWrites whether the account let Outpost
+// change them. known maps each followed collection's object hrefs to the
+// etags already applied.
+func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, contacts, contactWrites bool,
 	snapshot []sqlcgen.DavCollection, known map[string]map[string]string) (davFetch, error) {
 	result := davFetch{discovered: []providersync.Collection{}, listed: map[providersync.Pillar]bool{}}
 	calendars, err := client.Calendars(ctx)
@@ -247,7 +248,7 @@ func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *prov
 		}
 		result.collections = append(result.collections, item)
 	}
-	if err := fetchGoogleAddressBook(ctx, deps, client, contacts, snapshot, known, &result); err != nil {
+	if err := fetchGoogleAddressBook(ctx, deps, client, contacts, contactWrites, snapshot, known, &result); err != nil {
 		return result, err
 	}
 	return result, nil
@@ -256,8 +257,9 @@ func fetchGoogleCollections(ctx context.Context, deps Dependencies, client *prov
 // fetchGoogleAddressBook adds the account's one Address Book, Google
 // Contacts, to a fetch. Contacts need their own scope, which older sign-ins
 // lack: without it the Address Book is neither listed nor removed, and the
-// connection records that signing in again would add it.
-func fetchGoogleAddressBook(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, contacts bool,
+// connection records that signing in again would add it. It is writable only
+// when the account granted the full Contacts scope.
+func fetchGoogleAddressBook(ctx context.Context, deps Dependencies, client *providersync.GoogleClient, contacts, contactWrites bool,
 	snapshot []sqlcgen.DavCollection, known map[string]map[string]string, result *davFetch) error {
 	href := client.ContactsHref()
 	var followed *sqlcgen.DavCollection
@@ -289,7 +291,7 @@ func fetchGoogleAddressBook(ctx context.Context, deps Dependencies, client *prov
 	}
 	result.listed[providersync.PillarContacts] = true
 	result.discovered = append(result.discovered, providersync.Collection{
-		Pillar: providersync.PillarContacts, Href: href, Name: providersync.GoogleContactsName,
+		Pillar: providersync.PillarContacts, Href: href, Name: providersync.GoogleContactsName, Writable: contactWrites,
 	})
 	if followed == nil {
 		return nil
@@ -390,7 +392,7 @@ func applyGoogleContacts(ctx context.Context, q *sqlcgen.Queries, collectionID s
 		}
 	}
 	for _, person := range update.upserts {
-		data, err := json.Marshal(person)
+		data, err := person.Data()
 		if err != nil {
 			return err
 		}

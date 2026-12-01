@@ -1,0 +1,10 @@
+{
+  "resourceName": "contactGroups/5a1b",
+  "etag": "YJ0ZjRsGc9Q=",
+  "metadata": {"updateTime": "2027-01-20T12:00:00.000Z"},
+  "groupType": "USER_CONTACT_GROUP",
+  "name": "Book club",
+  "formattedName": "Book club",
+  "memberResourceNames": ["people/c1001"],
+  "memberCount": 1
+}

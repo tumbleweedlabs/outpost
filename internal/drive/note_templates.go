@@ -85,7 +85,7 @@ func (s *Service) OpenTodayNote(ctx context.Context, workspaceID, parentID strin
 	if err != nil {
 		return NoteDocument{}, err
 	}
-	m := &storageMutation{workspaceID: workspaceID, queries: q, s3: &s3Mutation{target: target, client: s.newS3Client(target.cfg)}}
+	m := &storageMutation{workspaceID: workspaceID, queries: q, s3: &s3Mutation{target: target, client: s.s3WriteClient(target)}}
 	existing, err := s.findDailyNote(ctx, m, destination, name, folders)
 	if err != nil {
 		return NoteDocument{}, err

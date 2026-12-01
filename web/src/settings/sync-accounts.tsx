@@ -7,6 +7,8 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
+import '../calendar/calendar.css';
+import './settings.css';
 
 type Connection = components['schemas']['SyncConnectionResource'];
 type Collection = components['schemas']['SyncCollectionResource'];
@@ -879,7 +881,7 @@ export function OAuthApplications({ userID }: { userID: string }) {
 const googleDefaults = {
   name: 'Google', authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
   token_url: 'https://oauth2.googleapis.com/token',
-  scopes: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts.readonly',
+  scopes: 'https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/contacts',
 };
 
 function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryKey: string[]; close: () => void }) {
@@ -937,8 +939,8 @@ function OAuthApplicationForm({ app, queryKey, close }: { app?: OAuthApp; queryK
         hint={app?.client_secret_set ? 'Saved. Leave empty to keep it.' : 'Leave empty for a public client.'} />
       <Field label="Scopes" name="scopes" maxLength={1024} defaultValue={defaults.scopes}
         autoComplete="off" autoCapitalize="none" spellCheck={false}
-        hint={provider === 'google' ? 'Separate scopes with spaces. Keep contacts.readonly to offer Google Contacts. ' +
-          'Users who connected before it was added choose Reauthorize to add their contacts.' : 'Separate scopes with spaces.'} />
+        hint={provider === 'google' ? 'Separate scopes with spaces. Keep contacts to offer Google Contacts, or use contacts.readonly ' +
+          'to keep them read-only. Users who connected before choose Reauthorize to add or edit their contacts.' : 'Separate scopes with spaces.'} />
       {provider === 'generic' && <Field label="CalDAV server URL" name="server_url" type="url" required maxLength={2048}
         defaultValue={app?.server_url} autoComplete="off" autoCapitalize="none" spellCheck={false} />}
       {provider === 'google' && <Field label="Calendar API address" name="server_url" type="url" maxLength={2048}

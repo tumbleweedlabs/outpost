@@ -2,8 +2,10 @@ package providersync
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,18 +13,42 @@ import (
 )
 
 // Google Contacts come from the People API v1, which an account reaches with
-// the same token as its Calendars once it grants the Contacts scope.
+// the same token as its Calendars once it grants a Contacts scope.
 const (
-	GooglePeopleAPI     = "https://people.googleapis.com/v1/"
-	GoogleContactsScope = "https://www.googleapis.com/auth/contacts.readonly"
+	GooglePeopleAPI = "https://people.googleapis.com/v1/"
+	// GoogleContactsScope lets Outpost read and change the account's
+	// contacts. It is what new Google applications ask for.
+	GoogleContactsScope = "https://www.googleapis.com/auth/contacts"
+	// GoogleContactsReadOnlyScope only lets Outpost read contacts. Accounts
+	// that signed in with it keep Google Contacts read-only until the User
+	// signs in again.
+	GoogleContactsReadOnlyScope = "https://www.googleapis.com/auth/contacts.readonly"
 )
+
+// GoogleAsksForContacts reports whether an OAuth scope list includes either
+// Contacts scope.
+func GoogleAsksForContacts(scopes string) bool {
+	for _, scope := range strings.Fields(scopes) {
+		if scope == GoogleContactsScope || scope == GoogleContactsReadOnlyScope {
+			return true
+		}
+	}
+	return false
+}
+
+// GoogleGrantContactWrites reports whether a granted OAuth scope list lets
+// Outpost change contacts.
+func GoogleGrantContactWrites(scopes string) bool {
+	return slices.Contains(strings.Fields(scopes), GoogleContactsScope)
+}
 
 // ErrContactsScope means the Google account did not let Outpost read its
 // contacts. Calendars keep syncing; signing in again can grant it.
 var ErrContactsScope = errors.New("Google did not give Outpost access to contacts. Sign in again and allow Outpost to see your contacts.")
 
 // googlePersonFields are the person fields Outpost maps to vCards.
-const googlePersonFields = "addresses,biographies,birthdays,emailAddresses,events,imClients,memberships,metadata,names,nicknames,organizations,phoneNumbers,relations,urls"
+// clientData carries the UID of a contact Outpost created.
+const googlePersonFields = "addresses,biographies,birthdays,clientData,emailAddresses,events,imClients,memberships,metadata,names,nicknames,organizations,phoneNumbers,relations,urls"
 
 // GooglePeopleBase returns the People API address that goes with a Calendar
 // API address. Google serves it from its own host; an Admin-supplied API
@@ -157,11 +183,19 @@ type GoogleContactMetadata struct {
 	Sources []GoogleSource `json:"sources,omitempty"`
 }
 
+// GoogleClientData is one key and value a client stored on a contact.
+type GoogleClientData struct {
+	Key   string `json:"key,omitempty"`
+	Value string `json:"value,omitempty"`
+}
+
 // GoogleContact keeps the People API person fields Outpost maps to a vCard.
 // An incremental listing reports a deleted contact by resource name with
-// metadata.deleted set.
+// metadata.deleted set. Raw is the resource exactly as Google sent it, which
+// keeps the fields Outpost does not map for writes that must not drop them.
 type GoogleContact struct {
 	ResourceName   string                 `json:"resourceName"`
+	ETag           string                 `json:"etag,omitempty"`
 	Metadata       *GoogleContactMetadata `json:"metadata,omitempty"`
 	Names          []GoogleName           `json:"names,omitempty"`
 	Nicknames      []GoogleValue          `json:"nicknames,omitempty"`
@@ -176,20 +210,84 @@ type GoogleContact struct {
 	Biographies    []GoogleValue          `json:"biographies,omitempty"`
 	Relations      []GoogleRelation       `json:"relations,omitempty"`
 	Memberships    []GoogleMembership     `json:"memberships,omitempty"`
+	ClientData     []GoogleClientData     `json:"clientData,omitempty"`
+	Raw            json.RawMessage        `json:"-"`
+}
+
+// UnmarshalJSON decodes a person resource and keeps its raw form.
+func (c *GoogleContact) UnmarshalJSON(data []byte) error {
+	type plain GoogleContact
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*c = GoogleContact(decoded)
+	c.Raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// Data is the person resource to store: the raw resource Google sent, with the
+// resource name Outpost keys it by.
+func (c GoogleContact) Data() ([]byte, error) {
+	if len(c.Raw) == 0 {
+		return json.Marshal(c)
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(c.Raw, &raw) != nil || raw == nil {
+		return json.Marshal(c)
+	}
+	name, err := json.Marshal(c.ResourceName)
+	if err != nil {
+		return nil, err
+	}
+	raw["resourceName"] = name
+	return json.Marshal(raw)
 }
 
 func (c GoogleContact) Deleted() bool { return c.Metadata != nil && c.Metadata.Deleted }
 
+// googleUIDKey is the clientData key that keeps the UID of a contact Outpost
+// created on Google, so the card keeps the UID it had in Outpost.
+const googleUIDKey = "outpost-uid"
+
+// UID is the vCard UID of the contact: the one Outpost stored on it, or one
+// derived from its resource name.
+func (c GoogleContact) UID() string {
+	for _, data := range c.ClientData {
+		if data.Key == googleUIDKey && strings.TrimSpace(data.Value) != "" {
+			return data.Value
+		}
+	}
+	return GoogleUID(c.ResourceName)
+}
+
 // GoogleContactGroup is one contact group. Only the User's own groups become
 // Contact Groups; system groups such as starred stay membership references.
+// A group Outpost created carries its Contact Group's UID in clientData, as
+// a contact does. MemberResourceNames is only filled by a single group read.
 type GoogleContactGroup struct {
 	ResourceName  string `json:"resourceName"`
+	ETag          string `json:"etag,omitempty"`
 	Name          string `json:"name,omitempty"`
 	FormattedName string `json:"formattedName,omitempty"`
 	GroupType     string `json:"groupType,omitempty"`
 	Metadata      *struct {
 		Deleted bool `json:"deleted,omitempty"`
 	} `json:"metadata,omitempty"`
+	ClientData          []GoogleClientData `json:"clientData,omitempty"`
+	MemberResourceNames []string           `json:"memberResourceNames,omitempty"`
+	MemberCount         int                `json:"memberCount,omitempty"`
+}
+
+// UID is the vCard UID of the group: the one Outpost stored on it, or one
+// derived from its resource name.
+func (g GoogleContactGroup) UID() string {
+	for _, data := range g.ClientData {
+		if data.Key == googleUIDKey && strings.TrimSpace(data.Value) != "" {
+			return data.Value
+		}
+	}
+	return GoogleUID(g.ResourceName)
 }
 
 // UserGroup reports whether the group is one the User made.
@@ -280,7 +378,7 @@ func (c *GoogleClient) ContactGroups(ctx context.Context) ([]GoogleContactGroup,
 	var groups []GoogleContactGroup
 	page := ""
 	for range maxSyncRounds {
-		query := url.Values{"pageSize": {"1000"}, "groupFields": {"name,groupType,metadata"}}
+		query := url.Values{"pageSize": {"1000"}, "groupFields": {googleGroupFields}}
 		if page != "" {
 			query.Set("pageToken", page)
 		}

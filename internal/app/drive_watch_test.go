@@ -24,6 +24,11 @@ const (
 	// Each wait returns as soon as its state appears; the limit only stops a
 	// hung test, so it leaves room for a heavily loaded race-enabled runner.
 	driveWaitLimit = time.Minute
+
+	// driveMissingHeld is a missing-item grace window no test step outlasts.
+	// A step that moves an item away and back sets it, so the item keeps its
+	// identity however slow the runner is.
+	driveMissingHeld = 24 * time.Hour
 )
 
 func TestDriveFollowsExternalMovesAndReplaysAfterRestart(t *testing.T) {

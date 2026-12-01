@@ -30,6 +30,7 @@ type addressBook struct {
 	Writable         bool   `json:"writable" doc:"Whether this Address Book accepts Contact mutations"`
 	SyncConnectionID string `json:"sync_connection_id,omitempty" doc:"Sync Connection this Address Book mirrors. It is writable when writable is true."`
 	DAVExposed       bool   `json:"dav_exposed" doc:"Whether native CardDAV clients see this Address Book. Mirrors of a Sync Connection start hidden."`
+	PhotosWritable   bool   `json:"photos_writable" doc:"Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts."`
 }
 type bookOutput struct{ Body addressBook }
 type bookInput struct {
@@ -120,7 +121,7 @@ func registerContacts(api huma.API, deps Dependencies) {
 		err = appendContactChange(ctx, deps, q, wsync.AppendInput{
 			WorkspaceID: p.WorkspaceID, ResourceType: "address_book", ResourceID: bookID, Op: wsync.OpUpsert,
 		})
-		return &bookOutput{Body: localAddressBook(row)}, err
+		return &bookOutput{Body: localAddressBook(row, false)}, err
 	})
 	huma.Register(api, contactsOperation("listAddressBooks", "GET", booksPath, "List Address Books"), func(ctx context.Context, in *ContactPageInput) (*bookPageOutput, error) {
 		p, store, err := contactsStore(ctx, deps)
@@ -137,7 +138,11 @@ func registerContacts(api huma.API, deps Dependencies) {
 		}
 		items := make([]addressBook, 0, len(rows))
 		for _, r := range rows {
-			items = append(items, localAddressBook(r))
+			book, err := addressBookJSON(ctx, store.Queries(), r)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, book)
 		}
 		page, err := contactPage(items, in.Limit, func(r addressBook) (pagination.Cursor, error) {
 			return pagination.Cursor{Timestamp: "books", ID: r.ID}, nil
@@ -225,9 +230,17 @@ func registerContacts(api huma.API, deps Dependencies) {
 
 // Local Address Books are writable for their Workspace's authorized writers.
 // Address Books mirrored from a Sync Connection change only through sync.
-func localAddressBook(row sqlcgen.AddressBook) addressBook {
-	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: !row.ReadOnly, SyncConnectionID: row.SyncConnectionID.String,
-		DAVExposed: row.DavExposed}
+// google marks a mirror of Google Contacts, whose photos Outpost does not
+// change yet.
+func localAddressBook(row sqlcgen.AddressBook, google bool) addressBook {
+	writable := !row.ReadOnly
+	return addressBook{ID: row.ID, Name: row.Name, Slug: row.Slug, Writable: writable, SyncConnectionID: row.SyncConnectionID.String,
+		DAVExposed: row.DavExposed, PhotosWritable: writable && !google}
+}
+
+func addressBookJSON(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.AddressBook) (addressBook, error) {
+	google, err := googleAddressBook(ctx, q, row)
+	return localAddressBook(row, google), err
 }
 
 func createAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, name string) (sqlcgen.AddressBook, error) {
@@ -286,6 +299,38 @@ func writableAddressBook(ctx context.Context, q *sqlcgen.Queries, workspace, boo
 	row, err := getAddressBook(ctx, q, workspace, bookID)
 	if err == nil && row.ReadOnly {
 		err = errReadOnlyAddressBook()
+	}
+	return err
+}
+
+// googleAddressBook reports whether an Address Book mirrors Google Contacts.
+func googleAddressBook(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.AddressBook) (bool, error) {
+	if !row.SyncConnectionID.Valid {
+		return false, nil
+	}
+	kind, err := q.GetSyncConnectionKind(ctx, sqlcgen.GetSyncConnectionKindParams{WorkspaceID: row.WorkspaceID, ID: row.SyncConnectionID.String})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return kind == googleKind, err
+}
+
+// refuseGooglePhoto refuses a card for Google Contacts that adds or changes
+// a photo, before is the card it replaces, or empty for a new one. Outpost
+// sends Google no photo, and showing Google's copy after the change would
+// drop it. Every write of a card into an Address Book checks this first, so
+// no path loses a photo; a card that resends its unchanged photo passes.
+func refuseGooglePhoto(ctx context.Context, q *sqlcgen.Queries, workspace, bookID, before, after string) error {
+	if !contacts.AddsPhoto(before, after) {
+		return nil
+	}
+	book, err := getAddressBook(ctx, q, workspace, bookID)
+	if err != nil {
+		return err
+	}
+	google, err := googleAddressBook(ctx, q, book)
+	if err == nil && google {
+		err = NewProblem(403, "contact_photo_read_only", "Outpost can't send photos to Google Contacts yet. Change the photo in Google Contacts.")
 	}
 	return err
 }
@@ -412,6 +457,9 @@ func deleteContactRow(ctx context.Context, deps Dependencies, q *sqlcgen.Queries
 // card added to a synced Address Book takes that book's vCard version and is
 // queued for upload.
 func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspace, bookID, contactID, uid, davName, card string) (sqlcgen.Contact, error) {
+	if err := refuseGooglePhoto(ctx, q, workspace, bookID, "", card); err != nil {
+		return sqlcgen.Contact{}, err
+	}
 	card, err := nativeContactCard(ctx, q, workspace, bookID, card)
 	if err != nil {
 		return sqlcgen.Contact{}, err
@@ -434,6 +482,9 @@ func insertContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Querie
 func replaceContactCard(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, current sqlcgen.Contact, card string) (sqlcgen.Contact, error) {
 	if card == current.Card {
 		return current, nil
+	}
+	if err := refuseGooglePhoto(ctx, q, current.WorkspaceID, current.AddressBookID, current.Card, card); err != nil {
+		return current, err
 	}
 	fields, _ := contacts.Project(card)
 	row, err := q.UpdateContact(ctx, sqlcgen.UpdateContactParams{

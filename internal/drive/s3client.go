@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -27,6 +29,19 @@ type s3Client struct {
 	cfg        config.S3Settings
 	httpClient *http.Client
 	clock      clock.Clock
+	// mode points at the assignment's write-check result. When it carries
+	// s3NoConditionalWrites, writes take a per-key lock, compare with
+	// HeadObject and then write without If-Match or If-None-Match.
+	mode  *atomic.Uint32
+	locks *s3KeyLocks
+	// logger records each retried request. It may be nil.
+	logger *slog.Logger
+	// randInt64N picks a retry wait; nil uses math/rand. Tests pin it.
+	randInt64N func(n int64) int64
+	// retryClock times the waits between tries; nil uses real time. The
+	// waits pace a remote service, so they never follow the app's clock,
+	// which tests may hold still.
+	retryClock clock.Clock
 }
 
 type s3Object struct {
@@ -143,13 +158,11 @@ func (c *s3Client) listObjects(ctx context.Context, prefix, continuationToken, d
 	if maxKeys > 0 {
 		query.Set("max-keys", strconv.Itoa(maxKeys))
 	}
-	req, err := c.newSignedRequest(ctx, http.MethodGet, "", query, nil)
+	resp, _, err := c.send(ctx, "list", s3MaxAttempts, func() (*http.Request, error) {
+		return c.newSignedRequest(ctx, http.MethodGet, "", query, nil)
+	})
 	if err != nil {
 		return s3ListPage{}, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return s3ListPage{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -203,13 +216,11 @@ func (c *s3Client) listObjects(ctx context.Context, prefix, continuationToken, d
 }
 
 func (c *s3Client) HeadObject(ctx context.Context, key string) (s3ObjectMeta, error) {
-	req, err := c.newSignedRequest(ctx, http.MethodHead, key, nil, nil)
+	resp, _, err := c.send(ctx, "head", s3MaxAttempts, func() (*http.Request, error) {
+		return c.newSignedRequest(ctx, http.MethodHead, key, nil, nil)
+	})
 	if err != nil {
 		return s3ObjectMeta{}, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return s3ObjectMeta{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -255,13 +266,13 @@ func (c *s3Client) GetObject(ctx context.Context, key string, opts s3GetOptions)
 	if opts.IfRange != "" {
 		headers.Set("If-Range", opts.IfRange)
 	}
-	req, err := c.newSignedRequest(ctx, http.MethodGet, key, nil, headers)
+	// Only the request is retried. Once the body is handed back, a failure
+	// while reading it reaches the caller.
+	resp, _, err := c.send(ctx, "get", s3MaxAttempts, func() (*http.Request, error) {
+		return c.newSignedRequest(ctx, http.MethodGet, key, nil, headers)
+	})
 	if err != nil {
 		return nil, err
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusPartialContent:

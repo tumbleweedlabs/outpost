@@ -104,6 +104,11 @@ func bulkContacts(ctx context.Context, deps Dependencies, in *bulkContactsInput)
 				}
 				continue
 			}
+			if dest != "" {
+				if err := refuseGooglePhoto(ctx, q, p.WorkspaceID, dest, "", current.Card); err != nil {
+					return withBulkContactID(err, item.ID)
+				}
+			}
 			// Moves and deletes use the row's identity. Drop the vCard before
 			// retaining the selection, since each card can include a photo.
 			current.Card = ""

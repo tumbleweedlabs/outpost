@@ -215,8 +215,9 @@ group_field() {
     jq -r "$2" "$landing/groups/$1.json"
 }
 
+# Oldest first.
 first_parent_subjects() {
-    git -C "$t/wt/main-land-$1" log --first-parent --format=%s "origin/master..land/$1"
+    git -C "$t/wt/main-land-$1" log --first-parent --reverse --format=%s "origin/master..land/$1"
 }
 
 run() {
@@ -259,7 +260,7 @@ test_dependency_order() {
     assert_contains "$(cat "$t/err")" "#99"
 
     "$script" assemble 1 11 12 >/dev/null
-    assert_eq "$(first_parent_subjects 1 | tac | tr '\n' '|')" "Land #12: Contact groups|Land #11: Show contact photos|"
+    assert_eq "$(first_parent_subjects 1 | tr '\n' '|')" "Land #12: Contact groups|Land #11: Show contact photos|"
     local body
     body=$(git -C "$t/wt/main-land-1" log -1 --format=%B "land/1")
     assert_contains "$body" "Closes #11"
@@ -333,7 +334,7 @@ test_other_conflict_stops() {
     "$script" eject 3 32 --reason "README conflict with #31" >/dev/null
     assert_eq "$(ticket_field 32 .state)" returned
     assert_eq "$(ticket_field 32 .returned.reason)" "README conflict with #31"
-    assert_eq "$(first_parent_subjects 3 | tac | tr '\n' '|')" "Land #31: Rename the README line|Land #33: Unrelated change|"
+    assert_eq "$(first_parent_subjects 3 | tr '\n' '|')" "Land #31: Rename the README line|Land #33: Unrelated change|"
     assert_eq "$(cat "$wt/README.txt")" "line from 31"
 }
 
@@ -362,7 +363,7 @@ test_bisect_ejects() {
     [[ -f $(ticket_field 42 .returned.log) ]] || fail "returned log exists"
     assert_eq "$(ticket_field 43 .state)" waiting "dependent goes back to the queue"
     assert_eq "$(group_field 4 '.tickets | join(",")')" "41,44"
-    assert_eq "$(first_parent_subjects 4 | tac | tr '\n' '|')" "Land #41: Harmless docs|Land #44: Independent|"
+    assert_eq "$(first_parent_subjects 4 | tr '\n' '|')" "Land #41: Harmless docs|Land #44: Independent|"
     assert_eq "$(group_field 4 .state)" assembled
     "$script" verify 4 >/dev/null || fail "reassembled group passes preflight"
 }

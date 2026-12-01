@@ -3039,6 +3039,8 @@ export interface components {
             dav_exposed: boolean;
             id: string;
             name: string;
+            /** @description Whether its Contacts accept photo changes. False when writable is false, and for Google Contacts. */
+            photos_writable: boolean;
             slug: string;
             /** @description Sync Connection this Address Book mirrors. It is writable when writable is true. */
             sync_connection_id?: string;

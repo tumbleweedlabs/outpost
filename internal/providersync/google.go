@@ -320,6 +320,13 @@ func (c *GoogleClient) get(ctx context.Context, service, target string, query ur
 		return errors.New(service + " refused access. The account may have removed Outpost's permission or reached a usage limit.")
 	case resp.StatusCode == http.StatusNotFound && service == googleCalendarService:
 		return ErrGoogleNotFound
+	case resp.StatusCode == http.StatusNotFound:
+		// Only Google's own NOT_FOUND error says the contact is gone. A bare
+		// 404 from a proxy or a wrong address must not read as a deletion.
+		if readGoogleProblem(resp.Body).Error.Status == "NOT_FOUND" {
+			return ErrGoogleContactGone
+		}
+		return errors.New(service + " answered with HTTP 404.")
 	case resp.StatusCode/100 == 3:
 		return errors.New(service + " answered with an unexpected redirect.")
 	case resp.StatusCode/100 != 2:

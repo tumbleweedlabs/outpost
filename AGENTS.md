@@ -52,8 +52,15 @@ The user is the designer and reviews the work in a running app. A change they as
 ### Testing
 
 - **Tests wait on what they check.** A test waits on an observable event, row, response or SSE message, never on `time.Sleep` or a fixed wall-clock deadline. CI runs on small shared machines, where a sleep that is long enough locally is too short.
+- **Browser scenarios live in their feature's file.** A feature's Chromium scenarios go in that feature's `web/e2e/<feature>.e2e.ts` file, never in a shared file. Add a new feature file when none fits. Playwright runs the files in parallel, and helpers that several files need go in `web/e2e/instance.ts`.
 - **Stress new tests before handoff.** After local verification and before the critic review, run `make check-new-tests BASE=origin/<spec branch>` (`BASE=origin/master` for a one-off ticket, and for the whole spec before its PR opens). It reruns each top-level Go test you added or changed with `go test -race -count=5 -shuffle=on`, and each changed `web/e2e/*.e2e.ts` file with `--repeat-each=3`. Fix any failure, then paste its summary into the review request and the completion report. It finishes at once when no test changed.
+- **Run the interop tests for sync and DAV changes.** A spec that touches sync or DAV server code (`internal/providersync`, `internal/sync`, `internal/dav`) runs `make test-interop` locally before its PR opens, or labels the PR `interop` so GitHub runs it there. Nothing runs these tests on a schedule. `make check-new-tests` never builds the `interop` tag, so it can report PASS for a changed interop test without running it: `make test-interop` is the check for those tests.
 - **A flaky test gets an issue.** When a test fails in CI and passes on a rerun, open a `Flaky test: <package>.<Test>` issue labeled `bug` and `needs-triage` with the failing output and the run link, or comment on the one that exists. Nothing hunts for flaky tests on a schedule, so this report is the only record.
+
+### Per-feature files
+
+- **Isolation cases go in the feature's file.** A new endpoint that takes an ID registers its workspace isolation case in `internal/app/isolation_<feature>_test.go`, through `registerIsolationCases` in that file's `init()`. `TestOpenAPIWorkspaceIDIsolation` fails for an operation with no case, and a second case for the same operation panics.
+- **Feature CSS lives beside the feature.** A feature's rules go in a CSS file next to its module (`web/src/drive/drive.css`), imported by that module, inside the feature's own `components.<feature>` layer. `web/src/styles.css` keeps the design tokens, the base and shell styles, and the layer order.
 
 ### Critic review (once per ticket)
 
