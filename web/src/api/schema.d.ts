@@ -1876,6 +1876,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search synced mail in the authenticated Workspace */
+        get: operations["searchMail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -4167,6 +4184,8 @@ export interface components {
             dav: boolean;
             drive: boolean;
             drive_write: boolean;
+            /** @description True when Email, including Email search, is available. */
+            mail: boolean;
             previews: boolean;
             share_links: boolean;
             soft_quota: boolean;
@@ -4727,6 +4746,48 @@ export interface components {
             created_at: string;
             /** @description Allowed sender identifier (msa_...). */
             id: string;
+        };
+        MailSearchHit: {
+            account_id: string;
+            etag: string;
+            /** @description Matching text from the sender, recipients, attachment names or body. */
+            excerpt?: components["schemas"]["HighlightedText"];
+            folder_id: string;
+            /** @description Display name of the folder that holds the message. */
+            folder_name: string;
+            /** @description Role of that folder, such as inbox, trash or spam, or empty. */
+            folder_role: string;
+            from?: components["schemas"]["MailAddress"];
+            has_attachments: boolean;
+            has_html: boolean;
+            id: string;
+            is_answered: boolean;
+            is_draft: boolean;
+            is_flagged: boolean;
+            is_read: boolean;
+            received_at: string;
+            sent_at?: string;
+            /** Format: int64 */
+            size_bytes: number;
+            snippet: string;
+            subject: string;
+            subject_highlight: components["schemas"]["HighlightedText"];
+            to: components["schemas"]["MailAddress"][] | null;
+            /** Format: int64 */
+            uid: number;
+        };
+        MailSearchResults: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["MailSearchHit"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total matching messages in the authenticated Workspace.
+             */
+            total_count: number;
         };
         MasterKeyBackupOutputBody: {
             auto_generated: boolean;
@@ -18733,6 +18794,126 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    searchMail: {
+        parameters: {
+            query?: {
+                /** @description Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:. */
+                q?: string;
+                /** @description IANA time zone in which before: and after: dates are read. */
+                timezone?: string;
+                /** @description Opaque cursor from the previous page. */
+                cursor?: string;
+                /** @description Maximum results per page (default 25, max 100). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSearchResults"];
+                };
             };
             /** @description Bad Request */
             400: {

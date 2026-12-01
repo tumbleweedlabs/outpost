@@ -12,7 +12,6 @@ import {
   MailOpen,
   Paperclip,
   RefreshCw,
-  Search,
   Settings,
   Star,
 } from 'lucide-react';
@@ -37,6 +36,7 @@ import { useMailShellSlots } from './shell-slots';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
+import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
 import './mail.css';
@@ -111,8 +111,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function MailPage({ userID }: { userID: string }) {
-  const [filter, setFilter] = useState('');
+export function MailPage({ userID, query: filter, onQueryChange: setFilter, openMessageID, onMessageOpened }: { userID: string } & MailSearchLink) {
   const [selection, setSelection] = useState<Selection>({ kind: 'unified', id: 'all_inboxes' });
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
   const [selectionSeq, setSelectionSeq] = useState(0);
@@ -189,20 +188,17 @@ export function MailPage({ userID }: { userID: string }) {
     [messagesQuery.data],
   );
 
-  const query = filter.trim().toLowerCase();
-  const visibleMessages = useMemo(() => {
-    if (!query) return allMessages;
-    return allMessages.filter((msg) => {
-      const sender = formatAddressDisplay(msg.from).toLowerCase();
-      const addr = msg.from?.address?.toLowerCase() ?? '';
-      return (
-        msg.subject.toLowerCase().includes(query) ||
-        sender.includes(query) ||
-        addr.includes(query) ||
-        msg.snippet.toLowerCase().includes(query)
-      );
-    });
-  }, [allMessages, query]);
+  const search = useMailSearch(userID, filter);
+  const visibleMessages = search.active ? search.hits : allMessages;
+
+  // A Command Palette result opens its message through ?message=.
+  useEffect(() => {
+    if (!openMessageID) return;
+    setSelectedMessageID(openMessageID);
+    setSelectionSeq((n) => n + 1);
+    setSourceOpen(false);
+    onMessageOpened();
+  }, [openMessageID, onMessageOpened]);
 
   // In the split layouts on desktop, select the first message once messages load if nothing is selected.
   // Full-width List and narrow screens open on the list instead.
@@ -312,18 +308,7 @@ export function MailPage({ userID }: { userID: string }) {
       pillar={mailPillar}
       sidebar={
         <div className="mail-sidebar" data-testid="mail-sidebar">
-          <label className="filter-field">
-            <Search aria-hidden="true" size={16} />
-            <input
-              id="pillar-filter"
-              data-testid="pillar-filter"
-              type="search"
-              placeholder="Filter messages"
-              aria-label="Filter Mail messages"
-              value={filter}
-              onChange={(event) => setFilter(event.currentTarget.value)}
-            />
-          </label>
+          <MailSearchBox value={filter} onChange={setFilter} />
 
           <nav className="mail-nav-section" aria-label="Unified views">
             <h2 className="mail-nav-heading">Unified</h2>
@@ -438,8 +423,8 @@ export function MailPage({ userID }: { userID: string }) {
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
                 <header className="mail-list-header">
                   <div className="mail-list-title">
-                    <h2>{headingLabel}</h2>
-                    <span className="mail-list-count">{visibleMessages.length}</span>
+                    <h2>{search.active ? 'Search results' : headingLabel}</h2>
+                    <span className="mail-list-count">{search.active ? search.total ?? '' : visibleMessages.length}</span>
                   </div>
                   <MailLayoutPicker
                     prefs={readingLayout}
@@ -473,7 +458,9 @@ export function MailPage({ userID }: { userID: string }) {
                   </div>
                 )}
 
-                {messagesQuery.isPending ? (
+                {search.active ? (
+                  <MailSearchResults search={search} selectedID={selectedSummary?.id ?? null} onSelect={handleSelectMessage} />
+                ) : messagesQuery.isPending ? (
                   <div className="mail-list-empty" role="status">
                     <p>Loading messages…</p>
                   </div>
@@ -483,7 +470,7 @@ export function MailPage({ userID }: { userID: string }) {
                   </div>
                 ) : visibleMessages.length === 0 ? (
                   <div className="mail-list-empty" role="status">
-                    <p>{query ? 'No messages match this filter.' : 'No messages in this folder yet.'}</p>
+                    <p>No messages in this folder yet.</p>
                   </div>
                 ) : (
                   <div className="mail-message-list-scroll">
