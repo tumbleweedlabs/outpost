@@ -9,9 +9,10 @@ import {
 } from './api';
 import { MailAttachments } from './attachments';
 import { InlineReply, ReplyActions } from './compose/reply';
-import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailInvitation } from './invitation';
+import { MailPeople } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import './conversation-reader.css';
 
@@ -294,14 +295,27 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
       </div>
     );
   }
+  const senders = message.from_list?.length ? message.from_list : message.from?.address ? [message.from] : [];
   return (
     <div className="mail-conversation-content">
       <div className="mail-recipient-line">
-        {(message.to?.length ?? 0) > 0 && <span>To {formatAddressList(message.to)}</span>}
+        {senders.length > 0 && <MailPeople userID={userID} label="From" people={senders} />}
+        {(message.to?.length ?? 0) > 0 && (
+          <>
+            {senders.length > 0 && <span aria-hidden="true">·</span>}
+            <MailPeople userID={userID} label="To" people={message.to} />
+          </>
+        )}
         {(message.cc?.length ?? 0) > 0 && (
           <>
             <span aria-hidden="true">·</span>
-            <span>Cc {formatAddressList(message.cc)}</span>
+            <MailPeople userID={userID} label="Cc" people={message.cc} />
+          </>
+        )}
+        {(message.bcc?.length ?? 0) > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <MailPeople userID={userID} label="Bcc" people={message.bcc} />
           </>
         )}
         <span aria-hidden="true">·</span>

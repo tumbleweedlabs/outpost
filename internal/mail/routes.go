@@ -341,6 +341,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerDriveSaveRoutes(deps)
 	registerConversationRoutes(deps)
 	registerSearchRoutes(deps)
+	registerRecipientRoutes(deps)
 	registerSearchRemoteRoutes(deps)
 }
 

@@ -540,6 +540,10 @@
           "occurrence_details": {
             "$ref": "#/components/schemas/Details"
           },
+          "organizer": {
+            "description": "Organizer email address, empty when the event names none.",
+            "type": "string"
+          },
           "other_alarms": {
             "description": "Number of native alarms whose offsets the editor does not change.",
             "format": "int64",
@@ -2249,6 +2253,10 @@
             "type": "string"
           },
           "location": {
+            "type": "string"
+          },
+          "organizer": {
+            "description": "Organizer email address, empty when the event names none.",
             "type": "string"
           },
           "other_alarms": {
@@ -8081,6 +8089,45 @@
         ],
         "type": "object"
       },
+      "RecipientSuggestion": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "Email address.",
+            "type": "string"
+          },
+          "address_book": {
+            "description": "Address Book name when source is contact.",
+            "type": "string"
+          },
+          "address_book_id": {
+            "description": "Address Book identifier when source is contact.",
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "Contact identifier when source is contact.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name, empty when none is known.",
+            "type": "string"
+          },
+          "source": {
+            "description": "contact for a saved Contact, correspondent for someone the User wrote to or heard from.",
+            "enum": [
+              "contact",
+              "correspondent"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "address",
+          "source"
+        ],
+        "type": "object"
+      },
       "RecoveryCodesResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -9676,6 +9723,22 @@
           "status",
           "total_bytes",
           "categories"
+        ],
+        "type": "object"
+      },
+      "SuggestMailRecipientsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Saved Contacts first, then recent correspondents. Each address appears once.",
+            "items": {
+              "$ref": "#/components/schemas/RecipientSuggestion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -32055,6 +32118,169 @@
           }
         ],
         "summary": "List provider presets for connecting a Mail Account",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/recipient-suggestions": {
+      "get": {
+        "operationId": "suggestMailRecipients",
+        "parameters": [
+          {
+            "description": "What the User has typed so far. An empty query suggests nobody.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "What the User has typed so far. An empty query suggests nobody.",
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum suggestions (default 8, max 20).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 8,
+              "description": "Maximum suggestions (default 8, max 20).",
+              "format": "int64",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestMailRecipientsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Suggest recipients from saved Contacts and recent correspondents of the authenticated Workspace",
         "tags": [
           "Mail"
         ]

@@ -33,11 +33,12 @@ import {
   type MailMessageSummary,
 } from './api';
 import { ConversationReader } from './conversation-reader';
-import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { useMailShellSlots } from './shell-slots';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
+import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
@@ -673,19 +674,33 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             </span>
                             <div className="mail-sender-details">
                               <div className="mail-sender-line">
-                                <strong>{formatAddressDisplay(activeMessage.from)}</strong>
-                                {activeMessage.from?.address && (
-                                  <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
+                                {(activeMessage.from_list?.length ?? 0) > 1 ? (
+                                  <MailPeople userID={userID} label="From" people={activeMessage.from_list} />
+                                ) : (
+                                  <>
+                                    <strong>
+                                      <MailPerson userID={userID} person={activeMessage.from ?? {}}>
+                                        {formatAddressDisplay(activeMessage.from)}
+                                      </MailPerson>
+                                    </strong>
+                                    {activeMessage.from?.address && (
+                                      <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
+                                    )}
+                                  </>
                                 )}
                               </div>
                               <div className="mail-recipient-line">
-                                {(activeMessage.to?.length ?? 0) > 0 && (
-                                  <span>To {formatAddressList(activeMessage.to)}</span>
-                                )}
+                                <MailPeople userID={userID} label="To" people={activeMessage.to} />
                                 {(activeMessage.cc?.length ?? 0) > 0 && (
                                   <>
                                     <span aria-hidden="true">·</span>
-                                    <span>Cc {formatAddressList(activeMessage.cc)}</span>
+                                    <MailPeople userID={userID} label="Cc" people={activeMessage.cc} />
+                                  </>
+                                )}
+                                {(activeMessage.bcc?.length ?? 0) > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <MailPeople userID={userID} label="Bcc" people={activeMessage.bcc} />
                                   </>
                                 )}
                                 <span aria-hidden="true">·</span>
