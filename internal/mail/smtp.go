@@ -302,7 +302,7 @@ func smtpAuth(c *smtp.Client, cfg SMTPConnectConfig) error {
 	if err := c.Auth(mech); err != nil {
 		var smtpErr *smtp.SMTPError
 		if errors.As(err, &smtpErr) && smtpErr.Code >= 500 {
-			return ErrSMTPAuthFailed
+			return &smtpAuthError{code: smtpErr.Code}
 		}
 		return err
 	}
