@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import { ActionError, useAction } from '../account/controls';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
-import type { MailAccount } from '../mail/api';
+import { type MailAccount, mailConversationsKey, mailMessagesKey } from '../mail/api';
 import { mailAccountsKey } from './mail';
 import './mail-all-inboxes.css';
 
@@ -29,6 +29,11 @@ export function MailAllInboxesSwitch({ userID, account }: { userID: string; acco
             body: { include_in_all_inboxes: next },
           }),
         );
+        // Drop the cached All Inboxes lists, so Mail never shows the old list
+        // while it loads the new one.
+        for (const queryKey of [mailMessagesKey(userID, { view: 'all_inboxes' }), mailConversationsKey(userID, { view: 'all_inboxes' })]) {
+          client.removeQueries({ queryKey, exact: true });
+        }
       } finally {
         // Reload on success, and on a stale ETag (412) so the next try uses the current one.
         await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
