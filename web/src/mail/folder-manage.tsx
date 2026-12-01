@@ -111,9 +111,12 @@ function NameFolderDialog({
             autoFocus
             required
             maxLength={200}
+            readOnly={mutation.isPending}
             aria-invalid={mutation.isError || undefined}
             aria-describedby={mutation.isError ? errorID : undefined}
             onChange={(e) => {
+              // The name being saved stays as sent until the server answers.
+              if (mutation.isPending) return;
               setName(e.target.value);
               if (state.kind === 'create') retryKey.current = newFolderRetryKey();
               mutation.reset();

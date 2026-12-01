@@ -363,6 +363,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     return actions;
   }, [search.active, actions, visibleRows, checked]);
 
+  // The checked rows, which a folder's menu can move into it when they share
+  // one account.
+  const checkedRows = useMemo(() => visibleRows.filter((row) => checked.has(row.id)), [visibleRows, checked]);
+  const checkedAccountIDs = useMemo(() => [...new Set(checkedRows.map((row) => row.accountID))], [checkedRows]);
+
   /** The checked rows, or the open row when nothing is checked. */
   function actionTargets(): ListRow[] {
     if (checked.ids.size > 0) return visibleRows.filter((row) => checked.has(row.id));
@@ -565,6 +570,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                                 if (dragRows) runAction('move', dragRows, undefined, folder.id);
                                 setDragRows(null);
                               },
+                              checkedCount: checkedAccountIDs.length === 1 ? checkedRows.length : 0,
+                              checkedAccountID: checkedAccountIDs.length === 1 ? checkedAccountIDs[0]! : null,
+                              onMoveChecked: (folder) => runAction('move', checkedRows, undefined, folder.id),
                             }}
                           />
                         )}
