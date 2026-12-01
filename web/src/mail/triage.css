@@ -82,4 +82,19 @@
       min-block-size: 2.75rem;
     }
   }
+
+  /* On a phone the reader's actions take more than one row. Keep Back to
+     list on the first row and put the actions on the rows below it, so a
+     short reading pane never hides the way back. */
+  @media (width < 768px) {
+    .mail-reader-toolbar {
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+
+    .mail-reader-actions {
+      flex-basis: 100%;
+      margin-inline-start: 0;
+    }
+  }
 }

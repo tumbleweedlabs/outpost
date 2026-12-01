@@ -13,7 +13,6 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
-	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -382,37 +381,6 @@ func TestMailTriageMoveFallbackHTTP(t *testing.T) {
 	}
 }
 
-// waitJobRetry waits until a job of kind failed an attempt and is queued to
-// run again, and returns its ID.
-func (s *mailSSEStream) waitJobRetry(t *testing.T, kind string) string {
-	t.Helper()
-	for {
-		select {
-		case <-t.Context().Done():
-			t.Fatalf("test context ended waiting for a %s retry: %v", kind, t.Context().Err())
-		case err := <-s.errCh:
-			t.Fatalf("SSE stream error waiting for a %s retry: %v", kind, err)
-		case frame, ok := <-s.events:
-			if !ok {
-				t.Fatalf("SSE stream closed before a %s retry", kind)
-			}
-			if frame.Event != sse.EventJobUpdated {
-				continue
-			}
-			var ev sse.JobUpdatedEvent
-			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Kind != kind {
-				continue
-			}
-			switch {
-			case ev.Status == "queued" && ev.LastError != nil:
-				return ev.JobID
-			case ev.Status == "succeeded" || ev.Status == "failed" || ev.Status == "cancelled":
-				t.Fatalf("job %s finished %s before it retried", ev.JobID, ev.Status)
-			}
-		}
-	}
-}
-
 // TestMailTriageMoveRetryKeepsOriginal retries a move on a server without
 // MOVE after the destination gained a different message with the same
 // Message-ID. The retry must copy the original, not take that message for
@@ -429,7 +397,7 @@ func TestMailTriageMoveRetryKeepsOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.act(t, map[string]any{"action": "archive", "message_ids": []string{msg.ID}})
-	jobID := a.stream.waitJobRetry(t, mail.KindMoveMessages)
+	jobID := a.stream.waitJobRetry(t, mail.KindMoveMessages).JobID
 
 	// It comes back holding other mail that shares the Message-ID.
 	if err := a.server.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {

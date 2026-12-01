@@ -95,12 +95,13 @@ type Server struct {
 	innerDone chan struct{}
 	proxies   sync.Map // server end of the inner pipe -> *proxy
 
-	mu        sync.RWMutex
-	accounts  map[string]*Account
-	listeners []net.Listener
-	conns     map[net.Conn]struct{}
-	wg        sync.WaitGroup
-	closed    bool
+	mu              sync.RWMutex
+	accounts        map[string]*Account
+	listeners       []net.Listener
+	conns           map[net.Conn]struct{}
+	wg              sync.WaitGroup
+	closed          bool
+	dropAfterAppend map[string]int
 
 	plainAddr    string
 	startTLSAddr string
@@ -190,16 +191,20 @@ func Start(opts Options) (*Server, error) {
 
 	caps := imap.CapSet{
 		imap.CapIMAP4rev1:    {},
-		imap.CapIMAP4rev2:    {},
 		imap.CapIdle:         {},
 		imap.CapMove:         {},
-		imap.CapUIDPlus:      {},
 		imap.CapListExtended: {},
 		imap.CapNamespace:    {},
 		imap.CapStatusSize:   {},
 	}
+	if !opts.DisableUIDPlus {
+		caps[imap.CapUIDPlus] = struct{}{}
+	}
 	if !opts.DisableListStatus {
 		caps[imap.CapListStatus] = struct{}{}
+	}
+	if !opts.DisableListStatus && !opts.DisableUIDPlus {
+		caps[imap.CapIMAP4rev2] = struct{}{}
 	}
 	if opts.specialUse() {
 		caps[imap.CapSpecialUse] = struct{}{}
@@ -841,8 +846,44 @@ func (s *serverSession) List(w *imapserver.ListWriter, ref string, patterns []st
 func (s *serverSession) Status(mailbox string, options *imap.StatusOptions) (*imap.StatusData, error) {
 	return s.inner.Status(mailbox, options)
 }
+
+// DropAfterAppend arms a one-shot fault: the next APPEND to mailbox stores the
+// message in memory, then drops the IMAP connection before replying, simulating
+// a link loss after the server already accepted the draft.
+func (s *Server) DropAfterAppend(mailbox string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dropAfterAppend == nil {
+		s.dropAfterAppend = make(map[string]int)
+	}
+	s.dropAfterAppend[mailbox]++
+}
+
+func (s *Server) consumeDropAfterAppend(mailbox string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dropAfterAppend[mailbox] <= 0 {
+		return false
+	}
+	s.dropAfterAppend[mailbox]--
+	return true
+}
+
 func (s *serverSession) Append(mailbox string, r imap.LiteralReader, options *imap.AppendOptions) (*imap.AppendData, error) {
-	return s.inner.Append(mailbox, r, options)
+	data, err := s.inner.Append(mailbox, r, options)
+	if err != nil {
+		return nil, err
+	}
+	if s.server.consumeDropAfterAppend(mailbox) {
+		if s.proxy != nil {
+			_ = s.proxy.closeClient()
+		}
+		return nil, errors.New("fakemail: connection lost after append")
+	}
+	if s.server.opts.DisableUIDPlus {
+		return &imap.AppendData{}, nil
+	}
+	return data, nil
 }
 func (s *serverSession) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 	return s.inner.Poll(w, allowExpunge)
@@ -857,6 +898,9 @@ func (s *serverSession) Unselect() error {
 	return nil
 }
 func (s *serverSession) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error {
+	if uids != nil && s.server.opts.DisableUIDPlus {
+		return &imap.Error{Type: imap.StatusResponseTypeBad, Text: "UIDPLUS not supported"}
+	}
 	return s.inner.Expunge(w, uids)
 }
 func (s *serverSession) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
