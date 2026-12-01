@@ -26,10 +26,27 @@ type mailDraftBody struct {
 	Bcc       []MailAddress `json:"bcc,omitempty" maxItems:"500"`
 	Subject   string        `json:"subject,omitempty" maxLength:"998"`
 	BodyHTML  string        `json:"body_html,omitempty" doc:"The composer's HTML. The server cleans it when the message is sent."`
+	QuoteHTML string        `json:"quote_html,omitempty" doc:"The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it."`
+
+	SourceMessageID string `json:"source_message_id,omitempty" maxLength:"64" doc:"Creating a reply or forward: the message it answers (msg_...), from the reply seed. The server sets In-Reply-To and References from it. Ignored on update."`
+	SourceKind      string `json:"source_kind,omitempty" enum:"reply,reply_all,forward" doc:"Creating a reply or forward: which one. Ignored on update."`
 }
 
 func (b mailDraftBody) params() DraftParams {
-	return DraftParams{AccountID: b.AccountID, To: b.To, Cc: b.Cc, Bcc: b.Bcc, Subject: b.Subject, BodyHTML: b.BodyHTML}
+	return DraftParams{
+		AccountID: b.AccountID, To: b.To, Cc: b.Cc, Bcc: b.Bcc, Subject: b.Subject, BodyHTML: b.BodyHTML,
+		QuoteHTML: b.QuoteHTML, SourceMessageID: b.SourceMessageID, SourceKind: b.SourceKind,
+	}
+}
+
+type mailReplySeedInput struct {
+	ID   string `path:"id" doc:"Message identifier (msg_...)."`
+	Kind string `query:"kind" required:"true" enum:"reply,reply_all,forward" doc:"Reply to the sender, reply to everyone, or forward."`
+}
+
+type mailReplySeedOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         MailReplySeed
 }
 
 type createMailDraftInput struct {
@@ -253,6 +270,21 @@ func registerComposeRoutes(deps RouteDeps) {
 			return nil, mapComposeError(ctx, deps, err)
 		}
 		return &mailOutboxOutput{Location: mailOutboxPath + "/" + o.ID, ETag: o.ETag, CacheControl: privateNoStore, Body: o}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"getMailReplySeed", http.MethodGet, mailMessagesPath+"/{id}/reply-seed",
+		"What a reply, reply all or forward of a message starts with: its account, recipients, subject and quoted original",
+	), func(ctx context.Context, in *mailReplySeedInput) (*mailReplySeedOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		seed, err := svc.ReplySeed(ctx, principal.WorkspaceID, in.ID, in.Kind)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailReplySeedOutput{CacheControl: privateNoStore, Body: seed}, nil
 	})
 
 	huma.Register(deps.AuthedAPI, mailOperation(

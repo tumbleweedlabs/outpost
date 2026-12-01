@@ -124,30 +124,35 @@ func (q *Queries) ClearOutboxRemoteDraft(ctx context.Context, arg ClearOutboxRem
 const createMailDraft = `-- name: CreateMailDraft :one
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    body_text, snippet, in_reply_to, references_json, version, created_at, updated_at
+    body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
+    version, created_at, updated_at
 ) VALUES (
     ?1, ?2, ?3,
     ?4, ?5, ?6, ?7, ?8,
-    ?9, ?10, ?11, ?12, 1, ?13, ?14
+    ?9, ?10, ?11, ?12,
+    ?13, ?14, ?15, 1, ?16, ?17
 )
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
 
 type CreateMailDraftParams struct {
-	ID             string `json:"id"`
-	WorkspaceID    string `json:"workspace_id"`
-	MailAccountID  string `json:"mail_account_id"`
-	ToJson         string `json:"to_json"`
-	CcJson         string `json:"cc_json"`
-	BccJson        string `json:"bcc_json"`
-	Subject        string `json:"subject"`
-	BodyHtml       string `json:"body_html"`
-	BodyText       string `json:"body_text"`
-	Snippet        string `json:"snippet"`
-	InReplyTo      string `json:"in_reply_to"`
-	ReferencesJson string `json:"references_json"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	ToJson          string `json:"to_json"`
+	CcJson          string `json:"cc_json"`
+	BccJson         string `json:"bcc_json"`
+	Subject         string `json:"subject"`
+	BodyHtml        string `json:"body_html"`
+	BodyText        string `json:"body_text"`
+	Snippet         string `json:"snippet"`
+	InReplyTo       string `json:"in_reply_to"`
+	ReferencesJson  string `json:"references_json"`
+	SourceMessageID string `json:"source_message_id"`
+	SourceKind      string `json:"source_kind"`
+	QuoteHtml       string `json:"quote_html"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 func (q *Queries) CreateMailDraft(ctx context.Context, arg CreateMailDraftParams) (MailDraft, error) {
@@ -164,6 +169,9 @@ func (q *Queries) CreateMailDraft(ctx context.Context, arg CreateMailDraftParams
 		arg.Snippet,
 		arg.InReplyTo,
 		arg.ReferencesJson,
+		arg.SourceMessageID,
+		arg.SourceKind,
+		arg.QuoteHtml,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -182,6 +190,9 @@ func (q *Queries) CreateMailDraft(ctx context.Context, arg CreateMailDraftParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,
@@ -209,7 +220,7 @@ INSERT INTO mail_drafts (
     1, ?13, ?14, ?15, ?16, ?17,
     1, ?18, ?19
 )
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
 
 type CreateMailDraftFromRemoteParams struct {
@@ -271,6 +282,9 @@ func (q *Queries) CreateMailDraftFromRemote(ctx context.Context, arg CreateMailD
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,
@@ -616,7 +630,7 @@ func (q *Queries) EnqueueMailDraftRemoteDelete(ctx context.Context, arg EnqueueM
 }
 
 const findMailDraftByRemoteUID = `-- name: FindMailDraftByRemoteUID :one
-SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 FROM mail_drafts
 WHERE workspace_id = ?1
   AND remote_account_id = ?2
@@ -657,6 +671,9 @@ func (q *Queries) FindMailDraftByRemoteUID(ctx context.Context, arg FindMailDraf
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,
@@ -719,7 +736,7 @@ func (q *Queries) GetLatestMailOutboxForDraft(ctx context.Context, arg GetLatest
 }
 
 const getMailDraft = `-- name: GetMailDraft :one
-SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 FROM mail_drafts
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -746,6 +763,9 @@ func (q *Queries) GetMailDraft(ctx context.Context, arg GetMailDraftParams) (Mai
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,
@@ -897,7 +917,7 @@ func (q *Queries) ListMailDraftRemoteDeletesForAccount(ctx context.Context, arg 
 }
 
 const listMailDrafts = `-- name: ListMailDrafts :many
-SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 FROM mail_drafts
 WHERE workspace_id = ?1
 ORDER BY updated_at DESC, id DESC
@@ -932,6 +952,9 @@ func (q *Queries) ListMailDrafts(ctx context.Context, arg ListMailDraftsParams) 
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SourceMessageID,
+			&i.SourceKind,
+			&i.QuoteHtml,
 			&i.BodyText,
 			&i.Snippet,
 			&i.SyncedVersion,
@@ -1194,7 +1217,7 @@ SET synced_version = ?1,
         WHEN pending_sync_version = ?1 OR pending_sync_message_id = ?6 THEN ''
         ELSE pending_sync_message_id END
 WHERE workspace_id = ?7 AND id = ?8
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
 
 type RecordMailDraftSyncedParams struct {
@@ -1234,6 +1257,9 @@ func (q *Queries) RecordMailDraftSynced(ctx context.Context, arg RecordMailDraft
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,
@@ -1302,7 +1328,7 @@ func (q *Queries) RequeueFailedMailOutbox(ctx context.Context, arg RequeueFailed
 const restoreMailDraft = `-- name: RestoreMailDraft :one
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    body_text, snippet, in_reply_to, references_json,
+    body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
     synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id,
     pending_sync_message_id, version, created_at, updated_at
 ) VALUES (
@@ -1311,9 +1337,10 @@ INSERT INTO mail_drafts (
     ?9, ?10, ?11, ?12,
     ?13, ?14, ?15,
     ?16, ?17, ?18,
-    ?19, ?20, ?21, ?22
+    ?19, ?20, ?21,
+    ?22, ?23, ?24, ?25
 )
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
 
 type RestoreMailDraftParams struct {
@@ -1329,6 +1356,9 @@ type RestoreMailDraftParams struct {
 	Snippet              string `json:"snippet"`
 	InReplyTo            string `json:"in_reply_to"`
 	ReferencesJson       string `json:"references_json"`
+	SourceMessageID      string `json:"source_message_id"`
+	SourceKind           string `json:"source_kind"`
+	QuoteHtml            string `json:"quote_html"`
 	SyncedVersion        int64  `json:"synced_version"`
 	RemoteAccountID      string `json:"remote_account_id"`
 	RemoteFolderName     string `json:"remote_folder_name"`
@@ -1358,6 +1388,9 @@ func (q *Queries) RestoreMailDraft(ctx context.Context, arg RestoreMailDraftPara
 		arg.Snippet,
 		arg.InReplyTo,
 		arg.ReferencesJson,
+		arg.SourceMessageID,
+		arg.SourceKind,
+		arg.QuoteHtml,
 		arg.SyncedVersion,
 		arg.RemoteAccountID,
 		arg.RemoteFolderName,
@@ -1384,6 +1417,9 @@ func (q *Queries) RestoreMailDraft(ctx context.Context, arg RestoreMailDraftPara
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,
@@ -1524,12 +1560,13 @@ SET mail_account_id = ?1,
     body_html = ?6,
     body_text = ?7,
     snippet = ?8,
+    quote_html = ?9,
     version = version + 1,
-    updated_at = ?9
-WHERE workspace_id = ?10
-  AND id = ?11
-  AND version = ?12
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
+    updated_at = ?10
+WHERE workspace_id = ?11
+  AND id = ?12
+  AND version = ?13
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
 
 type UpdateMailDraftParams struct {
@@ -1541,6 +1578,7 @@ type UpdateMailDraftParams struct {
 	BodyHtml      string `json:"body_html"`
 	BodyText      string `json:"body_text"`
 	Snippet       string `json:"snippet"`
+	QuoteHtml     string `json:"quote_html"`
 	UpdatedAt     string `json:"updated_at"`
 	WorkspaceID   string `json:"workspace_id"`
 	ID            string `json:"id"`
@@ -1557,6 +1595,7 @@ func (q *Queries) UpdateMailDraft(ctx context.Context, arg UpdateMailDraftParams
 		arg.BodyHtml,
 		arg.BodyText,
 		arg.Snippet,
+		arg.QuoteHtml,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,
@@ -1577,6 +1616,9 @@ func (q *Queries) UpdateMailDraft(ctx context.Context, arg UpdateMailDraftParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 		&i.BodyText,
 		&i.Snippet,
 		&i.SyncedVersion,

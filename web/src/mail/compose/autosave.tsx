@@ -17,42 +17,73 @@ function isConflict(error: unknown): error is APIError {
   return error instanceof APIError && (error.status === 412 || error.status === 404);
 }
 
+// The stored draft behind one open message. It lives outside the sheet so an
+// inline reply that moves to the docked sheet keeps writing the same draft,
+// and keeps a conflict or a discard it already had.
+interface DraftKeeper {
+  ref: DraftRef | null;
+  savedFields: string;
+  // The fields the message opened with. A reply nobody touched is never
+  // stored, just like an empty new message.
+  openedWith: string;
+  queue: Promise<unknown>;
+  state: SaveState;
+  // Set once the User discards, so a save already waiting in the queue or on
+  // the autosave timer never stores the draft again.
+  discarded: boolean;
+}
+
+const keepers = new Map<number, DraftKeeper>();
+
 // useDraft keeps one stored draft in step with the sheet. Saves run one at a
-// time, a save with nothing new is skipped, and an untouched new message is
-// never stored. Besides the set moments (closing, minimizing, popping out,
-// opening another message, leaving the tab, sending), the draft saves itself
-// every autosaveDelayMs while it is being changed.
+// time, a save with nothing new is skipped, and an untouched message is never
+// stored. Besides the set moments (closing, minimizing, popping out, opening
+// another message, leaving the tab, sending), the draft saves itself every
+// autosaveDelayMs while it is being changed.
 //
 // Every save carries the version it last saw. When another tab or device
 // saved in between, the save fails instead of overwriting, and the sheet asks
 // which copy to keep.
-export function useDraft(initial: DraftRef | undefined, initialFields: ComposeFields) {
-  const ref = useRef<DraftRef | null>(initial ?? null);
-  const [savedAtOpen] = useState(() => (initial ? JSON.stringify(initialFields) : ''));
-  const savedFields = useRef(savedAtOpen);
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const [state, setState] = useState<SaveState>({ kind: 'idle' });
-  const conflicted = useRef(false);
-  // Set once the User discards, so a save already waiting in the queue or on
-  // the autosave timer never stores the draft again.
-  const discarded = useRef(false);
+export function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields) {
+  const [keeper] = useState(() => {
+    const existing = keepers.get(sessionKey);
+    if (existing) return existing;
+    const opened = JSON.stringify(initialFields);
+    const created: DraftKeeper = {
+      ref: initial ?? null,
+      savedFields: initial ? opened : '',
+      openedWith: opened,
+      queue: Promise.resolve(),
+      state: { kind: 'idle' },
+      discarded: false,
+    };
+    // Only the newest message needs its keeper; older ones are closed.
+    keepers.clear();
+    keepers.set(sessionKey, created);
+    return created;
+  });
+  const [state, setShownState] = useState<SaveState>(keeper.state);
+  const setState = useCallback((next: SaveState) => {
+    keeper.state = next;
+    setShownState(next);
+  }, [keeper]);
 
   const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
     const run = async () => {
-      if (discarded.current) return null;
+      if (keeper.discarded) return null;
       const snapshot = JSON.stringify(fields);
-      if (ref.current && snapshot === savedFields.current) return ref.current;
-      if (!fields.accountID || (!ref.current && !force && isBlank(fields))) return ref.current;
+      if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
+      const untouched = isBlank(fields) || snapshot === keeper.openedWith;
+      if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
       setState({ kind: 'saving' });
       try {
-        const draft = await saveDraft(ref.current, fields);
-        ref.current = { id: draft.id, etag: draft.etag };
-        savedFields.current = snapshot;
+        const draft = await saveDraft(keeper.ref, fields);
+        keeper.ref = { id: draft.id, etag: draft.etag };
+        keeper.savedFields = snapshot;
         setState({ kind: 'saved' });
-        return ref.current;
+        return keeper.ref;
       } catch (error) {
-        if (ref.current && isConflict(error)) {
-          conflicted.current = true;
+        if (keeper.ref && isConflict(error)) {
           setState({ kind: 'conflict', gone: error.status === 404 });
           throw new Error(error.status === 404
             ? 'This draft was sent or deleted somewhere else.'
@@ -62,64 +93,68 @@ export function useDraft(initial: DraftRef | undefined, initialFields: ComposeFi
         throw error;
       }
     };
-    const next = queue.current.then(run, run);
-    queue.current = next.catch(() => undefined);
+    const next = keeper.queue.then(run, run);
+    keeper.queue = next.catch(() => undefined);
     return next;
-  }, []);
+  }, [keeper, setState]);
 
   // autosave is the timed save. It never runs while a conflict waits for the
   // User.
   const autosave = useCallback((fields: ComposeFields) => {
-    if (conflicted.current) return;
+    if (keeper.state.kind === 'conflict') return;
     void save(fields).catch(() => undefined);
-  }, [save]);
+  }, [keeper, save]);
 
   const discard = useCallback(async () => {
-    discarded.current = true;
+    keeper.discarded = true;
     try {
-      await queue.current;
-      if (ref.current) await deleteDraft(ref.current);
+      await keeper.queue;
+      if (keeper.ref) await deleteDraft(keeper.ref);
     } catch (error) {
-      discarded.current = false; // the sheet stays open, so saving resumes
+      keeper.discarded = false; // the sheet stays open, so saving resumes
       throw error;
     }
-    ref.current = null;
-  }, []);
+    keeper.ref = null;
+  }, [keeper]);
 
   // keepMine saves the sheet's copy over the newer one, after the User chose
   // to. A draft deleted elsewhere is stored again as a new draft.
   const keepMine = useCallback(async (fields: ComposeFields) => {
-    await queue.current;
-    if (state.kind === 'conflict' && state.gone) {
-      ref.current = null;
-    } else if (ref.current) {
+    await keeper.queue;
+    if (keeper.state.kind === 'conflict' && keeper.state.gone) {
+      keeper.ref = null;
+    } else if (keeper.ref) {
       try {
-        const theirs = await getDraft(ref.current.id);
-        ref.current = { id: theirs.id, etag: theirs.etag };
+        const theirs = await getDraft(keeper.ref.id);
+        keeper.ref = { id: theirs.id, etag: theirs.etag };
       } catch (error) {
-        if (error instanceof APIError && error.status === 404) ref.current = null;
+        if (error instanceof APIError && error.status === 404) keeper.ref = null;
         else throw error;
       }
     }
-    savedFields.current = '';
-    conflicted.current = false;
+    keeper.savedFields = '';
+    setState({ kind: 'idle' });
     return save(fields, true);
-  }, [save, state]);
+  }, [keeper, save, setState]);
 
   // loadTheirs drops the sheet's copy and returns the stored one.
   const loadTheirs = useCallback(async (): Promise<ComposeFields | null> => {
-    await queue.current;
-    if (!ref.current) return null;
-    const theirs = await getDraft(ref.current.id);
+    await keeper.queue;
+    if (!keeper.ref) return null;
+    const theirs = await getDraft(keeper.ref.id);
     const fields = fieldsFromDraft(theirs);
-    ref.current = { id: theirs.id, etag: theirs.etag };
-    savedFields.current = JSON.stringify(fields);
-    conflicted.current = false;
+    keeper.ref = { id: theirs.id, etag: theirs.etag };
+    keeper.savedFields = JSON.stringify(fields);
     setState({ kind: 'saved' });
     return fields;
-  }, []);
+  }, [keeper, setState]);
 
-  return useMemo(() => ({ save, autosave, discard, keepMine, loadTheirs, state }), [save, autosave, discard, keepMine, loadTheirs, state]);
+  const currentRef = useCallback(() => keeper.ref, [keeper]);
+
+  return useMemo(
+    () => ({ save, autosave, discard, keepMine, loadTheirs, currentRef, state }),
+    [save, autosave, discard, keepMine, loadTheirs, currentRef, state],
+  );
 }
 
 // useAutosave saves `fields` autosaveDelayMs after the first change, and

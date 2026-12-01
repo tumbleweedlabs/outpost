@@ -2,6 +2,7 @@ package fakemail_test
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -389,4 +390,72 @@ func allUIDs() imap.UIDSet {
 	var set imap.UIDSet
 	set.AddRange(1, 0)
 	return set
+}
+
+// A server that searches US-ASCII only refuses CHARSET UTF-8 with
+// BADCHARSET but still answers plain searches; the default server searches
+// non-ASCII text.
+func TestFakeIMAPSearchCharsets(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		opts      fakemail.Options
+		wantUTF8  bool
+		wantCaps  bool
+		wantMatch int
+	}{
+		{"UTF-8 search", fakemail.Options{}, true, true, 1},
+		{"US-ASCII only", fakemail.Options{DisableUTF8Search: true}, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, acct := startExtServer(t, tc.opts)
+			uid, err := acct.DeliverMessage("INBOX", fakemail.SeedMessage{Subject: "Café trail", Body: "Meet at the café"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, acct, "INBOX", "Other")
+
+			conn, err := net.Dial("tcp", srv.PlainAddr())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			client := imapclient.New(conn, nil)
+			t.Cleanup(func() { _ = client.Close() })
+			if err := client.Login("carol@example.test", "pw").Wait(); err != nil {
+				t.Fatalf("Login: %v", err)
+			}
+			if got := client.Caps().Has(imap.CapIMAP4rev2); got != tc.wantCaps {
+				t.Fatalf("IMAP4rev2 advertised = %v, want %v", got, tc.wantCaps)
+			}
+			if _, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+				t.Fatalf("Examine: %v", err)
+			}
+			ascii, err := client.UIDSearch(&imap.SearchCriteria{Text: []string{"trail"}}, nil).Wait()
+			if err != nil {
+				t.Fatalf("ASCII search: %v", err)
+			}
+			if got := ascii.AllUIDs(); len(got) != 1 || got[0] != uid {
+				t.Fatalf("ASCII search = %v, want [%d]", got, uid)
+			}
+			utf8, err := client.UIDSearch(&imap.SearchCriteria{Text: []string{"café"}}, nil).Wait()
+			if !tc.wantUTF8 {
+				var imapErr *imap.Error
+				if !errors.As(err, &imapErr) || imapErr.Code != imap.ResponseCodeBadCharset {
+					t.Fatalf("UTF-8 search err = %v, want NO [BADCHARSET]", err)
+				}
+				// The connection still works after the refusal.
+				if _, err := client.UIDSearch(&imap.SearchCriteria{Text: []string{"trail"}}, nil).Wait(); err != nil {
+					t.Fatalf("search after BADCHARSET: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("UTF-8 search: %v", err)
+			}
+			if got := utf8.AllUIDs(); len(got) != tc.wantMatch || got[0] != uid {
+				t.Fatalf("UTF-8 search = %v, want [%d]", got, uid)
+			}
+		})
+	}
 }

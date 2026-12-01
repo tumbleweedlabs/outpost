@@ -1,7 +1,22 @@
 import { create } from 'zustand';
-import { fieldsFromDraft, getDraft, type DraftRef } from './drafts';
+import { fieldsFromDraft, getDraft, type DraftRef, type MailDraft } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
+
+// Where the open message shows: the docked sheet in the corner, or inline at
+// the top of the conversation it answers.
+export type ComposePlacement = 'docked' | 'inline';
+
+export type ReplyKind = 'reply' | 'reply_all' | 'forward';
+
+// The message a reply or forward answers. The server reads it to set the
+// threading headers, so the client never sends them itself.
+export interface ReplySource {
+  messageID: string;
+  kind: ReplyKind;
+  // The conversation the reply opens in, while it is inline.
+  threadID: string;
+}
 
 // What a caller hands the composer when it opens. Reply and forward fill the
 // recipients, subject, quoted body and threading headers; a new message
@@ -13,8 +28,43 @@ export interface ComposeSeed {
   bcc?: string[];
   subject?: string;
   bodyHTML?: string;
+  // The original message, quoted below the reply until the user quotes it
+  // inline or removes it.
+  quoteHTML?: string;
+  reply?: ReplySource;
   // The stored draft these fields came from, when reopening one.
   draft?: DraftRef;
+}
+
+// Where a reply was sent from, so Undo or reopening a failed send puts it
+// back in the same place when the user is still on that conversation.
+export interface ReplyOrigin {
+  placement: ComposePlacement;
+  threadID: string;
+}
+
+// Inline reply hosts currently on screen, counted per thread/message ID so
+// Undo and error reopen put an inline reply back in place only while its
+// conversation is still open.
+const inlineHosts = new Map<string, number>();
+
+export function registerInlineHost(threadID: string) {
+  inlineHosts.set(threadID, (inlineHosts.get(threadID) ?? 0) + 1);
+  return () => {
+    const next = (inlineHosts.get(threadID) ?? 1) - 1;
+    if (next <= 0) inlineHosts.delete(threadID);
+    else inlineHosts.set(threadID, next);
+  };
+}
+
+export function hasInlineHost(threadID: string): boolean {
+  return threadID !== '' && (inlineHosts.get(threadID) ?? 0) > 0;
+}
+
+export function placementFor(origin?: ReplyOrigin): ComposePlacement {
+  return origin?.placement === 'inline' && hasInlineHost(origin.threadID)
+    ? 'inline'
+    : 'docked';
 }
 
 // What the send toast shows: a send still on its way to the server (Undo
@@ -23,9 +73,9 @@ export interface ComposeSeed {
 // `since` is when the send began in this tab, so the Undo countdown never
 // outlasts the server's hold.
 export type SendNotice =
-  | { kind: 'submitting'; sendID: string; undo: boolean }
-  | { kind: 'outbox'; outboxID: string; since?: number }
-  | { kind: 'error'; text: string; seed: ComposeSeed };
+  | { kind: 'submitting'; sendID: string; undo: boolean; origin?: ReplyOrigin }
+  | { kind: 'outbox'; outboxID: string; since?: number; origin?: ReplyOrigin }
+  | { kind: 'error'; text: string; seed: ComposeSeed; origin?: ReplyOrigin };
 
 // The sends Undo was pressed on before the server answered. A send checks
 // for its own ID, so a newer send's toast never takes back an older one, and
@@ -49,6 +99,7 @@ export interface ComposeSession {
   // Changes every time a new message opens, so the sheet remounts cleanly.
   key: number;
   seed: ComposeSeed;
+  placement: ComposePlacement;
 }
 
 interface ComposeState {
@@ -59,7 +110,12 @@ interface ComposeState {
   flush: (() => Promise<void>) | null;
   // The last send, followed by the toast until it is delivered.
   sending: SendNotice | null;
-  open: (seed?: ComposeSeed) => Promise<void>;
+  // Returns true if the new message opened, false if saving the currently
+  // open draft failed so the old composer stayed open.
+  open: (seed?: ComposeSeed, placement?: ComposePlacement) => Promise<boolean>;
+  // Moves an inline reply to the docked sheet, carrying what was typed, when
+  // the user leaves its conversation.
+  dock: (key: number, seed: ComposeSeed) => void;
   // Closes the sheet for session `key` only, so a send that finishes after
   // another message opened never closes the newer one.
   close: (key: number) => void;
@@ -75,7 +131,7 @@ export const useCompose = create<ComposeState>((set, get) => ({
   view: 'docked',
   flush: null,
   sending: null,
-  open: async (seed = {}) => {
+  open: async (seed = {}, placement = 'docked') => {
     const { session, flush } = get();
     if (session && flush) {
       // Only one message is open at a time: store the open one first. When
@@ -84,10 +140,26 @@ export const useCompose = create<ComposeState>((set, get) => ({
         await flush();
       } catch {
         set({ view: 'docked' });
-        return;
+        return false;
       }
     }
-    set({ session: { key: ++nextKey, seed }, view: 'docked', flush: null });
+    // Re-check whether the inline host is still on screen after awaiting
+    // flush(), so leaving the conversation mid-save never opens a hidden sheet.
+    const resolvedPlacement: ComposePlacement =
+      placement === 'inline' && seed.reply?.threadID && hasInlineHost(seed.reply.threadID)
+        ? 'inline'
+        : 'docked';
+    const resolvedSeed: ComposeSeed =
+      resolvedPlacement === 'docked' && seed.reply?.threadID
+        ? { ...seed, reply: { ...seed.reply, threadID: '' } }
+        : seed;
+    set({ session: { key: ++nextKey, seed: resolvedSeed, placement: resolvedPlacement }, view: 'docked', flush: null });
+    return true;
+  },
+  dock: (key, seed) => {
+    const { session } = get();
+    if (session?.key !== key || session.placement === 'docked') return;
+    set({ session: { key, seed, placement: 'docked' }, view: 'docked' });
   },
   close: (key) => {
     if (get().session?.key === key) set({ session: null, view: 'docked', flush: null });
@@ -98,15 +170,33 @@ export const useCompose = create<ComposeState>((set, get) => ({
 }));
 
 // openCompose is the one entry point other screens use: Mail's Compose
-// button, the C shortcut, and later reply and forward.
-export function openCompose(seed?: ComposeSeed) {
-  return useCompose.getState().open(seed);
+// button, the C shortcut, and reply and forward (inline).
+export function openCompose(seed?: ComposeSeed, placement?: ComposePlacement) {
+  return useCompose.getState().open(seed, placement);
+}
+
+// seedFromDraft reopens a stored draft with everything it holds, including
+// the message it answers.
+export function seedFromDraft(draft: MailDraft, threadID = ''): ComposeSeed {
+  const { source, ...fields } = fieldsFromDraft(draft);
+  return {
+    ...fields,
+    reply: source ? { messageID: source.messageID, kind: source.kind, threadID } : undefined,
+    draft: { id: draft.id, etag: draft.etag },
+  };
+}
+
+// reopenDraft opens a restored or saved draft as the same reply (inline when
+// its conversation is still on screen, docked otherwise).
+export function reopenDraft(draft: MailDraft, origin?: ReplyOrigin) {
+  const placement = placementFor(origin);
+  const threadID = placement === 'inline' ? origin!.threadID : '';
+  return openCompose(seedFromDraft(draft, threadID), placement);
 }
 
 // openDraft reopens a stored draft in the docked sheet.
 export async function openDraft(id: string) {
-  const draft = await getDraft(id);
-  return openCompose({ ...fieldsFromDraft(draft), draft: { id: draft.id, etag: draft.etag } });
+  return openCompose(seedFromDraft(await getDraft(id)));
 }
 
 // A popped-out window tells the tab that opened it when it sends, so the

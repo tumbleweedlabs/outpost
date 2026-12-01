@@ -40,6 +40,11 @@ type OutgoingMessage struct {
 	// InReplyTo and References thread a reply or forward (later tickets).
 	InReplyTo  string
 	References []string
+	// Calendar is an iCalendar object sent as a text/calendar part after
+	// the text and HTML, with CalendarMethod (such as REPLY) as its method
+	// parameter, so the recipient's calendar reads it (iMIP, RFC 6047).
+	Calendar       []byte
+	CalendarMethod string
 }
 
 // BuiltMessage is a message ready to hand to SMTP and to append to Sent.
@@ -213,6 +218,11 @@ func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 			return BuiltMessage{}, err
 		}
 	}
+	if len(m.Calendar) > 0 {
+		if err := writeCalendarPart(w, m.Calendar, m.CalendarMethod); err != nil {
+			return BuiltMessage{}, err
+		}
+	}
 	if err := w.Close(); err != nil {
 		return BuiltMessage{}, err
 	}
@@ -229,8 +239,23 @@ func toGoAddresses(in []MailAddress) []*gomail.Address {
 
 func checkMsgID(v string) error {
 	at := strings.IndexByte(v, '@')
-	if at <= 0 || at == len(v)-1 || len(v) > 250 ||
-		strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("<>()[]\\,;:\"", r) }) {
+	if at <= 0 || at == len(v)-1 || len(v) > 250 {
+		return fmt.Errorf("%w: bad message ID %q", ErrInvalidCompose, v)
+	}
+	left, right := v[:at], v[at+1:]
+	// RFC 5322 §3.6.4 allows a bracketed domain literal (no-fold-literal),
+	// e.g. <message@[192.0.2.1]> or <id@[IPv6:2001:db8::1]>.
+	if strings.HasPrefix(right, "[") && strings.HasSuffix(right, "]") {
+		inner := right[1 : len(right)-1]
+		if len(inner) == 0 || strings.ContainsFunc(inner, func(r rune) bool {
+			return r <= ' ' || r >= 0x7f || strings.ContainsRune("<>[]\\@", r)
+		}) {
+			return fmt.Errorf("%w: bad message ID %q", ErrInvalidCompose, v)
+		}
+		right = ""
+	}
+	invalid := func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("<>()[]\\,;:\"@", r) }
+	if strings.ContainsFunc(left, invalid) || strings.ContainsFunc(right, invalid) {
 		return fmt.Errorf("%w: bad message ID %q", ErrInvalidCompose, v)
 	}
 	return nil
@@ -250,4 +275,24 @@ func newMessageID(from string) string {
 	var b [20]byte
 	_, _ = rand.Read(b[:])
 	return strings.ToLower(messageIDEncoding.EncodeToString(b[:])) + "@" + domain
+}
+
+// writeCalendarPart adds the iMIP text/calendar part. The iCalendar bytes
+// already use CRLF line ends.
+func writeCalendarPart(w *gomail.InlineWriter, calendar []byte, method string) error {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" || strings.ContainsFunc(method, func(r rune) bool { return r < 'A' || r > 'Z' }) {
+		return fmt.Errorf("%w: invalid calendar method", ErrInvalidCompose)
+	}
+	var ph gomail.InlineHeader
+	ph.SetContentType("text/calendar", map[string]string{"charset": "utf-8", "method": method})
+	ph.Set("Content-Transfer-Encoding", "quoted-printable")
+	pw, err := w.CreatePart(ph)
+	if err != nil {
+		return err
+	}
+	if _, err := pw.Write(calendar); err != nil {
+		return err
+	}
+	return pw.Close()
 }

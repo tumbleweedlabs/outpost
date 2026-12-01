@@ -28,15 +28,27 @@ func calendarAccountAddress(ctx context.Context, q *sqlcgen.Queries, workspaceID
 // when the account is not invited.
 func eventParticipation(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.CalendarEvent) (string, error) {
 	address, err := calendarAccountAddress(ctx, q, row.WorkspaceID, row.CalendarID)
-	if err != nil || address == "" {
+	if err != nil {
 		return "", err
+	}
+	if address == "" {
+		// A local copy saved from an email invitation answers as the
+		// address it was invited as.
+		invited, err := q.GetCalendarEventInvitation(ctx, sqlcgen.GetCalendarEventInvitationParams{WorkspaceID: row.WorkspaceID, EventID: row.ID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		address = invited.AttendeeAddress
 	}
 	return calendar.Participation(row.Ical, address), nil
 }
 
 func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 	op := calendarOperation("respondToCalendarEvent", http.MethodPost, eventsPath+"/{id}/response",
-		"Answer an invitation as the synced Calendar's account, for the whole series")
+		"Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series")
 	huma.Register(api, op, func(ctx context.Context, in *struct {
 		CalendarConditional
 		Body struct {
@@ -58,19 +70,29 @@ func registerCalendarEventResponse(api huma.API, deps Dependencies) {
 			if err != nil {
 				return nil, err
 			}
+			var result sqlcgen.CalendarEvent
 			if address == "" {
-				return nil, NewProblem(409, "not_invited", "Only invitations on a synced Calendar can be answered.")
-			}
-			payload, err := calendar.Respond(row.Ical, address, in.Body.Status)
-			if errors.Is(err, calendar.ErrNotInvited) {
-				return nil, NewProblem(409, "not_invited", "This Calendar's account is not invited to the event.")
-			}
-			if err != nil {
-				return nil, calendarFieldsError(err)
-			}
-			result, err := replaceCalendarEventTx(ctx, deps, q, row, row.CalendarID, payload)
-			if err != nil {
-				return nil, err
+				// An email invitation saved to a local Calendar: the
+				// answer is emailed to the organizer.
+				var invited bool
+				result, address, invited, err = localInvitationAnswer(ctx, deps, q, row, in.Body.Status)
+				if err != nil {
+					return nil, err
+				}
+				if !invited {
+					return nil, NewProblem(409, "not_invited", "Only invitations on a synced Calendar or received by email can be answered.")
+				}
+			} else {
+				payload, err := calendar.Respond(row.Ical, address, in.Body.Status)
+				if errors.Is(err, calendar.ErrNotInvited) {
+					return nil, NewProblem(409, "not_invited", "This Calendar's account is not invited to the event.")
+				}
+				if err != nil {
+					return nil, calendarFieldsError(err)
+				}
+				if result, err = replaceCalendarEventTx(ctx, deps, q, row, row.CalendarID, payload); err != nil {
+					return nil, err
+				}
 			}
 			out := eventJSON(result)
 			out.Body.SyncState, out.Body.SyncDetail, err = eventSyncState(ctx, q, workspace, result.ID)
