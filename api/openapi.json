@@ -3829,6 +3829,37 @@
         ],
         "type": "object"
       },
+      "MailAccountPOP3": {
+        "additionalProperties": false,
+        "properties": {
+          "delete_on_empty_trash": {
+            "description": "True when deleting a message for good in Outpost (emptying Trash) also deletes it from the server. Off by default.",
+            "type": "boolean"
+          },
+          "retention": {
+            "description": "keep leaves mail on the server (the default); days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost.",
+            "enum": [
+              "keep",
+              "days",
+              "immediate"
+            ],
+            "type": "string"
+          },
+          "retention_days": {
+            "description": "Days mail stays on the server when retention is days.",
+            "format": "int64",
+            "maximum": 3650,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retention",
+          "retention_days",
+          "delete_on_empty_trash"
+        ],
+        "type": "object"
+      },
       "MailAccountResource": {
         "additionalProperties": false,
         "properties": {
@@ -3909,6 +3940,10 @@
           "plain_text_default": {
             "description": "True when new messages from this account start in plain text.",
             "type": "boolean"
+          },
+          "pop3": {
+            "$ref": "#/components/schemas/MailAccountPOP3",
+            "description": "Server retention, for a POP3 account only."
           },
           "protocol": {
             "enum": [
@@ -11064,6 +11099,18 @@
             "minLength": 1,
             "type": "string"
           },
+          "provider": {
+            "description": "Provider preset; pop3 tests the incoming server over POP3 instead of IMAP.",
+            "enum": [
+              "gmail",
+              "microsoft365",
+              "fastmail",
+              "icloud",
+              "generic",
+              "pop3"
+            ],
+            "type": "string"
+          },
           "smtp_host": {
             "description": "Optional outgoing server. When set, SMTP is tested after IMAP.",
             "maxLength": 253,
@@ -11418,6 +11465,37 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "UpdateMailAccountPOP3InputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "delete_on_empty_trash": {
+            "description": "Whether deleting a message for good in Outpost also deletes it from the server.",
+            "type": "boolean"
+          },
+          "retention": {
+            "description": "keep leaves mail on the server; days deletes it retention_days after Outpost downloads it; immediate deletes it once it is saved in Outpost.",
+            "enum": [
+              "keep",
+              "days",
+              "immediate"
+            ],
+            "type": "string"
+          },
+          "retention_days": {
+            "description": "Days mail stays on the server when retention is days.",
+            "format": "int64",
+            "maximum": 3650,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retention",
+          "retention_days",
+          "delete_on_empty_trash"
+        ],
         "type": "object"
       },
       "UpdateMailMessageInputBody": {
@@ -27152,6 +27230,178 @@
           }
         ],
         "summary": "Replace the User's folder-role choices for a Mail Account",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/accounts/{id}/pop3": {
+      "patch": {
+        "operationId": "updateMailAccountPOP3",
+        "parameters": [
+          {
+            "description": "Mail Account identifier (mac_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Account identifier (mac_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional optimistic concurrency ETag.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional optimistic concurrency ETag.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMailAccountPOP3InputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailAccountResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Choose when Outpost deletes a POP3 account's mail from its server",
         "tags": [
           "Mail"
         ]

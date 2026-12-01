@@ -86,7 +86,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one
 SELECT
-    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.plain_text_default, m.smtp_max_message_bytes,
+    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.plain_text_default, m.smtp_max_message_bytes, m.pop3_retention, m.pop3_retention_days, m.pop3_delete_on_empty_trash,
     u.id AS user_id,
     u.status AS user_status,
     CAST(coalesce(s.poll_interval_minutes, 15) AS INTEGER) AS poll_interval_minutes,
@@ -105,41 +105,44 @@ type GetMailAccountForSyncParams struct {
 }
 
 type GetMailAccountForSyncRow struct {
-	ID                  string         `json:"id"`
-	WorkspaceID         string         `json:"workspace_id"`
-	Name                string         `json:"name"`
-	Email               string         `json:"email"`
-	Color               string         `json:"color"`
-	Provider            string         `json:"provider"`
-	Protocol            string         `json:"protocol"`
-	AuthKind            string         `json:"auth_kind"`
-	ImapHost            string         `json:"imap_host"`
-	ImapPort            int64          `json:"imap_port"`
-	ImapSecurity        string         `json:"imap_security"`
-	ImapUsername        string         `json:"imap_username"`
-	SmtpHost            string         `json:"smtp_host"`
-	SmtpPort            int64          `json:"smtp_port"`
-	SmtpSecurity        string         `json:"smtp_security"`
-	SmtpUsername        string         `json:"smtp_username"`
-	CredentialCipher    string         `json:"credential_cipher"`
-	State               string         `json:"state"`
-	LastError           string         `json:"last_error"`
-	LastSyncedAt        string         `json:"last_synced_at"`
-	Version             int64          `json:"version"`
-	CreatedAt           string         `json:"created_at"`
-	UpdatedAt           string         `json:"updated_at"`
-	SavesSentMail       bool           `json:"saves_sent_mail"`
-	TlsPinnedCertPem    string         `json:"tls_pinned_cert_pem"`
-	TlsPinnedCertSha256 string         `json:"tls_pinned_cert_sha256"`
-	LocalCopyWindow     string         `json:"local_copy_window"`
-	IncludeInAllInboxes bool           `json:"include_in_all_inboxes"`
-	PlainTextDefault    bool           `json:"plain_text_default"`
-	SmtpMaxMessageBytes int64          `json:"smtp_max_message_bytes"`
-	UserID              string         `json:"user_id"`
-	UserStatus          string         `json:"user_status"`
-	PollIntervalMinutes int64          `json:"poll_interval_minutes"`
-	LastAttemptAt       string         `json:"last_attempt_at"`
-	SyncJobID           sql.NullString `json:"sync_job_id"`
+	ID                     string         `json:"id"`
+	WorkspaceID            string         `json:"workspace_id"`
+	Name                   string         `json:"name"`
+	Email                  string         `json:"email"`
+	Color                  string         `json:"color"`
+	Provider               string         `json:"provider"`
+	Protocol               string         `json:"protocol"`
+	AuthKind               string         `json:"auth_kind"`
+	ImapHost               string         `json:"imap_host"`
+	ImapPort               int64          `json:"imap_port"`
+	ImapSecurity           string         `json:"imap_security"`
+	ImapUsername           string         `json:"imap_username"`
+	SmtpHost               string         `json:"smtp_host"`
+	SmtpPort               int64          `json:"smtp_port"`
+	SmtpSecurity           string         `json:"smtp_security"`
+	SmtpUsername           string         `json:"smtp_username"`
+	CredentialCipher       string         `json:"credential_cipher"`
+	State                  string         `json:"state"`
+	LastError              string         `json:"last_error"`
+	LastSyncedAt           string         `json:"last_synced_at"`
+	Version                int64          `json:"version"`
+	CreatedAt              string         `json:"created_at"`
+	UpdatedAt              string         `json:"updated_at"`
+	SavesSentMail          bool           `json:"saves_sent_mail"`
+	TlsPinnedCertPem       string         `json:"tls_pinned_cert_pem"`
+	TlsPinnedCertSha256    string         `json:"tls_pinned_cert_sha256"`
+	LocalCopyWindow        string         `json:"local_copy_window"`
+	IncludeInAllInboxes    bool           `json:"include_in_all_inboxes"`
+	PlainTextDefault       bool           `json:"plain_text_default"`
+	SmtpMaxMessageBytes    int64          `json:"smtp_max_message_bytes"`
+	Pop3Retention          string         `json:"pop3_retention"`
+	Pop3RetentionDays      int64          `json:"pop3_retention_days"`
+	Pop3DeleteOnEmptyTrash bool           `json:"pop3_delete_on_empty_trash"`
+	UserID                 string         `json:"user_id"`
+	UserStatus             string         `json:"user_status"`
+	PollIntervalMinutes    int64          `json:"poll_interval_minutes"`
+	LastAttemptAt          string         `json:"last_attempt_at"`
+	SyncJobID              sql.NullString `json:"sync_job_id"`
 }
 
 func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountForSyncParams) (GetMailAccountForSyncRow, error) {
@@ -176,6 +179,9 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 		&i.IncludeInAllInboxes,
 		&i.PlainTextDefault,
 		&i.SmtpMaxMessageBytes,
+		&i.Pop3Retention,
+		&i.Pop3RetentionDays,
+		&i.Pop3DeleteOnEmptyTrash,
 		&i.UserID,
 		&i.UserStatus,
 		&i.PollIntervalMinutes,
@@ -330,7 +336,7 @@ JOIN workspaces w ON w.id = m.workspace_id
 JOIN users u ON u.id = w.user_id
 LEFT JOIN mail_account_sync_state s ON s.mail_account_id = m.id
 LEFT JOIN jobs j ON j.id = s.job_id AND j.workspace_id = m.workspace_id
-WHERE m.protocol = 'imap'
+WHERE m.protocol IN ('imap', 'pop3')
   AND u.status = 'active'
   AND m.credential_cipher <> ''
   AND m.state <> 'reauthorization_required'

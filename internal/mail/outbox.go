@@ -236,6 +236,9 @@ func sendErrorIsTemporary(err error) bool {
 // saveSentCopy appends the message to the Sent folder with \Seen. It returns
 // SentCopyPending with an error when another attempt could still succeed.
 func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailOutbox) (string, error) {
+	if isLocalAccount(acct.Protocol) {
+		return s.saveLocalSentCopy(ctx, acct, row)
+	}
 	if acct.SavesSentMail {
 		return SentCopySkipped, nil
 	}
