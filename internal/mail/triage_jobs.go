@@ -188,7 +188,7 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	}
 	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
 		// Keep the job queued while the User reconnects the Mail Account.
-		return nil, ctx, nil, errors.New("mail account requires reconnection before changing mail on the server")
+		return nil, ctx, nil, ErrMailAccountNeedsReconnect
 	}
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
