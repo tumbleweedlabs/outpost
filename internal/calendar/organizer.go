@@ -121,20 +121,10 @@ func BuildRequest(raw string) ([]byte, error) {
 	request.Props.SetText(ical.PropVersion, "2.0")
 	request.Props.SetText(ical.PropMethod, "REQUEST")
 	for _, child := range cal.Children {
-		if child.Name != ical.CompEvent {
-			request.Children = append(request.Children, child)
-			continue
+		if child.Name == ical.CompEvent {
+			child = withoutAlarms(child)
 		}
-		event := ical.NewComponent(ical.CompEvent)
-		for name, props := range child.Props {
-			event.Props[name] = publicProps(props)
-		}
-		for _, nested := range child.Children {
-			if nested.Name != ical.CompAlarm {
-				event.Children = append(event.Children, nested)
-			}
-		}
-		request.Children = append(request.Children, event)
+		request.Children = append(request.Children, publicComponent(child))
 	}
 	if eventOrganizer(request) == "" {
 		return nil, errors.New("an invitation needs an organizer")
@@ -222,6 +212,31 @@ func encodeMessage(cal *ical.Calendar) ([]byte, error) {
 // privateParamPrefix marks parameters Outpost keeps for itself, such as when
 // it last took an attendee's reply. They are never mailed.
 const privateParamPrefix = "X-OUTPOST-"
+
+// publicComponent copies a component and everything in it without
+// Outpost's private properties and parameters.
+func publicComponent(c *ical.Component) *ical.Component {
+	out := ical.NewComponent(c.Name)
+	for name, props := range c.Props {
+		if !strings.HasPrefix(strings.ToUpper(name), privateParamPrefix) {
+			out.Props[name] = publicProps(props)
+		}
+	}
+	for _, child := range c.Children {
+		out.Children = append(out.Children, publicComponent(child))
+	}
+	return out
+}
+
+func withoutAlarms(c *ical.Component) *ical.Component {
+	out := &ical.Component{Name: c.Name, Props: c.Props}
+	for _, child := range c.Children {
+		if child.Name != ical.CompAlarm {
+			out.Children = append(out.Children, child)
+		}
+	}
+	return out
+}
 
 func publicProps(props []ical.Prop) []ical.Prop {
 	out := make([]ical.Prop, len(props))
@@ -329,7 +344,9 @@ func highestSequence(cal *ical.Calendar) int {
 
 func setSequence(cal *ical.Calendar, sequence int) {
 	for _, event := range cal.Events() {
-		event.Props.SetText(ical.PropSequence, strconv.Itoa(sequence))
+		prop := ical.NewProp(ical.PropSequence)
+		prop.Value = strconv.Itoa(sequence)
+		event.Props.Set(prop)
 	}
 }
 
@@ -357,4 +374,14 @@ func setOrganizer(cal *ical.Calendar, organizer Party) {
 			}
 		}
 	}
+}
+
+// OrganizerAddress is the address an event names as its ORGANIZER, or empty
+// when it names none or does not parse.
+func OrganizerAddress(raw string) string {
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return ""
+	}
+	return eventOrganizer(cal)
 }
