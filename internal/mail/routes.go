@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/tumbleweedlabs/outpost/internal/authctx"
@@ -43,6 +44,13 @@ type RouteDeps struct {
 }
 
 type mailAccountOutput struct {
+	ETag         string `header:"ETag"`
+	CacheControl string `header:"Cache-Control"`
+	Body         MailAccountResource
+}
+
+type mailAccountCreateOutput struct {
+	Location     string `header:"Location"`
 	ETag         string `header:"ETag"`
 	CacheControl string `header:"Cache-Control"`
 	Body         MailAccountResource
@@ -185,7 +193,16 @@ func RegisterRoutes(deps RouteDeps) {
 		"Connect a new Mail Account to the authenticated Workspace",
 	)
 	createOp.DefaultStatus = http.StatusCreated
-	huma.Register(deps.AuthedAPI, createOp, func(ctx context.Context, in *createMailAccountInput) (*mailAccountOutput, error) {
+	createOp.Middlewares = huma.Middlewares{func(hc huma.Context, next func(huma.Context)) {
+		r, _ := humachi.Unwrap(hc)
+		if len(r.Header.Values("Idempotency-Key")) > 1 {
+			p := newProblem(hc.Context(), http.StatusUnprocessableEntity, "invalid_idempotency_key", ErrInvalidIdempotencyKey.Error())
+			_ = huma.WriteErr(deps.AuthedAPI, hc, p.Status, p.Detail, p)
+			return
+		}
+		next(hc)
+	}}
+	huma.Register(deps.AuthedAPI, createOp, func(ctx context.Context, in *createMailAccountInput) (*mailAccountCreateOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
 			return nil, err
@@ -217,7 +234,8 @@ func RegisterRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, mapMailError(ctx, deps.Logger, err)
 		}
-		return &mailAccountOutput{
+		return &mailAccountCreateOutput{
+			Location:     mailAccountsPath + "/" + acct.ID,
 			ETag:         acct.ETag,
 			CacheControl: privateNoStore,
 			Body:         acct,
@@ -304,6 +322,8 @@ func mapMailError(ctx context.Context, logger *slog.Logger, err error) error {
 		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_connection_failed", err.Error())
 	case errors.Is(err, ErrInvalidAccount):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, ErrInvalidIdempotencyKey):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "invalid_idempotency_key", err.Error())
 	case errors.Is(err, ErrIdempotencyConflict):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "idempotency_key_reused", err.Error())
 	case errors.Is(err, ErrIdempotencyUnavailable):

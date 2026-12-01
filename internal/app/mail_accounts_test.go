@@ -147,6 +147,15 @@ func TestMailAccountsHTTP(t *testing.T) {
 	if resp.Header.Get("ETag") != first.ETag || first.ETag == "" {
 		t.Fatalf("ETag header = %q, body etag = %q", resp.Header.Get("ETag"), first.ETag)
 	}
+	if gotLoc, wantLoc := resp.Header.Get("Location"), mailAccountsPath+"/"+first.ID; gotLoc != wantLoc {
+		t.Fatalf("Location header = %q, want %q", gotLoc, wantLoc)
+	}
+
+	// Malformed Idempotency-Key returns 422 invalid_idempotency_key.
+	badKeyHeaders := sameOriginHeaders(f.ti)
+	badKeyHeaders["Idempotency-Key"] = "not-a-uuid"
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, createPayload, f.aliceCookie, badKeyHeaders)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "invalid_idempotency_key")
 
 	// Replaying the same Idempotency-Key returns the same account without duplicating.
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath, createPayload, f.aliceCookie, headers)

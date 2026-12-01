@@ -129,16 +129,18 @@ func TestIMAPConnectionModesAndErrors(t *testing.T) {
 		t.Fatalf("STARTTLS test result = %+v, want OK with >=2 mailboxes", res)
 	}
 
-	// 3. Local bridge (loopback plain TCP) succeeds.
-	res, err = svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
-		Host: "127.0.0.1", Port: plainPort, Security: mail.SecurityLocalBridge,
-		Username: "alice@example.test", Password: "secret-app-pw",
-	})
-	if err != nil {
-		t.Fatalf("TestIMAPConnection LocalBridge: %v", err)
-	}
-	if !res.OK {
-		t.Fatalf("LocalBridge test result = %+v, want OK", res)
+	// 3. Local bridge (loopback plain TCP) succeeds for IPv4 127.0.0.1 and IPv6 ::1 / [::1].
+	for _, host := range []string{"127.0.0.1", "::1", "[::1]"} {
+		res, err = svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
+			Host: host, Port: plainPort, Security: mail.SecurityLocalBridge,
+			Username: "alice@example.test", Password: "secret-app-pw",
+		})
+		if err != nil {
+			t.Fatalf("TestIMAPConnection LocalBridge(%q): %v", host, err)
+		}
+		if !res.OK {
+			t.Fatalf("LocalBridge(%q) test result = %+v, want OK", host, res)
+		}
 	}
 
 	// 4. Wrong password fails with ErrMailAuthFailed.
@@ -150,13 +152,15 @@ func TestIMAPConnectionModesAndErrors(t *testing.T) {
 		t.Fatalf("wrong password err = %v, want ErrMailAuthFailed", err)
 	}
 
-	// 5. Local bridge refuses non-loopback address.
-	_, err = svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
-		Host: "imap.example.test", Port: 143, Security: mail.SecurityLocalBridge,
-		Username: "alice@example.test", Password: "secret-app-pw",
-	})
-	if !errors.Is(err, mail.ErrMailDestinationBlocked) {
-		t.Fatalf("non-loopback LocalBridge err = %v, want ErrMailDestinationBlocked", err)
+	// 5. Local bridge refuses non-loopback addresses (hostnames, IPv4, IPv6).
+	for _, host := range []string{"imap.example.test", "192.168.1.5", "2001:db8::1", "fe80::1"} {
+		_, err = svc.TestIMAPConnection(t.Context(), mail.IMAPConnectConfig{
+			Host: host, Port: 143, Security: mail.SecurityLocalBridge,
+			Username: "alice@example.test", Password: "secret-app-pw",
+		})
+		if !errors.Is(err, mail.ErrMailDestinationBlocked) {
+			t.Fatalf("non-loopback LocalBridge(%q) err = %v, want ErrMailDestinationBlocked", host, err)
+		}
 	}
 
 	// 6. Untrusted TLS certificate is rejected in TLS and STARTTLS modes.
@@ -220,6 +224,12 @@ func TestMailAccountCredentialsBoundToRecordAndPurpose(t *testing.T) {
 	}
 	if creds.IMAPPassword != "super-secret-imap-password" || creds.SMTPPassword != "super-secret-smtp-password" {
 		t.Fatalf("decrypted credentials mismatch: %+v", creds)
+	}
+	if creds.EffectiveSMTPPassword() != "super-secret-smtp-password" {
+		t.Fatalf("EffectiveSMTPPassword = %q", creds.EffectiveSMTPPassword())
+	}
+	if got := (mail.AccountCredentials{IMAPPassword: "imap-only"}).EffectiveSMTPPassword(); got != "imap-only" {
+		t.Fatalf("EffectiveSMTPPassword fallback = %q, want imap-only", got)
 	}
 
 	// Decrypting with a different record ID or purpose must fail (AAD binding).

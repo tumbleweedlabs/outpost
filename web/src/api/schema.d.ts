@@ -15804,6 +15804,7 @@ export interface operations {
                 headers: {
                     "Cache-Control"?: string;
                     ETag?: string;
+                    Location?: string;
                     [name: string]: unknown;
                 };
                 content: {

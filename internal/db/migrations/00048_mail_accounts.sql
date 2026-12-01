@@ -29,7 +29,5 @@ CREATE TABLE mail_accounts (
     UNIQUE (workspace_id, id)
 );
 
-CREATE INDEX mail_accounts_workspace ON mail_accounts(workspace_id, id);
-
 -- +goose Down
 DROP TABLE mail_accounts;

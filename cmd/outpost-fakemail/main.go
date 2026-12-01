@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -47,6 +48,12 @@ func run(parentCtx context.Context, args []string, stdout io.Writer) error {
 	seedPass := fs.String("password", "test-app-password", "initial seeded IMAP password")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if err := requireLoopbackListenAddr(*imapAddr); err != nil {
+		return fmt.Errorf("-imap-addr: %w", err)
+	}
+	if err := requireLoopbackListenAddr(*controlAddr); err != nil {
+		return fmt.Errorf("-control-addr: %w", err)
 	}
 
 	srv, err := fakemail.Start(fakemail.Options{
@@ -208,6 +215,21 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 		writeJSON(w, http.StatusCreated, map[string]any{"uid": uint32(uid)})
 	})
 	return mux
+}
+
+func requireLoopbackListenAddr(addr string) error {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("invalid host:port %q", addr)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.Unmap().IsLoopback() {
+		return fmt.Errorf("listen address %q must be loopback (127.0.0.1, ::1, or localhost)", addr)
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
