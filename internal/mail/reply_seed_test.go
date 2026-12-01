@@ -23,9 +23,9 @@ func addressesOf(list []MailAddress) []string {
 }
 
 func TestReplyAddressees(t *testing.T) {
-	own := func(a string) bool {
-		return strings.EqualFold(a, "me@example.test") || strings.EqualFold(a, "alias@example.test")
-	}
+	// The reply comes from me@; alias@ is the User's other account.
+	sender := func(a string) bool { return strings.EqualFold(a, "me@example.test") }
+	own := func(a string) bool { return sender(a) || strings.EqualFold(a, "alias@example.test") }
 	tests := []struct {
 		name   string
 		kind   string
@@ -82,6 +82,26 @@ func TestReplyAddressees(t *testing.T) {
 			to:   []string{"me@example.test"},
 		},
 		{
+			name: "a message from the User's other account follows its Reply-To",
+			kind: ReplyKindReply,
+			orig: replyOriginal{From: addrs("alias@example.test"), ReplyTo: addrs("team@example.test"), To: addrs("me@example.test", "carol@example.test")},
+			to:   []string{"team@example.test"},
+		},
+		{
+			name: "reply all to the User's other account never copies the User",
+			kind: ReplyKindReplyAll,
+			orig: replyOriginal{From: addrs("alias@example.test"), ReplyTo: addrs("team@example.test"), To: addrs("me@example.test", "carol@example.test")},
+			to:   []string{"team@example.test"},
+			cc:   []string{"carol@example.test"},
+		},
+		{
+			name: "a Reply-To naming the User is ignored",
+			kind: ReplyKindReplyAll,
+			orig: replyOriginal{From: addrs("bob@example.test"), ReplyTo: addrs("ME@example.test"), To: addrs("me@example.test", "carol@example.test")},
+			to:   []string{"bob@example.test"},
+			cc:   []string{"carol@example.test"},
+		},
+		{
 			name: "forward starts with nobody",
 			kind: ReplyKindForward,
 			orig: replyOriginal{From: addrs("bob@example.test"), To: addrs("me@example.test"), Cc: addrs("carol@example.test")},
@@ -89,7 +109,7 @@ func TestReplyAddressees(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			to, cc := replyAddressees(tt.kind, tt.orig, own)
+			to, cc := replyAddressees(tt.kind, tt.orig, sender, own)
 			if got := addressesOf(to); !slices.Equal(got, tt.to) && !(len(got) == 0 && len(tt.to) == 0) {
 				t.Errorf("to = %v, want %v", got, tt.to)
 			}

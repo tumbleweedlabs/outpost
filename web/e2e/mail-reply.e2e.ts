@@ -32,6 +32,14 @@ async function openPlans(page: Page) {
   return reading;
 }
 
+async function groupConversations(context: BrowserContext, origin: string, on: boolean) {
+  const response = await context.request.patch(origin + '/api/v1/me/preferences', {
+    data: { mail_conversation_grouping: on },
+    headers: { Origin: origin },
+  });
+  await expect(response).toBeOK();
+}
+
 function recipients(page: Page, label: string) {
   return page.getByTestId('compose-sheet').getByRole('list', { name: `${label} recipients` });
 }
@@ -128,6 +136,27 @@ test('forwards with F, quotes inline, and keeps the reply when leaving the conve
   expect(sent!.data).toContain('Forwarded message');
   expect(sent!.data).toContain('Shall we take the north ridge on Saturday?');
   expect(sent!.data).not.toMatch(/^In-Reply-To:/mu);
+});
+
+test('replies inline with R when conversation grouping is off', async ({ page, context, origin, fakeMail }) => {
+  await seedPlans(fakeMail);
+  await connect(context, origin, fakeMail);
+  await groupConversations(context, origin, false);
+  const reading = await openPlans(page);
+
+  await page.keyboard.press('r');
+  const sheet = reading.getByTestId('compose-sheet');
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(recipients(page, 'To')).toContainText('samira@studio.example');
+  await expect(sheet.getByTestId('compose-body')).toBeFocused();
+  await page.keyboard.type('See you there.');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.to).toEqual(['samira@studio.example']);
+  expect(sent!.data).toMatch(/^In-Reply-To: <ridge-2@studio\.example>/mu);
 });
 
 test('turns reply off, saying why, when no account can send', async ({ page, context, origin, fakeMail }) => {

@@ -44,6 +44,7 @@ import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
+import { InlineReply, ReplyActions } from './compose/reply';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -610,6 +611,11 @@ export function MailPage({ userID }: { userID: string }) {
                         <span>Back to list</span>
                       </button>
                       <div className="mail-reader-actions" aria-label="Message actions">
+                        <ReplyActions
+                          userID={userID}
+                          threadID={selectedSummary.id}
+                          messages={activeMessage ? [activeMessage] : []}
+                        />
                         <button
                           type="button"
                           className="secondary-button mail-toolbar-btn"
@@ -639,6 +645,8 @@ export function MailPage({ userID }: { userID: string }) {
                         </button>
                       </div>
                     </header>
+
+                    <InlineReply userID={userID} threadID={selectedSummary.id} />
 
                     {activeMessageQuery.isPending ? (
                       <div className="mail-reader-empty" role="status">

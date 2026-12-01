@@ -1,12 +1,11 @@
 import { Forward, Reply, ReplyAll } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
-import type { MailConversationMessage } from '../api';
 import { ComposeSheet } from './compose-sheet';
 import { fromAddress, getReplySeed } from './drafts';
 import { openCompose, useCompose, type ReplyKind } from './store';
@@ -17,9 +16,15 @@ const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
   'email.forward': 'forward',
 };
 
+// The message a reply answers. In a conversation it is one of its messages;
+// with grouping off it is the open message.
+export type ReplySource = { id: string; is_draft?: boolean };
+
 // openReply opens a reply, reply all or forward inline at the top of the
 // conversation it answers, starting from what the server builds for it.
-export async function openReply(message: MailConversationMessage, kind: ReplyKind, threadID: string) {
+// When the User has left that conversation by the time the server answers
+// (stillHere is false), it opens docked instead of hidden.
+export async function openReply(message: ReplySource, kind: ReplyKind, threadID: string, stillHere = () => true) {
   const seed = await getReplySeed(message.id, kind);
   return openCompose({
     accountID: seed.account_id,
@@ -28,11 +33,11 @@ export async function openReply(message: MailConversationMessage, kind: ReplyKin
     subject: seed.subject,
     quoteHTML: seed.quote_html,
     reply: { messageID: seed.source_message_id, kind, threadID },
-  }, 'inline');
+  }, stillHere() ? 'inline' : 'docked');
 }
 
 // The message Reply answers: the newest one that is not an unsent draft.
-export function replyTarget(messages: readonly MailConversationMessage[]) {
+export function replyTarget(messages: readonly ReplySource[]) {
   return messages.find((m) => !m.is_draft) ?? null;
 }
 
@@ -43,7 +48,7 @@ export function ReplyActions({
 }: {
   userID: string;
   threadID: string;
-  messages: readonly MailConversationMessage[];
+  messages: readonly ReplySource[];
 }) {
   const noteID = useId();
   const accounts = useMailAccounts(userID).data;
@@ -52,11 +57,16 @@ export function ReplyActions({
   const enabled = canSend && target !== null;
   const [opening, setOpening] = useState(false);
   const [failed, setFailed] = useState(false);
+  const shownThread = useRef<string | null>(threadID);
+  useEffect(() => {
+    shownThread.current = threadID;
+    return () => { shownThread.current = null; };
+  }, [threadID]);
   const start = useCallback((kind: ReplyKind) => {
     if (!target || opening) return;
     setOpening(true);
     setFailed(false);
-    openReply(target, kind, threadID)
+    openReply(target, kind, threadID, () => shownThread.current === threadID)
       .catch(() => setFailed(true))
       .finally(() => setOpening(false));
   }, [opening, target, threadID]);
