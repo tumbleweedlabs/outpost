@@ -431,12 +431,19 @@ func TestMailTriageMoveRetryKeepsOriginal(t *testing.T) {
 
 // TestMailTriageServerWinsHTTP changes mail on the server, as another device
 // would, before Outpost's queued change reaches it.
+//
+// The fake server offers no IDLE here, so Outpost learns of the other
+// device's change only from the write-back job or a sync the test asks for:
+// the poll waits on the fake clock, which these tests never move. With IDLE,
+// the server would report the change at once and Outpost could sync it before
+// the User acts. The User would then be acting on the server's newest state,
+// and their change would rightly win.
 func TestMailTriageServerWinsHTTP(t *testing.T) {
 	t.Parallel()
 
 	t.Run("another device moved the message first", func(t *testing.T) {
 		t.Parallel()
-		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
 			deliverSubject(t, s, "INBOX", "Filed elsewhere")
 		})
 		stored, _ := serverMessage(t, a.server, "INBOX", "Filed elsewhere")
@@ -461,7 +468,7 @@ func TestMailTriageServerWinsHTTP(t *testing.T) {
 
 	t.Run("the folder's UIDs were reset", func(t *testing.T) {
 		t.Parallel()
-		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
 			deliverSubject(t, s, "INBOX", "Before the reset")
 			deliverSubject(t, s, "INBOX", "Also before")
 		})
@@ -489,8 +496,8 @@ func TestMailTriageServerWinsHTTP(t *testing.T) {
 	})
 
 	for name, opts := range map[string]fakemail.Options{
-		"a newer flag change on another device wins":                   {},
-		"a newer flag change on another device wins without CONDSTORE": {DisableCondStore: true},
+		"a newer flag change on another device wins":                   {DisableIdle: true},
+		"a newer flag change on another device wins without CONDSTORE": {DisableIdle: true, DisableCondStore: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -522,7 +529,7 @@ func TestMailTriageServerWinsHTTP(t *testing.T) {
 
 	t.Run("a phone marking unread beats a delayed mark read under CONDSTORE", func(t *testing.T) {
 		t.Parallel()
-		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+		a := newTriageAccount(t, fakemail.Options{DisableIdle: true}, func(s *fakemail.Account) {
 			deliverSubject(t, s, "INBOX", "Read race")
 		})
 		stored, _ := serverMessage(t, a.server, "INBOX", "Read race")
