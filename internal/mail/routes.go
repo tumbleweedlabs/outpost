@@ -17,6 +17,7 @@ type RouteDeps struct {
 	Root           chi.Router
 	API            huma.API
 	AuthedAPI      huma.API
+	StepUpAPI      huma.API
 	AdminAPI       huma.API
 	AdminStepUpAPI huma.API
 	RequireAuth    func(http.Handler) http.Handler

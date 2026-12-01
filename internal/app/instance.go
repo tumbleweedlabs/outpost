@@ -484,6 +484,9 @@ func (i *Instance) Start(ctx context.Context) error {
 		_ = i.Close()
 		return fmt.Errorf("app: init mail service: %w", err)
 	}
+	i.mu.Lock()
+	i.mailSvc = mailSvc
+	i.mu.Unlock()
 	if err := mailSvc.RegisterJobs(jobsMgr); err != nil {
 		_ = i.Close()
 		return fmt.Errorf("app: register mail jobs: %w", err)
@@ -497,7 +500,6 @@ func (i *Instance) Start(ctx context.Context) error {
 
 	i.mu.Lock()
 	i.authSvc = authSvc
-	i.mailSvc = mailSvc
 	i.syncSvc = syncSvc
 	i.sseHub = sseHub
 	i.jobsMgr = jobsMgr
@@ -827,14 +829,6 @@ func (i *Instance) drain(srv *http.Server) error {
 			hub.Shutdown()
 		}
 	}()
-	mailDone := make(chan error, 1)
-	go func() {
-		if svc := i.Mail(); svc != nil {
-			mailDone <- svc.Close()
-			return
-		}
-		mailDone <- nil
-	}()
 	jobsDone := make(chan error, 1)
 	go func() {
 		if mgr := i.Jobs(); mgr != nil {
@@ -850,15 +844,17 @@ func (i *Instance) drain(srv *http.Server) error {
 		httpErr = fmt.Errorf("app: drain HTTP requests: %w", httpErr)
 	}
 	<-streamsDone
-	mailErr := <-mailDone
-	if mailErr != nil {
-		mailErr = fmt.Errorf("app: drain mail service: %w", mailErr)
-	}
 	jobErr := <-jobsDone
 	if jobErr != nil {
 		jobErr = fmt.Errorf("app: drain jobs: %w", jobErr)
 	}
-	return errors.Join(httpErr, mailErr, jobErr)
+	var mailErr error
+	if svc := i.Mail(); svc != nil {
+		if err := svc.Close(); err != nil {
+			mailErr = fmt.Errorf("app: drain mail service: %w", err)
+		}
+	}
+	return errors.Join(httpErr, jobErr, mailErr)
 }
 
 // Close marks the Instance not ready, shuts down SSE streams and background
@@ -885,9 +881,6 @@ func (i *Instance) Close() error {
 	i.store = nil
 	i.mu.Unlock()
 
-	if mailSvc != nil {
-		_ = mailSvc.Close()
-	}
 	if hub != nil {
 		hub.Shutdown()
 	}
@@ -897,8 +890,11 @@ func (i *Instance) Close() error {
 		cancel()
 	}
 	var err error
+	if mailSvc != nil {
+		err = mailSvc.Close()
+	}
 	if sharesSvc != nil {
-		err = sharesSvc.Close()
+		err = errors.Join(err, sharesSvc.Close())
 	}
 	if driveSvc != nil {
 		err = errors.Join(err, driveSvc.Close())

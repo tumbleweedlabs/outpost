@@ -34,17 +34,17 @@ const (
 	PrefixMailSnooze      Prefix = "snz"
 	PrefixMailSenderAllow Prefix = "msa"
 	PrefixCalendar        Prefix = "cal"
-	PrefixEvent          Prefix = "evt"
-	PrefixAddressBook    Prefix = "abk"
-	PrefixContact        Prefix = "cnt"
-	PrefixContactGroup   Prefix = "cgr"
-	PrefixShareLink      Prefix = "shr"
-	PrefixSyncConnection Prefix = "syn"
-	PrefixUpload         Prefix = "upl"
-	PrefixSyncCollection Prefix = "scl"
-	PrefixOAuthApp       Prefix = "oap"
-	PrefixOAuthGrant     Prefix = "ogr"
-	PrefixSyncConflict   Prefix = "sco"
+	PrefixEvent           Prefix = "evt"
+	PrefixAddressBook     Prefix = "abk"
+	PrefixContact         Prefix = "cnt"
+	PrefixContactGroup    Prefix = "cgr"
+	PrefixShareLink       Prefix = "shr"
+	PrefixSyncConnection  Prefix = "syn"
+	PrefixUpload          Prefix = "upl"
+	PrefixSyncCollection  Prefix = "scl"
+	PrefixOAuthApp        Prefix = "oap"
+	PrefixOAuthGrant      Prefix = "ogr"
+	PrefixSyncConflict    Prefix = "sco"
 )
 
 var (
@@ -55,13 +55,13 @@ var (
 )
 
 var canonicalPrefixes = map[Prefix]struct{}{
-	PrefixUser:           {},
-	PrefixJob:            {},
-	PrefixSession:        {},
-	PrefixAppPass:        {},
-	PrefixInvite:         {},
-	PrefixResetToken:     {},
-	PrefixAuditLog:       {},
+	PrefixUser:            {},
+	PrefixJob:             {},
+	PrefixSession:         {},
+	PrefixAppPass:         {},
+	PrefixInvite:          {},
+	PrefixResetToken:      {},
+	PrefixAuditLog:        {},
 	PrefixItem:            {},
 	PrefixMessage:         {},
 	PrefixThread:          {},
@@ -74,17 +74,17 @@ var canonicalPrefixes = map[Prefix]struct{}{
 	PrefixMailSnooze:      {},
 	PrefixMailSenderAllow: {},
 	PrefixCalendar:        {},
-	PrefixEvent:          {},
-	PrefixAddressBook:    {},
-	PrefixContact:        {},
-	PrefixContactGroup:   {},
-	PrefixShareLink:      {},
-	PrefixSyncConnection: {},
-	PrefixUpload:         {},
-	PrefixSyncCollection: {},
-	PrefixOAuthApp:       {},
-	PrefixOAuthGrant:     {},
-	PrefixSyncConflict:   {},
+	PrefixEvent:           {},
+	PrefixAddressBook:     {},
+	PrefixContact:         {},
+	PrefixContactGroup:    {},
+	PrefixShareLink:       {},
+	PrefixSyncConnection:  {},
+	PrefixUpload:          {},
+	PrefixSyncCollection:  {},
+	PrefixOAuthApp:        {},
+	PrefixOAuthGrant:      {},
+	PrefixSyncConflict:    {},
 }
 
 // KnownPrefixes returns all canonical 3-letter ID prefixes.
