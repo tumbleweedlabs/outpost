@@ -216,6 +216,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			// Outbox: the next sync deletes it before appending a new copy.
 			PendingSyncMessageID: row.RemoteDraftPendingMessageID,
 			PlainText:            saved.PlainText,
+			IdentityID:           saved.IdentityID,
 			Version:              restoredVersion,
 			CreatedAt:            orNow(saved.CreatedAt, now),
 			UpdatedAt:            now,

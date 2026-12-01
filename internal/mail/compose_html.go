@@ -129,6 +129,11 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image fu
 		return
 	}
 	target, kept := composeElements[src.DataAtom]
+	if src.DataAtom == atom.Div && htmlHasAttr(src, "data-signature") {
+		// A Sending Identity's signature block: its paragraphs are kept as
+		// they are, not wrapped in another one.
+		kept = false
+	}
 	var href string
 	if kept && target == atom.A {
 		href = strings.TrimSpace(htmlAttr(src, "href"))
@@ -153,6 +158,15 @@ func copyComposeNodeStyled(src, dst *html.Node, depth int, styled bool, image fu
 	for c := src.FirstChild; c != nil; c = c.NextSibling {
 		copyComposeNodeStyled(c, el, depth+1, styled, image)
 	}
+}
+
+func htmlHasAttr(n *html.Node, key string) bool {
+	for _, a := range n.Attr {
+		if a.Namespace == "" && strings.EqualFold(a.Key, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func htmlAttr(n *html.Node, key string) string {

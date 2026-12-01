@@ -61,14 +61,16 @@ const (
 
 // MailDraftResource is the public JSON representation of a draft.
 type MailDraftResource struct {
-	ID        string        `json:"id" doc:"Draft identifier (drf_...)."`
-	AccountID string        `json:"account_id" doc:"Mail Account the draft sends from (mac_...)."`
-	To        []MailAddress `json:"to"`
-	Cc        []MailAddress `json:"cc"`
-	Bcc       []MailAddress `json:"bcc"`
-	Subject   string        `json:"subject"`
-	BodyHTML  string        `json:"body_html" doc:"The composer's HTML. It is cleaned when the message is sent."`
-	QuoteHTML string        `json:"quote_html" doc:"The quoted original of a reply or forward, sent below body_html. Empty when there is none."`
+	ID        string `json:"id" doc:"Draft identifier (drf_...)."`
+	AccountID string `json:"account_id" doc:"Mail Account the draft sends from (mac_...)."`
+	// IdentityID is empty when the draft sends as its account's own address.
+	IdentityID string        `json:"identity_id" doc:"The Sending Identity the draft sends as (sid_...). Empty, or one removed since, sends as the account's own address."`
+	To         []MailAddress `json:"to"`
+	Cc         []MailAddress `json:"cc"`
+	Bcc        []MailAddress `json:"bcc"`
+	Subject    string        `json:"subject"`
+	BodyHTML   string        `json:"body_html" doc:"The composer's HTML. It is cleaned when the message is sent."`
+	QuoteHTML  string        `json:"quote_html" doc:"The quoted original of a reply or forward, sent below body_html. Empty when there is none."`
 	// The message a reply or forward answers. Both are empty for a new message.
 	SourceMessageID string `json:"source_message_id" doc:"The message this draft replies to or forwards (msg_...), or empty."`
 	SourceKind      string `json:"source_kind" enum:",reply,reply_all,forward" doc:"reply, reply_all or forward, or empty for a new message."`
@@ -84,12 +86,15 @@ type MailDraftResource struct {
 // DraftParams are the fields the composer saves.
 type DraftParams struct {
 	AccountID string
-	To        []MailAddress
-	Cc        []MailAddress
-	Bcc       []MailAddress
-	Subject   string
-	BodyHTML  string
-	QuoteHTML string
+	// IdentityID is the Sending Identity on AccountID to send as, or empty
+	// for the account's own address.
+	IdentityID string
+	To         []MailAddress
+	Cc         []MailAddress
+	Bcc        []MailAddress
+	Subject    string
+	BodyHTML   string
+	QuoteHTML  string
 	// SourceMessageID and SourceKind are read when the draft is created and
 	// cannot change after.
 	SourceMessageID string
@@ -133,14 +138,15 @@ func mailDraftETag(draftID string, version int64) string {
 
 func draftFromRow(r sqlcgen.MailDraft) MailDraftResource {
 	return MailDraftResource{
-		ID:        r.ID,
-		AccountID: r.MailAccountID,
-		To:        decodeAddressList(r.ToJson),
-		Cc:        decodeAddressList(r.CcJson),
-		Bcc:       decodeAddressList(r.BccJson),
-		Subject:   r.Subject,
-		BodyHTML:  r.BodyHtml,
-		QuoteHTML: r.QuoteHtml,
+		ID:         r.ID,
+		AccountID:  r.MailAccountID,
+		IdentityID: r.IdentityID,
+		To:         decodeAddressList(r.ToJson),
+		Cc:         decodeAddressList(r.CcJson),
+		Bcc:        decodeAddressList(r.BccJson),
+		Subject:    r.Subject,
+		BodyHTML:   r.BodyHtml,
+		QuoteHTML:  r.QuoteHtml,
 
 		SourceMessageID: r.SourceMessageID,
 		SourceKind:      r.SourceKind,
@@ -323,6 +329,10 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if in.PlainText != nil {
 			plainText = *in.PlainText
 		}
+		identityID, err := draftIdentityTx(ctx, q, workspaceID, acct.ID, in.IdentityID)
+		if err != nil {
+			return err
+		}
 		inReplyTo, references := "", []string{}
 		if in.SourceMessageID != "" {
 			if inReplyTo, references, err = replySourceTx(ctx, q, workspaceID, in.SourceMessageID, in.SourceKind); err != nil {
@@ -357,6 +367,7 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			SourceKind:      in.SourceKind,
 			QuoteHtml:       in.QuoteHTML,
 			PlainText:       plainText,
+			IdentityID:      identityID,
 			CreatedAt:       nowStr,
 			UpdatedAt:       nowStr,
 		})
@@ -459,6 +470,10 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 		if in.PlainText != nil {
 			plainText = *in.PlainText
 		}
+		identityID, err := draftIdentityTx(ctx, q, workspaceID, acct.ID, in.IdentityID)
+		if err != nil {
+			return err
+		}
 		if in.AccountID != current.MailAccountID {
 			// A copy may have been uploaded to the old account's Drafts without
 			// being recorded. The sync job now works on the new account and
@@ -488,6 +503,7 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 			Snippet:       snippet,
 			QuoteHtml:     in.QuoteHTML,
 			PlainText:     plainText,
+			IdentityID:    identityID,
 			UpdatedAt:     db.FormatTime(s.clock.Now().UTC()),
 			WorkspaceID:   workspaceID,
 			ID:            draftID,
@@ -651,8 +667,14 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		if draftRes, err = withAttachmentsTx(ctx, q, workspaceID, draftRes); err != nil {
 			return err
 		}
+		identity, err := sendingIdentityTx(ctx, q, workspaceID, acct.ID, draft.IdentityID)
+		if err != nil {
+			return err
+		}
+		from, replyTo := senderFor(identity, user.DisplayName)
 		built, err := BuildMessage(OutgoingMessage{
-			From:        MailAddress{Name: user.DisplayName, Address: acct.Email},
+			From:        from,
+			ReplyTo:     replyTo,
 			To:          draftRes.To,
 			Cc:          draftRes.Cc,
 			Bcc:         draftRes.Bcc,
@@ -705,7 +727,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			IdempotencyKey:              idemKey,
 			MessageIDHeader:             built.MessageID,
 			Subject:                     cleanHeaderText(draft.Subject),
-			EnvelopeFrom:                acct.Email,
+			EnvelopeFrom:                identity.Email,
 			RecipientsJson:              string(rcptJSON),
 			RawMessage:                  built.Raw,
 			DraftJson:                   string(draftJSON),
