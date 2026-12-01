@@ -1,10 +1,11 @@
-import { FileText, Inbox, Mail, Send, Star } from 'lucide-react';
+import { Clock, FileText, Inbox, Mail, Send, Star } from 'lucide-react';
 import type { MailAccount, MailFolder, MailView } from './api';
 
 /** The views that list mail from every Mail Account, in sidebar order. */
 export const unifiedViews: readonly { id: MailView; label: string; icon: typeof Inbox }[] = [
   { id: 'all_inboxes', label: 'All Inboxes', icon: Inbox },
   { id: 'flagged', label: 'Flagged', icon: Star },
+  { id: 'snoozed', label: 'Snoozed', icon: Clock },
   { id: 'drafts', label: 'Drafts', icon: FileText },
   { id: 'sent', label: 'Sent', icon: Send },
   { id: 'all_mail', label: 'All Mail', icon: Mail },
@@ -44,12 +45,15 @@ export function MailUnifiedNav({
   selected,
   unreadCount,
   draftsCount = 0,
+  snoozedCount = 0,
   onSelect,
 }: {
   selected: MailView | null;
   unreadCount: number;
   // Every unsent draft, Outpost's and the providers'.
   draftsCount?: number;
+  // Every snoozed conversation, in every account's Snoozed folder.
+  snoozedCount?: number;
   onSelect: (view: MailView) => void;
 }) {
   return (
@@ -57,7 +61,7 @@ export function MailUnifiedNav({
       <h2 className="mail-nav-heading">Unified</h2>
       <ul className="mail-nav-list">
         {unifiedViews.map(({ id, label, icon: Icon }) => {
-          const count = id === 'all_inboxes' ? unreadCount : id === 'drafts' ? draftsCount : 0;
+          const count = id === 'all_inboxes' ? unreadCount : id === 'drafts' ? draftsCount : id === 'snoozed' ? snoozedCount : 0;
           return (
             <li key={id}>
               <button

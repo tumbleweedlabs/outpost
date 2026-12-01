@@ -15,7 +15,7 @@ const mailConversationsPath = "/api/v1/mail/conversations"
 type listMailConversationsInput struct {
 	AccountID string `query:"account_id" maxLength:"64" required:"false" doc:"Optional Mail Account identifier (mac_...)."`
 	FolderID  string `query:"folder_id" maxLength:"64" required:"false" doc:"Optional Mail Folder identifier (mfl_...)."`
-	View      string `query:"view" enum:"all_inboxes,flagged,drafts,sent,all_mail" required:"false" doc:"Unified view filter when folder_id is omitted (default all_inboxes)."`
+	View      string `query:"view" enum:"all_inboxes,flagged,drafts,sent,all_mail,snoozed" required:"false" doc:"Unified view filter when folder_id is omitted (default all_inboxes)."`
 	Cursor    string `query:"cursor" maxLength:"256" required:"false" doc:"Opaque keyset pagination cursor from the previous page."`
 	Limit     int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum conversations per page (default 50, max 200)."`
 }

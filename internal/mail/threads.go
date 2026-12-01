@@ -357,6 +357,9 @@ func (s *Service) assignThreads(ctx context.Context, q *sqlcgen.Queries, workspa
 		}); err != nil {
 			return err
 		}
+		if err := repointSnoozesTx(ctx, q, workspaceID, old, to); err != nil {
+			return err
+		}
 	}
 	return nil
 }

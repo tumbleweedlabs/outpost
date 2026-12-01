@@ -4137,6 +4137,10 @@
           "received_at": {
             "type": "string"
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -4145,6 +4149,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -4179,6 +4191,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -4236,8 +4249,20 @@
               "null"
             ]
           },
+          "resurfaced_at": {
+            "description": "When the conversation last came back from Snooze.",
+            "type": "string"
+          },
           "snippet": {
             "description": "Preview of the newest message in the folder or view.",
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When the conversation comes back to the Inbox, while it is snoozed.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later.",
             "type": "string"
           },
           "subject": {
@@ -4261,7 +4286,8 @@
           "is_flagged",
           "has_attachments",
           "latest_at",
-          "latest_message_id"
+          "latest_message_id",
+          "sort_at"
         ],
         "type": "object"
       },
@@ -5039,7 +5065,8 @@
               "flagged",
               "drafts",
               "sent",
-              "all_mail"
+              "all_mail",
+              "snoozed"
             ],
             "type": "string"
           }
@@ -5179,6 +5206,10 @@
               "null"
             ]
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -5187,6 +5218,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -5232,6 +5271,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -5383,6 +5423,10 @@
           "received_at": {
             "type": "string"
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -5391,6 +5435,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -5424,6 +5476,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -5769,6 +5822,10 @@
           "received_at": {
             "type": "string"
           },
+          "resurfaced_at": {
+            "description": "When the message last came back from Snooze.",
+            "type": "string"
+          },
           "sent_at": {
             "type": "string"
           },
@@ -5777,6 +5834,14 @@
             "type": "integer"
           },
           "snippet": {
+            "type": "string"
+          },
+          "snoozed_until": {
+            "description": "When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder.",
+            "type": "string"
+          },
+          "sort_at": {
+            "description": "Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later.",
             "type": "string"
           },
           "subject": {
@@ -5816,6 +5881,7 @@
           "to",
           "snippet",
           "received_at",
+          "sort_at",
           "is_read",
           "is_flagged",
           "is_answered",
@@ -5863,6 +5929,130 @@
           "next_cursor",
           "has_more"
         ],
+        "type": "object"
+      },
+      "MailSnoozeCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_count": {
+            "description": "Snoozed conversations, as the Snoozed view lists them with conversations on.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "message_count": {
+            "description": "Snoozed messages, as the Snoozed view lists them with conversations off.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversation_count",
+          "message_count"
+        ],
+        "type": "object"
+      },
+      "MailSnoozeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_ids": {
+            "description": "Conversations to snooze (thr_...). Only their messages in folder_id or view move.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "folder_id": {
+            "description": "The folder the User is looking at (mfl_...), which scopes conversation_ids.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "message_ids": {
+            "description": "Messages to snooze (msg_...). Each one's whole conversation wakes together.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.",
+            "enum": [
+              "all_inboxes",
+              "flagged",
+              "drafts",
+              "sent",
+              "all_mail",
+              "snoozed"
+            ],
+            "type": "string"
+          },
+          "wake_at": {
+            "description": "When the conversations come back to the Inbox. Must be in the future. Snoozed mail takes the new time.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wake_at"
+        ],
+        "type": "object"
+      },
+      "MailSnoozeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "message_ids": {
+            "description": "Every stored message (msg_...) now snoozed, moved or with a changed wake time.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "wake_at": {
+            "description": "When the conversations come back to the Inbox.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_ids"
+        ],
+        "type": "object"
+      },
+      "MailUnsnoozeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_ids": {
+            "description": "Snoozed conversations (thr_...).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message_ids": {
+            "description": "Snoozed messages (msg_...); each one's conversation comes back.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "MasterKeyBackupOutputBody": {
@@ -27668,7 +27858,8 @@
                 "flagged",
                 "drafts",
                 "sent",
-                "all_mail"
+                "all_mail",
+                "snoozed"
               ],
               "type": "string"
             }
@@ -30189,7 +30380,8 @@
                 "flagged",
                 "drafts",
                 "sent",
-                "all_mail"
+                "all_mail",
+                "snoozed"
               ],
               "type": "string"
             }
@@ -35144,6 +35336,434 @@
           }
         ],
         "summary": "Search the mail servers and copy older matching mail into the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/snoozes": {
+      "post": {
+        "operationId": "snoozeMail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSnoozeResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Snooze mail conversations until a set time, or change when snoozed ones come back",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/snoozes/counts": {
+      "get": {
+        "operationId": "getMailSnoozeCounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSnoozeCounts"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Count the snoozed mail the Snoozed view lists",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/snoozes/wake": {
+      "post": {
+        "operationId": "wakeSnoozedMail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailUnsnoozeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailMessageActionResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Bring snoozed mail conversations back to the Inbox now",
         "tags": [
           "Mail"
         ]
