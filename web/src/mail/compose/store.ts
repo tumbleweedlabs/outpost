@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { fieldsFromDraft, getDraft, type DraftRef } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
 
@@ -12,8 +13,8 @@ export interface ComposeSeed {
   bcc?: string[];
   subject?: string;
   bodyHTML?: string;
-  // An existing draft to reopen instead of starting a new one.
-  draftID?: string;
+  // The stored draft these fields came from, when reopening one.
+  draft?: DraftRef;
 }
 
 export interface ComposeSession {
@@ -28,10 +29,13 @@ interface ComposeState {
   // Saves the open message before the next one replaces it. The open sheet
   // registers this; it resolves once the draft is stored.
   flush: (() => Promise<void>) | null;
+  // The Outbox entry the last send created, shown until it is delivered.
+  sending: string | null;
   open: (seed?: ComposeSeed) => Promise<void>;
   close: () => void;
   setView: (view: ComposeView) => void;
   setFlush: (flush: (() => Promise<void>) | null) => void;
+  setSending: (outboxID: string | null) => void;
 }
 
 let nextKey = 0;
@@ -40,17 +44,19 @@ export const useCompose = create<ComposeState>((set, get) => ({
   session: null,
   view: 'docked',
   flush: null,
+  sending: null,
   open: async (seed = {}) => {
     const { session, flush } = get();
     if (session && flush) {
       // Only one message is open at a time: store the open one first.
       await flush().catch(() => undefined);
     }
-    set({ session: { key: ++nextKey, seed }, view: 'docked' });
+    set({ session: { key: ++nextKey, seed }, view: 'docked', flush: null });
   },
   close: () => set({ session: null, view: 'docked', flush: null }),
   setView: (view) => set({ view }),
   setFlush: (flush) => set({ flush }),
+  setSending: (sending) => set({ sending }),
 }));
 
 // openCompose is the one entry point other screens use: Mail's Compose
@@ -58,3 +64,21 @@ export const useCompose = create<ComposeState>((set, get) => ({
 export function openCompose(seed?: ComposeSeed) {
   return useCompose.getState().open(seed);
 }
+
+// openDraft reopens a stored draft in the docked sheet.
+export async function openDraft(id: string) {
+  const draft = await getDraft(id);
+  return openCompose({ ...fieldsFromDraft(draft), draft: { id: draft.id, etag: draft.etag } });
+}
+
+// A popped-out window tells the tab that opened it when it sends, so the
+// sending notice shows where the user is.
+const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
+
+export function announceSent(outboxID: string) {
+  sentChannel?.postMessage(outboxID);
+}
+
+sentChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
+  if (typeof event.data === 'string') useCompose.getState().setSending(event.data);
+});

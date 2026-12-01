@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { flushSync } from 'react-dom';
 import { useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 
 // A loose check: the server does the real parsing. This only flags chips that
@@ -59,6 +60,12 @@ export function RecipientField({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      // Sending with an address still being typed: make it a chip first, and
+      // render it now so the send that this key starts includes it.
+      if (text.trim()) flushSync(() => commit(text));
+      return;
+    }
     if ((event.key === 'Enter' && !event.metaKey && !event.ctrlKey) || event.key === ',' || event.key === ';') {
       if (text.trim()) {
         event.preventDefault();
