@@ -52,21 +52,25 @@ test('opens on All Inboxes with two accounts, marks each row with its account, a
   await expect(listPane.getByRole('button', { name: /Re: Dentist time/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toHaveCount(0);
 
-  // Settings → Mail: take Work out of All Inboxes.
-  await page.goto('/settings/mail');
+  // Settings → Mail, reached inside the app: take Work out of All Inboxes.
+  await unified.getByRole('button', { name: /^All Inboxes/ }).click();
+  await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toBeVisible();
+  await page.getByTestId('mail-settings-link').click();
   const workSwitch = page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' });
   await expect(workSwitch).toBeChecked();
   const saved = page.waitForResponse((r) => r.url().endsWith(`/mail/accounts/${workAccount.id}`) && r.request().method() === 'PATCH');
   await workSwitch.uncheck();
   expect((await saved).ok()).toBe(true);
-  await page.reload();
-  await expect(page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' })).not.toBeChecked();
 
-  // All Inboxes now leaves Work's mail out; All Mail still lists it.
-  await page.goto('/mail');
+  // Back in Mail, All Inboxes leaves Work's mail out; All Mail still lists it.
+  await page.getByTestId('nav-mail').click();
   await expect(listPane.getByRole('heading', { name: 'All Inboxes', level: 2 })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Cabin weekend plan/ })).toBeVisible();
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toHaveCount(0);
   await unified.getByRole('button', { name: 'All Mail', exact: true }).click();
   await expect(listPane.getByRole('button', { name: /Quarterly numbers/ })).toBeVisible();
+
+  // The setting is saved.
+  await page.goto('/settings/mail');
+  await expect(page.getByTestId(`mail-account-${workAccount.id}`).getByRole('switch', { name: 'Include in All Inboxes' })).not.toBeChecked();
 });

@@ -8,7 +8,12 @@ ALTER TABLE mail_accounts ADD COLUMN include_in_all_inboxes BOOLEAN NOT NULL DEF
 -- flagged rows it returns rather than a scan of every message.
 CREATE INDEX idx_mail_messages_flagged ON mail_messages (workspace_id, received_at DESC, id DESC)
     WHERE is_flagged = 1;
+-- Finds a flagged conversation's newest flagged message without walking its
+-- unflagged ones.
+CREATE INDEX idx_mail_messages_flagged_thread ON mail_messages (workspace_id, thread_id, received_at DESC, id DESC)
+    WHERE is_flagged = 1;
 
 -- +goose Down
+DROP INDEX idx_mail_messages_flagged_thread;
 DROP INDEX idx_mail_messages_flagged;
 ALTER TABLE mail_accounts DROP COLUMN include_in_all_inboxes;
