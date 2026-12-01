@@ -63,3 +63,32 @@
     }
   }
 }
+
+@layer components.mail {
+  /* "Search older mail on server" at the end of the results. */
+  .mail-remote-search {
+    @apply grid justify-items-center gap-2 px-4 pt-3 pb-6 text-center text-xs;
+    color: var(--text-muted);
+  }
+
+  .mail-remote-search .secondary-button {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .mail-remote-search-progress {
+    @apply h-1 w-32;
+    accent-color: var(--accent-text);
+  }
+
+  .mail-remote-search-status {
+    @apply grid max-w-prose gap-1;
+  }
+
+  .mail-remote-search-status:empty {
+    display: none;
+  }
+
+  .mail-remote-search-problem {
+    color: var(--text-primary);
+  }
+}
