@@ -738,11 +738,16 @@ function AddMailAccountForm({
                       imap_username: imapUsername,
                       imap_password: imapPassword,
                       ...(trimmedPinnedPEM ? { tls_pinned_cert_pem: trimmedPinnedPEM } : {}),
+                      ...(smtpHost.trim() ? {
+                        smtp_host: smtpHost.trim(), smtp_port: Number(smtpPort) || Number(defaultSMTPPort(smtpSecurity)), smtp_security: smtpSecurity,
+                        smtp_username: value(data, 'smtp_username').trim() || undefined, smtp_password: value(data, 'smtp_password') || undefined,
+                      } : {}),
                     },
                   }),
                 );
                 setTestResult(
-                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`,
+                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`
+                  + (res.smtp?.ok ? ` Signed in to ${smtpHost.trim()} for sending.` : ''),
                 );
               } finally {
                 setTestingNow(false);
