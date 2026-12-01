@@ -518,9 +518,20 @@ func TestMailSearchBackfillsExistingMailHTTP(t *testing.T) {
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_search")), network)
 	_, cookie := setupAdminHTTP(t, older, "mail-upgrade@example.test", "mail-upgrade", isolationPassword)
 	before := isolationFixture{ti: older, aliceCookie: cookie}
+	// Today's sync reads mail_messages.modseq, which the mail_message_modseq
+	// migration after mail_search adds. The older schema has the column for
+	// this sync only, and loses it before the upgrade adds it for real.
+	alterOlder := func(stmt string) {
+		t.Helper()
+		if _, err := older.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alterOlder(`ALTER TABLE mail_messages ADD COLUMN modseq INTEGER NOT NULL DEFAULT 0`)
 	stream := openMailSSE(t, before, cookie)
 	acct := createLocalCopyAccount(t, before)
 	triggerMailSyncAndWaitSSE(t, before, stream, cookie, acct.ID, "succeeded")
+	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
 	if err := older.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
