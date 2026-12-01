@@ -6,10 +6,27 @@
   }
 
   .mail-remote-notice {
-    @apply flex items-center gap-2 rounded-md px-3 py-2 text-xs;
+    @apply flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-md px-3 py-2 text-xs;
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
     color: var(--text-secondary);
+  }
+
+  .mail-remote-notice > p {
+    @apply flex min-w-0 items-center gap-2;
+  }
+
+  .mail-remote-notice > .inline-error {
+    flex-basis: 100%;
+  }
+
+  .mail-remote-actions {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .mail-remote-actions .text-button {
+    overflow-wrap: anywhere;
+    text-align: start;
   }
 
   /* The frame can't report its content height (it runs no script and has no

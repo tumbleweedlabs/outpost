@@ -590,6 +590,13 @@ type MailMessage struct {
 	UpdatedAt         string `json:"updated_at"`
 }
 
+type MailRemoteImageSender struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	Address     string `json:"address"`
+	CreatedAt   string `json:"created_at"`
+}
+
 type MfaChallenge struct {
 	ID         string         `json:"id"`
 	UserID     string         `json:"user_id"`

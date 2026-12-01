@@ -11,6 +11,7 @@ import (
 	"net"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
 	"github.com/tumbleweedlabs/outpost/internal/config"
@@ -37,6 +38,9 @@ type Options struct {
 	Drive           *drive.Service
 	Shares          *shares.Service
 	ProviderNetwork outbound.Network
+	// RemoteImageTimeout bounds one image proxy fetch. Zero means
+	// imageproxy.DefaultTimeout.
+	RemoteImageTimeout time.Duration
 }
 
 // Service is the single runtime entry point for Email sync, sending, caching,
@@ -53,6 +57,8 @@ type Service struct {
 	drive           *drive.Service
 	shares          *shares.Service
 	providerNetwork outbound.Network
+	// remoteImageTimeout bounds one image proxy fetch.
+	remoteImageTimeout time.Duration
 
 	mu            sync.Mutex
 	closed        bool
@@ -72,17 +78,18 @@ func NewService(opts Options) (*Service, error) {
 		logger = slog.Default()
 	}
 	return &Service{
-		config:          opts.Config,
-		store:           opts.Store,
-		crypto:          opts.Crypto,
-		clock:           clk,
-		logger:          logger,
-		syncSvc:         opts.Sync,
-		jobs:            opts.Jobs,
-		sse:             opts.SSE,
-		drive:           opts.Drive,
-		shares:          opts.Shares,
-		providerNetwork: opts.ProviderNetwork,
+		config:             opts.Config,
+		store:              opts.Store,
+		crypto:             opts.Crypto,
+		clock:              clk,
+		logger:             logger,
+		syncSvc:            opts.Sync,
+		jobs:               opts.Jobs,
+		sse:                opts.SSE,
+		drive:              opts.Drive,
+		shares:             opts.Shares,
+		providerNetwork:    opts.ProviderNetwork,
+		remoteImageTimeout: opts.RemoteImageTimeout,
 	}, nil
 }
 
