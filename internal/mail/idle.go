@@ -139,14 +139,19 @@ func (c *idleCoordinator) poke() {
 	}
 }
 
-// RevokeWorkspace drops any active IDLE connections for workspaceID right away
-// (for example when a User is suspended or deleted), without waiting for the
-// 30-minute active-session tail to expire.
+// RevokeWorkspace stops every mail connection of workspaceID right away (its
+// IDLE connections and the work holding a command connection) when its User
+// is suspended or deleted, without waiting for the 30-minute active-session
+// tail to expire. A deleted Workspace also loses its blob files on disk.
 func (s *Service) RevokeWorkspace(workspaceID string) {
-	if s == nil || s.idle == nil {
+	if s == nil {
 		return
 	}
-	s.idle.revokeWorkspace(workspaceID)
+	s.cancelWorkspaceOps(workspaceID)
+	if s.idle != nil {
+		s.idle.revokeWorkspace(workspaceID)
+	}
+	s.removeDeletedWorkspaceBlobs(workspaceID)
 }
 
 func (c *idleCoordinator) revokeWorkspace(workspaceID string) {
@@ -156,6 +161,17 @@ func (c *idleCoordinator) revokeWorkspace(workspaceID string) {
 	if c.s.sse != nil {
 		c.s.sse.ClearWorkspaceDisconnectedAt(workspaceID)
 	}
+	c.stopWorkers(func(w *idleWorker) bool { return w.workspaceID == workspaceID })
+	c.poke()
+}
+
+// stopAccount immediately cancels and waits for one account's IDLE worker to
+// close, then wakes reconcile.
+func (c *idleCoordinator) stopAccount(accountID string) {
+	if c == nil || accountID == "" {
+		return
+	}
+	c.stopWorkers(func(w *idleWorker) bool { return w.accountID == accountID })
 	c.poke()
 }
 

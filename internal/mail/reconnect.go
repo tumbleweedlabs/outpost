@@ -25,28 +25,44 @@ const accountStatePaused = "reauthorization_required"
 var errAccountPaused = fmt.Errorf("%w (sync is paused until the account is reconnected)", ErrMailAuthFailed)
 
 // acquireDialSlot waits for the account's one command connection, then checks
-// the account was not paused while this waited: the credentials the caller
-// read before waiting may be the ones the server just refused, and a paused
-// account never dials. Reconnect and the connection test use
-// acquireCommandSlot, since they sign in with credentials not yet refused.
-func (s *Service) acquireDialSlot(ctx context.Context, workspaceID, accountID string) (func(), error) {
-	release, err := s.acquireCommandSlot(ctx, accountID)
+// the account still exists, its owner is active and it was not paused while
+// this waited: the credentials the caller read before waiting may be the ones
+// the server just refused, and a paused account never dials. Reconnect and
+// the connection test use acquireCommandSlot, since they sign in with
+// credentials not yet refused.
+//
+// Use the returned context for the connection: it ends when the account is
+// removed or its owner suspended or deleted, which closes the connection
+// mid-command. release frees the slot and ends that context.
+func (s *Service) acquireDialSlot(ctx context.Context, workspaceID, accountID string) (context.Context, func(), error) {
+	// Track before the check, so removal that commits after the check still
+	// cancels this connection.
+	opCtx, stopOp := s.trackAccountOp(ctx, workspaceID, accountID)
+	releaseSlot, err := s.acquireCommandSlot(opCtx, accountID)
 	if err != nil {
-		return nil, err
+		stopOp()
+		if ctx.Err() == nil {
+			return nil, nil, ErrAccountNotFound
+		}
+		return nil, nil, err
 	}
-	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: accountID})
+	release := func() {
+		releaseSlot()
+		stopOp()
+	}
+	row, err := s.store.Queries().GetMailAccountForSync(opCtx, sqlcgen.GetMailAccountForSyncParams{WorkspaceID: workspaceID, ID: accountID})
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), err == nil && row.UserStatus != "active":
 		release()
-		return nil, ErrAccountNotFound
+		return nil, nil, ErrAccountNotFound
 	case err != nil:
 		release()
-		return nil, err
+		return nil, nil, err
 	case row.State == accountStatePaused:
 		release()
-		return nil, errAccountPaused
+		return nil, nil, errAccountPaused
 	}
-	return release, nil
+	return opCtx, release, nil
 }
 
 // ReconnectAccountParams are the new credentials for a Mail Account whose

@@ -81,7 +81,7 @@ func pop3ShouldDelete(acct sqlcgen.GetMailAccountForSyncRow, row sqlcgen.MailPop
 }
 
 func (s *Service) runSyncAccountPOP3(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, creds AccountCredentials) (mailboxSyncResult, error) {
-	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return mailboxSyncResult{}, err
 	}
@@ -258,7 +258,7 @@ func (s *Service) pop3Session(ctx context.Context, c *pop3Conn, acct sqlcgen.Get
 		return result, err
 	}
 	var toDelete []onServer
-	if err == nil {
+	if err == nil && current.UserStatus == "active" {
 		for _, k := range known {
 			row, err := q.GetMailPOP3Seen(ctx, sqlcgen.GetMailPOP3SeenParams{
 				WorkspaceID: acct.WorkspaceID, MailAccountID: acct.ID, ID: k.id,
@@ -404,7 +404,19 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 	nowStr := db.FormatTime(now)
 	var row sqlcgen.MailPop3Seen
 	var change wsync.Change
+	var gone bool
 	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		gone = false
+		fresh, gerr := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: acct.WorkspaceID, ID: acct.ID,
+		})
+		if errors.Is(gerr, sql.ErrNoRows) || (gerr == nil && fresh.UserStatus != "active") {
+			gone = true
+			return ErrAccountNotFound
+		}
+		if gerr != nil {
+			return gerr
+		}
 		msgID, err := s.storeLocalMessageTx(ctx, q, acct.WorkspaceID, acct.ID, inbox, localMessage{
 			raw: raw, blob: meta, receivedAt: now, sizeBytes: l.Size,
 		})
@@ -434,6 +446,10 @@ func (s *Service) commitPOP3Message(ctx context.Context, bs *BlobStore, acct sql
 		return err
 	})
 	if err != nil {
+		if gone {
+			release()
+			_ = s.removeStrayBlob(context.WithoutCancel(ctx), bs, acct.WorkspaceID, meta.SHA256)
+		}
 		return sqlcgen.MailPop3Seen{}, err
 	}
 	if s.syncSvc != nil {

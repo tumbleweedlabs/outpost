@@ -1,0 +1,60 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-remove {
+    @apply flex justify-end;
+  }
+  .mail-remove-open {
+    @apply inline-flex items-center gap-1.5;
+  }
+  .mail-remove-dialog:modal {
+    margin: auto;
+    inline-size: min(30rem, calc(100% - 2rem));
+    max-block-size: calc(100dvh - 2rem);
+    overflow: auto;
+    padding: 1rem;
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+    overscroll-behavior: contain;
+  }
+  .mail-remove-dialog::backdrop {
+    background: var(--overlay-scrim);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+  .mail-remove-dialog h1 {
+    @apply m-0 text-lg font-semibold;
+  }
+  .mail-remove-body {
+    @apply grid gap-2 py-3 text-sm leading-relaxed;
+  }
+  .mail-remove-body :is(p, ul) {
+    @apply m-0;
+  }
+  .mail-remove-body ul {
+    @apply grid gap-1 ps-5;
+    list-style: disc;
+  }
+  .mail-remove-dialog .account-actions {
+    @apply justify-end;
+  }
+  .mail-remove-confirm {
+    @apply rounded-md px-3 py-1.5 text-sm font-medium;
+    border: 1px solid var(--status-err);
+    background: var(--status-err);
+    color: var(--bg-canvas);
+  }
+  .mail-remove-confirm:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--status-err) 85%, black);
+  }
+  .mail-remove-confirm:focus-visible {
+    outline: 2px solid var(--status-err);
+    outline-offset: 2px;
+  }
+  .mail-remove-confirm:disabled {
+    opacity: 0.6;
+  }
+}

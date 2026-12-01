@@ -111,6 +111,9 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		return nil
 	}
 
+	// The SMTP submission is not cut short when the account is removed or
+	// its User suspended mid-send: a session dropped during DATA may still
+	// deliver, and a retry would then send the message twice.
 	attemptCtx, cancel := context.WithTimeout(ctx, sendAttemptTimeout)
 	defer cancel()
 
@@ -118,7 +121,21 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 	if row.SmtpAcceptedAt == "" {
 		wasScheduled := row.Scheduled
 		sendAt := s.clock.Now().UTC()
+		var ownerSuspended bool
 		row, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+			freshAcct, aerr := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+				WorkspaceID: workspaceID, ID: row.MailAccountID,
+			})
+			if errors.Is(aerr, sql.ErrNoRows) {
+				return sqlcgen.MailOutbox{}, sql.ErrNoRows
+			}
+			if aerr != nil {
+				return sqlcgen.MailOutbox{}, aerr
+			}
+			if freshAcct.UserStatus != "active" {
+				ownerSuspended = true
+				return sqlcgen.MailOutbox{}, errors.New("mail send: owner not active")
+			}
 			marked, err := q.MarkMailOutboxSending(ctx, sqlcgen.MarkMailOutboxSendingParams{
 				UpdatedAt: db.FormatTime(sendAt), WorkspaceID: workspaceID, ID: row.ID,
 			})
@@ -136,13 +153,20 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 			}
 			return marked, nil
 		})
+		if ownerSuspended {
+			s.failOutbox(ctx, row, "The account owner is not active.")
+			return jobs.Permanent(errors.New("mail send: owner not active"))
+		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil // finished or failed meanwhile
+			return nil // finished, removed, or failed meanwhile
 		}
 		if err != nil {
 			return err
 		}
 		if err := s.submitOutbox(attemptCtx, acct, row); err != nil {
+			if errors.Is(err, ErrAccountNotFound) {
+				return nil
+			}
 			if finalAttempt || !sendErrorIsTemporary(err) {
 				s.failOutbox(ctx, row, err.Error())
 				return jobs.Permanent(err)
@@ -222,6 +246,9 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		lastError = copyErr.Error()
 	}
 	_, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
+		if _, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID}); err != nil {
+			return sqlcgen.MailOutbox{}, err
+		}
 		if err := q.MarkMailOutboxSent(ctx, sqlcgen.MarkMailOutboxSentParams{
 			SentCopyState: copyState, LastError: lastError,
 			UpdatedAt: db.FormatTime(s.clock.Now().UTC()), WorkspaceID: workspaceID, ID: row.ID,
@@ -229,8 +256,10 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 			return sqlcgen.MailOutbox{}, err
 		}
 		for _, acctID := range failedCleanups {
-			if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, acctID); err != nil {
-				return sqlcgen.MailOutbox{}, err
+			if _, gerr := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: acctID}); gerr == nil {
+				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, acctID); err != nil {
+					return sqlcgen.MailOutbox{}, err
+				}
 			}
 		}
 		if copyState == SentCopyAppended {
@@ -241,6 +270,9 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		}
 		return q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: row.ID})
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	return err
 }
 
@@ -318,7 +350,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 		return SentCopyPending, err
 	}
 	// The Sent copy uses the account's one command connection.
-	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return SentCopyPending, err
 	}
