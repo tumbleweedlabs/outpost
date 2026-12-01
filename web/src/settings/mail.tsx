@@ -7,6 +7,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
 import { MailAllInboxesSwitch } from './mail-all-inboxes';
+import { MailPlainTextDefault } from './mail-plain-text';
 import { MailFolderRoles } from './mail-folder-roles';
 import { MailLocalCopy } from './mail-local-copy';
 import { MailRemoteImageSenders } from './mail-remote-images';
@@ -423,6 +424,7 @@ function MailAccountCard({
       {!editing && <MailFolderRoles userID={userID} account={account} />}
       {!editing && <MailLocalCopy userID={userID} account={account} />}
       {!editing && <MailAllInboxesSwitch userID={userID} account={account} />}
+      {!editing && <MailPlainTextDefault userID={userID} account={account} />}
 
       {editing && (
         <form

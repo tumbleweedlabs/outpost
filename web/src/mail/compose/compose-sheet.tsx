@@ -1,14 +1,17 @@
 import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { apiClient } from '../../api/client';
 import { preferencesQuery } from '../../api/queries';
+import { requireData } from '../../api/result';
+import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { sendDraft, type ComposeAttachment, type ComposeFields, type DraftRef } from './drafts';
+import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
 import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
@@ -35,18 +38,15 @@ function initialFields(session: ComposeSession): ComposeFields {
     bodyHTML: seed.bodyHTML ?? '',
     quoteHTML: seed.quoteHTML ?? '',
     source: seed.reply ? { messageID: seed.reply.messageID, kind: seed.reply.kind } : null,
-    attachments: seed.attachments ?? placeholderAttachments,
-    plainText: seed.plainText ?? false,
+    attachments: seed.attachments ?? [],
+    inlineImages: seed.inlineImages ?? [],
+    plainText: seed.plainText ?? null,
     bodyText: seed.bodyText ?? '',
   };
 }
 
-// PLACEHOLDER (screen first): sample files until uploads are wired up.
-const placeholderAttachments: ComposeAttachment[] = [
-  { id: 'att_placeholder-1', sourcePartID: '', filename: 'Quarterly report with appendices.pdf', contentType: 'application/pdf', sizeBytes: 12_400_000 },
-  { id: 'att_placeholder-2', sourcePartID: '', filename: 'site-photo.jpg', contentType: 'image/jpeg', sizeBytes: 3_900_000 },
-];
-const placeholderLimitBytes = 25 << 20;
+// The images a message can show in its body. Other images attach as files.
+const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
 // What an inline reply hands the docked sheet when the user leaves its
 // conversation, so nothing typed is lost.
@@ -101,6 +101,12 @@ export function ComposeSheet({
   const closeFailed = useRef(false);
   const editorRef = useRef<Editor | null>(null);
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  const uploading = useRef(0);
+  const capabilities = useQuery({
+    queryKey: ['capabilities', userID],
+    queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
+  }).data;
+  const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
   // Set while the User is asked to confirm that plain text drops formatting.
   const [plainWarning, setPlainWarning] = useState<{ images: boolean } | null>(null);
   // A reply or reopened draft keeps the account it started from. If that
@@ -113,6 +119,10 @@ export function ComposeSheet({
     ? fields.accountID
     : sendable[0]?.id ?? '';
   const account = sendable.find(({ id }) => id === accountID);
+  // Until the User switches, a message starts in its account's default.
+  const plain = fields.plainText ?? account?.plain_text_default ?? false;
+  const plainRef = useRef(plain);
+  plainRef.current = plain;
   const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
   const accountNote = cannotSend
     ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
@@ -191,6 +201,7 @@ export function ComposeSheet({
       });
     }
     if (recipients.length === 0) return setStatus({ text: 'Add at least one recipient.', error: true });
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
     if (invalid) return setStatus({ text: `${invalid} is not an email address.`, error: true });
     sendingNow.current = true;
     // Docked or inline, the sheet closes at once and the toast takes over; a
@@ -299,23 +310,56 @@ export function ComposeSheet({
     }
   }
 
-  // PLACEHOLDER (screen first): files show as chips at once and pasted
-  // images show from the browser's copy; storing them on the draft comes next.
-  const addFiles = useCallback((files: File[]) => {
-    setFields((value) => ({
-      ...value,
-      attachments: [...value.attachments, ...files.map((file) => ({
-        id: `att_local-${crypto.randomUUID()}`, sourcePartID: '', filename: file.name, contentType: file.type, sizeBytes: file.size,
-      }))],
-    }));
-  }, []);
-  const addImages = useCallback((files: File[]) => {
-    if (latest.current.plainText) {
-      addFiles(files);
+  // upload stores files on the draft, saving it first if it is new. A file
+  // becomes a chip, or an image in the body, once the server has it.
+  const upload = useCallback(async (files: File[], inline: boolean) => {
+    const items = files.map((file) => ({ file, key: crypto.randomUUID() }));
+    const tooBig = (file: File) => maxFileBytes > 0 && file.size > maxFileBytes;
+    const setUpload = (key: string, patch: Partial<PendingUpload>) =>
+      setUploads((list) => list.map((item) => (item.key === key ? { ...item, ...patch } : item)));
+    setUploads((list) => [...list, ...items.map(({ file, key }) => ({
+      key, filename: file.name, sizeBytes: file.size, loaded: 0,
+      error: tooBig(file) ? `Larger than the ${formatSize(maxFileBytes)} a file can be.` : undefined,
+    }))]);
+    const sending = items.filter(({ file }) => !tooBig(file));
+    if (sending.length === 0) return;
+    uploading.current += sending.length;
+    let ref: DraftRef | null = null;
+    try {
+      ref = await draft.save(latest.current, true);
+      if (!ref) throw new Error('Choose an account that can send mail first.');
+    } catch (error) {
+      uploading.current -= sending.length;
+      for (const { key } of sending) setUpload(key, { error: errorText(error) });
       return;
     }
-    for (const file of files) editorRef.current?.chain().focus().insertInlineImage({ src: URL.createObjectURL(file), alt: file.name }).run();
-  }, [addFiles]);
+    for (const { file, key } of sending) {
+      uploadAttachment(ref.id, file, inline, (loaded) => setUpload(key, { loaded }), (outcome) => {
+        uploading.current -= 1;
+        if (outcome.kind === 'error') {
+          setUpload(key, { error: outcome.detail });
+          return;
+        }
+        setUploads((list) => list.filter((item) => item.key !== key));
+        const stored = outcome.attachment;
+        if (inline) {
+          setFields((value) => ({
+            ...value, inlineImages: [...value.inlineImages, { url: stored.content_url, sizeBytes: stored.size_bytes }],
+          }));
+          editorRef.current?.chain().focus().insertInlineImage({ src: stored.content_url, alt: stored.filename }).run();
+        } else {
+          setFields((value) => ({ ...value, attachments: [...value.attachments, attachmentFromDraft(stored)] }));
+        }
+      });
+    }
+  }, [draft, maxFileBytes]);
+  const addFiles = useCallback((files: File[]) => void upload(files, false), [upload]);
+  const addImages = useCallback((files: File[]) => {
+    const showable = files.filter((file) => !plainRef.current && inlineImageTypes.has(file.type));
+    const others = files.filter((file) => !showable.includes(file));
+    if (showable.length > 0) void upload(showable, true);
+    if (others.length > 0) void upload(others, false);
+  }, [upload]);
   const drop = useFileDrop(addFiles);
 
   const removeAttachment = useCallback((index: number) => {
@@ -324,7 +368,7 @@ export function ComposeSheet({
 
   const setPlainText = useCallback((next: boolean, confirmed = false) => {
     const value = latest.current;
-    if (next === value.plainText) return;
+    if (next === plainRef.current) return;
     if (next && !confirmed && hasFormatting(value.bodyHTML)) {
       setPlainWarning({ images: /<img\b/u.test(value.bodyHTML) });
       return;
@@ -336,9 +380,11 @@ export function ComposeSheet({
     if (!next) setEditorKey((key) => key + 1);
   }, []);
 
-  const attachedBytes = fields.attachments.reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0) +
-    uploads.reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0);
-  const messageBytes = attachedBytes + (fields.plainText ? fields.bodyText.length : fields.bodyHTML.length) + fields.quoteHTML.length;
+  const shownImages = plain ? [] : fields.inlineImages.filter((image) => fields.bodyHTML.includes(image.url));
+  const messageBytes = [...fields.attachments, ...shownImages, ...uploads.filter((item) => !item.error)]
+    .reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0) +
+    (plain ? fields.bodyText.length : fields.bodyHTML.length * 2) + fields.quoteHTML.length * 2;
+  const limitBytes = account?.smtp_max_message_bytes || maxFileBytes;
 
   const quoteInline = useCallback(() => {
     setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML || '<p></p>'}${value.quoteHTML}`, quoteHTML: '' }));
@@ -453,7 +499,7 @@ export function ComposeSheet({
         <PlainTextWarning images={plainWarning.images} onConfirm={() => setPlainText(true, true)}
           onCancel={() => setPlainWarning(null)} />
       )}
-      {fields.plainText ? (
+      {plain ? (
         <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
           autoFocus={replyKind !== undefined && fields.to.length > 0}
           onChange={(bodyText) => update({ bodyText })} onSubmit={() => void send()} />
@@ -469,13 +515,13 @@ export function ComposeSheet({
       )}
       <AttachmentChips attachments={fields.attachments} uploads={uploads} onRemove={removeAttachment}
         onDismissUpload={(key) => setUploads((list) => list.filter((upload) => upload.key !== key))} />
-      <SizeWarning messageBytes={messageBytes} limitBytes={placeholderLimitBytes} />
+      <SizeWarning messageBytes={messageBytes} limitBytes={limitBytes} />
       <footer className="compose-footer">
         <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
         </button>
         <AttachButton onFiles={addFiles} disabled={busy} />
-        <PlainTextSwitch checked={fields.plainText} onChange={(next) => setPlainText(next)} disabled={busy} />
+        <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
           {status?.text ?? <SaveStatus state={draft.state} />}
         </span>
