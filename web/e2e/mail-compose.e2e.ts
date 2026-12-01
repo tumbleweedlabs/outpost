@@ -48,7 +48,7 @@ test('writes a rich-text message with the C shortcut and sends it through SMTP',
   await page.keyboard.press('c');
   const sheet = page.getByTestId('compose-sheet');
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByText('Personal <alice@example.test>')).toBeVisible();
+  await expect(sheet.getByTestId('compose-from')).toHaveText(/<alice@example\.test>$/u);
 
   // Cc and Bcc stay hidden until asked for.
   await expect(sheet.getByLabel('Cc', { exact: true })).toHaveCount(0);

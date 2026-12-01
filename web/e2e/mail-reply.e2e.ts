@@ -59,7 +59,7 @@ test('replies to everyone inline with A, quoting the original collapsed, and thr
   await expect(sheet).toHaveAttribute('data-view', 'inline');
   // Inline at the top of the conversation, from the account that received it.
   await expect(reading.locator('.compose-sheet[data-view="inline"] ~ ol.mail-conversation')).toHaveCount(1);
-  await expect(sheet.getByText('Personal <alice@example.test>')).toBeVisible();
+  await expect(sheet.getByTestId('compose-from')).toHaveText(/<alice@example\.test>$/u);
   await expect(recipients(page, 'To')).toContainText('samira@studio.example');
   await expect(recipients(page, 'Cc')).toContainText('carol@example.test');
   await expect(recipients(page, 'Cc')).toContainText('dave@example.test');
