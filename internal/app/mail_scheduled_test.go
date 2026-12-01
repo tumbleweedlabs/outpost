@@ -58,6 +58,28 @@ func (f composeFixture) reschedule(t *testing.T, outboxID string, deliverAt time
 	return decodeIsolation[mail.MailOutboxResource](t, raw)
 }
 
+// waitForNoDueSendJobs waits until no mail.send job is running or due on the
+// test clock, so a negative SMTP check cannot race a wrongly-due send job.
+func waitForNoDueSendJobs(t *testing.T, ti *testutil.TestInstance) {
+	t.Helper()
+	for {
+		var due int
+		if err := ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT count(*) FROM jobs WHERE kind = ? AND (status = 'running' OR (status = 'queued' AND run_at <= ?))`,
+			mail.KindSendMessage, db.FormatTime(ti.Clock.Now().UTC()),
+		).Scan(&due); err != nil {
+			t.Fatalf("count due send jobs: %v", err)
+		}
+		if due == 0 {
+			return
+		}
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("timed out waiting for due send jobs (remaining=%d): %v", due, err)
+		}
+		runtime.Gosched()
+	}
+}
+
 // TestMailScheduleSendHTTP schedules messages for the future, verifies they
 // stay in Scheduled (not Outbox) until deliver_at, and delivers them on the
 // test clock with no tab open.
@@ -129,9 +151,9 @@ func TestMailScheduleSendHTTP(t *testing.T) {
 		t.Fatalf("page2 = %+v, want total=2 item=%s no cursor", page2, oLater.ID)
 	}
 
-	// Advance 1 hour (before soonerTime): nothing has sent yet.
+	// Advance 1 hour (before soonerTime): nothing is due or sent yet.
 	f.ti.Clock.Advance(time.Hour)
-	waitForNoPendingJobs(t, f.isolationFixture, mail.KindSyncDraft)
+	waitForNoDueSendJobs(t, f.ti)
 	if msgs := f.fake.SMTPMessages(); len(msgs) != 0 {
 		t.Fatalf("SMTP received %d messages before deliver_at", len(msgs))
 	}
@@ -139,6 +161,11 @@ func TestMailScheduleSendHTTP(t *testing.T) {
 	// Advance to soonerTime: only the sooner message goes out, with Date matching send time.
 	f.ti.Clock.Advance(time.Hour)
 	f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+	// A keyless retry arriving after soonerTime still returns the existing entry instead of 422.
+	status, raw, oSoonerRetry := f.scheduleSend(t, d2.ID, soonerTime)
+	if status != http.StatusAccepted || oSoonerRetry.ID != oSooner.ID {
+		t.Fatalf("late keyless retry = %d %+v (%s), want %s", status, oSoonerRetry, string(raw), oSooner.ID)
+	}
 	msgs := f.fake.SMTPMessages()
 	if len(msgs) != 1 || !strings.Contains(string(msgs[0].Data), "Sooner note") {
 		t.Fatalf("SMTP messages = %d, want only Sooner note", len(msgs))
@@ -198,11 +225,11 @@ func TestMailScheduleRescheduleAndActionsHTTP(t *testing.T) {
 	f.reschedule(t, o1.ID, now, http.StatusUnprocessableEntity, "mail_schedule_time_passed")
 	f.reschedule(t, o1.ID, t1.Add(time.Hour), http.StatusPreconditionFailed, "version_conflict", "If-Match", `"obx_stale-999"`)
 
-	// Reschedule later (to now+5h): advancing to now+2h does NOT send it.
+	// Reschedule later (to now+5h): advancing to now+2h leaves the job queued in the future and sends nothing.
 	tLater := now.Add(5 * time.Hour).Truncate(time.Second)
 	o1 = f.reschedule(t, o1.ID, tLater, http.StatusOK, "", "If-Match", o1.ETag)
 	f.ti.Clock.Advance(2 * time.Hour)
-	waitForNoPendingJobs(t, f.isolationFixture, mail.KindSyncDraft)
+	waitForNoDueSendJobs(t, f.ti)
 	if n := len(f.fake.SMTPMessages()); n != 0 {
 		t.Fatalf("SMTP received %d messages at old time after rescheduling later", n)
 	}
@@ -421,22 +448,7 @@ func TestMailScheduleRestartAndMissedTimeHTTP(t *testing.T) {
 	}
 	// Wait for the overdue job itself to finish committing before opening SSE
 	// and advancing the clock, so its succeeded event cannot be mistaken for dFuture's.
-	for {
-		var due int
-		if err := ti2.DB.Reader().QueryRowContext(t.Context(),
-			`SELECT count(*) FROM jobs WHERE kind = ? AND status IN ('queued', 'running') AND run_at <= ?`,
-			mail.KindSendMessage, db.FormatTime(ti2.Clock.Now().UTC()),
-		).Scan(&due); err != nil {
-			t.Fatalf("count due send jobs: %v", err)
-		}
-		if due == 0 {
-			break
-		}
-		if err := t.Context().Err(); err != nil {
-			t.Fatalf("timed out waiting for overdue send job to finish: %v", err)
-		}
-		runtime.Gosched()
-	}
+	waitForNoDueSendJobs(t, ti2)
 
 	// Sign in on the restarted Instance to inspect Scheduled and advance to dFuture.
 	cookie2 := loginAccount(t, ti2, "alice", isolationPassword)

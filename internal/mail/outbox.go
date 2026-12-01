@@ -87,24 +87,26 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 	if row.Status == OutboxQueued && row.SmtpAcceptedAt == "" && row.DeliverAt > nowStr {
 		// Never send early (for example after a backward clock jump): park the
 		// job back at deliver_at and complete this attempt cleanly.
-		if deliverTime, parseErr := time.Parse(db.TimestampFormat, row.DeliverAt); parseErr == nil {
-			if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-				if err := rc.CompleteTx(ctx, q, nil); err != nil {
-					return err
-				}
-				_, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
-					WorkspaceID: workspaceID,
-					Pool:        jobs.PoolIO,
-					Kind:        KindSendMessage,
-					DedupeKey:   sendJobDedupeKey(row.ID),
-					Payload:     rc.Job.Payload,
-					MaxAttempts: sendJobMaxAttempts,
-					RunAt:       deliverTime,
-				})
-				return err
-			}); err != nil {
+		deliverTime, parseErr := time.Parse(db.TimestampFormat, row.DeliverAt)
+		if parseErr != nil {
+			return fmt.Errorf("mail send: parse deliver_at %q: %w", row.DeliverAt, parseErr)
+		}
+		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			if err := rc.CompleteTx(ctx, q, nil); err != nil {
 				return err
 			}
+			_, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
+				WorkspaceID: workspaceID,
+				Pool:        jobs.PoolIO,
+				Kind:        KindSendMessage,
+				DedupeKey:   sendJobDedupeKey(row.ID),
+				Payload:     rc.Job.Payload,
+				MaxAttempts: sendJobMaxAttempts,
+				RunAt:       deliverTime,
+			})
+			return err
+		}); err != nil {
+			return err
 		}
 		return nil
 	}
