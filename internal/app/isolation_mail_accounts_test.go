@@ -2,10 +2,13 @@ package app_test
 
 import (
 	"bytes"
+	"net"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 )
 
 const mailAccountsPath = "/api/v1/mail/accounts"
@@ -21,14 +24,52 @@ func init() {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				target := mailAccountIsolationTarget(t, f)
 				target.payload = map[string]any{
-					"name":  "Renamed Account",
-					"color": "#10b981",
+					"name":            "Renamed Account",
+					"color":           "#10b981",
+					"saves_sent_mail": true,
 				}
 				return target
 			},
 			allowed: http.StatusOK,
 		},
+		{http.MethodPost, mailAccountsPath + "/{id}/test"}: {
+			target:  mailAccountLiveTestIsolationTarget,
+			allowed: http.StatusOK,
+		},
 	})
+}
+
+func mailAccountLiveTestIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
+	t.Helper()
+	fake, err := fakemail.Start(fakemail.Options{EnablePlain: true})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	if _, err := fake.AddAccount("alice@example.test", "alice-secret-password"); err != nil {
+		t.Fatalf("fakemail.AddAccount: %v", err)
+	}
+	_, portStr, err := net.SplitHostPort(fake.PlainAddr())
+	if err != nil {
+		t.Fatalf("SplitHostPort: %v", err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("Atoi: %v", err)
+	}
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"name":          "Alice Bridge",
+		"email":         "alice@example.test",
+		"color":         "#3b82f6",
+		"imap_host":     "127.0.0.1",
+		"imap_port":     port,
+		"imap_security": "local_bridge",
+		"imap_username": "alice@example.test",
+		"imap_password": "alice-secret-password",
+	})
+	return isolationTarget{
+		id: acct.ID,
+	}
 }
 
 func mailAccountIsolationTarget(t *testing.T, f isolationFixture) isolationTarget {
@@ -50,7 +91,7 @@ func mailAccountIsolationTarget(t *testing.T, f isolationFixture) isolationTarge
 			resp, body := doJSONReq(t, f.ti, http.MethodGet, mailAccountsPath+"/"+acct.ID, nil, f.aliceCookie, nil)
 			assertAccountStatus(t, resp, body, http.StatusOK, "")
 			got := decodeIsolation[mail.MailAccountResource](t, body)
-			if got.Name != "Alice Personal" || got.Color != "#3b82f6" {
+			if got.Name != "Alice Personal" || got.Color != "#3b82f6" || got.SavesSentMail || got.HasPinnedCert {
 				t.Fatalf("cross-Workspace call mutated Alice's Mail Account: %+v", got)
 			}
 		},
