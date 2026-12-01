@@ -112,6 +112,13 @@ func (s *Service) EnqueueAccountSync(ctx context.Context, workspaceID, userID, a
 			return ErrMailAuthFailed
 		}
 		job, err = s.enqueueSyncAccountTx(ctx, q, workspaceID, accountID)
+		if err == nil && job.Status == jobs.StatusRunning {
+			// The running sync may have read some folders before the change
+			// the User is syncing for, so it runs again when it ends. The flag
+			// is set inside this transaction: the sync's last transaction
+			// reads it, and the single writer orders the two.
+			s.markSyncDirty(accountID)
+		}
 		return err
 	})
 	if err != nil {

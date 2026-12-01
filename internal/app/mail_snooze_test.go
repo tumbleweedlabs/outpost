@@ -199,7 +199,7 @@ func TestMailSnoozeHTTP(t *testing.T) {
 			t.Fatalf("counts after wake = %+v, want none", c)
 		}
 		// A sync afterwards keeps it unread and at the top.
-		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		a.syncNow(t)
 		page = listMailMessagesHTTP(t, a.f, a.f.aliceCookie, "folder_id="+a.folders["INBOX"].ID)
 		if len(page.Items) != 2 || page.Items[0].ID != lunch.ID || page.Items[0].IsRead {
 			t.Fatalf("INBOX after sync = %v, want Lunch plans first and unread", page.Items)
@@ -216,7 +216,7 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
 
 		deliverReply(t, a.server, "INBOX", "Re: Lunch plans", "Lunch plans")
-		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		a.syncNow(t)
 		// The sync queues the wake, which may finish before the sync's own
 		// event arrives, so wait on the jobs table rather than the stream.
 		waitForDueSnoozeJobs(t, a.f)
@@ -288,7 +288,7 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		if _, err := a.server.Move("Snoozed", "Projects", stored.UID); err != nil {
 			t.Fatal(err)
 		}
-		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		a.syncNow(t)
 		a.f.ti.Clock.Advance(2 * time.Hour)
 		a.stream.waitJob(t, "", mail.KindWakeSnooze, "succeeded")
 
@@ -482,6 +482,28 @@ func waitJobRetryOf(t *testing.T, s *mailSSEStream, id string) {
 				t.Fatalf("job %s finished %q before any retry", id, ev.Status)
 			}
 		}
+	}
+}
+
+// syncNow asks for a sync and waits until a sync that started after the
+// request has finished. A request during a running sync returns that run,
+// which may have read some folders before the test changed the server, and
+// sets it to run again when it ends, so this follows the account's sync job
+// until it reaches one that is done.
+func (a triageAccount) syncNow(t *testing.T) {
+	t.Helper()
+	triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+	for {
+		var jobID, status string
+		err := a.f.ti.DB.Writer().QueryRowContext(t.Context(), `SELECT j.id, j.status FROM mail_account_sync_state s
+			JOIN jobs j ON j.id = s.job_id WHERE s.mail_account_id = ?`, a.acct.ID).Scan(&jobID, &status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != "queued" && status != "running" {
+			return
+		}
+		a.stream.waitJob(t, jobID, mail.KindSyncAccount, "succeeded")
 	}
 }
 
