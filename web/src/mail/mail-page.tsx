@@ -18,6 +18,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { ComposeButton } from './compose/compose-button';
+import { openDraft } from './compose/store';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
@@ -43,6 +44,8 @@ import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } 
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
+import { DraftsView } from './drafts/drafts-view';
+import { useDraftsView } from './drafts/drafts';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
 import { InlineReply, ReplyActions } from './compose/reply';
 import {
@@ -286,6 +289,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const selectedFolderRole =
     selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
+  // Drafts, unified or one account's, list Outpost's drafts beside the
+  // provider's and open in the composer.
+  const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
+  const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
 
   function selectView(next: MailSelection) {
     setOutboxOpen(false);
@@ -344,6 +351,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           <MailUnifiedNav
             selected={selection.kind === 'unified' ? selection.id : null}
             unreadCount={allInboxesUnread}
+            draftsCount={draftsCount}
             onSelect={(id) => selectView({ kind: 'unified', id })}
           />
 
@@ -432,6 +440,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           </div>
         ) : outboxOpen ? (
           <OutboxView userID={userID} />
+        ) : draftsOpen ? (
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel}
+            accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
           <MailReadingSplit
             layout={readingLayout.layout}
@@ -480,6 +491,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     search={search}
                     selectedID={selectedSummary?.id ?? null}
                     onSelect={(id) => {
+                      // A hit on an Outpost draft opens it in the composer:
+                      // the reader only shows synced messages.
+                      if (id.startsWith('drf_')) {
+                        void openDraft(id).catch(() => undefined);
+                        return;
+                      }
                       handleSelectMessage(id);
                       setPinnedMessageID(id);
                     }}

@@ -199,6 +199,71 @@ func (q *Queries) CompleteJobAndClearPayload(ctx context.Context, arg CompleteJo
 	return result.RowsAffected()
 }
 
+const delayQueuedJobByDedupeKey = `-- name: DelayQueuedJobByDedupeKey :many
+UPDATE jobs
+SET run_at = ?1, updated_at = ?2
+WHERE workspace_id = ?3
+  AND dedupe_key = ?4
+  AND status = 'queued'
+  AND run_at < ?1
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at
+`
+
+type DelayQueuedJobByDedupeKeyParams struct {
+	RunAt       string         `json:"run_at"`
+	UpdatedAt   string         `json:"updated_at"`
+	WorkspaceID sql.NullString `json:"workspace_id"`
+	DedupeKey   sql.NullString `json:"dedupe_key"`
+}
+
+func (q *Queries) DelayQueuedJobByDedupeKey(ctx context.Context, arg DelayQueuedJobByDedupeKeyParams) ([]Job, error) {
+	rows, err := q.db.QueryContext(ctx, delayQueuedJobByDedupeKey,
+		arg.RunAt,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.DedupeKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Job{}
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Pool,
+			&i.Kind,
+			&i.DedupeKey,
+			&i.PayloadJson,
+			&i.Status,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LeaseOwner,
+			&i.LeaseExpiresAt,
+			&i.ProgressJson,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const failExpiredLeasedJobsAtMaxAttempts = `-- name: FailExpiredLeasedJobsAtMaxAttempts :many
 UPDATE jobs
 SET status = 'failed',

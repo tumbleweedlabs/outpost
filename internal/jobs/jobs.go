@@ -1196,6 +1196,24 @@ func (m *Manager) CancelQueuedTx(ctx context.Context, q *sqlcgen.Queries, worksp
 	return nil
 }
 
+// DelayQueuedTx pushes a queued job's run_at forward for trailing-edge
+// debouncing. Running jobs and jobs already scheduled at or after runAt are
+// left untouched.
+func (m *Manager) DelayQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string, runAt time.Time) error {
+	now := db.FormatTime(m.clock.Now().UTC())
+	rows, err := q.DelayQueuedJobByDedupeKey(ctx, sqlcgen.DelayQueuedJobByDedupeKeyParams{
+		RunAt:       db.FormatTime(runAt.UTC()),
+		UpdatedAt:   now,
+		WorkspaceID: nullString(workspaceID),
+		DedupeKey:   nullString(dedupeKey),
+	})
+	if err != nil {
+		return fmt.Errorf("jobs: delay queued: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return nil
+}
+
 func (m *Manager) afterCommitNotify(ctx context.Context, rows []sqlcgen.Job) {
 	jobs := make([]Job, 0, len(rows))
 	for _, row := range rows {

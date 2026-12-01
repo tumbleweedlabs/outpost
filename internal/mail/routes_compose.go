@@ -78,6 +78,21 @@ type mailListLimitInput struct {
 	Limit int `query:"limit" minimum:"0" maximum:"200" doc:"Maximum number of items (default 50)."`
 }
 
+type listMailDraftsViewInput struct {
+	AccountID string `query:"account_id" maxLength:"64" required:"false" doc:"Optional Mail Account identifier (mac_...) to filter drafts to one account."`
+	Cursor    string `query:"cursor" maxLength:"256" required:"false" doc:"Opaque keyset pagination cursor from the previous page."`
+	Limit     int    `query:"limit" minimum:"1" maximum:"200" default:"50" doc:"Maximum drafts per page (default 50, max 200)."`
+}
+
+type mailDraftsViewOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         MailDraftsViewPage
+}
+
+type openRemoteMailDraftInput struct {
+	ID string `path:"id" doc:"Synced remote draft message identifier (msg_...)."`
+}
+
 type mailOutboxIDInput struct {
 	ID string `path:"id" doc:"Outbox entry identifier (obx_...)."`
 }
@@ -139,6 +154,40 @@ func registerComposeRoutes(deps RouteDeps) {
 		out := &mailDraftListOutput{CacheControl: privateNoStore}
 		out.Body.Items = items
 		return out, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"listMailDraftsView", http.MethodGet, mailDraftsPath+"/view",
+		"List Outpost drafts merged with synced remote drafts (without duplicates), newest first, with a total count",
+	), func(ctx context.Context, in *listMailDraftsViewInput) (*mailDraftsViewOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		page, err := svc.ListDraftsView(ctx, principal.WorkspaceID, DraftsViewParams{
+			AccountID: in.AccountID,
+			Cursor:    in.Cursor,
+			Limit:     in.Limit,
+		})
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailDraftsViewOutput{CacheControl: privateNoStore, Body: page}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"openRemoteMailDraft", http.MethodPost, mailMessagesPath+"/{id}/draft",
+		"Open a synced remote draft message in the composer, returning its Outpost draft",
+	), func(ctx context.Context, in *openRemoteMailDraftInput) (*mailDraftOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		d, err := svc.OpenRemoteDraft(ctx, principal.WorkspaceID, principal.UserID, in.ID)
+		if err != nil {
+			return nil, mapComposeError(ctx, deps, err)
+		}
+		return &mailDraftOutput{ETag: d.ETag, CacheControl: privateNoStore, Body: d}, nil
 	})
 
 	createOp := draftOp("createMailDraft", http.MethodPost, mailDraftsPath, "Save a new draft")
