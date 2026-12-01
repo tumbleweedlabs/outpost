@@ -218,11 +218,11 @@ WHERE m.workspace_id = ?`
 func loadSearchSummaryRow(ctx context.Context, tx *sql.Tx, workspaceID, messageID string) (sqlcgen.MailMessage, error) {
 	var m sqlcgen.MailMessage
 	err := tx.QueryRowContext(ctx, `
-SELECT id, mail_account_id, folder_id, uid, subject, from_name, from_address, to_json, snippet,
+SELECT id, mail_account_id, folder_id, thread_id, uid, subject, from_name, from_address, to_json, snippet,
     sent_at, received_at, is_read, is_flagged, is_answered, is_draft, has_attachments, has_html,
     size_bytes, version
 FROM mail_messages WHERE workspace_id = ? AND id = ?`, workspaceID, messageID).Scan(
-		&m.ID, &m.MailAccountID, &m.FolderID, &m.Uid, &m.Subject, &m.FromName, &m.FromAddress, &m.ToJson, &m.Snippet,
+		&m.ID, &m.MailAccountID, &m.FolderID, &m.ThreadID, &m.Uid, &m.Subject, &m.FromName, &m.FromAddress, &m.ToJson, &m.Snippet,
 		&m.SentAt, &m.ReceivedAt, &m.IsRead, &m.IsFlagged, &m.IsAnswered, &m.IsDraft, &m.HasAttachments, &m.HasHtml,
 		&m.SizeBytes, &m.Version)
 	return m, err

@@ -2,7 +2,7 @@ import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { Suspense, useCallback } from 'react';
+import { lazy, Suspense, useCallback } from 'react';
 import { Login, Register, Reset, Setup } from '../account/auth';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
@@ -61,16 +61,18 @@ function RouteError({ reset }: { reset: () => void }) {
   );
 }
 
+async function requireUser({ context, location }: { context: { queryClient: QueryClient }; location: { href: string } }) {
+  const user = await context.queryClient.ensureQueryData(profileQuery);
+  if (user) return { user };
+  const instance = await context.queryClient.ensureQueryData(instanceQuery);
+  const next = validateNext(location.href);
+  throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
+}
+
 const workspace = createRoute({
   getParentRoute: () => root,
   id: 'workspace',
-  beforeLoad: async ({ context, location }) => {
-    const user = await context.queryClient.ensureQueryData(profileQuery);
-    if (user) return { user };
-    const instance = await context.queryClient.ensureQueryData(instanceQuery);
-    const next = validateNext(location.href);
-    throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
-  },
+  beforeLoad: requireUser,
   component: lazyRouteComponent(() => import("../shell/workspace"), "Workspace"),
 });
 
@@ -341,6 +343,20 @@ const setup = createRoute({
   component: () => <Setup next={setup.useSearch().next} />,
 });
 
+const ComposeWindow = lazy(() => import('../mail/compose/compose-window').then((module) => ({ default: module.ComposeWindow })));
+
+// A draft popped out of the docked composer: just the form, in its own window.
+const composeWindow = createRoute({
+  getParentRoute: () => root,
+  path: '/compose/$draftId',
+  beforeLoad: requireUser,
+  component: () => (
+    <Suspense fallback={<Standalone title="Opening draft…" />}>
+      <ComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
+    </Suspense>
+  ),
+});
+
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
@@ -393,7 +409,7 @@ const routeTree = root.addChildren([
     settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
-  login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });
