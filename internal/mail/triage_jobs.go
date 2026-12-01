@@ -186,15 +186,12 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	if acct.UserStatus != "active" {
 		return nil, ctx, nil, nil
 	}
-	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
+	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
 		// Keep the job queued while the User reconnects the Mail Account.
 		return nil, ctx, nil, errors.New("mail account requires reconnection before changing mail on the server")
 	}
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
-		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-		}
 		return nil, ctx, nil, err
 	}
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
@@ -221,12 +218,9 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	}
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
 		logout()
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return nil, ctx, nil, ErrMailAuthFailed
-		}
-		return nil, ctx, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		// A refused password pauses the account; a throttle or outage keeps
+		// the job retrying.
+		return nil, ctx, nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	return &triageSession{client: client, conn: conn, acct: acct}, ctx, func() {
 		logout()

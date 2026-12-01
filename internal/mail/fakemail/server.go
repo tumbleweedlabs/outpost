@@ -118,7 +118,7 @@ type Server struct {
 type Account struct {
 	server   *Server
 	username string
-	password string
+	auth     authState
 	user     *imapmemserver.User
 
 	mu         sync.RWMutex
@@ -454,7 +454,7 @@ func (s *Server) AddAccount(username, password string) (*Account, error) {
 	acct := &Account{
 		server:     s,
 		username:   username,
-		password:   password,
+		auth:       authState{password: password, memPassword: password},
 		user:       user,
 		specialUse: make(map[string][]imap.MailboxAttr),
 	}
@@ -471,9 +471,6 @@ func (s *Server) Account(username string) *Account {
 
 // Username returns the account's login username.
 func (a *Account) Username() string { return a.username }
-
-// Password returns the account's password.
-func (a *Account) Password() string { return a.password }
 
 // User returns the underlying imapmemserver.User for low-level protocol tests.
 func (a *Account) User() *imapmemserver.User { return a.user }
@@ -811,6 +808,15 @@ type serverSession struct {
 }
 
 func (s *serverSession) Login(username, password string) error {
+	// fakemail's own in-process pipe connections (no client proxy) sign in
+	// with the backend password and are not counted.
+	if acct := s.server.Account(username); acct != nil && s.proxy != nil {
+		memPassword, err := acct.checkLogin(password)
+		if err != nil {
+			return err
+		}
+		password = memPassword
+	}
 	if err := s.inner.Login(username, password); err != nil {
 		return err
 	}

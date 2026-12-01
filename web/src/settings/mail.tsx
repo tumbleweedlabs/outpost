@@ -9,6 +9,7 @@ import { newIdempotencyKey } from '../notes/api';
 import { MailAllInboxesSwitch } from './mail-all-inboxes';
 import { MailFolderRoles } from './mail-folder-roles';
 import { MailLocalCopy } from './mail-local-copy';
+import { MailReconnect } from './mail-reconnect';
 import { MailRemoteImageSenders } from './mail-remote-images';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import './settings.css';
@@ -413,7 +414,8 @@ function MailAccountCard({
         </div>
       </dl>
 
-      {account.last_error && (
+      {!editing && <MailReconnect userID={userID} account={account} />}
+      {account.last_error && account.state !== 'reauthorization_required' && (
         <p className="mail-account-error">
           <AlertTriangle size={15} aria-hidden="true" />
           <span>{account.last_error}</span>

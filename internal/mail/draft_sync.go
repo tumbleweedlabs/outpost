@@ -269,7 +269,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 	if err != nil {
 		return nil, nil, err
 	}
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -294,7 +294,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 		stopWatch()
 		_ = client.Close()
 		releaseSlot()
-		return nil, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		return nil, nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	cleanup := func() {
 		stopWatch()

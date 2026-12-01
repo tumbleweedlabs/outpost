@@ -1,0 +1,44 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-reconnect {
+    @apply grid gap-3 rounded-md px-3 py-3 text-sm;
+    border: 1px solid color-mix(in oklab, var(--status-warn) 40%, var(--border-hairline));
+    background: color-mix(in oklab, var(--status-warn) 10%, var(--bg-canvas));
+  }
+  .mail-reconnect-summary {
+    @apply flex items-start gap-2;
+  }
+  .mail-reconnect-summary > svg {
+    @apply mt-0.5 shrink-0;
+    color: var(--status-warn);
+  }
+  .mail-reconnect-summary > div {
+    @apply grid flex-1 gap-1;
+  }
+  .mail-reconnect-summary h4 {
+    @apply m-0 text-sm font-semibold;
+  }
+  .mail-reconnect-summary p {
+    @apply m-0 leading-relaxed;
+  }
+  .mail-reconnect-summary > button {
+    @apply shrink-0;
+  }
+  .mail-reconnect-form {
+    @apply m-0;
+  }
+  .mail-reconnect-note {
+    @apply m-0 text-xs;
+  }
+  /* Present for password managers, never shown. */
+  .mail-reconnect-username {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    opacity: 0;
+    pointer-events: none;
+  }
+}
