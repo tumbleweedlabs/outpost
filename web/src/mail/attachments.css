@@ -1,0 +1,48 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  .mail-attachments {
+    @apply grid min-w-0 gap-2;
+    max-inline-size: 70ch;
+  }
+
+  .mail-attachments-header {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .mail-attachments-header h3 {
+    @apply m-0 text-xs font-semibold;
+    color: var(--text-secondary);
+  }
+
+  .mail-attachment-list {
+    @apply m-0 grid gap-1 p-0;
+    list-style: none;
+  }
+
+  .mail-attachment-row {
+    @apply grid min-w-0 items-center gap-x-2.5 rounded-md py-1 ps-2.5 pe-1 text-sm;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+
+  .mail-attachment-icon {
+    @apply inline-flex;
+    color: var(--text-muted);
+  }
+
+  .mail-attachment-name {
+    @apply truncate;
+  }
+
+  .mail-attachment-size {
+    @apply text-xs tabular-nums;
+    color: var(--text-muted);
+  }
+
+  .mail-attachment-actions {
+    @apply inline-flex items-center;
+  }
+}

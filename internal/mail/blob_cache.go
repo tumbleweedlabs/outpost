@@ -42,6 +42,10 @@ type blobCache struct {
 	// slots bounds how many message parts are extracted at once.
 	slotsOnce sync.Once
 	slots     chan struct{}
+	// archiveSlots bounds how many attachment .zip files are staged on
+	// disk at once, for as long as each is being sent.
+	archiveSlotsOnce sync.Once
+	archiveSlots     chan struct{}
 }
 
 type blobKey struct {

@@ -1758,6 +1758,26 @@ export interface paths {
         patch: operations["updateMailMessage"];
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/attachments.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download every attachment of a mail message as a .zip
+         * @description Streams a .zip of every attachment the message's attachments list names, decoded. Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, and with (2), (3) and so on added to names that would collide. When the message body is not stored on the Instance it is downloaded first, without marking the message read. With check=true it answers 204 once the message body is stored and has attachments, without building the archive. Returns 404 when the message has no attachments.
+         */
+        get: operations["getMailMessageAttachmentsZip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/html": {
         parameters: {
             query?: never;
@@ -1807,9 +1827,29 @@ export interface paths {
         };
         /**
          * Download an attachment or inline part of a mail message
-         * @description Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for and its bytes are a PNG, JPEG, GIF or WebP image or plain text. Types a browser could run, such as HTML and SVG, are served as application/octet-stream. Supports Range, If-Range and If-None-Match.
+         * @description Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for. Then its type comes from its bytes, as getMailMessagePartMetadata reports, under the Drive preview rules: images, PDF, audio and video with their own type, text, tables and HTML as text/plain, SVG inline only when loaded as an image (Sec-Fetch-Dest: image), and anything else as an application/octet-stream attachment. Without disposition=inline, types a browser could run, such as HTML and SVG, are served as application/octet-stream. With check=true it answers 204 once the part is ready, without sending it. Supports Range, If-Range, If-Match and If-None-Match.
          */
         get: operations["getMailMessagePart"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/parts/{part_id}/metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Describe how to preview an attachment of a mail message
+         * @description Inspects the part's bytes with the Drive preview pipeline and returns the same preview details as a Drive file, so the Drive lightbox can show it. The declared type is not trusted. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Load the bytes from getMailMessagePart with disposition=inline.
+         */
+        get: operations["getMailMessagePartMetadata"];
         put?: never;
         post?: never;
         delete?: never;
@@ -18079,6 +18119,92 @@ export interface operations {
             };
         };
     };
+    getMailMessageAttachmentsZip: {
+        parameters: {
+            query?: {
+                /** @description true to check the download would succeed, answering 204 with no body. */
+                check?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The .zip archive. */
+            200: {
+                headers: {
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description attachment, named after the message subject. */
+                    "Content-Disposition"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description check=true: the archive is ready. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getMailMessageHTML: {
         parameters: {
             query?: {
@@ -18350,8 +18476,14 @@ export interface operations {
             query?: {
                 /** @description inline to show the part in the browser when its type allows it. Defaults to attachment. */
                 disposition?: "inline" | "attachment";
+                /** @description true to check the download would succeed, answering 204 with no body. */
+                check?: boolean;
             };
             header?: {
+                /** @description Set by the browser. image lets an SVG show inline. */
+                "Sec-Fetch-Dest"?: string;
+                /** @description Send the part only if this strong ETag still matches. */
+                "If-Match"?: string;
                 /** @description A byte range of the part. */
                 Range?: string;
                 /** @description Send the range only if this strong ETag still matches. Otherwise send the whole part. */
@@ -18393,6 +18525,13 @@ export interface operations {
                 content: {
                     "application/octet-stream": string;
                 };
+            };
+            /** @description check=true: the part is ready. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Part of the part's bytes. */
             206: {
@@ -18466,6 +18605,122 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailMessagePartMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+                /** @description The part_id from the message's attachments list. */
+                part_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewDetails"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

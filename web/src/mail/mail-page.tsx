@@ -35,9 +35,10 @@ import {
   type MailView,
 } from './api';
 import { ConversationReader } from './conversation-reader';
-import { formatAddressDisplay, formatAddressList, formatBytes, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
 import { useMailShellSlots } from './shell-slots';
 import { MailFolderTree, folderLabel } from './folder-tree';
+import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
@@ -691,18 +692,6 @@ export function MailPage({ userID }: { userID: string }) {
                           </div>
                         </header>
 
-                        {(activeMessage.attachments?.length ?? 0) > 0 && (
-                          <ul className="mail-attachment-strip" aria-label="Attachments">
-                            {(activeMessage.attachments ?? []).map((att) => (
-                              <li key={att.id} className="mail-attachment-chip">
-                                <Paperclip size={14} aria-hidden="true" />
-                                <span>{att.filename || att.content_type}</span>
-                                <small>{formatBytes(att.size_bytes)}</small>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
                         {activeMessage.has_html ? (
                           <MailHTMLBody
                             userID={userID}
@@ -719,6 +708,7 @@ export function MailPage({ userID }: { userID: string }) {
                             (Empty message body)
                           </div>
                         )}
+                        <MailAttachments userID={userID} messageID={activeMessage.id} attachments={activeMessage.attachments} />
                       </div>
                     )}
                   </article>
