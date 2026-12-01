@@ -442,7 +442,74 @@ func ApplyReply(stored string, inv Invitation) (Payload, Party, error) {
 		return Payload{}, Party{}, err
 	}
 	applied, err := Respond(stored, attendee.Address, attendee.Status)
+	if err != nil {
+		return Payload{}, Party{}, err
+	}
+	applied, err = Inspect(markReply(applied.Raw, attendee.Address, inv.Sequence, inv.Stamp))
 	return applied, attendee, err
+}
+
+// Outpost remembers the version of the reply it last took from each
+// attendee on the attendee's own ATTENDEE line, so a reply that arrives late
+// cannot undo a newer one. The marks are never mailed (see publicProps).
+const (
+	replySequenceParam = privateParamPrefix + "REPLY-SEQUENCE"
+	replyStampParam    = privateParamPrefix + "REPLY-STAMP"
+)
+
+func markReply(raw, address string, sequence int, stamp time.Time) string {
+	key := AttendeeKey(address)
+	return rewriteEventLines(raw, false, func(out *strings.Builder, line, name string, delimiter int) bool {
+		if name != ical.PropAttendee {
+			return false
+		}
+		email, ok := attendeeEmail(line[delimiter+1:])
+		if !ok || AttendeeKey(email) != key {
+			return false
+		}
+		header := withoutParam(withoutParam(line[:delimiter], replySequenceParam), replyStampParam)
+		writeContentLine(out, header+";"+replySequenceParam+"="+strconv.Itoa(sequence)+
+			";"+replyStampParam+"="+stamp.UTC().Format("20060102T150405Z")+line[delimiter:])
+		return true
+	})
+}
+
+// ReplyIsNewer reports whether an attendee's REPLY is newer than both the
+// saved event's version and the last reply taken from that attendee, by
+// SEQUENCE and then DTSTAMP (RFC 5546 section 2.1.5). An older reply that
+// arrives late must not undo a newer answer.
+func ReplyIsNewer(stored string, inv Invitation) bool {
+	if inv.Method != MethodReply || len(inv.Attendees) != 1 {
+		return false
+	}
+	cal, err := decodeCalendar(stored)
+	if err != nil {
+		return false
+	}
+	master := savedComponent(cal, "")
+	if master == nil {
+		return false
+	}
+	if sequence, _ := componentVersion(master); inv.Sequence < sequence {
+		return false
+	}
+	key := AttendeeKey(inv.Attendees[0].Address)
+	for _, prop := range master.Props.Values(ical.PropAttendee) {
+		address, ok := attendeeEmail(prop.Value)
+		if !ok || AttendeeKey(address) != key {
+			continue
+		}
+		taken, err := strconv.Atoi(prop.Params.Get(replySequenceParam))
+		if err != nil {
+			return true
+		}
+		stamp, err := time.Parse("20060102T150405Z", prop.Params.Get(replyStampParam))
+		if err != nil {
+			return inv.Sequence > taken
+		}
+		return inv.Sequence > taken || (inv.Sequence == taken && inv.Stamp.After(stamp))
+	}
+	return false
 }
 
 func decodeSaved(stored, uid string) (*ical.Calendar, Payload, error) {
@@ -532,11 +599,7 @@ func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([
 			reply.Children = append([]*ical.Component{child}, reply.Children...)
 		}
 	}
-	var out strings.Builder
-	if err := ical.NewEncoder(&out).Encode(reply); err != nil {
-		return nil, fmt.Errorf("encode reply: %w", err)
-	}
-	return []byte(out.String()), nil
+	return encodeMessage(reply)
 }
 
 // paramText makes a display name safe as a parameter value: no control

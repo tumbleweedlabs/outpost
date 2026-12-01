@@ -18,6 +18,11 @@ import (
 // way there, so it can no longer be taken back, edited or discarded.
 var ErrOutboxAlreadySent = errors.New("This message is already on its way, so it can't be taken back.")
 
+// ErrOutboxCalendar refuses to turn a Calendar invitation, update,
+// cancellation or reply back into a draft: Calendar wrote it, not the
+// composer, and sending it from a draft would leave the event out of step.
+var ErrOutboxCalendar = errors.New("This message was sent from Calendar, so it can't go back to a draft. Retry it or discard it.")
+
 // ErrOutboxBusy means an attempt to send the message is still running, so
 // Send now or Retry can't move it for a moment.
 var ErrOutboxBusy = errors.New("Outpost is in the middle of an attempt to send this message. Try again in a moment.")
@@ -175,6 +180,9 @@ func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outbox
 func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID string) (MailDraftResource, error) {
 	var out MailDraftResource
 	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
+		if IsCalendarOutboxKey(row.IdempotencyKey) {
+			return nil, ErrOutboxCalendar
+		}
 		var saved outboxDraft
 		if err := json.Unmarshal([]byte(row.DraftJson), &saved); err != nil {
 			return nil, err
@@ -190,8 +198,8 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 		now := db.FormatTime(s.clock.Now().UTC())
 		draftID := row.DraftID
 		if !id.IsValid(id.PrefixMailDraft, draftID) {
-			// An Outbox entry created without a composer draft (such as an iMIP
-			// RSVP reply) still restores under a valid draft ID instead of "".
+			// An Outbox entry created without a composer draft still restores
+			// under a valid draft ID instead of "".
 			var idErr error
 			if draftID, idErr = id.New(id.PrefixMailDraft); idErr != nil {
 				return nil, idErr

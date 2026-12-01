@@ -358,7 +358,7 @@ func registerComposeRoutes(deps RouteDeps) {
 
 	huma.Register(deps.AuthedAPI, mailOperation(
 		"undoMailOutbox", http.MethodPost, mailOutboxPath+"/{id}/undo",
-		"Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way",
+		"Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way, or for a message sent from Calendar",
 	), func(ctx context.Context, in *mailOutboxIDInput) (*mailDraftOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
@@ -411,6 +411,8 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 		return newProblem(ctx, http.StatusConflict, "already_sent", err.Error())
 	case errors.Is(err, ErrOutboxBusy):
 		return newProblem(ctx, http.StatusConflict, "outbox_busy", err.Error())
+	case errors.Is(err, ErrOutboxCalendar):
+		return newProblem(ctx, http.StatusConflict, "calendar_message", err.Error())
 	case errors.As(err, &rejected):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_rejected", rejected.Error())
 	default:

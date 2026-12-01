@@ -85,15 +85,17 @@ function ScheduledRow({
           <Send size={14} aria-hidden="true" />
           <span>Send now</span>
         </button>
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={busy}
-          onClick={() => void run(() => undoAndReopen(item.id))}
-        >
-          <FileEdit size={14} aria-hidden="true" />
-          <span>Back to draft</span>
-        </button>
+        {!item.calendar && (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={busy}
+            onClick={() => void run(() => undoAndReopen(item.id))}
+          >
+            <FileEdit size={14} aria-hidden="true" />
+            <span>Back to draft</span>
+          </button>
+        )}
       </div>
     </li>
   );
