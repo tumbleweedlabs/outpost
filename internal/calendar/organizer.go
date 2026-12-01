@@ -105,8 +105,9 @@ func Organize(before, after string, organizer *Party, now time.Time) (OrganizerU
 }
 
 // BuildRequest writes the METHOD:REQUEST invitation for an organized event:
-// the whole calendar object, without the organizer's own reminders or
-// Outpost's private marks.
+// its events and the time zones they use, without the organizer's own
+// reminders or Outpost's private marks. An occurrence left with no
+// attendees is off for everyone invited, so the series skips it.
 func BuildRequest(raw string) ([]byte, error) {
 	cal, err := decodeCalendar(raw)
 	if err != nil {
@@ -116,11 +117,31 @@ func BuildRequest(raw string) ([]byte, error) {
 	request.Props.SetText(ical.PropProductID, "-//Outpost//Calendar//EN")
 	request.Props.SetText(ical.PropVersion, "2.0")
 	request.Props.SetText(ical.PropMethod, "REQUEST")
+	var master *ical.Component
+	var skipped []ical.Prop
 	for _, child := range cal.Children {
-		if child.Name == ical.CompEvent {
-			child = withoutAlarms(child)
+		switch child.Name {
+		case ical.CompTimezone:
+			request.Children = append(request.Children, publicComponent(child))
+		case ical.CompEvent:
+			recurrence := child.Props.Get(ical.PropRecurrenceID)
+			if recurrence != nil && len(child.Props.Values(ical.PropAttendee)) == 0 {
+				skipped = append(skipped, *recurrence)
+				continue
+			}
+			event := publicComponent(withoutAlarms(child))
+			if recurrence == nil {
+				master = event
+			}
+			request.Children = append(request.Children, event)
 		}
-		request.Children = append(request.Children, publicComponent(child))
+	}
+	if master != nil {
+		for _, recurrence := range skipped {
+			exdate := ical.NewProp(ical.PropExceptionDates)
+			exdate.Value, exdate.Params = recurrence.Value, publicProps([]ical.Prop{recurrence})[0].Params
+			master.Props.Add(exdate)
+		}
 	}
 	if eventOrganizer(request) == "" {
 		return nil, errors.New("an invitation needs an organizer")
@@ -136,8 +157,10 @@ var cancelProperties = []string{
 }
 
 // BuildCancel writes the METHOD:CANCEL that tells attendees the event is off
-// for them: the series and every occurrence, at the event's SEQUENCE.
-func BuildCancel(raw string, attendees []string) ([]byte, error) {
+// for them: the series and every occurrence, at the event's SEQUENCE. whole
+// marks the event itself cancelled, for everyone; without it the attendees
+// are only taken off the guest list (RFC 5546 section 3.2.5).
+func BuildCancel(raw string, attendees []string, whole bool) ([]byte, error) {
 	cal, err := decodeCalendar(raw)
 	if err != nil {
 		return nil, err
@@ -167,7 +190,9 @@ func BuildCancel(raw string, attendees []string) ([]byte, error) {
 			}
 		}
 	}
-	event.Props.SetText(ical.PropStatus, "CANCELLED")
+	if whole {
+		event.Props.SetText(ical.PropStatus, "CANCELLED")
+	}
 	names := map[string]string{}
 	for _, prop := range master.Props.Values(ical.PropAttendee) {
 		if address, ok := attendeeEmail(prop.Value); ok {
@@ -190,17 +215,23 @@ func BuildCancel(raw string, attendees []string) ([]byte, error) {
 			continue
 		}
 		if tzid, _ := child.Props.Text(ical.PropTimezoneID); zones[tzid] {
-			cancel.Children = append(cancel.Children, child)
+			cancel.Children = append(cancel.Children, publicComponent(child))
 		}
 	}
 	cancel.Children = append(cancel.Children, event)
 	return encodeMessage(cancel)
 }
 
+// encodeMessage writes an iMIP message with its long lines folded at 75
+// octets (RFC 5545 section 3.1), which the encoder leaves whole.
 func encodeMessage(cal *ical.Calendar) ([]byte, error) {
-	var out strings.Builder
-	if err := ical.NewEncoder(&out).Encode(cal); err != nil {
+	var encoded strings.Builder
+	if err := ical.NewEncoder(&encoded).Encode(cal); err != nil {
 		return nil, fmt.Errorf("encode invitation: %w", err)
+	}
+	var out strings.Builder
+	for _, line := range strings.Split(strings.TrimSuffix(encoded.String(), "\r\n"), "\r\n") {
+		writeContentLine(&out, line)
 	}
 	return []byte(out.String()), nil
 }

@@ -187,8 +187,9 @@ func TestCalendarInvitationsByEmailHTTP(t *testing.T) {
 		t.Fatalf("Bob's update:\n%s", updated.Data)
 	}
 	cancelled, cancel := sentTo(t, sent, "CANCEL", "cy@example.org")
-	assertICal(t, "Cy's cancellation", cancel, "METHOD:CANCEL", "SEQUENCE:1", "STATUS:CANCELLED", "ATTENDEE:mailto:cy@example.org")
-	if cancelled.From != "events@example.test" || strings.Contains(cancel, "bob@example.org") {
+	assertICal(t, "Cy's cancellation", cancel, "METHOD:CANCEL", "SEQUENCE:1", "ATTENDEE:mailto:cy@example.org")
+	// Taking Cy off the list doesn't call the event off for everyone.
+	if cancelled.From != "events@example.test" || strings.Contains(cancel, "bob@example.org") || strings.Contains(cancel, "STATUS:CANCELLED") {
 		t.Fatalf("Cy's cancellation:\n%s", cancelled.Data)
 	}
 
@@ -271,7 +272,18 @@ func TestCalendarInvitationsOnSyncedCalendarHTTP(t *testing.T) {
 	}
 	resp, body := doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, "sid_00000000000000000000000000"), fields(tw.cal.ID), f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusConflict, "cannot_send_invitations")
-	createCalendarEventHTTP(t, f.isolationFixture, fields(tw.cal.ID), "")
+	synced := createCalendarEventHTTP(t, f.isolationFixture, fields(tw.cal.ID), "")
+	// Editing, moving to a local Calendar or deleting it can't email them
+	// either.
+	h := sameOriginHeaders(f.ti)
+	h["If-Match"] = synced.ETag
+	syncedPath := eventWithInvitations(calendarEventsPath+"/"+synced.ID, "sid_00000000000000000000000000")
+	for _, patch := range []map[string]any{{"location": "Room 2"}, {"calendar_id": local.ID, "location": "Room 2"}} {
+		resp, body = doJSONReq(t, f.ti, http.MethodPatch, syncedPath, patch, f.aliceCookie, h)
+		assertAccountStatus(t, resp, body, http.StatusConflict, "cannot_send_invitations")
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodDelete, syncedPath, nil, f.aliceCookie, h)
+	assertAccountStatus(t, resp, body, http.StatusConflict, "cannot_send_invitations")
 	// No Mail Account: the event saves and nobody is emailed.
 	saved := createCalendarEventHTTP(t, f.isolationFixture, fields(local.ID), "")
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, "sid_00000000000000000000000000"), fields(local.ID), f.aliceCookie, sameOriginHeaders(f.ti))
@@ -283,4 +295,54 @@ func TestCalendarInvitationsOnSyncedCalendarHTTP(t *testing.T) {
 	if !strings.Contains(saved.ICalendar, "ATTENDEE") {
 		t.Fatalf("the attendee was not saved:\n%s", saved.ICalendar)
 	}
+}
+
+// TestCalendarInvitationsGoOnlyToWhoTheUserSawHTTP emails only the
+// attendees the User was shown, though a series update concerns everyone on
+// any occurrence, and only from the address that first invited them.
+func TestCalendarInvitationsGoOnlyToWhoTheUserSawHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	cal := createCalendarHTTP(t, f.isolationFixture)
+	events := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id": f.account.ID, "email": "events@example.test", "display_name": "Alice's Events",
+	}, http.StatusCreated, "")
+	other := createIdentityHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"account_id": f.account.ID, "email": "other@example.test", "display_name": "Alice",
+	}, http.StatusCreated, "")
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, eventWithInvitations(calendarEventsPath, events.ID), map[string]any{
+		"calendar_id": cal.ID, "summary": "Standup", "start": "2027-03-01T09:00", "end": "2027-03-01T09:15",
+		"timezone": "America/New_York", "recurrence": map[string]any{"frequency": "daily", "count": 3},
+		"attendees": []string{"bob@example.org"},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, body, http.StatusCreated, "")
+	event := decodeIsolation[httpapi.CalendarEventDocument](t, body)
+	waitSends(t, f.stream, 1)
+
+	// Cy joins one morning only, saved without emailing anyone.
+	h := sameOriginHeaders(f.ti)
+	h["If-Match"] = event.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, scopedEventPath(event.ID, "occurrence", "2027-03-02T14:00:00Z"),
+		map[string]any{"attendees": []string{"bob@example.org", "cy@example.org"}}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	event = readScopedEvent(t, f.isolationFixture, event.ID)
+
+	// A new title for the series concerns Cy too, but the User was shown
+	// only Bob, so only Bob is emailed.
+	series := func(identityID string) string {
+		query := url.Values{"scope": {"series"}, "send_invitations_from": {identityID}, "send_invitations_to": {"bob@example.org"}}
+		return calendarEventsPath + "/" + event.ID + "?" + query.Encode()
+	}
+	h["If-Match"] = event.ETag
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, series(other.ID), map[string]any{"summary": "Daily standup"}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "organizer_mismatch")
+	resp, body = doJSONReq(t, f.ti, http.MethodPatch, series(events.ID), map[string]any{"summary": "Daily standup"}, f.aliceCookie, h)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	waitSends(t, f.stream, 1)
+	sent := f.fake.SMTPMessages()
+	if len(sent) != 2 {
+		t.Fatalf("SMTP got %d messages, want an invitation and one update", len(sent))
+	}
+	_, update := sentTo(t, sent[1:], "REQUEST", "bob@example.org")
+	assertICal(t, "Bob's update", update, "SUMMARY:Daily standup", "ORGANIZER;CN=Alice's Events:mailto:events@example.test")
 }

@@ -599,11 +599,7 @@ func BuildReply(inv Invitation, attendee Party, status string, now time.Time) ([
 			reply.Children = append([]*ical.Component{child}, reply.Children...)
 		}
 	}
-	var out strings.Builder
-	if err := ical.NewEncoder(&out).Encode(reply); err != nil {
-		return nil, fmt.Errorf("encode reply: %w", err)
-	}
-	return []byte(out.String()), nil
+	return encodeMessage(reply)
 }
 
 // paramText makes a display name safe as a parameter value: no control
