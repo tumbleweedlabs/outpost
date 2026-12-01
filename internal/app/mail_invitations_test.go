@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/httpapi"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
 )
 
 func mailInvitationPath(messageID string) string {
@@ -140,6 +142,47 @@ func countOutbox(t *testing.T, f isolationFixture) int {
 	return n
 }
 
+// waitSendAndFollowupSync waits for both the send job and the Sent-copy sync
+// job it enqueues, in either order, so a later deliverInvitation does not
+// dedupe onto an already-running sync that started before delivery.
+func waitSendAndFollowupSync(t *testing.T, stream *mailSSEStream) {
+	t.Helper()
+	var sent, synced bool
+	for !sent || !synced {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for send/sync (sent=%v synced=%v): %v", sent, synced, t.Context().Err())
+		case err := <-stream.errCh:
+			t.Fatalf("SSE stream error waiting for send/sync: %v", err)
+		case frame, ok := <-stream.events:
+			if !ok {
+				t.Fatalf("SSE stream closed waiting for send/sync (sent=%v synced=%v)", sent, synced)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil {
+				continue
+			}
+			switch ev.Status {
+			case "succeeded", "failed", "cancelled":
+				if ev.Kind != mail.KindSendMessage && ev.Kind != mail.KindSyncAccount {
+					continue
+				}
+				if ev.Status != "succeeded" {
+					t.Fatalf("job %s (%s) finished with status %q, want succeeded (err=%v)", ev.JobID, ev.Kind, ev.Status, ev.LastError)
+				}
+				if ev.Kind == mail.KindSendMessage {
+					sent = true
+				} else {
+					synced = true
+				}
+			}
+		}
+	}
+}
+
 // TestMailInvitationRSVPByEmailHTTP answers an emailed invitation that no
 // synced Calendar has: the event is saved in the chosen local Calendar and
 // the answer goes to the organizer as an iMIP REPLY from the account that
@@ -148,6 +191,8 @@ func countOutbox(t *testing.T, f isolationFixture) int {
 func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 	t.Parallel()
 	f := newComposeFixture(t, nil)
+	// An Undo Send delay holds drafts, never iMIP replies.
+	f.setUndoDelay(t, 30)
 	cal := createCalendarHTTP(t, f.isolationFixture)
 
 	inviteID := f.deliverInvitation(t, "Ada Organizer <ada@example.com>", "Invitation: Design review", "invite-1@example.com", "REQUEST", imipFixture(t, "request-timezone.ics"))
@@ -179,7 +224,7 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 	if accepted.Status != "accepted" || accepted.State != "current" || accepted.Saved == nil || accepted.Saved.Synced || accepted.Saved.CalendarID != cal.ID {
 		t.Fatalf("after accepting = %+v", accepted)
 	}
-	f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+	waitSendAndFollowupSync(t, f.stream)
 	sent := f.fake.SMTPMessages()
 	if len(sent) != 1 || sent[0].From != "alice@example.test" || !slices.Equal(sent[0].To, []string{"ada@example.com"}) {
 		t.Fatalf("SMTP got %+v, want one REPLY from alice@example.test to ada@example.com", sent)
@@ -219,7 +264,7 @@ func TestMailInvitationRSVPByEmailHTTP(t *testing.T) {
 	if doc := decodeIsolation[httpapi.CalendarEventDocument](t, body); doc.Participation != "declined" {
 		t.Fatalf("event details after declining = %+v", doc)
 	}
-	f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+	waitSendAndFollowupSync(t, f.stream)
 	sent = f.fake.SMTPMessages()
 	if len(sent) != 2 || !slices.Equal(sent[1].To, []string{"ada@example.com"}) {
 		t.Fatalf("SMTP got %d messages, want the decline as the second", len(sent))
