@@ -540,6 +540,10 @@
           "occurrence_details": {
             "$ref": "#/components/schemas/Details"
           },
+          "organizer": {
+            "description": "Organizer email address, empty when the event names none.",
+            "type": "string"
+          },
           "other_alarms": {
             "description": "Number of native alarms whose offsets the editor does not change.",
             "format": "int64",
@@ -2249,6 +2253,10 @@
             "type": "string"
           },
           "location": {
+            "type": "string"
+          },
+          "organizer": {
+            "description": "Organizer email address, empty when the event names none.",
             "type": "string"
           },
           "other_alarms": {

@@ -1,6 +1,9 @@
 import { X } from 'lucide-react';
 import { flushSync } from 'react-dom';
 import { useId, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  formatRecipient, RecipientSuggestions, suggestionOptionID, useRecipientSuggestions, type RecipientSuggestion,
+} from './recipient-suggestions';
 
 // A loose check: the server does the real parsing. This only flags chips that
 // are plainly not an address so the user sees it before sending.
@@ -41,12 +44,14 @@ export function splitRecipients(text: string): string[] {
 }
 
 export function RecipientField({
+  userID,
   label,
   values,
   onChange,
   autoFocus,
   trailing,
 }: {
+  userID: string;
   label: string;
   values: string[];
   onChange: (values: string[]) => void;
@@ -54,7 +59,13 @@ export function RecipientField({
   trailing?: ReactNode;
 }) {
   const inputID = useId();
+  const listID = `${inputID}-suggestions`;
   const [text, setText] = useState('');
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const suggestions = useRecipientSuggestions(userID, text, new Set(values.map((value) => addressOf(value).toLowerCase())));
+  const open = !dismissed && suggestions.length > 0;
+  const highlighted = open ? Math.min(active, suggestions.length - 1) : -1;
 
   function commit(raw: string) {
     const entries = splitRecipients(raw);
@@ -62,7 +73,34 @@ export function RecipientField({
     setText('');
   }
 
+  function pick(item: RecipientSuggestion) {
+    onChange([...values, formatRecipient(item)]);
+    setText('');
+    setActive(0);
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setActive((highlighted + step + suggestions.length) % suggestions.length);
+      return;
+    }
+    if (open && event.key === 'Escape') {
+      // Close the list only; the composer stays open.
+      event.preventDefault();
+      event.stopPropagation();
+      setDismissed(true);
+      return;
+    }
+    if (open && ((event.key === 'Enter' && !event.metaKey && !event.ctrlKey) || (event.key === 'Tab' && !event.shiftKey))) {
+      const item = suggestions[highlighted];
+      if (item) {
+        event.preventDefault();
+        pick(item);
+        return;
+      }
+    }
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
       // Sending with an address still being typed: make it a chip first, and
       // render it now so the send that this key starts includes it.
@@ -117,14 +155,28 @@ export function RecipientField({
             autoComplete="off"
             spellCheck={false}
             autoFocus={autoFocus}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={listID}
+            aria-activedescendant={open ? suggestionOptionID(listID, highlighted) : undefined}
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              setActive(0);
+              setDismissed(false);
+            }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             onBlur={() => { if (text.trim()) commit(text); }}
           />
         </li>
       </ul>
+      <RecipientSuggestions listID={listID} label={label} items={open ? suggestions : []} active={highlighted}
+        onHover={setActive} onPick={pick} />
+      <span className="sr-only" role="status" aria-live="polite">
+        {open ? `${suggestions.length} ${suggestions.length === 1 ? 'suggestion' : 'suggestions'}` : ''}
+      </span>
       {trailing}
     </div>
   );

@@ -3655,6 +3655,8 @@ export interface components {
             id: string;
             location?: string;
             occurrence_details?: components["schemas"]["Details"];
+            /** @description Organizer email address, empty when the event names none. */
+            organizer?: string;
             /**
              * Format: int64
              * @description Number of native alarms whose offsets the editor does not change.
@@ -4171,6 +4173,8 @@ export interface components {
             description?: string;
             end_timezone?: string;
             location?: string;
+            /** @description Organizer email address, empty when the event names none. */
+            organizer?: string;
             /**
              * Format: int64
              * @description Number of native alarms whose offsets the editor does not change.

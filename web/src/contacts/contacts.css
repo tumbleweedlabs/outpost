@@ -65,8 +65,12 @@
   overflow-wrap: anywhere;
 }
 .contact-email {
+  padding: 0;
   color: var(--accent-text);
+  text-align: start;
   text-decoration: underline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 .contact-vcard-dialog:modal, .contact-bulk-dialog:modal, .contact-merge-dialog:modal {
   margin: auto;
