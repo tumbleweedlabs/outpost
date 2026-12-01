@@ -67,7 +67,7 @@ function displayName(contact: Summary) {
 function ContactEmail({ value, name }: { value: string; name: string }) {
   const address = value.trim();
   if (!address.includes('@') || /[\u0000-\u001f\u007f]/.test(address)) return value;
-  return <ComposeLink className="contact-email" address={address} name={name}>{value}</ComposeLink>;
+  return <ComposeLink className="compose-link contact-email" address={address} name={name}>{value}</ComposeLink>;
 }
 
 export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange }: {

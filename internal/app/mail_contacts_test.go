@@ -77,8 +77,15 @@ func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 		}
 	}
 	base := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
-	// Heard from, most recently of all.
+	// Heard from, most recently of all (including an accented name).
 	deliverMail(t, f.box, "INBOX", fakemail.SeedMessage{From: "Dana Reed <dana@corp.test>", Subject: "Hi", Date: base.Add(3 * time.Hour)})
+	deliverMail(t, f.box, "INBOX", fakemail.SeedMessage{From: "Élodie Laurent <Elodie.Laurent@accent.test>", Subject: "Bonjour", Date: base.Add(2 * time.Hour)})
+	// An incoming message in INBOX carrying the account's own From header must
+	// not promote its recipients into the sent tier.
+	deliverMail(t, f.box, "INBOX", fakemail.SeedMessage{
+		From: "Alice <alice@example.test>", To: []string{"Spoofed <spoofed.dan@evil.test>"},
+		Subject: "Spoof", Date: base.Add(5 * time.Hour),
+	})
 	// Written to: one recipient a Contact owns, one nobody saved, one the
 	// Contact knows by another name.
 	deliverMail(t, f.box, "Sent", fakemail.SeedMessage{
@@ -142,9 +149,18 @@ func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 		t.Fatalf("limit=1 suggested %v", suggestionAddresses(got))
 	}
 
+	// Accented names match case-insensitively and preserve address casing.
+	for _, query := range []string{"Élo", "élo", "elo"} {
+		got := suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ(query))
+		if len(got) != 1 || got[0].Address != "Elodie.Laurent@accent.test" || got[0].Name != "Élodie Laurent" {
+			t.Fatalf("q=%q suggested %+v, want Élodie Laurent <Elodie.Laurent@accent.test>", query, got)
+		}
+	}
+
 	// Copies of one address that rank higher do not crowd out the next saved
-	// address: the Contact matched only by its organization is still found.
-	for range 5 {
+	// address: even 20 copies at limit=2 still find the Contact matched only
+	// by its organization.
+	for range 20 {
 		createContactWithEmail(t, f.isolationFixture, f.aliceCookie, work.ID, "Zed", "Copy", "zed@copy.test", http.StatusCreated, "")
 	}
 	resp, raw := doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+work.ID+"/contacts", map[string]any{
@@ -252,9 +268,9 @@ func TestMailRecipientSuggestionsFromSentMailHTTP(t *testing.T) {
 	f.send(t, d.ID, "", http.StatusAccepted, "")
 	f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
 	// Bcc is not in the copy saved to Sent, so only the send itself can have
-	// recorded this recipient.
+	// recorded this recipient, keeping its original address casing.
 	got := suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("hidden"))
-	if len(got) != 1 || got[0].Address != "hidden.helper@else.test" || got[0].Name != "Hidden Helper" || got[0].Source != "correspondent" {
+	if len(got) != 1 || got[0].Address != "Hidden.Helper@else.test" || got[0].Name != "Hidden Helper" || got[0].Source != "correspondent" {
 		t.Fatalf("after sending, q=hidden suggested %+v", got)
 	}
 }
@@ -308,7 +324,7 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 	upgraded := older
 	upgraded.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithProviderNetwork(network))
 	got := suggestRecipients(t, upgraded, upgraded.aliceCookie, suggestQ("old"))
-	want := []string{"correspondent:older@pal.test", "correspondent:oldie@hidden.test", "correspondent:old@friend.test"}
+	want := []string{"correspondent:older@pal.test", "correspondent:Oldie@Hidden.test", "correspondent:old@friend.test"}
 	if strings.Join(suggestionAddresses(got), ",") != strings.Join(want, ",") {
 		t.Fatalf("after upgrade, q=old suggested %v, want %v", suggestionAddresses(got), want)
 	}

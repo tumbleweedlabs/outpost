@@ -290,13 +290,14 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
       </div>
     );
   }
+  const senders = message.from_list?.length ? message.from_list : message.from?.address ? [message.from] : [];
   return (
     <div className="mail-conversation-content">
       <div className="mail-recipient-line">
-        {message.from?.address && <MailPeople userID={userID} label="From" people={[message.from]} />}
+        {senders.length > 0 && <MailPeople userID={userID} label="From" people={senders} />}
         {(message.to?.length ?? 0) > 0 && (
           <>
-            {message.from?.address && <span aria-hidden="true">·</span>}
+            {senders.length > 0 && <span aria-hidden="true">·</span>}
             <MailPeople userID={userID} label="To" people={message.to} />
           </>
         )}
