@@ -32,7 +32,8 @@ export function useMailLayout(userID: string) {
     layout,
     /** False until the saved layout is known, so the page doesn't flash the default. */
     ready: !isPending,
-    disabled: !preferences,
+    // One save at a time, so each one carries the newest version tag.
+    disabled: !preferences || save.isPending,
     error: save.error,
     setLayout: (next: MailLayout) => {
       if (next !== layout) save.mutate(next);
