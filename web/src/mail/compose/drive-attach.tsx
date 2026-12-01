@@ -17,7 +17,7 @@ import {
 } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { encodedSize } from './attachments';
-import type { ComposeAttachment } from './drafts';
+import type { DriveAttachOutcome } from './drafts';
 import './drive-attach.css';
 
 type DialogMode =
@@ -49,7 +49,7 @@ export function ComposeDriveActions({
   maxFileBytes: number;
   messageBytes: number;
   limitBytes: number;
-  onAttachDriveItem: (item: Item) => Promise<ComposeAttachment>;
+  onAttachDriveItem: (item: Item) => Promise<DriveAttachOutcome>;
   onInsertShareLink: (link: ShareLink) => void;
 }) {
   const [mode, setMode] = useState<DialogMode | null>(null);
@@ -93,22 +93,19 @@ export function ComposeDriveActions({
     setPending(true);
     setError('');
     try {
-      await onAttachDriveItem(item);
-      setMode(null);
-    } catch (reason) {
-      if (
-        reason instanceof APIError &&
-        (reason.code === 'payload_too_large' || reason.code === 'message_too_large')
-      ) {
+      const outcome = await onAttachDriveItem(item);
+      if (outcome.kind === 'too_large') {
         setMode({
           kind: 'over-limit',
           item,
-          reason: reason.message,
-          shareAvailable: sharingEnabled,
+          reason: outcome.detail,
+          shareAvailable: outcome.shareLinkAvailable && sharingEnabled,
         });
       } else {
-        setError(errorMessage(reason));
+        setMode(null);
       }
+    } catch (reason) {
+      setError(errorMessage(reason));
     } finally {
       setPending(false);
     }
@@ -227,8 +224,9 @@ export function ComposeDriveActions({
                   onChangeItem={() => openMode({ kind: mode.fromOverLimit ? 'attach' : 'share-pick' })}
                   onCancel={close}
                   onCreated={(link) => {
-                    onInsertShareLink(link);
+                    dialogRef.current?.close();
                     setMode(null);
+                    onInsertShareLink(link);
                   }}
                 />
               )}
