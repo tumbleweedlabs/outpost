@@ -2733,8 +2733,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search Drive, Notes, Calendar and Contacts in the authenticated Workspace
-         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
+         * Search Email, Drive, Notes, Calendar and Contacts in the authenticated Workspace
+         * @description Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading mail:, drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.
          */
         get: operations["searchWorkspace"];
         put?: never;
@@ -4750,7 +4750,7 @@ export interface components {
         MailSearchHit: {
             account_id: string;
             etag: string;
-            /** @description Matching text from the sender, recipients, attachment names or body. */
+            /** @description Matching text from the body, sender, recipients or attachment names. */
             excerpt?: components["schemas"]["HighlightedText"];
             folder_id: string;
             /** @description Display name of the folder that holds the message. */
@@ -6728,6 +6728,8 @@ export interface components {
             contacts: components["schemas"]["ContactSearchHit"][];
             /** @description Drive matches in relevance order, with duplicates of returned Notes removed. */
             drive: components["schemas"]["SearchHit"][];
+            /** @description Email matches in relevance order. Trash and Spam are left out unless the query names them. */
+            mail: components["schemas"]["MailSearchHit"][];
             /** @description Registered Note matches in relevance order. */
             notes: components["schemas"]["NoteSearchHit"][];
         };
@@ -22815,7 +22817,7 @@ export interface operations {
     searchWorkspace: {
         parameters: {
             query?: {
-                /** @description Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
+                /** @description Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter. */
                 q?: string;
                 /** @description Maximum number of results per pillar. */
                 limit?: number;
