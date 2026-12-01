@@ -512,6 +512,7 @@ type MailAccount struct {
 	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
 	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow     string `json:"local_copy_window"`
+	IncludeInAllInboxes bool   `json:"include_in_all_inboxes"`
 }
 
 type MailAccountSyncState struct {

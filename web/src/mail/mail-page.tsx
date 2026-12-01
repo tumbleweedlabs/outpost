@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
-  Inbox,
   Mail,
   MailCheck,
   MailOpen,
@@ -32,7 +31,6 @@ import {
   type MailConversationSummary,
   type MailFolder,
   type MailMessageSummary,
-  type MailView,
 } from './api';
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
@@ -43,6 +41,13 @@ import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
+import {
+  allInboxesUnread as countAllInboxesUnread,
+  defaultMailSelection,
+  MailUnifiedNav,
+  unifiedViewLabel,
+  type MailSelection,
+} from './unified-nav';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -102,23 +107,10 @@ function messageRow(m: MailMessageSummary): ListRow {
   };
 }
 
-type Selection =
-  | { kind: 'unified'; id: MailView }
-  | { kind: 'folder'; id: string };
-
-const unifiedViews: readonly {
-  id: MailView;
-  label: string;
-  icon: typeof Inbox;
-}[] = [
-  { id: 'all_inboxes', label: 'All Inboxes', icon: Inbox },
-  { id: 'flagged', label: 'Flagged', icon: Star },
-  { id: 'all_mail', label: 'All Mail', icon: Mail },
-];
-
 export function MailPage({ userID }: { userID: string }) {
   const [filter, setFilter] = useState('');
-  const [selection, setSelection] = useState<Selection>({ kind: 'unified', id: 'all_inboxes' });
+  // null until the User picks a view, so Mail opens on the default one.
+  const [pickedSelection, setSelection] = useState<MailSelection | null>(null);
   const [selectedMessageID, setSelectedMessageID] = useState<string | null>(null);
   const [selectionSeq, setSelectionSeq] = useState(0);
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
@@ -138,6 +130,8 @@ export function MailPage({ userID }: { userID: string }) {
   // Conversations are on unless the User turned grouping off. Wait for the
   // preference so the list doesn't load twice.
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
+  const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
+  const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
@@ -167,10 +161,7 @@ export function MailPage({ userID }: { userID: string }) {
     return map;
   }, [folders]);
 
-  const allInboxesUnread = useMemo(
-    () => folders.filter((f) => f.role === 'inbox').reduce((sum, f) => sum + f.unread_count, 0),
-    [folders],
-  );
+  const allInboxesUnread = useMemo(() => countAllInboxesUnread(accounts, folders), [accounts, folders]);
 
   const hasAuthWarning = useMemo(
     () => accounts.some((a) => a.state === 'reauthorization_required'),
@@ -185,14 +176,13 @@ export function MailPage({ userID }: { userID: string }) {
     });
   }, [allInboxesUnread, badgeMode, hasAuthWarning]);
 
-  const messageFilter = useMemo(() => {
-    if (selection.kind === 'folder') {
-      return { folderID: selection.id };
-    }
-    return { view: selection.id };
-  }, [selection]);
+  const messageFilter = useMemo(
+    () => (selection.kind === 'folder' ? { folderID: selection.id } : { view: selection.id }),
+    [selection.kind, selection.id],
+  );
 
-  const listEnabled = accounts.length > 0 && prefsSettled;
+  // Wait for the folders too, so a single account opens on its Inbox without first loading All Inboxes.
+  const listEnabled = accounts.length > 0 && prefsSettled && foldersSettled;
   const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
   const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
   const listQuery = grouping ? conversationsQuery : messagesQuery;
@@ -277,9 +267,7 @@ export function MailPage({ userID }: { userID: string }) {
   }, [activeMessageID, activeMessageIsRead, markReadDelay, selectionSeq, updateReadMutate]);
 
   const headingLabel = useMemo(() => {
-    if (selection.kind === 'unified') {
-      return unifiedViews.find((v) => v.id === selection.id)?.label ?? 'Mail';
-    }
+    if (selection.kind === 'unified') return unifiedViewLabel(selection.id);
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
   }, [selection, folders]);
@@ -289,7 +277,7 @@ export function MailPage({ userID }: { userID: string }) {
     selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
 
-  function selectView(next: Selection) {
+  function selectView(next: MailSelection) {
     setSelection(next);
     setSelectedMessageID(null);
     setSelectionSeq((n) => n + 1);
@@ -352,29 +340,11 @@ export function MailPage({ userID }: { userID: string }) {
             />
           </label>
 
-          <nav className="mail-nav-section" aria-label="Unified views">
-            <h2 className="mail-nav-heading">Unified</h2>
-            <ul className="mail-nav-list">
-              {unifiedViews.map(({ id, label, icon: Icon }) => {
-                const active = selection.kind === 'unified' && selection.id === id;
-                const count = id === 'all_inboxes' ? allInboxesUnread : 0;
-                return (
-                  <li key={id}>
-                    <button
-                      type="button"
-                      className="mail-nav-item"
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => selectView({ kind: 'unified', id })}
-                    >
-                      <Icon size={16} aria-hidden="true" />
-                      <span className="mail-nav-label">{label}</span>
-                      {count > 0 ? <span className="mail-nav-count">{count}</span> : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
+          <MailUnifiedNav
+            selected={selection.kind === 'unified' ? selection.id : null}
+            unreadCount={allInboxesUnread}
+            onSelect={(id) => selectView({ kind: 'unified', id })}
+          />
 
           {accounts.length > 0 && (
             <nav className="mail-nav-section" aria-label="Mail Accounts">
