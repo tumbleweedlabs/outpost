@@ -20,6 +20,7 @@ export type ShortcutActionId =
   | 'nav.settings'
   | 'drive.hiddenFiles'
   | 'drive.details'
+  | 'email.compose'
   | 'mail.next'
   | 'mail.previous'
   | 'mail.archive'
@@ -100,6 +101,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'nav.settings', label: 'Go to User Settings', scope: 'Navigation', description: 'Open User Settings', binding: 'g s' },
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
+  { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Write a new message', binding: 'c' },
   { id: 'mail.next', label: 'Next message', scope: 'Email', description: 'Open the next message in the list', binding: 'j' },
   { id: 'mail.previous', label: 'Previous message', scope: 'Email', description: 'Open the previous message in the list', binding: 'k' },
   { id: 'mail.archive', label: 'Archive', scope: 'Email', description: 'Archive the open or checked messages', binding: 'e' },

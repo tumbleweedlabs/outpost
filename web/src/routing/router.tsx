@@ -2,13 +2,14 @@ import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { Suspense } from 'react';
+import { lazy, Suspense, useCallback } from 'react';
 import { Login, Register, Reset, Setup } from '../account/auth';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { MailPage } from '../mail/mail-page';
+import { validateMailSearch } from '../mail/search';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
@@ -60,16 +61,18 @@ function RouteError({ reset }: { reset: () => void }) {
   );
 }
 
+async function requireUser({ context, location }: { context: { queryClient: QueryClient }; location: { href: string } }) {
+  const user = await context.queryClient.ensureQueryData(profileQuery);
+  if (user) return { user };
+  const instance = await context.queryClient.ensureQueryData(instanceQuery);
+  const next = validateNext(location.href);
+  throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
+}
+
 const workspace = createRoute({
   getParentRoute: () => root,
   id: 'workspace',
-  beforeLoad: async ({ context, location }) => {
-    const user = await context.queryClient.ensureQueryData(profileQuery);
-    if (user) return { user };
-    const instance = await context.queryClient.ensureQueryData(instanceQuery);
-    const next = validateNext(location.href);
-    throw redirect({ to: instance.initialized ? '/login' : '/setup', search: { next }, replace: true });
-  },
+  beforeLoad: requireUser,
   component: lazyRouteComponent(() => import("../shell/workspace"), "Workspace"),
 });
 
@@ -82,7 +85,19 @@ const home = createRoute({
 const mail = createRoute({
   getParentRoute: () => workspace,
   path: '/mail',
-  component: () => <MailPage userID={mail.useRouteContext().user.id} />,
+  validateSearch: validateMailSearch,
+  component: function MailRoute() {
+    const navigate = mail.useNavigate();
+    const { q, message } = mail.useSearch();
+    const onMessageOpened = useCallback(() => {
+      void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
+    }, [navigate]);
+    return <MailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
+      onQueryChange={(query) => {
+        void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
+      }}
+      onMessageOpened={onMessageOpened} />;
+  },
 });
 
 const calendar = createRoute({
@@ -328,6 +343,20 @@ const setup = createRoute({
   component: () => <Setup next={setup.useSearch().next} />,
 });
 
+const ComposeWindow = lazy(() => import('../mail/compose/compose-window').then((module) => ({ default: module.ComposeWindow })));
+
+// A draft popped out of the docked composer: just the form, in its own window.
+const composeWindow = createRoute({
+  getParentRoute: () => root,
+  path: '/compose/$draftId',
+  beforeLoad: requireUser,
+  component: () => (
+    <Suspense fallback={<Standalone title="Opening draft…" />}>
+      <ComposeWindow userID={composeWindow.useRouteContext().user.id} draftID={composeWindow.useParams().draftId} />
+    </Suspense>
+  ),
+});
+
 const registration = createRoute({
   getParentRoute: () => root,
   path: '/register',
@@ -380,7 +409,7 @@ const routeTree = root.addChildren([
     settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
-  login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
+  composeWindow, login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
 ]);
 
 export const router = createRouter({ routeTree, context: { queryClient }, defaultPendingMs: 150 });

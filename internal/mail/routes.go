@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -74,6 +75,11 @@ type testMailAccountInput struct {
 		IMAPUsername     string `json:"imap_username" minLength:"1" maxLength:"320" doc:"IMAP login username."`
 		IMAPPassword     string `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true" doc:"IMAP password or app password."`
 		TLSPinnedCertPEM string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Optional PEM-encoded X.509 certificate pinned exclusively for this connection."`
+		SMTPHost         string `json:"smtp_host,omitempty" maxLength:"253" doc:"Optional outgoing server. When set, SMTP is tested after IMAP."`
+		SMTPPort         int    `json:"smtp_port,omitempty" minimum:"0" maximum:"65535"`
+		SMTPSecurity     string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
+		SMTPUsername     string `json:"smtp_username,omitempty" maxLength:"320" doc:"Defaults to the IMAP username."`
+		SMTPPassword     string `json:"smtp_password,omitempty" maxLength:"1024" writeOnly:"true" doc:"Defaults to the IMAP password."`
 	}
 }
 
@@ -117,6 +123,8 @@ type updateMailAccountInput struct {
 		SavesSentMail    *bool   `json:"saves_sent_mail,omitempty" doc:"Updated provider auto-saves-sent-mail setting."`
 		TLSPinnedCertPEM *string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Replacement PEM certificate to pin, or empty string to clear the pin."`
 		LocalCopyWindow  *string `json:"local_copy_window,omitempty" enum:"30d,90d,1y,all" doc:"How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages."`
+		// IncludeInAllInboxes is the "include in All Inboxes" setting.
+		IncludeInAllInboxes *bool `json:"include_in_all_inboxes,omitempty" doc:"Whether this account's Inbox shows in the All Inboxes view."`
 	}
 }
 
@@ -145,7 +153,7 @@ func RegisterRoutes(deps RouteDeps) {
 		"testMailAccountConnection",
 		http.MethodPost,
 		mailAccountsPath+"/test",
-		"Test an IMAP connection before saving a Mail Account",
+		"Test the IMAP connection, and SMTP when it is given, before saving a Mail Account",
 	), func(ctx context.Context, in *testMailAccountInput) (*mailAccountTestOutput, error) {
 		svc, principal, err := requireMailService(ctx, deps)
 		if err != nil {
@@ -166,6 +174,27 @@ func RegisterRoutes(deps RouteDeps) {
 		})
 		if err != nil {
 			return nil, mapMailError(ctx, deps.Logger, err)
+		}
+		if in.Body.SMTPHost != "" {
+			host, port, err := validateEndpoint(in.Body.SMTPHost, in.Body.SMTPPort, in.Body.SMTPSecurity)
+			if err != nil {
+				return nil, mapMailError(ctx, deps.Logger, err)
+			}
+			username, password := strings.TrimSpace(in.Body.SMTPUsername), in.Body.SMTPPassword
+			if username == "" {
+				username = strings.TrimSpace(in.Body.IMAPUsername)
+			}
+			if password == "" {
+				password = in.Body.IMAPPassword
+			}
+			smtpRes, err := svc.TestSMTPConnection(ctx, SMTPConnectConfig{
+				Host: host, Port: port, Security: in.Body.SMTPSecurity,
+				Username: username, Password: password, PinnedCertPEM: in.Body.TLSPinnedCertPEM,
+			})
+			if err != nil {
+				return nil, mapMailError(ctx, deps.Logger, err)
+			}
+			res.SMTP = &smtpRes
 		}
 		return &mailAccountTestOutput{
 			CacheControl: privateNoStore,
@@ -288,6 +317,7 @@ func RegisterRoutes(deps RouteDeps) {
 			SavesSentMail:    in.Body.SavesSentMail,
 			TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
 			LocalCopyWindow:  in.Body.LocalCopyWindow,
+			IncludeInAll:     in.Body.IncludeInAllInboxes,
 			IfMatch:          in.IfMatch,
 		})
 		if err != nil {
@@ -305,10 +335,13 @@ func RegisterRoutes(deps RouteDeps) {
 	registerFolderRoutes(deps)
 	registerHTMLRoutes(deps)
 	registerRemoteImageRoutes(deps)
+	registerComposeRoutes(deps)
 	registerMessagePartRoutes(deps)
 	registerAttachmentRoutes(deps)
+	registerDriveSaveRoutes(deps)
 	registerConversationRoutes(deps)
 	registerTriageRoutes(deps)
+	registerSearchRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
@@ -346,6 +379,12 @@ func mapMailError(ctx context.Context, logger *slog.Logger, err error) error {
 		return newProblem(ctx, http.StatusServiceUnavailable, "mail_body_unavailable", err.Error())
 	case errors.Is(err, ErrInvalidAccount):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, ErrSMTPAuthFailed):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_auth_failed", ErrSMTPAuthFailed.Error())
+	case errors.Is(err, ErrSMTPConnectionFailed):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_connection_failed", err.Error())
+	case errors.Is(err, ErrSMTPNotConfigured):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "smtp_not_configured", ErrSMTPNotConfigured.Error())
 	case errors.Is(err, ErrInvalidIdempotencyKey):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "invalid_idempotency_key", err.Error())
 	case errors.Is(err, ErrIdempotencyConflict):

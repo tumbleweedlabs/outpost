@@ -11,10 +11,11 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/drive"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 )
 
 type workspaceSearchInput struct {
-	Query string `query:"q" maxLength:"1024" doc:"Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter."`
+	Query string `query:"q" maxLength:"1024" doc:"Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter."`
 	Limit int    `query:"limit" default:"5" minimum:"1" maximum:"5" doc:"Maximum number of results per pillar."`
 }
 
@@ -22,6 +23,7 @@ type workspaceSearchResults struct {
 	Calendar []calendarSearchHit   `json:"calendar" nullable:"false" maxItems:"5" doc:"Calendar series and exception matches in relevance order."`
 	Contacts []contactSearchHit    `json:"contacts" nullable:"false" maxItems:"5" doc:"Contact matches in relevance order."`
 	Drive    []drive.SearchHit     `json:"drive" nullable:"false" maxItems:"5" doc:"Drive matches in relevance order, with duplicates of returned Notes removed."`
+	Mail     []mail.MailSearchHit  `json:"mail" nullable:"false" maxItems:"5" doc:"Email matches in relevance order. Trash and Spam are left out unless the query names them."`
 	Notes    []drive.NoteSearchHit `json:"notes" nullable:"false" maxItems:"5" doc:"Registered Note matches in relevance order."`
 }
 
@@ -31,8 +33,8 @@ type workspaceSearchOutput struct {
 }
 
 func registerWorkspaceSearch(api huma.API, deps Dependencies) {
-	op := accountOperation("searchWorkspace", http.MethodGet, "/api/v1/search", "Search Drive, Notes, Calendar and Contacts in the authenticated Workspace", "Search")
-	op.Description = "Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint."
+	op := accountOperation("searchWorkspace", http.MethodGet, "/api/v1/search", "Search Email, Drive, Notes, Calendar and Contacts in the authenticated Workspace", "Search")
+	op.Description = "Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading mail:, drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint."
 	op.Errors = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusServiceUnavailable}
 	huma.Register(api, op, func(ctx context.Context, input *workspaceSearchInput) (*workspaceSearchOutput, error) {
 		principal, err := requirePrincipal(ctx)
@@ -41,10 +43,29 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 		}
 		out := &workspaceSearchOutput{
 			CacheControl: "private, no-store",
-			Body:         workspaceSearchResults{Drive: []drive.SearchHit{}, Notes: []drive.NoteSearchHit{}, Contacts: []contactSearchHit{}, Calendar: []calendarSearchHit{}},
+			Body: workspaceSearchResults{
+				Drive: []drive.SearchHit{}, Mail: []mail.MailSearchHit{}, Notes: []drive.NoteSearchHit{},
+				Contacts: []contactSearchHit{}, Calendar: []calendarSearchHit{},
+			},
 		}
 		query, pillar := workspaceSearchQuery(input.Query)
 		if query == "" {
+			return out, nil
+		}
+
+		var mailSvc *mail.Service
+		if (pillar == "" || pillar == "mail") && deps.Mail != nil {
+			mailSvc = deps.Mail()
+		}
+		if pillar == "mail" {
+			if mailSvc == nil {
+				return nil, NewProblem(http.StatusServiceUnavailable, "service_unavailable", "Email is unavailable")
+			}
+			results, err := mailSvc.Search(ctx, principal.WorkspaceID, mail.SearchParams{Query: query, Limit: input.Limit})
+			if err != nil {
+				return nil, mailSearchError(err)
+			}
+			out.Body.Mail = append(out.Body.Mail, results.Items...)
 			return out, nil
 		}
 
@@ -71,7 +92,13 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 		var noteResults drive.NoteSearchResults
 		var contactsResults contactSearchResults
 		var calendarResults calendarSearchResults
-		var driveErr, noteErr, contactsErr, calendarErr error
+		var mailResults mail.MailSearchResults
+		var driveErr, noteErr, contactsErr, calendarErr, mailErr error
+		if mailSvc != nil {
+			wg.Go(func() {
+				mailResults, mailErr = mailSvc.Search(ctx, principal.WorkspaceID, mail.SearchParams{Query: query, Limit: input.Limit})
+			})
+		}
 		if svc != nil && (pillar == "" || pillar == "drive") {
 			driveLimit := input.Limit
 			if pillar == "" {
@@ -102,6 +129,10 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 			})
 		}
 		wg.Wait()
+		if mailErr != nil {
+			return nil, mailSearchError(mailErr)
+		}
+		out.Body.Mail = append(out.Body.Mail, mailResults.Items...)
 		if calendarErr != nil {
 			return nil, calendarError(ctx, deps, calendarErr)
 		}
@@ -135,6 +166,14 @@ func registerWorkspaceSearch(api huma.API, deps Dependencies) {
 	})
 }
 
+// mailSearchError maps an Email search failure without leaking details.
+func mailSearchError(err error) error {
+	if errors.Is(err, mail.ErrInvalidSearch) {
+		return NewProblem(http.StatusUnprocessableEntity, "validation_failed", "Invalid Email search")
+	}
+	return err
+}
+
 func searchTemporarilyUnavailable(err error) bool {
 	return errors.Is(err, drive.ErrUnavailable) || errors.Is(err, drive.ErrIndexing)
 }
@@ -144,7 +183,7 @@ func workspaceSearchQuery(raw string) (query, pillar string) {
 	if prefix, term, ok := strings.Cut(query, ":"); ok {
 		prefix = strings.ToLower(prefix)
 		switch prefix {
-		case "drive", "notes", "calendar", "contacts":
+		case "mail", "drive", "notes", "calendar", "contacts":
 			return strings.TrimSpace(term), prefix
 		}
 	}
