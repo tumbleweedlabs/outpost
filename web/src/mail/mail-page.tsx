@@ -139,6 +139,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
   const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
+  // The default view can change by itself, as when a single account's Inbox
+  // appears after its first sync. Keep what the User is reading open across
+  // that switch, so the reader and a reply being written there stay put.
+  const defaultViewKey = pickedSelection ? null : `${selection.kind}:${selection.id}`;
+  const [shownDefaultView, setShownDefaultView] = useState(defaultViewKey);
+  if (defaultViewKey !== shownDefaultView) {
+    setShownDefaultView(defaultViewKey);
+    if (shownDefaultView !== null && defaultViewKey !== null && selectedMessageID !== null) {
+      setPinnedMessageID(selectedMessageID);
+    }
+  }
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.

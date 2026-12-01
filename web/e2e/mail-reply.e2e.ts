@@ -164,6 +164,37 @@ test('replies inline with R when conversation grouping is off', async ({ page, c
   expect(sent!.data).toMatch(/^In-Reply-To: <ridge-2@studio\.example>/mu);
 });
 
+test('keeps an inline reply in place when Mail moves from All Inboxes to the Inbox by itself', async ({ page, context, origin, fakeMail }) => {
+  await seedPlans(fakeMail);
+  await connect(context, origin, fakeMail);
+  // Until the first sync has listed the folders, Mail opens on All Inboxes.
+  let showFolders = false;
+  await page.route((url) => url.pathname === '/api/v1/mail/folders', async (route) => {
+    if (showFolders) return route.continue();
+    return route.fulfill({ json: { items: [] } });
+  });
+  const reading = await openPlans(page);
+  const inbox = page.getByTestId('mail-sidebar').getByRole('navigation', { name: 'Mail Accounts' }).getByRole('button', { name: /^Inbox\b/ });
+  await expect(inbox).toHaveCount(0);
+
+  await page.keyboard.press('r');
+  const sheet = reading.getByTestId('compose-sheet');
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(sheet.getByTestId('compose-body')).toBeFocused();
+  await page.keyboard.type('Count me in.');
+
+  // The folders arrive and Mail switches to the account's Inbox on its own.
+  showFolders = true;
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await expect(inbox).toHaveAttribute('aria-current', 'page');
+
+  // The conversation and the reply being written stay where they were.
+  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(sheet.getByTestId('compose-body')).toContainText('Count me in.');
+  await expect(page.getByTestId('compose-sheet')).toHaveCount(1);
+});
+
 test('turns reply off, saying why, when no account can send', async ({ page, context, origin, fakeMail }) => {
   await seedPlans(fakeMail);
   await connect(context, origin, fakeMail, false);
