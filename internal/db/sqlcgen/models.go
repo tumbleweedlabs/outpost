@@ -99,6 +99,17 @@ type CalendarEvent struct {
 	DavName             sql.NullString `json:"dav_name"`
 }
 
+type CalendarEventInvitation struct {
+	EventID         string `json:"event_id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	AttendeeAddress string `json:"attendee_address"`
+	MessageIDHeader string `json:"message_id_header"`
+	ReferencesJson  string `json:"references_json"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type CalendarFt struct {
 	WsToken      string `json:"ws_token"`
 	EventToken   string `json:"event_token"`
@@ -109,6 +120,15 @@ type CalendarFt struct {
 	Location     string `json:"location"`
 	Attendees    string `json:"attendees"`
 	Description  string `json:"description"`
+}
+
+type CalendarInvitationCancellation struct {
+	WorkspaceID      string `json:"workspace_id"`
+	Uid              string `json:"uid"`
+	OrganizerAddress string `json:"organizer_address"`
+	Sequence         int64  `json:"sequence"`
+	Stamp            string `json:"stamp"`
+	CreatedAt        string `json:"created_at"`
 }
 
 type CalendarSearchUpdate struct {
