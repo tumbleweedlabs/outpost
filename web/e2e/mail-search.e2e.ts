@@ -101,3 +101,50 @@ test('searches Email from the / field with filter chips and from the Command Pal
   await expect(search).toHaveValue('hazelnut');
   await expect(results.getByRole('status')).toHaveText('1 matching message');
 });
+
+test('searches older mail on the server and adds what it finds to the results', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  // Older than the 90-day local copy window, so Outpost keeps only its headers.
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    subject: 'Coast walk',
+    // The preview Outpost keeps is the first 200 characters; the word comes after.
+    body: `${'We walk the cliff path north from the harbour, past the old fishing huts and the dunes. '.repeat(4)}Meet by the lighthouse at noon.`,
+    date: '2025-03-01T09:00:00Z',
+  });
+  // The Mail page opens the newest message, which downloads it; this one.
+  await fakeMail.deliverMessage({
+    from: 'Devon Ortiz <devon@workshop.example>',
+    subject: 'Harbour lunch',
+    body: 'Fish and chips on Friday.',
+  });
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  await expect(listPane.getByRole('button', { name: /Coast walk/ })).toBeVisible();
+
+  // The word is only in the part of the body Outpost has not downloaded.
+  await page.keyboard.press('/');
+  const search = page.getByRole('searchbox', { name: 'Search Email' });
+  await search.fill('lighthouse');
+  const results = page.getByTestId('mail-search-results');
+  await expect(results.getByText('No messages match this search.')).toBeVisible();
+
+  const server = results.getByTestId('mail-remote-search');
+  await server.getByRole('button', { name: 'Search older mail on server' }).click();
+  await expect(server.getByRole('status')).toHaveText('The server found 1 match. Added 1 older message to these results.');
+  await expect(results.getByRole('button', { name: /Coast walk/ })).toBeVisible();
+  await expect(results.getByText('1 matching message', { exact: true })).toBeVisible();
+
+  // A search the server cannot run says why.
+  await search.fill('has:attachment');
+  await server.getByRole('button', { name: 'Search older mail on server' }).click();
+  await expect(server.getByRole('alert')).toHaveText('Add words, a sender, a recipient, a flag or a date to search the server.');
+
+  // A new search starts with a fresh button.
+  await search.fill('lighthouse noon');
+  await expect(server.getByRole('button', { name: 'Search older mail on server' })).toBeEnabled();
+  await expect(server.getByRole('status')).toBeHidden();
+  await expect(server.getByRole('alert')).toHaveCount(0);
+});

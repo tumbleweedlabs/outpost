@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
@@ -292,6 +293,9 @@ func TestMailSearchRemoteWorkspaceIsolationHTTP(t *testing.T) {
 	for _, q := range []string{"has:attachment", "   ", "account:" + aliceAcct.ID} {
 		resp, body := doJSONReq(t, f.ti, http.MethodPost, mailSearchRemotePath, map[string]any{"q": q}, f.aliceCookie, sameOriginHeaders(f.ti))
 		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+		if q == "has:attachment" && !strings.Contains(string(body), `"Add words, a sender, a recipient, a flag or a date to search the server."`) {
+			t.Fatalf("422 for %q = %s, want a plain reason", q, body)
+		}
 	}
 	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailSearchRemotePath, map[string]any{"q": "summit", "timezone": "Mars/Olympus"}, f.aliceCookie, sameOriginHeaders(f.ti))
 	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")

@@ -16,7 +16,9 @@ func day(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0,
 // user's text as a value, never as command syntax.
 func TestParseRemoteSearchTranslatesOperators(t *testing.T) {
 	t.Parallel()
-	from := func(v string) imap.SearchCriteriaHeaderField { return imap.SearchCriteriaHeaderField{Key: "From", Value: v} }
+	from := func(v string) imap.SearchCriteriaHeaderField {
+		return imap.SearchCriteriaHeaderField{Key: "From", Value: v}
+	}
 	toOrCc := func(v string) [2]imap.SearchCriteria {
 		return [2]imap.SearchCriteria{
 			{Header: []imap.SearchCriteriaHeaderField{{Key: "To", Value: v}}},
