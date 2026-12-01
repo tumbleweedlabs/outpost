@@ -122,6 +122,7 @@ type updateMailAccountInput struct {
 		Color            *string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$" doc:"Updated display color as #rrggbb."`
 		SavesSentMail    *bool   `json:"saves_sent_mail,omitempty" doc:"Updated provider auto-saves-sent-mail setting."`
 		TLSPinnedCertPEM *string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Replacement PEM certificate to pin, or empty string to clear the pin."`
+		LocalCopyWindow  *string `json:"local_copy_window,omitempty" enum:"30d,90d,1y,all" doc:"How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages."`
 	}
 }
 
@@ -313,6 +314,7 @@ func RegisterRoutes(deps RouteDeps) {
 			Color:            in.Body.Color,
 			SavesSentMail:    in.Body.SavesSentMail,
 			TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
+			LocalCopyWindow:  in.Body.LocalCopyWindow,
 			IfMatch:          in.IfMatch,
 		})
 		if err != nil {
@@ -331,6 +333,8 @@ func RegisterRoutes(deps RouteDeps) {
 	registerHTMLRoutes(deps)
 	registerRemoteImageRoutes(deps)
 	registerComposeRoutes(deps)
+	registerMessagePartRoutes(deps)
+	registerAttachmentRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
@@ -364,6 +368,8 @@ func mapMailError(ctx context.Context, logger *slog.Logger, err error) error {
 		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_destination_blocked", err.Error())
 	case errors.Is(err, ErrMailConnectionFailed):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_connection_failed", err.Error())
+	case errors.Is(err, ErrMessageBodyUnavailable):
+		return newProblem(ctx, http.StatusServiceUnavailable, "mail_body_unavailable", err.Error())
 	case errors.Is(err, ErrInvalidAccount):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
 	case errors.Is(err, ErrSMTPAuthFailed):

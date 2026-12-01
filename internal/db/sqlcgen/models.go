@@ -511,6 +511,7 @@ type MailAccount struct {
 	SavesSentMail       bool   `json:"saves_sent_mail"`
 	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
 	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
+	LocalCopyWindow     string `json:"local_copy_window"`
 }
 
 type MailAccountSyncState struct {
