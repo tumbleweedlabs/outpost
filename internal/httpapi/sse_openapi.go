@@ -55,6 +55,7 @@ func registerSSEOpenAPISchemas(api huma.API) {
 	previewReadyRef := registerNamedSchema[sse.PreviewReadyEvent](reg, "SSEPreviewReadyEvent")
 	authExpiredRef := registerNamedSchema[sse.AuthExpiredEvent](reg, "SSEAuthExpiredEvent")
 	resyncRequiredRef := registerNamedSchema[sse.ResyncRequiredEvent](reg, "SSEResyncRequiredEvent")
+	mailCountsRef := registerNamedSchema[sse.MailCountsUpdatedEvent](reg, "SSEMailCountsUpdatedEvent")
 	problemRef := reg.Schema(reflect.TypeFor[Problem](), true, "Problem")
 
 	// Document 410 Gone (code: sync_cursor_expired) extensions on GET /api/v1/sync/changes.
@@ -79,7 +80,7 @@ func registerSSEOpenAPISchemas(api huma.API) {
 	// Register a top-level union schema describing all SSE event data payloads.
 	reg.Map()["SSEEventEnvelope"] = &huma.Schema{
 		Title:       "SSEEventEnvelope",
-		Description: "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required).",
+		Description: "Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required, mail.counts_updated).",
 		OneOf: []*huma.Schema{
 			itemChangedRef,
 			jobUpdatedRef,
@@ -87,6 +88,7 @@ func registerSSEOpenAPISchemas(api huma.API) {
 			previewReadyRef,
 			authExpiredRef,
 			resyncRequiredRef,
+			mailCountsRef,
 		},
 	}
 
@@ -97,7 +99,7 @@ func registerSSEOpenAPISchemas(api huma.API) {
 		Get: &huma.Operation{
 			OperationID: "streamEvents",
 			Summary:     "Stream live Workspace events via Server-Sent Events",
-			Description: "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, and resync.required events plus ': ping' keepalives every 25s.",
+			Description: "Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.",
 			Tags:        []string{"Events"},
 			Security:    authenticatedSecurity,
 			Parameters: []*huma.Param{

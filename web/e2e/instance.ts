@@ -37,6 +37,8 @@ export type FakeMailServer = {
     headers?: Record<string, string>;
   }) => Promise<{ uid: number }>;
   messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
+  /** Creates a mailbox, with optional SPECIAL-USE attributes such as '\\Archive'. */
+  createMailbox: (name: string, options?: { username?: string; specialUse?: string[] }) => Promise<void>;
 };
 
 export const admin = { email: 'admin@example.test', password: 'outpost smoke admin password' };
@@ -257,6 +259,20 @@ export const test = base.extend<{
             throw new Error(`fakemail messageFlags failed (${response.status}): ${await response.text()}`);
           }
           return response.json() as Promise<{ uid: number; flags: string[] }>;
+        },
+        async createMailbox(name, options) {
+          const response = await fetch(info.control_url + '/mailboxes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: options?.username ?? defaultUsername,
+              name,
+              special_use: options?.specialUse ?? [],
+            }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail createMailbox failed (${response.status}): ${await response.text()}`);
+          }
         },
       };
       await use(server);

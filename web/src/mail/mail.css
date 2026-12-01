@@ -95,6 +95,31 @@
     border-inline-start: 1px solid var(--border-hairline);
   }
 
+  .mail-folder-row {
+    @apply flex min-w-0 items-center gap-0.5;
+  }
+
+  .mail-folder-disclosure {
+    @apply grid size-7 shrink-0 place-items-center rounded-md;
+    color: var(--text-muted);
+  }
+
+  .mail-folder-disclosure:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .mail-nav-item-static,
+  .mail-nav-item-static:hover {
+    background: none;
+    color: var(--text-muted);
+    cursor: default;
+  }
+
+  .mail-folder-branch[hidden] {
+    display: none;
+  }
+
   .mail-nav-item {
     @apply flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-start text-sm font-medium;
     color: var(--text-secondary);

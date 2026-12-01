@@ -24,6 +24,8 @@ const (
 	EventPreviewReady   = "preview.ready"
 	EventAuthExpired    = "auth.expired"
 	EventResyncRequired = "resync.required"
+	// EventMailCountsUpdated carries a Mail Account's folder counts, never message content.
+	EventMailCountsUpdated = "mail.counts_updated"
 
 	DefaultPingInterval = 25 * time.Second
 	DefaultBufferSize   = 64
@@ -56,6 +58,21 @@ type SyncStatusEvent struct {
 	ConnectionID string `json:"connection_id,omitempty" doc:"Optional Mail Account or Sync Connection ID."`
 	State        string `json:"state" doc:"Sync status state (syncing, idle, ready, empty_guard, auth_error, error). Calendar subscriptions report ready, empty_guard or error when a refresh finishes."`
 	Detail       string `json:"detail,omitempty" doc:"Optional short human-readable status message."`
+}
+
+// MailCountsUpdatedEvent is the SSE payload for event: mail.counts_updated.
+// It carries only folder IDs and counts, never message bodies or headers.
+type MailCountsUpdatedEvent struct {
+	Pillar    string             `json:"pillar" enum:"mail" doc:"Always mail."`
+	AccountID string             `json:"account_id" doc:"Mail Account identifier (mac_...)."`
+	Folders   []MailFolderCounts `json:"folders" doc:"Folders whose counts changed."`
+}
+
+// MailFolderCounts is one folder's unread and total message counts.
+type MailFolderCounts struct {
+	FolderID    string `json:"folder_id" doc:"Mail Folder identifier (mfl_...)."`
+	UnreadCount int64  `json:"unread_count" doc:"Unread messages in the folder."`
+	TotalCount  int64  `json:"total_count" doc:"Messages in the folder."`
 }
 
 // PreviewReadyEvent tells a Workspace client which derived representation is ready.
@@ -389,6 +406,18 @@ func (h *Hub) PublishSyncStatus(workspaceID string, ev SyncStatusEvent) {
 	}
 	h.deliver(workspaceID, "", outboundMessage{
 		frame: formatEvent("", EventSyncStatus, ev),
+	})
+}
+
+// PublishMailCountsUpdated sends folder counts for one Mail Account to the
+// owning Workspace's mail subscribers.
+func (h *Hub) PublishMailCountsUpdated(workspaceID string, ev MailCountsUpdatedEvent) {
+	if workspaceID == "" || len(ev.Folders) == 0 {
+		return
+	}
+	ev.Pillar = "mail"
+	h.deliver(workspaceID, "mail", outboundMessage{
+		frame: formatEvent("", EventMailCountsUpdated, ev),
 	})
 }
 

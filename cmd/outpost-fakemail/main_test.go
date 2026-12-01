@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 )
 
@@ -51,6 +53,22 @@ func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
 	if addResp.StatusCode != http.StatusCreated {
 		cancel()
 		t.Fatalf("POST /accounts status = %d, want 201", addResp.StatusCode)
+	}
+
+	mbResp, err := http.Post(ev.ControlURL+"/mailboxes", "application/json",
+		bytes.NewBufferString(`{"username":"bob@example.test","name":"Old Mail","special_use":["\\Archive"]}`))
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /mailboxes: %v", err)
+	}
+	_ = mbResp.Body.Close()
+	if mbResp.StatusCode != http.StatusCreated {
+		cancel()
+		t.Fatalf("POST /mailboxes status = %d, want 201", mbResp.StatusCode)
+	}
+	if got := fakeSpecialUse(t, ev.IMAPAddr, "bob@example.test", "bob-pass", "Old Mail"); !slices.Contains(got, imap.MailboxAttrArchive) {
+		cancel()
+		t.Fatalf("Old Mail attrs = %v, want \\Archive", got)
 	}
 
 	msgResp, err := http.Post(ev.ControlURL+"/messages", "application/json",
@@ -99,4 +117,23 @@ func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
 	if err := run(t.Context(), []string{"-imap-addr", "0.0.0.0:0"}, io.Discard); err == nil {
 		t.Fatal("expected non-loopback -imap-addr to be rejected")
 	}
+}
+
+// fakeSpecialUse lists name over IMAP and returns its attributes.
+func fakeSpecialUse(t *testing.T, addr, user, pass, name string) []imap.MailboxAttr {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial IMAP: %v", err)
+	}
+	client := imapclient.New(conn, nil)
+	defer func() { _ = client.Close() }()
+	if err := client.Login(user, pass).Wait(); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	rows, err := client.List("", name, &imap.ListOptions{ReturnSpecialUse: true}).Collect()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("LIST %q = %v, %v", name, rows, err)
+	}
+	return rows[0].Attrs
 }

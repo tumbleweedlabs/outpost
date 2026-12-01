@@ -79,7 +79,7 @@ func registerMessageRoutes(deps RouteDeps) {
 		"syncMailAccount",
 		http.MethodPost,
 		mailAccountsPath+"/{id}/sync",
-		"Trigger an immediate INBOX sync for a connected Mail Account",
+		"Trigger an immediate sync of every folder in a connected Mail Account",
 	)
 	syncOp.DefaultStatus = http.StatusAccepted
 	huma.Register(deps.AuthedAPI, syncOp, func(ctx context.Context, in *syncMailAccountInput) (*syncMailAccountOutput, error) {
