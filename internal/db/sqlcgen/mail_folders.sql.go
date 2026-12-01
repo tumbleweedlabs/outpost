@@ -243,40 +243,6 @@ func (q *Queries) ListMailMessageFlagStates(ctx context.Context, arg ListMailMes
 	return items, nil
 }
 
-const listPendingMailFlagWriteKeys = `-- name: ListPendingMailFlagWriteKeys :many
-SELECT CAST(dedupe_key AS TEXT) AS dedupe_key
-FROM jobs
-WHERE workspace_id = ?1
-  AND kind = 'mail.store_flags'
-  AND status IN ('queued', 'running')
-  AND dedupe_key IS NOT NULL
-`
-
-// Dedupe keys of flag write-backs still waiting to reach the server; sync
-// leaves those messages' local flags alone.
-func (q *Queries) ListPendingMailFlagWriteKeys(ctx context.Context, workspaceID sql.NullString) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listPendingMailFlagWriteKeys, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var dedupe_key string
-		if err := rows.Scan(&dedupe_key); err != nil {
-			return nil, err
-		}
-		items = append(items, dedupe_key)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const setMailFolderRole = `-- name: SetMailFolderRole :exec
 UPDATE mail_folders
 SET role = ?1,

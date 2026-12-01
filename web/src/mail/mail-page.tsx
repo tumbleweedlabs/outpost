@@ -42,6 +42,11 @@ import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
+import { configuredShortcuts, type ShortcutActionId } from '../shortcuts/registry';
+import { useShortcuts } from '../shortcuts/use-shortcuts';
+import { useShellState } from '../shell/state';
+import { availableActions, MailBulkBar, MailMessageActions, RowCheckbox, SelectAllCheckbox, useRowSelection } from './triage';
+import { movingActions, useMailAction, type MailMessageAction } from './triage-api';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { DraftsView } from './drafts/drafts-view';
@@ -68,6 +73,7 @@ interface ListRow {
   /** The newest message the row shows. */
   messageID: string;
   accountID: string;
+  folderRole?: string;
   senders: string;
   senderAddresses: string;
   subject: string;
@@ -212,7 +218,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
 
   // Search results are single messages, whether or not grouping is on.
   const search = useMailSearch(userID, filter);
-  const searchRows = useMemo(() => search.hits.map(messageRow), [search.hits]);
+  const searchRows = useMemo(
+    () => search.hits.map((hit) => ({ ...messageRow(hit), folderRole: hit.folder_role || undefined })),
+    [search.hits],
+  );
   const visibleRows = search.active ? searchRows : allRows;
 
   // A Command Palette result opens its message through ?message=.
@@ -293,6 +302,131 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
+
+  // Triage: checked rows, the actions this folder or view offers, and the action runner.
+  const actionScopeRole = search.active
+    ? undefined
+    : selection.kind === 'folder'
+      ? selectedFolderRole
+      : selection.id === 'all_inboxes'
+        ? 'inbox'
+        : selection.id === 'drafts' || selection.id === 'sent'
+          ? selection.id
+          : undefined;
+  const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
+  const rowIDs = useMemo(() => visibleRows.map((row) => row.id), [visibleRows]);
+  const checked = useRowSelection(
+    rowIDs,
+    search.active ? `search:${filter.trim()}` : `${selection.kind}:${selection.id}:${grouping}`,
+  );
+  const mailAction = useMailAction(userID);
+  const conversationToggleReadRef = useRef<(() => void) | null>(null);
+
+  const selectedRow = useMemo(
+    () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
+    [visibleRows, selectedMessageID],
+  );
+  const activeMessageFolderRole = activeMessage
+    ? folders.find((f) => f.id === activeMessage.folder_id)?.role
+    : undefined;
+  const readerActions = useMemo(() => {
+    if (readingConversation) {
+      // The conversation reader has its own read toggle, which also keeps the
+      // conversation from being marked read again after the delay.
+      const withoutRead = new Set(actions);
+      withoutRead.delete('mark_read');
+      withoutRead.delete('mark_unread');
+      return withoutRead;
+    }
+    const role = activeMessageFolderRole ?? selectedRow?.folderRole ?? actionScopeRole;
+    return availableActions(role);
+  }, [readingConversation, actions, activeMessageFolderRole, selectedRow?.folderRole, actionScopeRole]);
+  const bulkActions = useMemo(() => {
+    if (!search.active) return actions;
+    const checkedRows = visibleRows.filter((row) => checked.has(row.id));
+    if (checkedRows.length === 0) return actions;
+    const roles = new Set(checkedRows.map((row) => row.folderRole ?? ''));
+    if (roles.size === 1) {
+      const [onlyRole] = roles;
+      if (onlyRole === 'trash' || onlyRole === 'spam' || onlyRole === 'archive' || onlyRole === 'sent' || onlyRole === 'drafts') {
+        return availableActions(onlyRole);
+      }
+    }
+    if (checkedRows.every((row) => row.folderRole === 'trash' || row.folderRole === 'spam')) {
+      return new Set<MailMessageAction>(['mark_read', 'mark_unread', 'flag', 'unflag', 'trash', 'delete']);
+    }
+    return actions;
+  }, [search.active, actions, visibleRows, checked]);
+
+  /** The checked rows, or the open row when nothing is checked. */
+  function actionTargets(): ListRow[] {
+    if (checked.ids.size > 0) return visibleRows.filter((row) => checked.has(row.id));
+    if (selectedRow) return [selectedRow];
+    if (selectedSummary && activeMessage && activeMessage.id === selectedSummary.id) {
+      return [messageRow(activeMessage)];
+    }
+    return [];
+  }
+
+  function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets(), allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions) {
+    if (rows.length === 0 || !allowed.has(action)) return;
+    const ids = rows.map((row) => row.id);
+    // Archive, trash and the other moves open the next message in the list.
+    if (movingActions.has(action) && selectedMessageID && ids.includes(selectedMessageID)) {
+      const gone = new Set(ids);
+      const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
+      const next =
+        visibleRows.slice(index + 1).find((row) => !gone.has(row.id)) ??
+        visibleRows.slice(0, Math.max(index, 0)).reverse().find((row) => !gone.has(row.id));
+      setSelectedMessageID(next?.id ?? null);
+      if (pinnedMessageID && gone.has(pinnedMessageID)) setPinnedMessageID(null);
+      setSelectionSeq((n) => n + 1);
+      setSourceOpen(false);
+    }
+    mailAction.mutate({
+      action,
+      rowIDs: ids,
+      folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+      view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
+    });
+  }
+
+  function moveOpenRow(step: 1 | -1) {
+    if (visibleRows.length === 0) return;
+    const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
+    const target = index < 0 ? visibleRows[0] : visibleRows[index + step];
+    if (!target) return;
+    handleSelectMessage(target.id);
+    requestAnimationFrame(() =>
+      document.querySelector(`[data-row-id="${CSS.escape(target.id)}"]`)?.scrollIntoView({ block: 'nearest' }),
+    );
+  }
+
+  const overlay = useShellState((state) => state.overlay);
+  const triageShortcutIDs = useMemo(
+    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select']),
+    [],
+  );
+  const emailShortcuts = useMemo(
+    () => configuredShortcuts(prefsQuery.data?.shortcuts).filter(({ id }) => triageShortcutIDs.has(id)),
+    [prefsQuery.data?.shortcuts, triageShortcutIDs],
+  );
+  useShortcuts((action: ShortcutActionId) => {
+    const rows = actionTargets();
+    switch (action) {
+      case 'mail.next': moveOpenRow(1); break;
+      case 'mail.previous': moveOpenRow(-1); break;
+      case 'mail.archive': runAction('archive', rows); break;
+      case 'mail.trash': runAction('trash', rows); break;
+      case 'mail.flag': runAction(rows.every((row) => row.isFlagged) ? 'unflag' : 'flag', rows); break;
+      case 'mail.toggleRead':
+        if (checked.ids.size === 0 && readingConversation && conversationToggleReadRef.current) conversationToggleReadRef.current();
+        else if ((!grouping || search.active) && checked.ids.size === 0 && activeMessage) handleToggleRead();
+        else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
+        break;
+      case 'mail.select': if (selectedRow) checked.toggle(selectedRow.id, false); break;
+    }
+  }, overlay !== null || outboxOpen, emailShortcuts);
 
   function selectView(next: MailSelection) {
     setOutboxOpen(false);
@@ -450,6 +584,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             list={
               <section className="mail-list-pane" aria-label="Message list" data-testid="mail-list-pane">
                 <header className="mail-list-header">
+                  <SelectAllCheckbox
+                    selected={checked.ids.size}
+                    total={visibleRows.length}
+                    onSelectAll={checked.selectAll}
+                    onClear={checked.clear}
+                  />
                   <div className="mail-list-title">
                     <h2>{search.active ? 'Search results' : headingLabel}</h2>
                     <span className="mail-list-count">{search.active ? search.total ?? '' : visibleRows.length}</span>
@@ -476,6 +616,23 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   </button>
                 </header>
 
+                {checked.ids.size > 0 && (
+                  <MailBulkBar
+                    count={checked.ids.size}
+                    available={bulkActions}
+                    pending={mailAction.isPending}
+                    onAction={(action) => runAction(action, actionTargets(), bulkActions)}
+                    onClear={checked.clear}
+                  />
+                )}
+
+                {mailAction.isError && (
+                  <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
+                    <AlertTriangle size={15} aria-hidden="true" />
+                    <span>{mailAction.error.message}</span>
+                  </div>
+                )}
+
                 {accounts.some((a) => a.state === 'reauthorization_required' || a.state === 'error') && (
                   <div className="mail-sync-banner" role="alert">
                     <AlertTriangle size={15} aria-hidden="true" />
@@ -490,6 +647,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                   <MailSearchResults
                     search={search}
                     selectedID={selectedSummary?.id ?? null}
+                    checked={checked}
                     onSelect={(id) => {
                       // A hit on an Outpost draft opens it in the composer:
                       // the reader only shows synced messages.
@@ -520,7 +678,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         const isSelected = selectedSummary?.id === row.id;
                         const msgAccount = accountsByID.get(row.accountID);
                         return (
-                          <li key={row.id}>
+                          <li
+                            key={row.id}
+                            className="mail-row-item"
+                            data-row-id={row.id}
+                            data-selected={checked.has(row.id) ? 'true' : undefined}
+                          >
+                            <RowCheckbox
+                              checked={checked.has(row.id)}
+                              label={`Select ${row.subject || '(No subject)'}`}
+                              onToggle={(range) => checked.toggle(row.id, range)}
+                            />
                             <button
                               type="button"
                               className="mail-message-row"
@@ -589,6 +757,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     markReadDelay={markReadDelay}
                     accountsByID={accountsByID}
                     showAccount={showMultipleAccounts}
+                    actions={
+                      selectedRow ? (
+                        <MailMessageActions
+                          available={readerActions}
+                          flagged={selectedRow.isFlagged}
+                          pending={mailAction.isPending}
+                          onAction={(action) => runAction(action, [selectedRow], readerActions)}
+                        />
+                      ) : undefined
+                    }
+                    toggleReadRef={conversationToggleReadRef}
                     onBack={() => {
                       setSelectedMessageID(null);
                       setSourceOpen(false);
@@ -609,6 +788,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         <span>Back to list</span>
                       </button>
                       <div className="mail-reader-actions" aria-label="Message actions">
+                        {(selectedRow || activeMessage) && (
+                          <MailMessageActions
+                            available={readerActions}
+                            flagged={activeMessage?.is_flagged ?? selectedRow?.isFlagged ?? false}
+                            pending={mailAction.isPending}
+                            onAction={(action) => {
+                              const target = selectedRow ?? (activeMessage ? messageRow(activeMessage) : null);
+                              if (target) runAction(action, [target], readerActions);
+                            }}
+                          />
+                        )}
                         <ReplyActions
                           userID={userID}
                           threadID={selectedSummary.id}

@@ -119,7 +119,10 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 	if err := s.registerComposeJobs(mgr); err != nil {
 		return err
 	}
-	return s.registerThreadJobs(mgr)
+	if err := s.registerThreadJobs(mgr); err != nil {
+		return err
+	}
+	return s.registerTriageJobs(mgr)
 }
 
 // Start launches Mail's long-lived coordinators after the Instance job manager

@@ -447,7 +447,8 @@ export function ComposeSheet({
 
 // ComposeHost lives in the workspace shell. It owns the C shortcut (Email
 // scope) and renders the open message when it is docked. An inline reply is
-// rendered by its conversation (reply.tsx).
+// rendered by its conversation (reply.tsx). It registers only that shortcut,
+// so the Email page's own shortcuts keep their handlers.
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
