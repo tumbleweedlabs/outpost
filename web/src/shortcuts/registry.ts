@@ -30,7 +30,8 @@ export type ShortcutActionId =
   | 'mail.trash'
   | 'mail.flag'
   | 'mail.toggleRead'
-  | 'mail.select';
+  | 'mail.select'
+  | 'mail.snooze';
 
 export type SharedShortcutScope = 'Global' | 'Shell' | 'Navigation';
 export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts';
@@ -115,6 +116,7 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'mail.flag', label: 'Flag', scope: 'Email', description: 'Flag or unflag the open or checked messages', binding: 's' },
   { id: 'mail.toggleRead', label: 'Mark read or unread', scope: 'Email', description: 'Mark the open or checked messages read, or unread when they are all read', binding: 'u' },
   { id: 'mail.select', label: 'Select message', scope: 'Email', description: 'Check or uncheck the open message', binding: 'x' },
+  { id: 'mail.snooze', label: 'Snooze', scope: 'Email', description: 'Snooze the open or checked conversations', binding: 'b' },
 ];
 
 export function shortcutBinding(action: ShortcutActionId, definitions = shortcuts): string {

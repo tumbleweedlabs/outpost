@@ -60,6 +60,9 @@ import {
   unifiedViewLabel,
   type MailSelection,
 } from './unified-nav';
+import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
+import { snoozeAllowed, useMailSnooze, useMailUnsnooze, useSnoozedCount } from './snooze/snooze-api';
+import { snoozeZone } from './snooze/snooze-times';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -83,6 +86,8 @@ interface ListRow {
   isFlagged: boolean;
   hasAttachments: boolean;
   count: number;
+  /** When a snoozed row comes back. */
+  snoozedUntil?: string;
 }
 
 function conversationRow(c: MailConversationSummary): ListRow {
@@ -302,6 +307,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
+  const snoozedCount = useSnoozedCount(userID, folders, grouping);
 
   // Triage: checked rows, the actions this folder or view offers, and the action runner.
   const actionScopeRole = search.active
@@ -310,7 +316,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       ? selectedFolderRole
       : selection.id === 'all_inboxes'
         ? 'inbox'
-        : selection.id === 'drafts' || selection.id === 'sent'
+        : selection.id === 'drafts' || selection.id === 'sent' || selection.id === 'snoozed'
           ? selection.id
           : undefined;
   const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
@@ -371,8 +377,18 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets(), allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions) {
     if (rows.length === 0 || !allowed.has(action)) return;
     const ids = rows.map((row) => row.id);
-    // Archive, trash and the other moves open the next message in the list.
-    if (movingActions.has(action) && selectedMessageID && ids.includes(selectedMessageID)) {
+    if (movingActions.has(action)) leaveRows(ids);
+    mailAction.mutate({
+      action,
+      rowIDs: ids,
+      folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+      view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
+    });
+  }
+
+  /** Archive, trash, snooze and the other moves open the next message in the list. */
+  function leaveRows(ids: string[]) {
+    if (selectedMessageID && ids.includes(selectedMessageID)) {
       const gone = new Set(ids);
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
       const next =
@@ -383,12 +399,48 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       setSelectionSeq((n) => n + 1);
       setSourceOpen(false);
     }
-    mailAction.mutate({
-      action,
+  }
+
+  // Snooze: the rows leave the list now and come back to the Inbox at the chosen time.
+  const zone = snoozeZone(prefsQuery.data?.calendar_timezone);
+  const mailSnooze = useMailSnooze(userID);
+  const mailUnsnooze = useMailUnsnooze(userID);
+  const bulkSnoozeRef = useRef<SnoozeMenuHandle>(null);
+  const readerSnoozeRef = useRef<SnoozeMenuHandle>(null);
+  const inSnoozed = actionScopeRole === 'snoozed';
+  function canSnooze(rows: ListRow[]) {
+    return rows.length > 0 && rows.every((row) => snoozeAllowed(row.folderRole ?? actionScopeRole));
+  }
+  function runSnooze(rows: ListRow[], wakeAt: Date) {
+    if (!canSnooze(rows)) return;
+    const ids = rows.map((row) => row.id);
+    leaveRows(ids);
+    mailSnooze.mutate({
       rowIDs: ids,
+      wakeAt,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
     });
+  }
+  function runUnsnooze(rows: ListRow[]) {
+    const ids = rows.map((row) => row.id);
+    leaveRows(ids);
+    mailUnsnooze.mutate(ids);
+  }
+  function snoozeMenu(variant: 'icon' | 'toolbar', rows: ListRow[]) {
+    if (!canSnooze(rows)) return null;
+    return (
+      <SnoozeMenu
+        ref={variant === 'icon' ? bulkSnoozeRef : readerSnoozeRef}
+        variant={variant}
+        zone={zone}
+        snoozedUntil={rows.length === 1 ? rows[0]?.snoozedUntil : undefined}
+        canUnsnooze={inSnoozed}
+        pending={mailSnooze.isPending || mailUnsnooze.isPending}
+        onSnooze={(wakeAt) => runSnooze(rows, wakeAt)}
+        onUnsnooze={() => runUnsnooze(rows)}
+      />
+    );
   }
 
   function moveOpenRow(step: 1 | -1) {
@@ -404,7 +456,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
 
   const overlay = useShellState((state) => state.overlay);
   const triageShortcutIDs = useMemo(
-    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select']),
+    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.snooze']),
     [],
   );
   const emailShortcuts = useMemo(
@@ -425,6 +477,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
         break;
       case 'mail.select': if (selectedRow) checked.toggle(selectedRow.id, false); break;
+      case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
     }
   }, overlay !== null || outboxOpen, emailShortcuts);
 
@@ -486,6 +539,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             selected={selection.kind === 'unified' ? selection.id : null}
             unreadCount={allInboxesUnread}
             draftsCount={draftsCount}
+            snoozedCount={snoozedCount}
             onSelect={(id) => selectView({ kind: 'unified', id })}
           />
 
@@ -623,7 +677,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     pending={mailAction.isPending}
                     onAction={(action) => runAction(action, actionTargets(), bulkActions)}
                     onClear={checked.clear}
-                  />
+                  >
+                    {snoozeMenu('icon', actionTargets())}
+                  </MailBulkBar>
                 )}
 
                 {mailAction.isError && (
@@ -759,12 +815,15 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     showAccount={showMultipleAccounts}
                     actions={
                       selectedRow ? (
-                        <MailMessageActions
-                          available={readerActions}
-                          flagged={selectedRow.isFlagged}
-                          pending={mailAction.isPending}
-                          onAction={(action) => runAction(action, [selectedRow], readerActions)}
-                        />
+                        <>
+                          <MailMessageActions
+                            available={readerActions}
+                            flagged={selectedRow.isFlagged}
+                            pending={mailAction.isPending}
+                            onAction={(action) => runAction(action, [selectedRow], readerActions)}
+                          />
+                          {snoozeMenu('toolbar', [selectedRow])}
+                        </>
                       ) : undefined
                     }
                     toggleReadRef={conversationToggleReadRef}
@@ -799,6 +858,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             }}
                           />
                         )}
+                        {snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
                         <ReplyActions
                           userID={userID}
                           threadID={selectedSummary.id}

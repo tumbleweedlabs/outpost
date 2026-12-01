@@ -16,6 +16,8 @@ const (
 	ViewDrafts     = "drafts"
 	ViewSent       = "sent"
 	ViewAllMail    = "all_mail"
+	// ViewSnoozed lists the mail in each account's Snoozed folder.
+	ViewSnoozed = "snoozed"
 )
 
 // viewFolderRole is the folder role a role-based view reads in each account.
@@ -23,11 +25,12 @@ var viewFolderRole = map[string]string{
 	ViewAllInboxes: RoleInbox,
 	ViewDrafts:     RoleDrafts,
 	ViewSent:       RoleSent,
+	ViewSnoozed:    RoleSnoozed,
 }
 
 func validMailView(view string) bool {
 	switch view {
-	case ViewAllInboxes, ViewFlagged, ViewDrafts, ViewSent, ViewAllMail:
+	case ViewAllInboxes, ViewFlagged, ViewDrafts, ViewSent, ViewAllMail, ViewSnoozed:
 		return true
 	}
 	return false

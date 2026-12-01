@@ -5269,7 +5269,7 @@ export interface components {
              * @description The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.
              * @enum {string}
              */
-            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
         };
         MailMessageActionResult: {
             /** @description Every stored message (msg_...) the action changed, moved or deleted. */
@@ -18122,7 +18122,7 @@ export interface operations {
                 /** @description Optional Mail Folder identifier (mfl_...). */
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
-                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum conversations per page (default 50, max 200). */
@@ -19314,7 +19314,7 @@ export interface operations {
                 /** @description Optional Mail Folder identifier (mfl_...). */
                 folder_id?: string;
                 /** @description Unified view filter when folder_id is omitted (default all_inboxes). */
-                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+                view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
                 /** @description Opaque keyset pagination cursor from the previous page. */
                 cursor?: string;
                 /** @description Maximum messages per page (default 50, max 200). */

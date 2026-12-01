@@ -4909,7 +4909,8 @@
               "flagged",
               "drafts",
               "sent",
-              "all_mail"
+              "all_mail",
+              "snoozed"
             ],
             "type": "string"
           }
@@ -27317,7 +27318,8 @@
                 "flagged",
                 "drafts",
                 "sent",
-                "all_mail"
+                "all_mail",
+                "snoozed"
               ],
               "type": "string"
             }
@@ -28965,7 +28967,8 @@
                 "flagged",
                 "drafts",
                 "sent",
-                "all_mail"
+                "all_mail",
+                "snoozed"
               ],
               "type": "string"
             }
