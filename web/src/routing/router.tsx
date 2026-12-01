@@ -2,13 +2,14 @@ import {
   createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useLocation, useRouter,
 } from '@tanstack/react-router';
 import { QueryClient, useQuery } from '@tanstack/react-query';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useCallback } from 'react';
 import { Login, Register, Reset, Setup } from '../account/auth';
 import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
 import { MailPage } from '../mail/mail-page';
+import { validateMailSearch } from '../mail/search';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
@@ -84,7 +85,19 @@ const home = createRoute({
 const mail = createRoute({
   getParentRoute: () => workspace,
   path: '/mail',
-  component: () => <MailPage userID={mail.useRouteContext().user.id} />,
+  validateSearch: validateMailSearch,
+  component: function MailRoute() {
+    const navigate = mail.useNavigate();
+    const { q, message } = mail.useSearch();
+    const onMessageOpened = useCallback(() => {
+      void navigate({ search: (current) => ({ ...current, message: undefined }), replace: true, resetScroll: false });
+    }, [navigate]);
+    return <MailPage userID={mail.useRouteContext().user.id} query={q ?? ''} openMessageID={message}
+      onQueryChange={(query) => {
+        void navigate({ search: (current) => ({ ...current, q: query || undefined }), replace: true, resetScroll: false });
+      }}
+      onMessageOpened={onMessageOpened} />;
+  },
 });
 
 const calendar = createRoute({
