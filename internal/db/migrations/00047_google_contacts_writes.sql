@@ -21,6 +21,9 @@ ALTER TABLE dav_pushes ADD COLUMN create_sent BOOLEAN NOT NULL DEFAULT FALSE CHE
 
 -- +goose Down
 ALTER TABLE dav_pushes DROP COLUMN create_sent;
+-- This narrows every Google app that asks for contacts, including one that
+-- asked for it before Up ran. Rolling back accepts that loss: the operator
+-- widens the scope again by hand if they need it.
 UPDATE sync_oauth_applications
 SET scopes = trim(replace(' ' || scopes || ' ', ' https://www.googleapis.com/auth/contacts ', ' https://www.googleapis.com/auth/contacts.readonly ')),
     revision = revision + 1

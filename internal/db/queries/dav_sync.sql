@@ -290,9 +290,9 @@ DELETE FROM dav_pushes WHERE collection_id = ? AND href = ?;
 -- name: DeleteDAVPushRevision :execrows
 DELETE FROM dav_pushes WHERE collection_id = ? AND href = ? AND revision = ?;
 
--- name: MoveDAVPush :exec
+-- name: MoveDAVPush :execrows
 -- Moves a change to the member URL its provider assigned. A change already
--- queued there stays, and the moved one is dropped.
+-- queued there stays, and the moved one is dropped: no row moves.
 UPDATE OR IGNORE dav_pushes SET href = sqlc.arg(new_href)
 WHERE collection_id = sqlc.arg(collection_id) AND href = sqlc.arg(old_href);
 

@@ -416,10 +416,12 @@ func buildGoogleField(field personField, entries []cardEntry, stored []json.RawM
 		}
 		out = append(out, value)
 	}
+	out = append(out, hidden...)
 	if field.name == "names" && len(out) > 1 {
+		// Google takes one name per person.
 		out = out[:1]
 	}
-	return append(out, hidden...), nil
+	return out, nil
 }
 
 // storedEntryKey is the key of one stored entry, found by building the card of

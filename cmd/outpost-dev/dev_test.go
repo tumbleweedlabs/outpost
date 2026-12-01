@@ -458,6 +458,37 @@ func TestSnapshotsKeepTheNewest(t *testing.T) {
 	}
 }
 
+// Snapshots taken in the same second list by when they were written, so the
+// newest comes first whatever its reason.
+func TestListSnapshotsOrdersTheSameSecondByWriteTime(t *testing.T) {
+	cfg := testSettings(t, nil)
+	writeFile(t, filepath.Join(cfg.DataDir, dbFileName), "data")
+	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	var made []string
+	for _, reason := range []string{"pre-restore", "auto"} {
+		name, err := snapshotLocked(cfg, reason, "", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		made = append(made, name)
+	}
+	// Pin the write times, so the order doesn't hang on the filesystem's
+	// timestamp resolution.
+	for i, name := range made {
+		at := now.Add(time.Duration(i) * time.Millisecond)
+		if err := os.Chtimes(filepath.Join(cfg.snapshotsDir(), name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := listSnapshots(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{made[1], made[0]}; !slices.Equal(got, want) {
+		t.Fatalf("snapshots = %v, want %v", got, want)
+	}
+}
+
 func TestSnapshotBeforeNewMigrations(t *testing.T) {
 	cfg := testSettings(t, nil)
 	migrations := filepath.Join(cfg.Repo, "internal", "db", "migrations")

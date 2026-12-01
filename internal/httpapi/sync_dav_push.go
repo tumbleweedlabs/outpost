@@ -310,7 +310,8 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 		// A new, renamed or recreated Contact is named by the resource
 		// Google gave it. A change already queued under that name stays and
 		// moves onto this one's result; the moved change is dropped.
-		if err := q.MoveDAVPush(ctx, sqlcgen.MoveDAVPushParams{NewHref: result.href, CollectionID: collection.ID, OldHref: sent.Href}); err != nil {
+		moved, err := q.MoveDAVPush(ctx, sqlcgen.MoveDAVPushParams{NewHref: result.href, CollectionID: collection.ID, OldHref: sent.Href})
+		if err != nil {
 			return err
 		}
 		if err := q.DeleteDAVPush(ctx, sqlcgen.DeleteDAVPushParams{CollectionID: collection.ID, Href: sent.Href}); err != nil {
@@ -321,7 +322,13 @@ func recordPush(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, coll
 			return err
 		}
 		sent.Href = result.href
+		// Only the moved change is based on the copy the sync attached. A
+		// change that was already waiting there keeps the version it was
+		// queued against, so a change made on Google since still conflicts.
 		if errors.Is(result.err, errPushMoved) {
+			if moved == 0 {
+				return nil
+			}
 			return q.RebaseDAVPush(ctx, sqlcgen.RebaseDAVPushParams{BaseEtag: result.etag, CollectionID: collection.ID, Href: sent.Href})
 		}
 	}

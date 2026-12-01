@@ -3,6 +3,7 @@ package providersync
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -215,5 +216,34 @@ func TestGoogleContactsFaults(t *testing.T) {
 	})
 	if _, err := client.Calendars(context.Background()); err == nil || errors.Is(err, ErrContactsScope) || !strings.HasPrefix(err.Error(), "Google Calendar refused access.") {
 		t.Fatalf("calendar error = %v", err)
+	}
+}
+
+// Only Google's own NOT_FOUND error means the contact was deleted. A bare 404,
+// such as one from a proxy or a wrong address, must not delete anything.
+func TestGooglePersonGoneOnlyOnGooglesNotFound(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		body string
+		gone bool
+	}{
+		{name: "Google NOT_FOUND", body: `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found."}}`, gone: true},
+		{name: "bare 404", body: "Not Found"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := googleTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, test.body)
+			})
+			person, err := client.Person(context.Background(), "people/c1")
+			if test.gone && (person != nil || err != nil) {
+				t.Fatalf("Person = %v, %v; want nil, nil for a deleted contact", person, err)
+			}
+			if !test.gone && err == nil {
+				t.Fatalf("Person after a bare 404 = %v, nil; want an error, not a deletion", person)
+			}
+		})
 	}
 }
