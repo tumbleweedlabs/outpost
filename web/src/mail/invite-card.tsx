@@ -1,32 +1,32 @@
-import { CalendarDays, CalendarX2, MapPin, TriangleAlert, User } from 'lucide-react';
+import { CalendarCheck, CalendarDays, CalendarX2, MapPin, ShieldAlert, TriangleAlert, User } from 'lucide-react';
 import { useId, useMemo } from 'react';
+import type { components } from '../api/schema';
 import { preferredCalendarClock } from '../calendar/dates';
 import './invite-card.css';
 
-/** What the invite card shows. Placeholder until the invitation API lands. */
-export interface InvitationView {
-  method: 'request' | 'cancel' | 'reply';
-  summary: string;
-  start: string;
-  end: string;
-  all_day: boolean;
-  source_zone?: string;
-  location?: string;
-  recurrence_summary?: string;
-  organizer?: { name?: string; address: string };
-  status: 'needs_action' | 'accepted' | 'tentative' | 'declined' | '';
-  clashes: { summary: string; start: string; end: string; all_day: boolean }[];
-  can_reply: boolean;
-  reply_blocked_reason?: string;
-}
+/** What the invite card shows, as the invitation API returns it. */
+export type InvitationView = components['schemas']['MailInvitation'];
 
-type Answer = 'accepted' | 'tentative' | 'declined';
+export type Answer = 'accepted' | 'tentative' | 'declined';
+
+/** A local, writable Calendar a new invitation can be saved in. */
+export interface InviteCalendarChoice {
+  id: string;
+  name: string;
+}
 
 const answers: { status: Answer; label: string }[] = [
   { status: 'accepted', label: 'Accept' },
   { status: 'tentative', label: 'Maybe' },
   { status: 'declined', label: 'Decline' },
 ];
+
+const replyVerbs: Record<string, string> = {
+  accepted: 'accepted',
+  tentative: 'said maybe to',
+  declined: 'declined',
+  needs_action: 'has not answered',
+};
 
 /** Shows a time range in the User's time zone. All-day ends are exclusive. */
 export function formatInvitationTime(start: string, end: string, allDay: boolean, zone: string) {
@@ -47,38 +47,80 @@ export function formatInvitationTime(start: string, end: string, allDay: boolean
     : `${date.format(at)} ${time.format(at)} – ${date.format(until)} ${time.format(until)}`;
 }
 
+function partyLabel(party: { name?: string; address: string }) {
+  return party.name ? `${party.name} <${party.address}>` : party.address;
+}
+
+function applyLabel(invitation: InvitationView) {
+  if (invitation.method === 'cancel') return 'Remove from Calendar';
+  if (invitation.method === 'reply') return 'Update guest list';
+  return 'Update event';
+}
+
 export function InviteCard({
   invitation,
   timezone,
+  calendars = [],
+  calendarID = '',
+  onCalendarChange,
   pending = false,
+  error,
   onRespond,
+  onApply,
 }: {
   invitation: InvitationView;
   timezone?: string;
+  /** Calendars a new invitation can be saved in. */
+  calendars?: InviteCalendarChoice[];
+  calendarID?: string;
+  onCalendarChange?: (id: string) => void;
   pending?: boolean;
+  error?: string;
   onRespond?: (status: Answer) => void;
+  onApply?: () => void;
 }) {
   const id = useId();
   const zone = useMemo(
     () => preferredCalendarClock(timezone, Intl.DateTimeFormat().resolvedOptions().timeZone).zone,
     [timezone],
   );
-  const cancelled = invitation.method === 'cancel';
+  const { method } = invitation;
+  const cancelled = method === 'cancel';
   const when = formatInvitationTime(invitation.start, invitation.end, invitation.all_day, zone);
+  const clashes = invitation.clashes ?? [];
+  const changes = invitation.changes ?? [];
+  // A new invitation answered by email is saved in a local Calendar first.
+  const choosing = method === 'request' && !invitation.saved && invitation.can_reply;
+  const noCalendar = choosing && calendars.length === 0;
+  const canAnswer = invitation.can_reply && !noCalendar;
+  const kind = cancelled
+    ? 'Cancelled event'
+    : method === 'reply'
+      ? 'Answer to your invitation'
+      : invitation.state === 'newer' && invitation.saved
+        ? 'Updated invitation'
+        : 'Invitation';
+
   return (
-    <section className="mail-invite-card" aria-labelledby={id} data-method={invitation.method}>
+    <section className="mail-invite-card" aria-labelledby={id} data-method={method} data-testid="mail-invite-card">
       <header className="mail-invite-header">
         {cancelled ? <CalendarX2 size={18} aria-hidden="true" /> : <CalendarDays size={18} aria-hidden="true" />}
         <div className="mail-invite-title">
-          <p className="mail-invite-kind">{cancelled ? 'Cancelled event' : 'Invitation'}</p>
+          <p className="mail-invite-kind">{kind}</p>
           <h3 id={id}>{invitation.summary || '(No title)'}</h3>
         </div>
       </header>
+      {invitation.replier && (
+        <p className="mail-invite-reply">
+          {partyLabel(invitation.replier)} {replyVerbs[invitation.replier.status ?? ''] ?? 'answered'} this event.
+        </p>
+      )}
       <dl className="mail-invite-details">
         <dt>When</dt>
         <dd>
           <time dateTime={invitation.start}>{when}</time>
           {invitation.recurrence_summary && <span className="muted"> · {invitation.recurrence_summary}</span>}
+          {invitation.occurrence && <span className="muted"> · One occurrence</span>}
         </dd>
         {invitation.location && (
           <>
@@ -89,31 +131,92 @@ export function InviteCard({
             <dd>{invitation.location}</dd>
           </>
         )}
-        {invitation.organizer && (
+        {invitation.organizer.address && (
           <>
             <dt>
               <User size={14} aria-hidden="true" />
               <span className="sr-only">Organizer</span>
             </dt>
-            <dd>
-              {invitation.organizer.name ? `${invitation.organizer.name} <${invitation.organizer.address}>` : invitation.organizer.address}
-            </dd>
+            <dd>{partyLabel(invitation.organizer)}</dd>
           </>
         )}
       </dl>
-      {invitation.clashes.length > 0 && (
+      {clashes.length > 0 && (
         <p className="mail-invite-clash">
           <TriangleAlert size={14} aria-hidden="true" />
           <span>
             Clashes with{' '}
-            {invitation.clashes
+            {clashes
               .map((c) => `${c.summary || '(No title)'} (${formatInvitationTime(c.start, c.end, c.all_day, zone)})`)
               .join(', ')}
           </span>
         </p>
       )}
-      {!cancelled && (
+      {changes.length > 0 && (
+        <div className="mail-invite-changes">
+          <p>What changed</p>
+          <ul aria-label="What changed">
+            {changes.map((c) => (
+              <li key={c.field}>
+                <span className="mail-invite-change-label">{c.label}:</span> <del>{c.local || 'None'}</del>{' '}
+                <ins>{c.remote || 'None'}</ins>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {!invitation.trusted && method !== 'request' && (
+        <p className="mail-invite-warning">
+          <ShieldAlert size={14} aria-hidden="true" />
+          <span>This message isn’t from the event’s organizer, so it can’t change your Calendar.</span>
+        </p>
+      )}
+      {!invitation.trusted && method === 'request' && invitation.state === 'newer' && invitation.saved && (
+        <p className="mail-invite-warning">
+          <ShieldAlert size={14} aria-hidden="true" />
+          <span>This update isn’t from the event’s organizer. Answering keeps the event as it is in your Calendar.</span>
+        </p>
+      )}
+      {invitation.saved && method === 'request' && invitation.state !== 'newer' && (
+        <p className="mail-invite-saved muted">
+          <CalendarCheck size={14} aria-hidden="true" />
+          <span>
+            {invitation.state === 'outdated' ? 'Your Calendar has a newer version of this event.' : 'In your Calendar.'}
+          </span>
+        </p>
+      )}
+      {invitation.can_apply && (
+        <div className="mail-invite-actions">
+          <button
+            type="button"
+            className="secondary-button"
+            aria-disabled={pending || undefined}
+            onClick={() => {
+              if (!pending) onApply?.();
+            }}
+          >
+            {applyLabel(invitation)}
+          </button>
+        </div>
+      )}
+      {method === 'request' && (
         <div className="mail-invite-respond">
+          {choosing && calendars.length > 0 && (
+            <label className="mail-invite-calendar">
+              <span>Save to</span>
+              <select
+                value={calendarID}
+                disabled={pending}
+                onChange={(event) => onCalendarChange?.(event.currentTarget.value)}
+              >
+                {calendars.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div role="group" aria-label="Your answer" className="mail-invite-actions">
             {answers.map(({ status, label }) => (
               <button
@@ -121,9 +224,9 @@ export function InviteCard({
                 type="button"
                 className="secondary-button"
                 aria-pressed={invitation.status === status}
-                aria-disabled={pending || undefined}
+                aria-disabled={pending || !canAnswer || undefined}
                 onClick={() => {
-                  if (!pending && invitation.status !== status) onRespond?.(status);
+                  if (!pending && canAnswer && invitation.status !== status) onRespond?.(status);
                 }}
               >
                 {label}
@@ -133,22 +236,21 @@ export function InviteCard({
           {!invitation.can_reply && invitation.reply_blocked_reason && (
             <p className="mail-invite-note muted">{invitation.reply_blocked_reason}</p>
           )}
+          {noCalendar && (
+            <p className="mail-invite-note muted">
+              Add a Calendar that isn’t synced or read-only to save email invitations and answer them.
+            </p>
+          )}
+          {invitation.saved?.synced && invitation.can_reply && (
+            <p className="mail-invite-note muted">Your answer goes through your synced Calendar.</p>
+          )}
         </div>
+      )}
+      {error && (
+        <p className="mail-invite-note inline-error" role="alert">
+          {error}
+        </p>
       )}
     </section>
   );
 }
-
-/** Placeholder invitation shown while the backend is built. */
-export const placeholderInvitation: InvitationView = {
-  method: 'request',
-  summary: 'Design review',
-  start: '2026-12-03T17:00:00Z',
-  end: '2026-12-03T18:00:00Z',
-  all_day: false,
-  location: 'Room 4 / video link in description',
-  organizer: { name: 'Ada Organizer', address: 'ada@example.com' },
-  status: 'needs_action',
-  clashes: [{ summary: 'Team sync', start: '2026-12-03T17:30:00Z', end: '2026-12-03T18:00:00Z', all_day: false }],
-  can_reply: true,
-};

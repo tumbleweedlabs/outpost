@@ -51,15 +51,73 @@
     overflow-wrap: anywhere;
   }
 
+  .mail-invite-reply {
+    @apply m-0 text-sm;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
   .mail-invite-clash,
-  .mail-invite-changes {
+  .mail-invite-warning,
+  .mail-invite-saved {
     @apply m-0 flex items-start gap-1.5 text-sm;
     color: var(--text-secondary);
   }
 
-  .mail-invite-clash svg {
+  .mail-invite-warning {
+    color: var(--status-warn);
+  }
+
+  .mail-invite-clash svg,
+  .mail-invite-warning svg,
+  .mail-invite-saved svg {
     flex: none;
     margin-block-start: 0.2em;
+  }
+
+  .mail-invite-changes {
+    @apply grid gap-1 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-changes p {
+    @apply m-0 text-xs font-semibold;
+  }
+
+  .mail-invite-changes ul {
+    @apply m-0 grid gap-0.5 p-0;
+    list-style: none;
+  }
+
+  .mail-invite-changes li {
+    overflow-wrap: anywhere;
+  }
+
+  .mail-invite-change-label {
+    color: var(--text-primary);
+  }
+
+  .mail-invite-changes del {
+    color: var(--text-muted);
+  }
+
+  .mail-invite-changes ins {
+    text-decoration: none;
+    color: var(--text-primary);
+  }
+
+  .mail-invite-calendar {
+    @apply flex items-center gap-2 text-sm;
+    color: var(--text-secondary);
+  }
+
+  .mail-invite-calendar select {
+    @apply rounded px-2 py-1;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   .mail-invite-respond {
