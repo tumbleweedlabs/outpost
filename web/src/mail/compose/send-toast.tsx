@@ -172,14 +172,10 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
           type="button"
           className="text-button"
           onClick={() => {
-            setSending(null);
             const placement = placementFor(origin);
-            const reopened = placement === 'inline'
-              ? seed
-              : seed.reply
-                ? { ...seed, reply: { ...seed.reply, threadID: '' } }
-                : seed;
-            void openCompose(reopened, placement);
+            void openCompose(seed, placement).then((opened) => {
+              if (opened && useCompose.getState().sending === notice) setSending(null);
+            });
           }}
         >
           Open message

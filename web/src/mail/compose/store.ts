@@ -57,8 +57,12 @@ export function registerInlineHost(threadID: string) {
   };
 }
 
+export function hasInlineHost(threadID: string): boolean {
+  return threadID !== '' && (inlineHosts.get(threadID) ?? 0) > 0;
+}
+
 export function placementFor(origin?: ReplyOrigin): ComposePlacement {
-  return origin?.placement === 'inline' && origin.threadID !== '' && (inlineHosts.get(origin.threadID) ?? 0) > 0
+  return origin?.placement === 'inline' && hasInlineHost(origin.threadID)
     ? 'inline'
     : 'docked';
 }
@@ -106,7 +110,9 @@ interface ComposeState {
   flush: (() => Promise<void>) | null;
   // The last send, followed by the toast until it is delivered.
   sending: SendNotice | null;
-  open: (seed?: ComposeSeed, placement?: ComposePlacement) => Promise<void>;
+  // Returns true if the new message opened, false if saving the currently
+  // open draft failed so the old composer stayed open.
+  open: (seed?: ComposeSeed, placement?: ComposePlacement) => Promise<boolean>;
   // Moves an inline reply to the docked sheet, carrying what was typed, when
   // the user leaves its conversation.
   dock: (key: number, seed: ComposeSeed) => void;
@@ -134,10 +140,21 @@ export const useCompose = create<ComposeState>((set, get) => ({
         await flush();
       } catch {
         set({ view: 'docked' });
-        return;
+        return false;
       }
     }
-    set({ session: { key: ++nextKey, seed, placement }, view: 'docked', flush: null });
+    // Re-check whether the inline host is still on screen after awaiting
+    // flush(), so leaving the conversation mid-save never opens a hidden sheet.
+    const resolvedPlacement: ComposePlacement =
+      placement === 'inline' && seed.reply?.threadID && hasInlineHost(seed.reply.threadID)
+        ? 'inline'
+        : 'docked';
+    const resolvedSeed: ComposeSeed =
+      resolvedPlacement === 'docked' && seed.reply?.threadID
+        ? { ...seed, reply: { ...seed.reply, threadID: '' } }
+        : seed;
+    set({ session: { key: ++nextKey, seed: resolvedSeed, placement: resolvedPlacement }, view: 'docked', flush: null });
+    return true;
   },
   dock: (key, seed) => {
     const { session } = get();

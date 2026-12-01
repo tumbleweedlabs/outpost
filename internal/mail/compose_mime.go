@@ -229,8 +229,23 @@ func toGoAddresses(in []MailAddress) []*gomail.Address {
 
 func checkMsgID(v string) error {
 	at := strings.IndexByte(v, '@')
-	if at <= 0 || at == len(v)-1 || len(v) > 250 ||
-		strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("<>()[]\\,;:\"", r) }) {
+	if at <= 0 || at == len(v)-1 || len(v) > 250 {
+		return fmt.Errorf("%w: bad message ID %q", ErrInvalidCompose, v)
+	}
+	left, right := v[:at], v[at+1:]
+	// RFC 5322 §3.6.4 allows a bracketed domain literal (no-fold-literal),
+	// e.g. <message@[192.0.2.1]> or <id@[IPv6:2001:db8::1]>.
+	if strings.HasPrefix(right, "[") && strings.HasSuffix(right, "]") {
+		inner := right[1 : len(right)-1]
+		if len(inner) == 0 || strings.ContainsFunc(inner, func(r rune) bool {
+			return r <= ' ' || r >= 0x7f || strings.ContainsRune("<>[]\\@", r)
+		}) {
+			return fmt.Errorf("%w: bad message ID %q", ErrInvalidCompose, v)
+		}
+		right = ""
+	}
+	invalid := func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune("<>()[]\\,;:\"@", r) }
+	if strings.ContainsFunc(left, invalid) || strings.ContainsFunc(right, invalid) {
 		return fmt.Errorf("%w: bad message ID %q", ErrInvalidCompose, v)
 	}
 	return nil

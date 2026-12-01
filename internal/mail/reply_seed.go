@@ -132,6 +132,11 @@ func replyAddressees(kind string, orig replyOriginal, isSender, isOwn func(strin
 		for _, a := range orig.To {
 			toSet.add(a, isOwn)
 		}
+		if len(toSet.list) == 0 && kind == ReplyKindReplyAll {
+			for _, a := range orig.Cc {
+				toSet.add(a, isOwn)
+			}
+		}
 		if len(toSet.list) == 0 {
 			// A note to yourself: the reply goes back to you.
 			for _, a := range orig.To {
@@ -149,16 +154,35 @@ func replyAddressees(kind string, orig replyOriginal, isSender, isOwn func(strin
 			toSet.add(a, isOwn)
 		}
 		if len(toSet.list) == 0 {
-			for _, a := range orig.From {
-				toSet.add(a, nil)
+			if kind == ReplyKindReplyAll {
+				for _, a := range orig.From {
+					toSet.add(a, isOwn)
+				}
+				if len(toSet.list) == 0 {
+					for _, a := range orig.To {
+						toSet.add(a, isOwn)
+					}
+				}
+				if len(toSet.list) == 0 {
+					for _, a := range orig.Cc {
+						toSet.add(a, isOwn)
+					}
+				}
+			}
+			if len(toSet.list) == 0 {
+				for _, a := range orig.From {
+					toSet.add(a, nil)
+				}
 			}
 		}
 	}
 	if kind == ReplyKindReplyAll {
 		inTo := func(addr string) bool { return toSet.seen[strings.ToLower(addr)] || isOwn(addr) }
+		// Per RFC 5322, Reply-To supersedes From as the reply destination;
+		// without Reply-To, From is already in To (or is an own address).
 		others := orig.Cc
 		if !fromSelf {
-			others = append(append(append([]MailAddress{}, orig.From...), orig.To...), orig.Cc...)
+			others = append(append([]MailAddress{}, orig.To...), orig.Cc...)
 		}
 		for _, a := range others {
 			ccSet.add(a, inTo)

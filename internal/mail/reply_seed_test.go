@@ -56,11 +56,11 @@ func TestReplyAddressees(t *testing.T) {
 			cc: []string{"carol@example.test", "dave@example.test"},
 		},
 		{
-			name: "reply all with Reply-To keeps the sender in copy",
+			name: "reply all with Reply-To follows Reply-To without copying From",
 			kind: ReplyKindReplyAll,
-			orig: replyOriginal{From: addrs("bob@example.test"), ReplyTo: addrs("list@example.test"), To: addrs("me@example.test")},
+			orig: replyOriginal{From: addrs("noreply@example.test"), ReplyTo: addrs("list@example.test"), To: addrs("me@example.test", "carol@example.test")},
 			to:   []string{"list@example.test"},
-			cc:   []string{"bob@example.test"},
+			cc:   []string{"carol@example.test"},
 		},
 		{
 			name: "replying to your own message goes to its recipients",
@@ -74,6 +74,12 @@ func TestReplyAddressees(t *testing.T) {
 			orig: replyOriginal{From: addrs("me@example.test"), To: addrs("carol@example.test"), Cc: addrs("dave@example.test", "me@example.test")},
 			to:   []string{"carol@example.test"},
 			cc:   []string{"dave@example.test"},
+		},
+		{
+			name: "reply all to your own message with only own To promotes external Cc",
+			kind: ReplyKindReplyAll,
+			orig: replyOriginal{From: addrs("me@example.test"), To: addrs("me@example.test"), Cc: addrs("dave@example.test")},
+			to:   []string{"dave@example.test"},
 		},
 		{
 			name: "a note to yourself replies to yourself",
@@ -93,6 +99,13 @@ func TestReplyAddressees(t *testing.T) {
 			orig: replyOriginal{From: addrs("alias@example.test"), ReplyTo: addrs("team@example.test"), To: addrs("me@example.test", "carol@example.test")},
 			to:   []string{"team@example.test"},
 			cc:   []string{"carol@example.test"},
+		},
+		{
+			name: "reply all to the User's other account without Reply-To skips own addresses",
+			kind: ReplyKindReplyAll,
+			orig: replyOriginal{From: addrs("alias@example.test"), To: addrs("me@example.test", "carol@example.test"), Cc: addrs("dave@example.test")},
+			to:   []string{"carol@example.test"},
+			cc:   []string{"dave@example.test"},
 		},
 		{
 			name: "a Reply-To naming the User is ignored",
@@ -154,10 +167,15 @@ func TestReplyThreading(t *testing.T) {
 		t.Errorf("References = %v, want %v", refs, want)
 	}
 
-	// Broken IDs from the original are dropped rather than failing the send.
-	inReplyTo, refs = replyThreading("bad id", "", []string{"<x>", "a@example.test", "evil@example.test\r\nBcc: x"})
-	if inReplyTo != "" || !slices.Equal(refs, []string{"a@example.test"}) {
+	// Broken IDs from the original are dropped rather than failing the send,
+	// while RFC 5322 bracketed domain literals are preserved.
+	inReplyTo, refs = replyThreading("bad id", "", []string{"<x>", "a@example.test", "evil@example.test\r\nBcc: x", "lit@[192.0.2.1]", "empty@[]"})
+	if inReplyTo != "" || !slices.Equal(refs, []string{"a@example.test", "lit@[192.0.2.1]"}) {
 		t.Errorf("got %q %v", inReplyTo, refs)
+	}
+	inReplyTo, refs = replyThreading("<message@[192.0.2.1]>", "", nil)
+	if inReplyTo != "message@[192.0.2.1]" || !slices.Equal(refs, []string{"message@[192.0.2.1]"}) {
+		t.Errorf("bracketed domain literal got %q %v", inReplyTo, refs)
 	}
 
 	// A long chain keeps its root and the newest links.
