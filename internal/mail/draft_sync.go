@@ -269,7 +269,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 	if err != nil {
 		return nil, nil, err
 	}
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, nil, err
 	}

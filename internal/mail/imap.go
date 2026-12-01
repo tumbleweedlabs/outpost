@@ -258,6 +258,11 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 		res, testErr = s.testIMAPConnection(ctx, cfg, false)
 		return testErr
 	})
+	if errors.Is(err, ErrMailAuthFailed) {
+		// The saved password was refused: pause the account as a sync would,
+		// so it shows Reconnect instead of retrying.
+		s.pauseAccountForSignIn(ctx, workspaceID, accountID, cfg.sealed, ErrMailAuthFailed.Error())
+	}
 	if err != nil {
 		return res, err
 	}
@@ -271,6 +276,9 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 		return IMAPTestResult{}, err
 	}
 	smtpRes, err := s.TestSMTPConnection(ctx, smtpCfg)
+	if isPermanentSignInRejection(err) {
+		s.pauseAccountForSignIn(ctx, workspaceID, accountID, smtpCfg.sealed, ErrSMTPAuthFailed.Error())
+	}
 	if err != nil {
 		return IMAPTestResult{}, err
 	}

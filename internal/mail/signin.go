@@ -17,7 +17,10 @@ func (e *smtpAuthError) Error() string        { return ErrSMTPAuthFailed.Error()
 func (e *smtpAuthError) Is(target error) bool { return target == ErrSMTPAuthFailed }
 
 // throttleWords mark a sign-in refusal that says to come back later.
-var throttleWords = []string{"too many", "simultaneous", "try again", "temporar", "rate limit", "throttl", "busy", "unavailable"}
+var throttleWords = []string{
+	"too many", "simultaneous", "try again", "later", "temporar", "rate limit", "throttl",
+	"busy", "unavailable", "server error", "internal error", "maintenance", "overload", "timeout", "timed out",
+}
 
 // isPermanentSignInRejection reports whether a failed sign-in means the
 // provider refused the saved credentials, so retrying cannot help and Outpost
