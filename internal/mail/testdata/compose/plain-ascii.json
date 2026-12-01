@@ -1,0 +1,15 @@
+{
+  "input": {
+    "from": {"name": "Alice Example", "address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Lunch on Friday?",
+    "html": "<p>Hi Bob,</p><p>Are you free for <strong>lunch</strong> on Friday?</p>"
+  },
+  "want": {
+    "subject": "Lunch on Friday?",
+    "from": ["Alice Example <alice@example.test>"],
+    "to": ["bob@example.test"],
+    "text": "Hi Bob,\n\nAre you free for lunch on Friday?",
+    "html_contains": ["<strong>lunch</strong>", "style=\"margin:0 0 12px\""]
+  }
+}
