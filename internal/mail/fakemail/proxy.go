@@ -38,6 +38,8 @@ var (
 	fetchUIDItem    = regexp.MustCompile(`(?i)\bUID (\d+)`)
 	uidWord         = regexp.MustCompile(`(?i)\bUID\b`)
 	capabilityBlock = regexp.MustCompile(`(?i)(\[CAPABILITY |^\* CAPABILITY )([^\]\r\n]*)`)
+	uidPlusCode     = regexp.MustCompile(`(?i)\[(COPYUID|APPENDUID) [^\]]*\] ?`)
+	unchangedSince  = regexp.MustCompile(`(?i)^\(UNCHANGEDSINCE (\d+)\) `)
 )
 
 type proxy struct {
@@ -73,6 +75,9 @@ type pendingCmd struct {
 	enable         []imap.Cap
 	fetch          *fetchFilter
 	statusModSeq   bool
+	// modified is the UID set a conditional STORE left out because those
+	// messages changed after its UNCHANGEDSINCE mod-sequence.
+	modified string
 }
 
 type fetchFilter struct {
@@ -270,7 +275,55 @@ func (p *proxy) rewriteCommand(line string) (out, reply string, upgrade bool) {
 		return "", tag + " NO [BADCHARSET (US-ASCII)] Only US-ASCII searches are supported\r\n", false
 	}
 	cmd := &pendingCmd{name: name}
+	opts := p.server.opts
 	switch name {
+	case "MOVE":
+		if opts.DisableMove {
+			return "", tag + " BAD Unknown command\r\n", false
+		}
+	case "STORE":
+		set, rest, _ := strings.Cut(args, " ")
+		m := unchangedSince.FindStringSubmatch(rest)
+		if m == nil {
+			break
+		}
+		if !condstore {
+			return "", tag + " BAD Unknown modifier\r\n", false
+		}
+		since, _ := strconv.ParseUint(m[1], 10, 64)
+		rest = rest[len(m[0]):]
+		prefix := tag + " "
+		if uid {
+			prefix += "UID "
+		}
+		line = prefix + "STORE " + set + " " + rest
+		if !uid {
+			break
+		}
+		p.mu.Lock()
+		selected := p.selected
+		p.mu.Unlock()
+		box := p.snapshot(selected)
+		inSet := uidSetMatcher(set, box)
+		var keep, modified imap.UIDSet
+		for uid, modseq := range box.modseq {
+			if !inSet(uid) {
+				continue
+			}
+			if modseq > since {
+				modified.AddNum(uid)
+			} else {
+				keep.AddNum(uid)
+			}
+		}
+		if len(modified) == 0 {
+			break
+		}
+		if len(keep) == 0 {
+			return "", fmt.Sprintf("%s OK [MODIFIED %s] Conditional STORE failed\r\n", tag, modified.String()), false
+		}
+		cmd.modified = modified.String()
+		line = prefix + "STORE " + keep.String() + " " + rest
 	case "ENABLE":
 		for _, c := range strings.Fields(args) {
 			switch strings.ToUpper(c) {
@@ -507,6 +560,11 @@ func (p *proxy) rewriteResponse(first string, raw []byte) [][]byte {
 		return [][]byte{[]byte(strings.TrimSuffix(trimmed, ")") + fmt.Sprintf(" MODSEQ (%d))\r\n", modseq))}
 	}
 
+	if p.server.opts.DisableUIDPlus && len(raw) == len(first) && uidPlusCode.MatchString(line) {
+		line = uidPlusCode.ReplaceAllString(line, "")
+		raw = []byte(line + "\r\n")
+	}
+
 	tag, rest, _ := strings.Cut(line, " ")
 	if tag == "*" || tag == "+" || tag == "" {
 		return [][]byte{raw}
@@ -531,6 +589,9 @@ func (p *proxy) rewriteResponse(first string, raw []byte) [][]byte {
 	p.mu.Unlock()
 	if cmd == nil || !ok {
 		return [][]byte{raw}
+	}
+	if cmd.modified != "" {
+		raw = []byte(tag + " OK [MODIFIED " + cmd.modified + "] " + strings.TrimSpace(rest[2:]) + "\r\n")
 	}
 	var out [][]byte
 	if cmd.selectModSeq {
@@ -571,10 +632,12 @@ func (p *proxy) rewriteCaps(list string, condstore, qresync bool) string {
 		}
 	}
 	opts := p.server.opts
-	if opts.DisableUTF8Search {
-		// An IMAP4rev2 server searches UTF-8 without being asked.
+	if opts.DisableMove || opts.DisableUTF8Search {
+		// IMAP4rev2 includes MOVE and searches UTF-8 without being asked.
 		caps = slices.DeleteFunc(caps, func(c string) bool {
-			return strings.EqualFold(c, "IMAP4rev2") || strings.EqualFold(c, "UTF8=ACCEPT")
+			return strings.EqualFold(c, "IMAP4rev2") ||
+				(opts.DisableMove && strings.EqualFold(c, "MOVE")) ||
+				(opts.DisableUTF8Search && strings.EqualFold(c, "UTF8=ACCEPT"))
 		})
 	}
 	if opts.DisableListStatus {

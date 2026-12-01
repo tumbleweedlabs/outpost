@@ -23,7 +23,14 @@ export type ShortcutActionId =
   | 'email.compose'
   | 'email.reply'
   | 'email.replyAll'
-  | 'email.forward';
+  | 'email.forward'
+  | 'mail.next'
+  | 'mail.previous'
+  | 'mail.archive'
+  | 'mail.trash'
+  | 'mail.flag'
+  | 'mail.toggleRead'
+  | 'mail.select';
 
 export type SharedShortcutScope = 'Global' | 'Shell' | 'Navigation';
 export type PillarShortcutScope = 'Email' | 'Drive' | 'Notes' | 'Calendar' | 'Contacts';
@@ -101,6 +108,13 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'email.reply', label: 'Reply', scope: 'Email', description: 'Reply to the open conversation', binding: 'r' },
   { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to everyone in the open conversation', binding: 'a' },
   { id: 'email.forward', label: 'Forward', scope: 'Email', description: 'Forward the open conversation’s newest message', binding: 'f' },
+  { id: 'mail.next', label: 'Next message', scope: 'Email', description: 'Open the next message in the list', binding: 'j' },
+  { id: 'mail.previous', label: 'Previous message', scope: 'Email', description: 'Open the previous message in the list', binding: 'k' },
+  { id: 'mail.archive', label: 'Archive', scope: 'Email', description: 'Archive the open or checked messages', binding: 'e' },
+  { id: 'mail.trash', label: 'Move to Trash', scope: 'Email', description: 'Move the open or checked messages to Trash', binding: '#' },
+  { id: 'mail.flag', label: 'Flag', scope: 'Email', description: 'Flag or unflag the open or checked messages', binding: 's' },
+  { id: 'mail.toggleRead', label: 'Mark read or unread', scope: 'Email', description: 'Mark the open or checked messages read, or unread when they are all read', binding: 'u' },
+  { id: 'mail.select', label: 'Select message', scope: 'Email', description: 'Check or uncheck the open message', binding: 'x' },
 ];
 
 export function shortcutBinding(action: ShortcutActionId, definitions = shortcuts): string {

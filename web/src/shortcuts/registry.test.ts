@@ -39,9 +39,9 @@ describe('workspace shortcuts', () => {
   });
 
   it('uses a saved binding in the workspace and keeps defaults for missing bindings', () => {
-    const definitions = configuredShortcuts({ 'nav.notes': 'j n', 'nav.drive': 'invalid' });
+    const definitions = configuredShortcuts({ 'nav.notes': 'q n', 'nav.drive': 'invalid' });
     const matcher = createShortcutMatcher(definitions);
-    matcher.press('j', 0);
+    matcher.press('q', 0);
     expect(matcher.press('n', 250)).toEqual({ action: 'nav.notes' });
     matcher.press('g', 300);
     expect(matcher.press('n', 500)).toBeNull();
@@ -69,7 +69,7 @@ describe('workspace shortcuts', () => {
     for (const binding of ['mod+w', 'mod+f', 'alt+3']) {
       expect(validateBindings({ 'nav.notes': binding })['nav.notes']).toMatch(/browser or system/i);
     }
-    expect(validateBindings({ 'nav.notes': 'j n' })).toEqual({});
+    expect(validateBindings({ 'nav.notes': 'q n' })).toEqual({});
   });
 
   it('matches the registry chord only within the chord window', () => {
@@ -133,14 +133,14 @@ describe('workspace shortcuts', () => {
   it('keeps cross-pillar overrides in configuredShortcuts and falls back on same-pillar or shared collisions', () => {
     const definitions = configuredShortcuts({
       'drive.details': 'c',
-      'email.compose': 'x',
-      'calendar.newEvent': 'x',
+      'email.compose': 'z',
+      'calendar.newEvent': 'z',
       'email.replyAll': 'g',
     }, shortcutsWithEmail);
     const byId = new Map(definitions.map((d) => [d.id, d.binding]));
     expect(byId.get('drive.details')).toBe('c');
-    expect(byId.get('email.compose')).toBe('x');
-    expect(byId.get('calendar.newEvent')).toBe('x');
+    expect(byId.get('email.compose')).toBe('z');
+    expect(byId.get('calendar.newEvent')).toBe('z');
     // Collides with Navigation chord prefix `g *` -> falls back to default `a`.
     expect(byId.get('email.replyAll')).toBe('a');
   });
