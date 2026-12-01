@@ -1,48 +1,46 @@
-// Placeholder Scheduled Send store for the screen-first pass.
-// Replaced by the real /api/v1/mail/scheduled API once the backend is built.
-import { create } from 'zustand';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { apiClient } from '../../api/client';
+import { requireData } from '../../api/result';
+import type { components } from '../../api/schema';
 
-export interface ScheduledItem {
-  id: string;
-  account_id: string;
-  subject: string;
-  recipients: string[];
-  snippet?: string;
-  deliver_at: string;
+export type ScheduledEntry = components['schemas']['MailOutboxResource'];
+export type ScheduledPage = components['schemas']['MailScheduledPage'];
+
+// Under ['mail', userID], so the mail change stream refreshes it as messages
+// are scheduled, rescheduled, sent or turned back into drafts.
+export const scheduledKey = (userID: string, accountID = '') =>
+  accountID ? (['mail', userID, 'scheduled', accountID] as const) : (['mail', userID, 'scheduled'] as const);
+
+export function useScheduledMessages(userID: string, accountID = '') {
+  return useInfiniteQuery({
+    queryKey: scheduledKey(userID, accountID),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ signal, pageParam }) =>
+      requireData(
+        await apiClient.GET('/api/v1/mail/scheduled', {
+          signal,
+          params: {
+            query: {
+              account_id: accountID || undefined,
+              cursor: pageParam,
+              limit: 50,
+            },
+          },
+        }),
+      ),
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+  });
 }
 
-interface PlaceholderScheduledState {
-  items: ScheduledItem[];
-  add: (item: ScheduledItem) => void;
-  reschedule: (id: string, deliverAt: Date) => void;
-  remove: (id: string) => void;
+// rescheduleScheduled moves a scheduled message to a new future send time.
+export async function rescheduleScheduled(id: string, deliverAt: Date, etag?: string): Promise<ScheduledEntry> {
+  return requireData(
+    await apiClient.PATCH('/api/v1/mail/scheduled/{id}', {
+      params: {
+        path: { id },
+        ...(etag ? { header: { 'If-Match': etag } } : {}),
+      },
+      body: { deliver_at: deliverAt.toISOString() },
+    }),
+  );
 }
-
-const initialItems: ScheduledItem[] = [
-  {
-    id: 'obx_placeholder_1',
-    account_id: '',
-    subject: 'Weekly project update',
-    recipients: ['team@example.com'],
-    snippet: 'Sharing the notes from today and what is queued up for next week.',
-    deliver_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-  },
-];
-
-export const usePlaceholderScheduled = create<PlaceholderScheduledState>((set) => ({
-  items: initialItems,
-  add: (item) =>
-    set((state) => ({
-      items: [...state.items, item].sort((a, b) => a.deliver_at.localeCompare(b.deliver_at)),
-    })),
-  reschedule: (id, deliverAt) =>
-    set((state) => ({
-      items: state.items
-        .map((item) => (item.id === id ? { ...item, deliver_at: deliverAt.toISOString() } : item))
-        .sort((a, b) => a.deliver_at.localeCompare(b.deliver_at)),
-    })),
-  remove: (id) =>
-    set((state) => ({
-      items: state.items.filter((item) => item.id !== id),
-    })),
-}));

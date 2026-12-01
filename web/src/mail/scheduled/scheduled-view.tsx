@@ -1,10 +1,11 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, FileEdit, Send } from 'lucide-react';
 import { useState } from 'react';
 import type { MailAccount } from '../api';
-import { openCompose } from '../compose/store';
+import { outboxKey, sendNow, undoAndReopen } from '../outbox/outbox';
 import { formatScheduledTime } from '../time-presets';
 import { ScheduleMenu } from './schedule-menu';
-import { usePlaceholderScheduled, type ScheduledItem } from './scheduled';
+import { rescheduleScheduled, scheduledKey, useScheduledMessages, type ScheduledEntry } from './scheduled';
 import './scheduled.css';
 
 function errorText(error: unknown) {
@@ -12,30 +13,32 @@ function errorText(error: unknown) {
 }
 
 function ScheduledRow({
+  userID,
   item,
   account,
   showAccount,
   zone,
-  onReschedule,
-  onSendNow,
-  onBackToDraft,
 }: {
-  item: ScheduledItem;
+  userID: string;
+  item: ScheduledEntry;
   account?: MailAccount;
   showAccount: boolean;
   zone: string;
-  onReschedule: (id: string, deliverAt: Date) => Promise<void>;
-  onSendNow: (id: string) => Promise<void>;
-  onBackToDraft: (item: ScheduledItem) => Promise<void>;
 }) {
+  const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
       await action();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: scheduledKey(userID) }),
+        queryClient.invalidateQueries({ queryKey: outboxKey(userID) }),
+        queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] }),
+      ]);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -71,13 +74,13 @@ function ScheduledRow({
           zone={zone}
           currentDeliverAt={item.deliver_at}
           disabled={busy}
-          onSchedule={(deliverAt) => void run(() => onReschedule(item.id, deliverAt))}
+          onSchedule={(deliverAt) => void run(() => rescheduleScheduled(item.id, deliverAt, item.etag))}
         />
         <button
           type="button"
           className="secondary-button"
           disabled={busy}
-          onClick={() => void run(() => onSendNow(item.id))}
+          onClick={() => void run(() => sendNow(item.id))}
         >
           <Send size={14} aria-hidden="true" />
           <span>Send now</span>
@@ -86,7 +89,7 @@ function ScheduledRow({
           type="button"
           className="secondary-button"
           disabled={busy}
-          onClick={() => void run(() => onBackToDraft(item))}
+          onClick={() => void run(() => undoAndReopen(item.id))}
         >
           <FileEdit size={14} aria-hidden="true" />
           <span>Back to draft</span>
@@ -100,6 +103,7 @@ function ScheduledRow({
 // soonest first. From here the User can reschedule, send now or turn one back
 // into a draft.
 export function ScheduledView({
+  userID,
   accounts,
   zone,
 }: {
@@ -107,9 +111,10 @@ export function ScheduledView({
   accounts: MailAccount[];
   zone: string;
 }) {
-  const items = usePlaceholderScheduled((s) => s.items);
-  const reschedule = usePlaceholderScheduled((s) => s.reschedule);
-  const remove = usePlaceholderScheduled((s) => s.remove);
+  const query = useScheduledMessages(userID);
+  const pages = query.data?.pages ?? [];
+  const items = pages.flatMap((page) => page.items ?? []);
+  const total = pages[0]?.total_count;
   const byID = new Map(accounts.map((a) => [a.id, a]));
 
   return (
@@ -118,12 +123,20 @@ export function ScheduledView({
         <div className="mail-list-title">
           <h2>Scheduled</h2>
           <span className="mail-list-count" data-testid="mail-scheduled-count">
-            {items.length}
+            {total ?? ''}
           </span>
         </div>
       </header>
       <div className="scheduled-scroll">
-        {items.length === 0 ? (
+        {query.isPending ? (
+          <div className="mail-list-empty" role="status">
+            <p>Loading scheduled messages…</p>
+          </div>
+        ) : query.isError ? (
+          <div className="mail-list-empty" role="alert">
+            <p>Could not load scheduled messages.</p>
+          </div>
+        ) : items.length === 0 ? (
           <div className="mail-list-empty">
             <CalendarClock size={20} aria-hidden="true" />
             <p>No scheduled messages.</p>
@@ -133,27 +146,24 @@ export function ScheduledView({
             {items.map((item) => (
               <ScheduledRow
                 key={item.id}
+                userID={userID}
                 item={item}
                 account={byID.get(item.account_id)}
                 showAccount={accounts.length > 1}
                 zone={zone}
-                onReschedule={async (id, deliverAt) => {
-                  reschedule(id, deliverAt);
-                }}
-                onSendNow={async (id) => {
-                  remove(id);
-                }}
-                onBackToDraft={async (entry) => {
-                  remove(entry.id);
-                  await openCompose({
-                    accountID: entry.account_id || undefined,
-                    to: entry.recipients,
-                    subject: entry.subject,
-                  });
-                }}
               />
             ))}
           </ul>
+        )}
+        {query.hasNextPage && (
+          <button
+            type="button"
+            className="secondary-button scheduled-more"
+            disabled={query.isFetchingNextPage}
+            onClick={() => void query.fetchNextPage()}
+          >
+            Show more
+          </button>
         )}
       </div>
     </section>

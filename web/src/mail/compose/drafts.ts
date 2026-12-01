@@ -197,11 +197,13 @@ export async function deleteDraft(ref: DraftRef): Promise<void> {
   checkResponse(result);
 }
 
-// sendDraft hands the saved draft to the Outbox. The same key on a retried
+// sendDraft hands the saved draft to the Outbox. Pass deliverAt to schedule it
+// for a future time instead of the Undo Send delay. The same key on a retried
 // request returns the same Outbox entry, so a flaky network never sends twice.
-export async function sendDraft(ref: DraftRef, idempotencyKey: string): Promise<MailOutboxEntry> {
+export async function sendDraft(ref: DraftRef, idempotencyKey: string, deliverAt?: Date): Promise<MailOutboxEntry> {
   return requireData(await apiClient.POST('/api/v1/mail/drafts/{id}/send', {
     params: { path: { id: ref.id }, header: { 'If-Match': ref.etag, 'Idempotency-Key': idempotencyKey } },
+    ...(deliverAt ? { body: { deliver_at: deliverAt.toISOString() } } : {}),
   }));
 }
 
