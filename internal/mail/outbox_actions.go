@@ -1,0 +1,276 @@
+package mail
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/jobs"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+// ErrOutboxAlreadySent means the message is with the mail server or on its
+// way there, so it can no longer be taken back, edited or discarded.
+var ErrOutboxAlreadySent = errors.New("This message is already on its way, so it can't be taken back.")
+
+// ErrOutboxBusy means the last attempt to send a failed message is still
+// winding down, so it can't be retried for a moment.
+var ErrOutboxBusy = errors.New("Outpost is still finishing the last attempt to send this message. Try again in a moment.")
+
+// defaultUndoSendSeconds matches the preference's default.
+const (
+	defaultUndoSendSeconds = 5
+	maxUndoSendSeconds     = 30
+)
+
+// outboxDraft is what an Outbox entry keeps of the draft it was sent from,
+// threading headers included, so Undo and Edit as draft bring all of it back.
+type outboxDraft struct {
+	MailDraftResource
+	InReplyTo  string   `json:"in_reply_to,omitempty"`
+	References []string `json:"references,omitempty"`
+}
+
+// undoSendDelayTx reads the User's Undo Send delay (mail_undo_send_seconds)
+// from the Workspace's preferences.
+func undoSendDelayTx(ctx context.Context, q *sqlcgen.Queries, workspaceID string) (time.Duration, error) {
+	seconds := defaultUndoSendSeconds
+	row, err := q.GetPreferences(ctx, workspaceID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return 0, err
+	default:
+		var doc struct {
+			UndoSendSeconds *int `json:"mail_undo_send_seconds"`
+		}
+		if json.Unmarshal([]byte(row.Document), &doc) == nil && doc.UndoSendSeconds != nil {
+			seconds = min(max(*doc.UndoSendSeconds, 0), maxUndoSendSeconds)
+		}
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+func sendJobDedupeKey(outboxID string) string { return KindSendMessage + ":" + outboxID }
+
+// outboxForActionTx loads an entry the User is about to act on.
+func outboxForActionTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, userID, outboxID string) (sqlcgen.MailOutbox, error) {
+	if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+		return sqlcgen.MailOutbox{}, err
+	}
+	row, err := q.GetMailOutbox(ctx, sqlcgen.GetMailOutboxParams{WorkspaceID: workspaceID, ID: outboxID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, ErrOutboxNotFound
+	}
+	return row, err
+}
+
+// SendOutboxNow sends a held message without waiting out the rest of the
+// Undo delay, skips the wait before the next retry, or, for a message that
+// failed, hands it to the mail server again (Retry). A message already
+// sending or sent is returned as it is.
+func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outboxID string) (MailOutboxResource, error) {
+	if !id.IsValid(id.PrefixMailOutbox, outboxID) {
+		return MailOutboxResource{}, ErrOutboxNotFound
+	}
+	if s.jobs == nil {
+		return MailOutboxResource{}, errors.New("mail: job manager unavailable")
+	}
+	var (
+		out    MailOutboxResource
+		change *wsync.Change
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		row, err := outboxForActionTx(ctx, q, workspaceID, userID, outboxID)
+		if err != nil {
+			return err
+		}
+		nowTime := s.clock.Now().UTC()
+		now := db.FormatTime(nowTime)
+		wasFailed := row.Status == OutboxFailed
+		switch row.Status {
+		case OutboxQueued:
+			if updated, err := q.SendMailOutboxNow(ctx, sqlcgen.SendMailOutboxNowParams{Now: now, WorkspaceID: workspaceID, ID: row.ID}); err == nil {
+				row = updated
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		case OutboxFailed:
+			if row.SmtpAcceptedAt != "" {
+				return ErrOutboxAlreadySent
+			}
+			if row, err = q.RequeueFailedMailOutbox(ctx, sqlcgen.RequeueFailedMailOutboxParams{Now: now, WorkspaceID: workspaceID, ID: row.ID}); err != nil {
+				return err
+			}
+		default:
+			out = outboxFromRow(row)
+			return nil
+		}
+		payload, err := json.Marshal(sendMessagePayload{OutboxID: row.ID})
+		if err != nil {
+			return err
+		}
+		// A queued entry already has its job, which only moves forward; a
+		// failed one gets a fresh job with a full set of retries.
+		job, err := s.jobs.EnqueueTx(ctx, q, jobs.EnqueueInput{
+			WorkspaceID: workspaceID,
+			Pool:        jobs.PoolIO,
+			Kind:        KindSendMessage,
+			DedupeKey:   sendJobDedupeKey(row.ID),
+			Payload:     payload,
+			MaxAttempts: sendJobMaxAttempts,
+			RunAt:       nowTime,
+		})
+		if err != nil {
+			return err
+		}
+		// The job that just failed the entry may not have finished yet.
+		// Requeuing now would leave the entry waiting on a job about to end,
+		// so this rolls back and the User tries again in a moment.
+		if wasFailed && job.Status == jobs.StatusRunning {
+			return ErrOutboxBusy
+		}
+		if err := s.jobs.RunNowTx(ctx, q, workspaceID, sendJobDedupeKey(row.ID)); err != nil {
+			return err
+		}
+		c, err := s.appendOutboxChangeTx(ctx, q, row)
+		if err != nil {
+			return err
+		}
+		change = &c
+		out = outboxFromRow(row)
+		return nil
+	})
+	if err != nil {
+		return MailOutboxResource{}, err
+	}
+	if change != nil {
+		s.notifyChanges([]wsync.Change{*change})
+	}
+	return out, nil
+}
+
+// UndoSend takes back a message the mail server does not have yet, during
+// its Undo delay, while it waits to retry, or after it failed, and turns it
+// back into the draft it was sent from, under the same ID.
+func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID string) (MailDraftResource, error) {
+	var out MailDraftResource
+	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
+		var saved outboxDraft
+		if err := json.Unmarshal([]byte(row.DraftJson), &saved); err != nil {
+			return nil, err
+		}
+		refs := saved.References
+		if refs == nil {
+			refs = []string{}
+		}
+		refsJSON, err := json.Marshal(refs)
+		if err != nil {
+			return nil, err
+		}
+		now := db.FormatTime(s.clock.Now().UTC())
+		draft, err := q.CreateMailDraft(ctx, sqlcgen.CreateMailDraftParams{
+			ID:             row.DraftID,
+			WorkspaceID:    workspaceID,
+			MailAccountID:  row.MailAccountID,
+			ToJson:         encodeAddressList(saved.To),
+			CcJson:         encodeAddressList(saved.Cc),
+			BccJson:        encodeAddressList(saved.Bcc),
+			Subject:        saved.Subject,
+			BodyHtml:       saved.BodyHTML,
+			InReplyTo:      saved.InReplyTo,
+			ReferencesJson: string(refsJSON),
+			CreatedAt:      orNow(saved.CreatedAt, now),
+			UpdatedAt:      now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = draftFromRow(draft)
+		change, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, out.ETag, wsync.OpUpsert)
+		if err != nil {
+			return nil, err
+		}
+		return []wsync.Change{change}, nil
+	})
+	if err != nil {
+		return MailDraftResource{}, err
+	}
+	s.notifyChanges(changes)
+	return out, nil
+}
+
+// DiscardOutbox drops a message the mail server does not have yet. No draft
+// is kept.
+func (s *Service) DiscardOutbox(ctx context.Context, workspaceID, userID, outboxID string) error {
+	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, nil)
+	if err != nil {
+		return err
+	}
+	s.notifyChanges(changes)
+	return nil
+}
+
+// removeOutbox deletes an entry the mail server does not have and cancels
+// its queued job, then runs then in the same transaction. The delete is conditional,
+// so it and the send job's own status change never both win: either the
+// entry goes and the job finds nothing to send, or the job marked it sending
+// first and this returns ErrOutboxAlreadySent.
+func (s *Service) removeOutbox(
+	ctx context.Context, workspaceID, userID, outboxID string,
+	then func(context.Context, *sqlcgen.Queries, sqlcgen.MailOutbox) ([]wsync.Change, error),
+) ([]wsync.Change, error) {
+	if !id.IsValid(id.PrefixMailOutbox, outboxID) {
+		return nil, ErrOutboxNotFound
+	}
+	if s.jobs == nil {
+		return nil, errors.New("mail: job manager unavailable")
+	}
+	var changes []wsync.Change
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if _, err := outboxForActionTx(ctx, q, workspaceID, userID, outboxID); err != nil {
+			return err
+		}
+		row, err := q.DeleteUnsentMailOutbox(ctx, sqlcgen.DeleteUnsentMailOutboxParams{WorkspaceID: workspaceID, ID: outboxID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrOutboxAlreadySent
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, sendJobDedupeKey(row.ID)); err != nil {
+			return err
+		}
+		change, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID: workspaceID, Pillar: "mail", ResourceType: "mail_outbox", ResourceID: row.ID, Op: wsync.OpDelete,
+		})
+		if err != nil {
+			return err
+		}
+		changes = []wsync.Change{change}
+		if then != nil {
+			more, err := then(ctx, q, row)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, more...)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return changes, nil
+}
+
+func orNow(value, now string) string {
+	if value == "" {
+		return now
+	}
+	return value
+}
