@@ -96,15 +96,19 @@ func (s *Service) EnqueueAccountSync(ctx context.Context, workspaceID, userID, a
 		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
 			return err
 		}
-		if _, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		acct, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
 			WorkspaceID: workspaceID,
 			ID:          accountID,
-		}); errors.Is(err, sql.ErrNoRows) {
+		})
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrAccountNotFound
 		} else if err != nil {
 			return err
 		}
-		var err error
+		if acct.State == accountStatePaused {
+			// Only Reconnect signs a paused account in again.
+			return ErrMailAuthFailed
+		}
 		job, err = s.enqueueSyncAccountTx(ctx, q, workspaceID, accountID)
 		return err
 	})
@@ -193,15 +197,16 @@ func (s *Service) runSyncAccountJob(ctx context.Context, rc jobs.RunContext) err
 	if err != nil {
 		return err
 	}
-	if acct.UserStatus != "active" || acct.CredentialCipher == "" {
+	if acct.UserStatus != "active" || acct.CredentialCipher == "" || acct.State == accountStatePaused {
+		// A sync queued before the account was paused does nothing.
 		return nil
 	}
 
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
 		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return jobs.Permanent(ErrMailAuthFailed)
+			// Paused since the row above was read.
+			return nil
 		}
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", "Could not decrypt Mail Account credentials.")
 		return err
@@ -262,12 +267,10 @@ func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAc
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
+		classified := s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
+		if errors.Is(classified, ErrMailAuthFailed) {
 			return mailboxSyncResult{}, jobs.Permanent(ErrMailAuthFailed)
 		}
-		classified := classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 		s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "error", "error", classified.Error())
 		return mailboxSyncResult{}, classified
 	}
@@ -291,6 +294,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	var acctChange wsync.Change
 	var changed bool
 	var published bool
+	var pausedMeanwhile bool
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: acct.WorkspaceID,
@@ -301,6 +305,12 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		}
 		if err != nil {
 			return err
+		}
+		if fresh.State == accountStatePaused {
+			// Paused while this run was going (IDLE or a send saw the
+			// refusal): it stays paused and says nothing more.
+			pausedMeanwhile = true
+			return nil
 		}
 		if err := q.UpdateMailAccountSyncResult(ctx, sqlcgen.UpdateMailAccountSyncResultParams{
 			State:        "ready",
@@ -361,7 +371,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	}); err != nil {
 		return err
 	}
-	if !published {
+	if !published && !pausedMeanwhile {
 		s.publishAccountSyncFinished(acct, acctChange, changed, reEnqueue)
 	}
 	return nil
@@ -1114,7 +1124,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	if row.UserStatus != "active" {
 		return nil
 	}
-	if row.CredentialCipher == "" || row.AccountState == "reauthorization_required" {
+	if row.CredentialCipher == "" || row.AccountState == accountStatePaused {
 		// Keep the write-back queued for retry instead of dropping it silently
 		// while the User reconnects the Mail Account.
 		return errors.New("mail account requires reconnection before writing read state")
@@ -1122,9 +1132,6 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 
 	creds, err := s.AccountCredentials(ctx, row.WorkspaceID, row.UserID, row.MailAccountID)
 	if err != nil {
-		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, row.WorkspaceID, row.MailAccountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-		}
 		return err
 	}
 
@@ -1152,12 +1159,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	defer stopWatch()
 
 	if err := client.Login(row.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, row.WorkspaceID, row.MailAccountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return ErrMailAuthFailed
-		}
-		return classifyDialError(err, row.ImapSecurity == SecurityLocalBridge)
+		return s.loginFailed(ctx, row.WorkspaceID, row.MailAccountID, creds.sealed, err, row.ImapSecurity == SecurityLocalBridge)
 	}
 
 	selectData, err := client.Select(row.FolderImapName, nil).Wait()
@@ -1221,10 +1223,6 @@ func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, acc
 			UpdatedAt:     nowStr,
 		})
 	})
-	if accountState == "reauthorization_required" {
-		// The account's IDLE connection closes until the User signs in again.
-		s.idle.poke()
-	}
 	if s.sse != nil {
 		s.sse.PublishSyncStatus(workspaceID, sse.SyncStatusEvent{
 			Pillar:       "mail",

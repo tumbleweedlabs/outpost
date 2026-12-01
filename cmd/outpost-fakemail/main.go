@@ -169,6 +169,25 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, map[string]string{"username": acct.Username()})
 	})
+	// Changes the password an account accepts, as a User changing it at the
+	// provider would.
+	mux.HandleFunc("POST /accounts/password", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		acct := srv.Account(strings.TrimSpace(body.Username))
+		if acct == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
+			return
+		}
+		acct.SetPassword(body.Password)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /mailboxes", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Username   string   `json:"username"`

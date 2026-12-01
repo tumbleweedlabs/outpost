@@ -199,7 +199,7 @@ func (s *smtpSession) Auth(mech string) (sasl.Server, error) {
 	}
 	return sasl.NewPlainServer(func(_, username, password string) error {
 		acct := s.server.Account(username)
-		if acct == nil || acct.Password() != password {
+		if acct == nil || !acct.checkSMTPAuth(password) {
 			return smtp.ErrAuthFailed
 		}
 		s.username = username

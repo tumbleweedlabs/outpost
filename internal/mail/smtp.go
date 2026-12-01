@@ -66,6 +66,9 @@ type SMTPConnectConfig struct {
 	Username      string
 	Password      string
 	PinnedCertPEM string
+	// sealed is the stored cipher Password came from, empty for credentials
+	// that are not saved yet.
+	sealed string
 }
 
 // SMTPTestResult summarizes a successful SMTP connection test.
@@ -106,6 +109,7 @@ func (s *Service) SMTPConfigForAccount(ctx context.Context, workspaceID, userID,
 		Username:      username,
 		Password:      creds.EffectiveSMTPPassword(),
 		PinnedCertPEM: row.TlsPinnedCertPem,
+		sealed:        creds.sealed,
 	}, nil
 }
 
