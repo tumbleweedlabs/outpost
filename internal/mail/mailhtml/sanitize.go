@@ -183,6 +183,9 @@ func (s *sanitizer) element(c, dst *html.Node, depth int) {
 		s.countRemoteMedia(c)
 		return
 	case dropWithContent[name]:
+		if name == "source" || name == "input" || name == "image" {
+			s.countRemoteMedia(c)
+		}
 		return
 	case allowedElements[name]:
 		n := &html.Node{Type: html.ElementNode, Data: name, DataAtom: atom.Lookup([]byte(name))}
@@ -203,10 +206,16 @@ func (s *sanitizer) countRemoteMedia(n *html.Node) {
 	visit = func(n *html.Node) {
 		if n.Type == html.ElementNode {
 			for _, a := range n.Attr {
-				if a.Namespace == "" && (a.Key == "src" || a.Key == "poster") {
+				if a.Namespace != "" {
+					continue
+				}
+				switch strings.ToLower(a.Key) {
+				case "src", "poster":
 					if kind, _ := classifyImage(a.Val); kind == imageRemote {
 						s.blocked++
 					}
+				case "srcset":
+					s.countRemoteSrcset(a.Val)
 				}
 			}
 		}
@@ -215,6 +224,19 @@ func (s *sanitizer) countRemoteMedia(n *html.Node) {
 		}
 	}
 	visit(n)
+}
+
+// countRemoteSrcset counts a dropped srcset as blocked when any of its
+// candidates is remote.
+func (s *sanitizer) countRemoteSrcset(v string) {
+	for _, cand := range strings.Split(v, ",") {
+		if f := strings.Fields(cand); len(f) > 0 {
+			if kind, _ := classifyImage(f[0]); kind == imageRemote {
+				s.blocked++
+				return
+			}
+		}
+	}
 }
 
 // image resolves an image reference to the URL the document may use, or
@@ -275,14 +297,7 @@ func (s *sanitizer) attrs(n *html.Node) []html.Attribute {
 			}
 		case key == "srcset" && name == "img":
 			// Candidates are never kept; count a remote one as blocked.
-			for _, cand := range strings.Split(a.Val, ",") {
-				if f := strings.Fields(cand); len(f) > 0 {
-					if kind, _ := classifyImage(f[0]); kind == imageRemote {
-						s.blocked++
-						break
-					}
-				}
-			}
+			s.countRemoteSrcset(a.Val)
 		case key == "background" && backgroundElements[name]:
 			if u, ok := s.image(a.Val); ok {
 				out = append(out, html.Attribute{Key: "background", Val: u})

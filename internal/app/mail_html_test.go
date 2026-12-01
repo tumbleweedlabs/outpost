@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -72,6 +73,40 @@ func TestMailMessageHTMLAndInlineImagesHTTP(t *testing.T) {
 		if got := resp.Header.Get(header); got != want {
 			t.Fatalf("%s = %q, want %q", header, got, want)
 		}
+	}
+
+	// The image answers Range requests like other byte downloads.
+	logo := htmlMailLogoPNG(t)
+	etag := resp.Header.Get("ETag")
+	if !strings.HasPrefix(etag, `"`) || resp.Header.Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("ETag = %q, Accept-Ranges = %q, want a strong ETag and bytes", etag, resp.Header.Get("Accept-Ranges"))
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, wantURL, nil, f.aliceCookie, map[string]string{"Range": "bytes=0-3", "If-Range": etag})
+	if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(body, logo[:4]) ||
+		resp.Header.Get("Content-Range") != "bytes 0-3/"+strconv.Itoa(len(logo)) {
+		t.Fatalf("Range 0-3: %d %q Content-Range %q", resp.StatusCode, body, resp.Header.Get("Content-Range"))
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, wantURL, nil, f.aliceCookie, map[string]string{"Range": "bytes=0-3", "If-Range": `"stale"`})
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, logo) {
+		t.Fatalf("Range with a stale If-Range: %d, %d bytes, want 200 and the whole image", resp.StatusCode, len(body))
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, wantURL, nil, f.aliceCookie, map[string]string{"If-None-Match": etag})
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match: %d %s, want 304", resp.StatusCode, body)
+	}
+	resp, body = doJSONReq(t, f.ti, http.MethodGet, wantURL, nil, f.aliceCookie, map[string]string{"Range": "bytes=100000-"})
+	assertAccountStatus(t, resp, body, http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable")
+	if got := resp.Header.Get("Content-Range"); got != "bytes */"+strconv.Itoa(len(logo)) {
+		t.Fatalf("416 Content-Range = %q", got)
+	}
+
+	// A cid that is missing or too long is a validation error.
+	for _, path := range []string{
+		mailMessagesPath + "/" + msgID + "/inline",
+		mailMessagesPath + "/" + msgID + "/inline?cid=" + strings.Repeat("a", 999),
+	} {
+		resp, body = doJSONReq(t, f.ti, http.MethodGet, path, nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
 	}
 
 	// An SVG part and an unknown Content-ID are not served.
