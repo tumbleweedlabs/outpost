@@ -99,6 +99,17 @@ type CalendarEvent struct {
 	DavName             sql.NullString `json:"dav_name"`
 }
 
+type CalendarEventInvitation struct {
+	EventID         string `json:"event_id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	AttendeeAddress string `json:"attendee_address"`
+	MessageIDHeader string `json:"message_id_header"`
+	ReferencesJson  string `json:"references_json"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type CalendarFt struct {
 	WsToken      string `json:"ws_token"`
 	EventToken   string `json:"event_token"`

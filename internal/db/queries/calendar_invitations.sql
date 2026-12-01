@@ -1,0 +1,20 @@
+-- name: ListCalendarEventsByUID :many
+-- Every saved copy of an event with this UID, in any of the Workspace's Calendars.
+SELECT * FROM calendar_events WHERE workspace_id = ? AND uid = ? ORDER BY id;
+
+-- name: UpsertCalendarEventInvitation :exec
+INSERT INTO calendar_event_invitations (event_id, workspace_id, mail_account_id, attendee_address, message_id_header, references_json, created_at, updated_at)
+VALUES (sqlc.arg(event_id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id), sqlc.arg(attendee_address), sqlc.arg(message_id_header), sqlc.arg(references_json), sqlc.arg(now), sqlc.arg(now))
+ON CONFLICT (event_id) DO UPDATE SET
+    mail_account_id = excluded.mail_account_id,
+    attendee_address = excluded.attendee_address,
+    message_id_header = excluded.message_id_header,
+    references_json = excluded.references_json,
+    updated_at = excluded.updated_at
+WHERE calendar_event_invitations.workspace_id = excluded.workspace_id;
+
+-- name: GetCalendarEventInvitation :one
+SELECT i.*, a.email AS account_email, a.smtp_host AS account_smtp_host
+FROM calendar_event_invitations i
+JOIN mail_accounts a ON a.id = i.mail_account_id AND a.workspace_id = i.workspace_id
+WHERE i.workspace_id = ? AND i.event_id = ?;

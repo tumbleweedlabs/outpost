@@ -80,17 +80,35 @@ func ParseInvitation(data []byte) (Invitation, error) {
 		return Invitation{}, ErrInvitation
 	}
 	method, _ := cal.Props.Text(ical.PropMethod)
-	inv := Invitation{cal: cal}
 	switch strings.ToUpper(strings.TrimSpace(method)) {
 	case "REQUEST":
-		inv.Method = MethodRequest
+		return decodeInvitation(cal, MethodRequest)
 	case "CANCEL":
-		inv.Method = MethodCancel
+		return decodeInvitation(cal, MethodCancel)
 	case "REPLY":
-		inv.Method = MethodReply
+		return decodeInvitation(cal, MethodReply)
 	default:
 		return Invitation{}, ErrInvitationMethod
 	}
+}
+
+// SavedInvitation reads an event saved from an invitation as if it were the
+// organizer's latest REQUEST, so an answer given in Calendar can be built with
+// BuildReply.
+func SavedInvitation(raw string) (Invitation, error) {
+	if len(raw) > MaxInvitationBytes {
+		return Invitation{}, ErrInvitation
+	}
+	cal, err := decodeCalendar(raw)
+	if err != nil {
+		return Invitation{}, ErrInvitation
+	}
+	return decodeInvitation(cal, MethodRequest)
+}
+
+func decodeInvitation(cal *ical.Calendar, method string) (Invitation, error) {
+	inv := Invitation{Method: method, cal: cal}
+	var err error
 	events := 0
 	var master, first *ical.Component
 	for _, child := range cal.Children {
