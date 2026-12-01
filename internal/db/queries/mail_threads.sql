@@ -83,6 +83,7 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
       FROM mail_messages n
       JOIN mail_folders nf ON nf.id = n.folder_id AND nf.workspace_id = n.workspace_id
       WHERE n.workspace_id = m.workspace_id
+        AND m.thread_id <> ''
         AND n.thread_id = m.thread_id
         AND (n.received_at > m.received_at OR (n.received_at = m.received_at AND n.id > m.id))
         AND (sqlc.arg(account_id) = '' OR n.mail_account_id = sqlc.arg(account_id))
@@ -101,7 +102,7 @@ LIMIT sqlc.arg(page_size);
 -- Every stored copy of every message in the given conversations, newest first.
 -- Copies in Trash or Spam are left out unless include_hidden is set (when the
 -- User is looking at Trash or Spam itself).
-SELECT m.*, f.role AS folder_role
+SELECT sqlc.embed(m), f.role AS folder_role
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 WHERE m.workspace_id = sqlc.arg(workspace_id)
@@ -112,7 +113,7 @@ ORDER BY m.received_at DESC, m.id DESC;
 -- name: ListMailConversationStats :many
 -- The few columns a conversation row needs from each message, oldest first,
 -- with the same Trash and Spam rule as ListMailConversationMessages.
-SELECT m.id, m.thread_id, m.message_id_header, m.from_name, m.from_address,
+SELECT m.id, m.thread_id, m.message_id_header, m.subject, m.from_name, m.from_address,
        m.is_read, m.is_flagged, m.has_attachments, m.received_at
 FROM mail_messages m
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id

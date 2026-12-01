@@ -1,0 +1,267 @@
+package mail
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+)
+
+// ErrConversationNotFound indicates no conversation with the given ID has
+// messages the User can see in the Workspace.
+var ErrConversationNotFound = errors.New("Mail conversation not found.")
+
+// maxParticipants is how many distinct senders a conversation row names.
+const maxParticipants = 4
+
+// MailConversationSummary is one row of GET /api/v1/mail/conversations: a
+// conversation, shown at the place of its newest message in the folder or view.
+type MailConversationSummary struct {
+	ID        string `json:"id" doc:"Conversation identifier (thr_...)."`
+	AccountID string `json:"account_id"`
+	Subject   string `json:"subject" doc:"Subject of the conversation's first message."`
+	Snippet   string `json:"snippet" doc:"Preview of the newest message in the folder or view."`
+	// From is the sender of the newest message in the folder or view.
+	From         *MailAddress  `json:"from,omitempty"`
+	Participants []MailAddress `json:"participants" doc:"Distinct senders, oldest first, at most four."`
+	MessageCount int64         `json:"message_count" doc:"Messages in the conversation; copies of one message in several folders count once."`
+	UnreadCount  int64         `json:"unread_count"`
+	IsRead       bool          `json:"is_read" doc:"True when no message in the conversation is unread."`
+	IsFlagged    bool          `json:"is_flagged"`
+	// HasAttachments is true when any message has an attachment.
+	HasAttachments bool   `json:"has_attachments"`
+	LatestAt       string `json:"latest_at" doc:"When the newest message in the folder or view arrived."`
+	LatestID       string `json:"latest_message_id" doc:"The newest message in the folder or view (msg_...). Pages are keyed on it."`
+}
+
+// MailConversation is the reading-pane view of GET /api/v1/mail/conversations/{id}.
+type MailConversation struct {
+	ID        string `json:"id"`
+	AccountID string `json:"account_id"`
+	Subject   string `json:"subject"`
+	// Messages lists each message once, newest first.
+	Messages []MailConversationMessage `json:"messages"`
+}
+
+// MailConversationMessage is one message of a conversation. Its fields come
+// from the copy in the Inbox, else the copy in Sent, else any copy; IsRead
+// and IsFlagged cover every copy.
+type MailConversationMessage struct {
+	MailMessageSummary
+	CopyIDs []string `json:"copy_ids" doc:"Every stored copy of this message (msg_...), one per folder it is in."`
+}
+
+// ListConversationsParams filters and paginates GET /api/v1/mail/conversations.
+type ListConversationsParams struct {
+	AccountID string
+	FolderID  string
+	View      string
+	Cursor    string
+	Limit     int
+}
+
+// ListConversations returns the conversations with a message in a folder or
+// view, newest first, keyset-paginated on the newest such message. Messages in
+// Trash and Spam count only when the folder itself is Trash or Spam.
+func (s *Service) ListConversations(ctx context.Context, workspaceID string, params ListConversationsParams) (pagination.Page[MailConversationSummary], error) {
+	limit, err := pagination.NormalizeLimit(params.Limit)
+	if err != nil {
+		return pagination.Page[MailConversationSummary]{}, errors.Join(ErrInvalidMessage, err)
+	}
+	f, err := s.resolveMessageFilter(ctx, workspaceID, params.AccountID, params.FolderID, params.View, params.Cursor)
+	if err != nil {
+		return pagination.Page[MailConversationSummary]{}, err
+	}
+	q := s.store.Queries()
+	heads, err := q.ListMailConversationHeads(ctx, sqlcgen.ListMailConversationHeadsParams{
+		WorkspaceID:      workspaceID,
+		AccountID:        f.accountID,
+		FolderID:         f.folderID,
+		ViewFilter:       f.view,
+		CursorReceivedAt: f.cursorReceivedAt,
+		CursorID:         f.cursorID,
+		PageSize:         int64(limit + 1),
+	})
+	if err != nil {
+		return pagination.Page[MailConversationSummary]{}, err
+	}
+	threadIDs := make([]string, 0, len(heads))
+	for _, h := range heads {
+		if h.ThreadID != "" {
+			threadIDs = append(threadIDs, h.ThreadID)
+		}
+	}
+	byThread := map[string][]sqlcgen.ListMailConversationStatsRow{}
+	for _, chunk := range chunks(threadIDs) {
+		rows, err := q.ListMailConversationStats(ctx, sqlcgen.ListMailConversationStatsParams{
+			WorkspaceID:   workspaceID,
+			ThreadIds:     chunk,
+			IncludeHidden: boolToInt64(showsHidden(f.folderRole)),
+		})
+		if err != nil {
+			return pagination.Page[MailConversationSummary]{}, err
+		}
+		for _, r := range rows {
+			byThread[r.ThreadID] = append(byThread[r.ThreadID], r)
+		}
+	}
+	items := make([]MailConversationSummary, 0, len(heads))
+	for _, h := range heads {
+		items = append(items, conversationSummary(h, byThread[h.ThreadID]))
+	}
+	return pagination.BuildPage(items, limit, func(c MailConversationSummary) pagination.Cursor {
+		return pagination.Cursor{Timestamp: c.LatestAt, ID: c.LatestID}
+	})
+}
+
+// GetConversation returns every message of a conversation once, newest first.
+// Messages whose only copies are in Trash or Spam are left out unless
+// includeTrash is set.
+func (s *Service) GetConversation(ctx context.Context, workspaceID, threadID string, includeTrash bool) (MailConversation, error) {
+	if !id.IsValid(id.PrefixThread, threadID) {
+		return MailConversation{}, ErrConversationNotFound
+	}
+	rows, err := s.store.Queries().ListMailConversationMessages(ctx, sqlcgen.ListMailConversationMessagesParams{
+		WorkspaceID:   workspaceID,
+		ThreadIds:     []string{threadID},
+		IncludeHidden: boolToInt64(includeTrash),
+	})
+	if err != nil {
+		return MailConversation{}, err
+	}
+	if len(rows) == 0 {
+		return MailConversation{}, ErrConversationNotFound
+	}
+
+	type group struct {
+		best     sqlcgen.MailMessage
+		bestRank int
+		copies   []string
+		unread   bool
+		flagged  bool
+	}
+	var order []string
+	groups := map[string]*group{}
+	for _, r := range rows { // newest first
+		m := r.MailMessage
+		key := copyKey(m.ID, m.MessageIDHeader)
+		g, ok := groups[key]
+		rank := copyRank(r.FolderRole)
+		if !ok {
+			g = &group{best: m, bestRank: rank}
+			groups[key] = g
+			order = append(order, key)
+		} else if rank < g.bestRank {
+			g.best, g.bestRank = m, rank
+		}
+		g.copies = append(g.copies, m.ID)
+		g.unread = g.unread || m.IsRead == 0
+		g.flagged = g.flagged || m.IsFlagged != 0
+	}
+	conv := MailConversation{
+		ID:        threadID,
+		AccountID: rows[0].MailMessage.MailAccountID,
+		Messages:  make([]MailConversationMessage, 0, len(order)),
+	}
+	for _, key := range order {
+		g := groups[key]
+		sum := messageSummaryFromRow(g.best)
+		sum.IsRead = !g.unread
+		sum.IsFlagged = g.flagged
+		conv.Messages = append(conv.Messages, MailConversationMessage{MailMessageSummary: sum, CopyIDs: g.copies})
+	}
+	conv.Subject = conv.Messages[len(conv.Messages)-1].Subject
+	return conv, nil
+}
+
+func conversationSummary(head sqlcgen.MailMessage, stats []sqlcgen.ListMailConversationStatsRow) MailConversationSummary {
+	headSum := messageSummaryFromRow(head)
+	c := MailConversationSummary{
+		ID:             head.ThreadID,
+		AccountID:      head.MailAccountID,
+		Subject:        head.Subject,
+		Snippet:        head.Snippet,
+		From:           headSum.From,
+		Participants:   []MailAddress{},
+		IsFlagged:      head.IsFlagged != 0,
+		HasAttachments: head.HasAttachments != 0,
+		LatestAt:       head.ReceivedAt,
+		LatestID:       head.ID,
+	}
+	if len(stats) == 0 {
+		// A message not yet in a conversation stands alone.
+		c.MessageCount = 1
+		if head.IsRead == 0 {
+			c.UnreadCount = 1
+		}
+		if c.From != nil {
+			c.Participants = append(c.Participants, *c.From)
+		}
+		c.IsRead = c.UnreadCount == 0
+		return c
+	}
+	if stats[0].Subject != "" {
+		c.Subject = stats[0].Subject
+	}
+	unread := map[string]bool{}
+	seenSender := map[string]bool{}
+	for _, r := range stats { // oldest first
+		key := copyKey(r.ID, r.MessageIDHeader)
+		if _, ok := unread[key]; !ok {
+			unread[key] = false
+		}
+		if r.IsRead == 0 {
+			unread[key] = true
+		}
+		c.IsFlagged = c.IsFlagged || r.IsFlagged != 0
+		c.HasAttachments = c.HasAttachments || r.HasAttachments != 0
+		sender := strings.ToLower(r.FromAddress)
+		if sender == "" {
+			sender = r.FromName
+		}
+		if sender != "" && !seenSender[sender] && len(c.Participants) < maxParticipants {
+			seenSender[sender] = true
+			c.Participants = append(c.Participants, MailAddress{Name: r.FromName, Address: r.FromAddress})
+		}
+	}
+	c.MessageCount = int64(len(unread))
+	for _, u := range unread {
+		if u {
+			c.UnreadCount++
+		}
+	}
+	c.IsRead = c.UnreadCount == 0
+	return c
+}
+
+// copyKey groups the copies of one message: copies share a Message-ID. A
+// message with none stands alone.
+func copyKey(rowID, messageIDHeader string) string {
+	if k := strings.TrimSpace(messageIDHeader); k != "" {
+		return "h:" + k
+	}
+	return "r:" + rowID
+}
+
+// copyRank orders the copies of a message by which to show: the Inbox copy,
+// then the Sent copy, then any other.
+func copyRank(folderRole string) int {
+	switch folderRole {
+	case RoleInbox:
+		return 0
+	case RoleSent:
+		return 1
+	case RoleTrash, RoleSpam:
+		return 3
+	default:
+		return 2
+	}
+}
+
+// showsHidden reports whether a folder with this role shows Trash and Spam copies.
+func showsHidden(folderRole string) bool {
+	return folderRole == RoleTrash || folderRole == RoleSpam
+}
