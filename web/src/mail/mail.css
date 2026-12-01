@@ -196,22 +196,15 @@
     color: var(--text-primary);
   }
 
-  /* Main Right Split work surface. */
+  /* Main work surface. */
   .mail-surface {
     @apply flex min-h-0 min-w-0 flex-1 flex-col;
     overflow: clip;
   }
 
-  .mail-panes {
-    display: grid;
-    grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr);
-    min-block-size: 0;
-    flex: 1;
-  }
-
+  /* The list and reading panes sit in MailReadingSplit (reading-split.css). */
   .mail-list-pane {
     @apply flex min-h-0 min-w-0 flex-col;
-    border-inline-end: 1px solid var(--border-hairline);
   }
 
   .mail-list-header {
@@ -463,13 +456,6 @@
     overflow-wrap: anywhere;
   }
 
-  .mail-html-fallback {
-    @apply grid max-w-[65ch] gap-3 rounded-lg p-4 text-sm;
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-hairline);
-    color: var(--text-secondary);
-  }
-
   /* Native <dialog> for View original source and headers. */
   .mail-source-dialog {
     margin: auto;
@@ -617,19 +603,6 @@
 
     [data-pillar="mail"] .pillar-sidebar {
       max-block-size: 38dvh;
-    }
-
-    .mail-panes {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .mail-list-pane {
-      border-inline-end: 0;
-    }
-
-    .mail-panes[data-reading="true"] .mail-list-pane,
-    .mail-panes[data-reading="false"] .mail-reading-pane {
-      display: none;
     }
 
     .mail-back-button {
