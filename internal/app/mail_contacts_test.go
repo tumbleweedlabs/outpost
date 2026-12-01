@@ -142,9 +142,30 @@ func TestMailRecipientSuggestionsRankingHTTP(t *testing.T) {
 		t.Fatalf("limit=1 suggested %v", suggestionAddresses(got))
 	}
 
-	// Bob sees none of Alice's correspondents or Contacts, and she none of his.
+	// Copies of one address that rank higher do not crowd out the next saved
+	// address: the Contact matched only by its organization is still found.
+	for range 5 {
+		createContactWithEmail(t, f.isolationFixture, f.aliceCookie, work.ID, "Zed", "Copy", "zed@copy.test", http.StatusCreated, "")
+	}
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, addressBooksPath+"/"+work.ID+"/contacts", map[string]any{
+		"first_name": "Other", "last_name": "Person", "organization": "Zedcorp",
+		"details": []map[string]any{{"line": -1, "kind": "EMAIL", "label": "", "value": "other@person.test"}},
+	}, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+	got = suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("zed")+"&limit=2")
+	if want := "contact:zed@copy.test,contact:other@person.test"; strings.Join(suggestionAddresses(got), ",") != want {
+		t.Fatalf("q=zed&limit=2 suggested %v, want %s", suggestionAddresses(got), want)
+	}
+
+	// Bob and Admin see none of Alice's correspondents or Contacts, and she none of theirs.
 	if got := suggestRecipients(t, f.isolationFixture, f.bobCookie, suggestQ("dan")); len(got) != 1 || got[0].Address != "danish@bob.test" {
 		t.Fatalf("Bob's q=dan suggested %v, want only his own Contact", suggestionAddresses(got))
+	}
+	if got := suggestRecipients(t, f.isolationFixture, f.adminCookie, suggestQ("dan")); len(got) != 0 {
+		t.Fatalf("Admin's q=dan suggested %v, want nothing", suggestionAddresses(got))
+	}
+	if got := suggestRecipients(t, f.isolationFixture, f.adminCookie, suggestQ("corp")); len(got) != 0 {
+		t.Fatalf("Admin's q=corp suggested %v, want nothing", suggestionAddresses(got))
 	}
 	for _, item := range suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("danish")) {
 		t.Fatalf("Alice was suggested %+v from Bob's Workspace", item)
@@ -202,9 +223,10 @@ func TestMailAddToContactsHTTP(t *testing.T) {
 		}
 	}
 	createContactWithEmail(t, f.isolationFixture, f.aliceCookie, synced.ID, "Quinn", "Harper", "quinn@harper.test", http.StatusForbidden, "read_only_address_book")
-	// Bob cannot add to Alice's Address Book.
+	// Bob and Admin cannot add to Alice's Address Book.
 	personal := createAddressBookFor(t, f.isolationFixture, f.aliceCookie, "Personal")
 	createContactWithEmail(t, f.isolationFixture, f.bobCookie, personal.ID, "Quinn", "Harper", "quinn@harper.test", http.StatusNotFound, "")
+	createContactWithEmail(t, f.isolationFixture, f.adminCookie, personal.ID, "Quinn", "Harper", "quinn@harper.test", http.StatusNotFound, "")
 
 	contactID := createContactWithEmail(t, f.isolationFixture, f.aliceCookie, personal.ID, "Quinn", "Harper", "quinn@harper.test", http.StatusCreated, "")
 	got := suggestRecipients(t, f.isolationFixture, f.aliceCookie, suggestQ("quinn"))
@@ -213,6 +235,9 @@ func TestMailAddToContactsHTTP(t *testing.T) {
 	}
 	if got := suggestRecipients(t, f.isolationFixture, f.bobCookie, suggestQ("quinn")); len(got) != 0 {
 		t.Fatalf("Bob was suggested %+v", got)
+	}
+	if got := suggestRecipients(t, f.isolationFixture, f.adminCookie, suggestQ("quinn")); len(got) != 0 {
+		t.Fatalf("Admin was suggested %+v", got)
 	}
 }
 
@@ -264,6 +289,18 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 		"smtp_host": "smtp.example.test", "smtp_port": 587, "smtp_security": "starttls",
 	})
 	triggerMailSyncAndWaitSSE(t, older, stream, older.aliceCookie, acct.ID, "succeeded")
+	// Mail the SMTP server accepted before the upgrade: its Bcc recipient is
+	// not in any synced copy.
+	accepted := base.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := older.ti.DB.Writer().ExecContext(t.Context(), `INSERT INTO mail_outbox
+		(id, workspace_id, mail_account_id, draft_id, message_id_header, envelope_from, raw_message, draft_json,
+		 status, deliver_at, smtp_accepted_at, created_at, updated_at)
+		VALUES ('obx_upgrade', ?, ?, 'drf_upgrade', '<upgrade@example.test>', 'alice@example.test', x'',
+		 '{"to":[{"name":"","address":"older@pal.test"}],"bcc":[{"name":"Hidden Oldie","address":"Oldie@Hidden.test"}]}',
+		 'sent', ?, ?, ?, ?)`,
+		older.alice.WorkspaceID, acct.ID, accepted, accepted, accepted, accepted); err != nil {
+		t.Fatal(err)
+	}
 	if err := older.ti.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +308,7 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 	upgraded := older
 	upgraded.ti = testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithProviderNetwork(network))
 	got := suggestRecipients(t, upgraded, upgraded.aliceCookie, suggestQ("old"))
-	want := []string{"correspondent:older@pal.test", "correspondent:old@friend.test"}
+	want := []string{"correspondent:older@pal.test", "correspondent:oldie@hidden.test", "correspondent:old@friend.test"}
 	if strings.Join(suggestionAddresses(got), ",") != strings.Join(want, ",") {
 		t.Fatalf("after upgrade, q=old suggested %v, want %v", suggestionAddresses(got), want)
 	}

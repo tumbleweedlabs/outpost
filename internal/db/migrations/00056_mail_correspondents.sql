@@ -61,8 +61,8 @@ WHEN new.is_draft = 0 AND new.from_address <> '' AND EXISTS (
 BEGIN
     INSERT INTO mail_correspondents (mail_account_id, workspace_id, address, name, last_received_at)
     SELECT new.mail_account_id, new.workspace_id, lower(trim(new.from_address)), trim(new.from_name), new.received_at
-    WHERE lower(trim(new.from_address)) LIKE '_%@_%' AND new.from_address NOT GLOB '*[ <>,;"()]*'
-      AND length(new.from_address) <= 320
+    WHERE lower(trim(new.from_address)) LIKE '_%@_%' AND trim(new.from_address) NOT GLOB '*[ <>,;"()]*'
+      AND length(trim(new.from_address)) <= 320
     ON CONFLICT (mail_account_id, address) DO UPDATE SET
         name = CASE WHEN excluded.name <> '' AND (mail_correspondents.name = ''
                 OR excluded.last_received_at >= max(mail_correspondents.last_sent_at, mail_correspondents.last_received_at))
@@ -120,6 +120,28 @@ WHERE m.is_draft = 0 AND f.role NOT IN ('drafts', 'spam')
 GROUP BY m.mail_account_id, address
 ON CONFLICT (mail_account_id, address) DO NOTHING;
 
+-- Mail the SMTP server already accepted, so Bcc recipients, who are missing
+-- from the Sent copy, count too.
+INSERT INTO mail_correspondents (mail_account_id, workspace_id, address, name, last_sent_at)
+SELECT o.mail_account_id, o.workspace_id, lower(trim(coalesce(json_extract(r.value, '$.address'), ''))) AS address,
+    trim(coalesce(json_extract(r.value, '$.name'), '')), max(o.smtp_accepted_at)
+FROM mail_outbox o
+JOIN json_each(CASE WHEN json_valid(o.draft_json)
+    THEN json_array(
+        CASE WHEN json_type(o.draft_json, '$.to') = 'array' THEN json(json_extract(o.draft_json, '$.to')) ELSE json('[]') END,
+        CASE WHEN json_type(o.draft_json, '$.cc') = 'array' THEN json(json_extract(o.draft_json, '$.cc')) ELSE json('[]') END,
+        CASE WHEN json_type(o.draft_json, '$.bcc') = 'array' THEN json(json_extract(o.draft_json, '$.bcc')) ELSE json('[]') END)
+    ELSE '[]' END) AS lists
+JOIN json_each(CASE WHEN lists.type = 'array' THEN lists.value ELSE '[]' END) AS r
+WHERE o.smtp_accepted_at <> '' AND r.type = 'object'
+  AND address LIKE '_%@_%' AND address NOT GLOB '*[ <>,;"()]*' AND length(address) <= 320
+GROUP BY o.mail_account_id, address
+ON CONFLICT (mail_account_id, address) DO UPDATE SET
+    name = CASE WHEN excluded.name <> '' AND (mail_correspondents.name = ''
+            OR excluded.last_sent_at >= mail_correspondents.last_sent_at)
+        THEN excluded.name ELSE mail_correspondents.name END,
+    last_sent_at = max(mail_correspondents.last_sent_at, excluded.last_sent_at);
+
 INSERT INTO mail_correspondents (mail_account_id, workspace_id, address, name, last_received_at)
 SELECT m.mail_account_id, m.workspace_id, lower(trim(m.from_address)) AS address, trim(m.from_name), max(m.received_at)
 FROM mail_messages m
@@ -127,7 +149,7 @@ JOIN mail_folders f ON f.id = m.folder_id
 JOIN mail_accounts a ON a.id = m.mail_account_id
 WHERE m.is_draft = 0 AND m.from_address <> '' AND f.role NOT IN ('sent', 'drafts', 'spam', 'trash')
   AND lower(m.from_address) <> lower(a.email)
-  AND address LIKE '_%@_%' AND m.from_address NOT GLOB '*[ <>,;"()]*' AND length(m.from_address) <= 320
+  AND address LIKE '_%@_%' AND trim(m.from_address) NOT GLOB '*[ <>,;"()]*' AND length(trim(m.from_address)) <= 320
 GROUP BY m.mail_account_id, address
 ON CONFLICT (mail_account_id, address) DO UPDATE SET
     name = CASE WHEN mail_correspondents.name = '' THEN excluded.name ELSE mail_correspondents.name END,

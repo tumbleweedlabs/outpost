@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../../api/client';
 import { requireData } from '../../api/result';
 import { Dialog } from '../../components/ui/dialog';
@@ -23,6 +23,11 @@ function useWritableBooks(userID: string) {
     })),
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  // Read every page: the writable books may all sit past the first one.
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = books;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, isError, fetchNextPage]);
   const all = books.data?.pages.flatMap(({ items }) => items ?? []) ?? [];
   return { books: all.filter(({ writable }) => writable), query: books };
 }
@@ -38,19 +43,25 @@ export function AddToContactsDialog({ userID, name, address, close }: {
   const cache = useQueryClient();
   const formID = useId();
   const firstField = useRef<HTMLInputElement>(null);
-  const key = useRef(newIdempotencyKey());
+  const lastAttempt = useRef<{ signature: string; key: string } | null>(null);
   const initial = splitName(name);
   const { books, query } = useWritableBooks(userID);
   const [bookID, setBookID] = useState('');
   const chosenBook = books.find(({ id }) => id === bookID) ?? books[0];
   const save = useMutation({
-    mutationFn: async ({ book, first, last }: { book: string; first: string; last: string }) => requireData(
-      await apiClient.POST('/api/v1/address-books/{id}/contacts', {
-        params: { path: { id: book } },
-        headers: { 'Idempotency-Key': key.current },
-        body: { first_name: first, last_name: last, details: [{ line: -1, kind: 'EMAIL', label: '', value: address }] },
-      }),
-    ),
+    mutationFn: async ({ book, first, last }: { book: string; first: string; last: string }) => {
+      const signature = JSON.stringify([book, first, last]);
+      if (lastAttempt.current?.signature !== signature) {
+        lastAttempt.current = { signature, key: newIdempotencyKey() };
+      }
+      return requireData(
+        await apiClient.POST('/api/v1/address-books/{id}/contacts', {
+          params: { path: { id: book } },
+          headers: { 'Idempotency-Key': lastAttempt.current.key },
+          body: { first_name: first, last_name: last, details: [{ line: -1, kind: 'EMAIL', label: '', value: address }] },
+        }),
+      );
+    },
     onSuccess: () => Promise.all([
       cache.invalidateQueries({ queryKey: ['contacts', userID] }),
       cache.invalidateQueries({ queryKey: ['mail', userID, 'recipient-suggestions'] }),

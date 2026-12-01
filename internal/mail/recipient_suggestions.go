@@ -17,6 +17,7 @@ const (
 
 	defaultRecipientSuggestions = 8
 	maxRecipientSuggestions     = 20
+	maxContactSuggestionPages   = 4
 )
 
 // RecipientSuggestion is one address the composer can offer while the User
@@ -61,13 +62,21 @@ func (s *Service) SuggestRecipients(ctx context.Context, workspaceID, query stri
 
 		if terms := suggestionTerms(query); len(terms) > 0 {
 			match := fts.Match(fts.WorkspaceToken(workspaceID), "{display_name aliases emails org_title}", terms, nil)
-			matched, err := contactsMatching(ctx, tx, workspaceID, match, limit*2)
-			if err != nil {
-				return err
-			}
-			for _, contact := range matched {
-				for _, address := range contact.emailsFirstMatching(query) {
-					add(contact.suggestion(address))
+			// Several Contacts can share an address, so read more pages until
+			// the list is full, up to a few pages.
+			batch := limit * 2
+			for page := range maxContactSuggestionPages {
+				matched, err := contactsMatching(ctx, tx, workspaceID, match, batch, page*batch)
+				if err != nil {
+					return err
+				}
+				for _, contact := range matched {
+					for _, address := range contact.emailsFirstMatching(query) {
+						add(contact.suggestion(address))
+					}
+				}
+				if len(out) >= limit || len(matched) < batch {
+					break
 				}
 			}
 		}
@@ -85,6 +94,9 @@ func (s *Service) SuggestRecipients(ctx context.Context, workspaceID, query stri
 		}
 		var candidates []sqlcgen.SearchMailCorrespondentsRow
 		for _, row := range rows {
+			// SQLite's lower() folds ASCII only; fold the rest here so the
+			// address compares equal to a Contact's.
+			row.Address = strings.ToLower(row.Address)
 			if !seen[row.Address] && validSuggestionAddress(row.Address) {
 				candidates = append(candidates, row)
 			}
@@ -174,11 +186,11 @@ JOIN contacts c ON c.id = e.contact_id AND c.id = contacts_fts.contact_id
 JOIN address_books b ON b.workspace_id = c.workspace_id AND b.id = c.address_book_id
 WHERE contacts_fts MATCH ? AND c.workspace_id = ? AND contacts_fts.emails <> ''`
 
-func contactsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit int) ([]suggestedContact, error) {
+func contactsMatching(ctx context.Context, tx *sql.Tx, workspaceID, match string, limit, offset int) ([]suggestedContact, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.id, b.id, b.name, contacts_fts.display_name, contacts_fts.emails`+
 		suggestedContactsFrom+`
 ORDER BY bm25(contacts_fts, 0, 0, 12, 5, 5, 4, 4, 3, 3, 1), c.id
-LIMIT ?`, match, workspaceID, limit)
+LIMIT ? OFFSET ?`, match, workspaceID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("match contacts: %w", err)
 	}
@@ -219,7 +231,7 @@ func contactsOwning(ctx context.Context, tx *sql.Tx, workspaceID string, candida
 		return owners, nil
 	}
 	match := "ws_token : " + fts.WorkspaceToken(workspaceID) + " AND (" + strings.Join(phrases, " OR ") + ")"
-	contacts, err := contactsMatching(ctx, tx, workspaceID, match, len(candidates)*4)
+	contacts, err := contactsMatching(ctx, tx, workspaceID, match, len(candidates)*4, 0)
 	if err != nil {
 		return nil, err
 	}
