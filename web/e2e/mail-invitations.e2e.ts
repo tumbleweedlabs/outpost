@@ -1,0 +1,166 @@
+import type { BrowserContext, Page } from '@playwright/test';
+import type { components } from '../src/api/schema';
+import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+
+const me = 'alice@example.test';
+
+// An invitation from Ada, in UTC so the shown time depends only on the
+// User's time zone.
+function invite(options: { method: 'REQUEST' | 'CANCEL'; sequence: number; start: string; end: string; location: string }) {
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', `METHOD:${options.method}`,
+    'BEGIN:VEVENT',
+    'UID:trail-planning@example.com',
+    `SEQUENCE:${options.sequence}`,
+    `DTSTAMP:2029120${options.sequence + 1}T120000Z`,
+    `DTSTART:${options.start}`,
+    `DTEND:${options.end}`,
+    'SUMMARY:Trail planning',
+    `LOCATION:${options.location}`,
+    'ORGANIZER;CN=Ada Organizer:mailto:ada@example.com',
+    'ATTENDEE;CN=Ada Organizer;PARTSTAT=ACCEPTED:mailto:ada@example.com',
+    `ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${me}`,
+    ...(options.method === 'CANCEL' ? ['STATUS:CANCELLED'] : []),
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+}
+
+function message(subject: string, id: string, method: string, calendar: string) {
+  return [
+    'From: Ada Organizer <ada@example.com>',
+    `To: ${me}`,
+    `Subject: ${subject}`,
+    `Message-ID: <${id}@example.com>`,
+    'Date: Sat, 01 Dec 2029 12:00:00 +0000',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/alternative; boundary="alt"',
+    '',
+    '--alt',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'You are invited to Trail planning.',
+    '--alt',
+    `Content-Type: text/calendar; charset=utf-8; method=${method}`,
+    '',
+    calendar,
+    '--alt--',
+    '',
+  ].join('\r\n');
+}
+
+async function deliver(context: BrowserContext, origin: string, fakeMail: FakeMailServer, accountID: string, subject: string, raw: string) {
+  await fakeMail.deliverMessage({ subject, body: '', raw });
+  await post(context, origin, `/mail/accounts/${accountID}/sync`);
+  await expect
+    .poll(async () => {
+      const response = await context.request.get(origin + '/api/v1/mail/messages');
+      const body = (await response.json()) as { items?: { subject: string }[] };
+      return (body.items ?? []).map((item) => item.subject);
+    })
+    .toContain(subject);
+}
+
+async function open(page: Page, subject: string) {
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: new RegExp(subject) }).first().click();
+  return page.getByTestId('mail-reading-pane').getByTestId('mail-invite-card');
+}
+
+async function setTimezone(context: BrowserContext, origin: string, zone: string) {
+  const url = origin + '/api/v1/me/preferences';
+  const current = await context.request.get(url);
+  await expect(current).toBeOK();
+  await expect(await context.request.patch(url, {
+    headers: { Origin: origin, 'If-Match': current.headers().etag ?? '*' },
+    data: { calendar_timezone: zone },
+  })).toBeOK();
+}
+
+test('answers an emailed invitation, then applies the organizer\'s update and cancellation', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await setTimezone(context, origin, 'America/New_York');
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  const work = await post<components['schemas']['CalendarResource']>(context, origin, '/calendars', { name: 'Work' });
+  await post(context, origin, '/calendar/events', {
+    calendar_id: work.id,
+    icalendar: ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Test//EN', 'BEGIN:VEVENT', 'UID:standup@example.test',
+      'DTSTAMP:20290101T000000Z', 'DTSTART:20300115T153000Z', 'DTEND:20300115T160000Z', 'SUMMARY:Standup',
+      'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'),
+  });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, {
+    name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge',
+  });
+  await deliver(context, origin, fakeMail, account.id, 'Invitation: Trail planning', message('Invitation: Trail planning', 'invite-1', 'REQUEST',
+    invite({ method: 'REQUEST', sequence: 0, start: '20300115T150000Z', end: '20300115T160000Z', location: 'Ranger station' })));
+
+  await page.goto('/mail');
+  const card = await open(page, 'Invitation: Trail planning');
+  await expect(card.getByRole('heading', { name: 'Trail planning' })).toBeVisible();
+  // 15:00 UTC in January is 10 AM in New York.
+  await expect(card).toContainText('Jan 15, 2030 · 10:00 AM – 11:00 AM');
+  await expect(card).toContainText('Ranger station');
+  await expect(card).toContainText('Ada Organizer <ada@example.com>');
+  await expect(card).toContainText('Clashes with Standup');
+
+  const saveTo = card.getByRole('combobox', { name: 'Save to' });
+  await expect(saveTo).toHaveValue(/.+/);
+  await saveTo.selectOption({ label: 'Work' });
+  await card.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(card.getByRole('button', { name: 'Accept', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(card).toContainText('In your Calendar.');
+  await expect(saveTo).toHaveCount(0);
+
+  // The reply goes to Ada from the account that got the invitation.
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.to).toEqual(['ada@example.com']);
+  expect(sent!.from).toBe(me);
+  expect(sent!.data).toContain('METHOD:REPLY');
+  // The calendar part is quoted-printable, so = is written =3D.
+  expect(sent!.data).toMatch(/PARTSTAT=(3D)?ACCEPTED[^\r\n]*:mailto:alice@example\.test/);
+
+  // The choice is remembered.
+  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
+  expect((await prefs.json()).mail_invite_calendar_id).toBe(work.id);
+
+  // Ada moves the meeting: the card shows what changed and applies it.
+  await deliver(context, origin, fakeMail, account.id, 'Updated invitation: Trail planning', message('Updated invitation: Trail planning', 'invite-2', 'REQUEST',
+    invite({ method: 'REQUEST', sequence: 1, start: '20300115T180000Z', end: '20300115T190000Z', location: 'Trailhead' })));
+  const update = await open(page, 'Updated invitation: Trail planning');
+  await expect(update).toContainText('Updated invitation');
+  const changes = update.getByRole('list', { name: 'What changed' });
+  await expect(changes).toContainText('Ranger station');
+  await expect(changes).toContainText('Trailhead');
+  await update.getByRole('button', { name: 'Update event', exact: true }).click();
+  await expect(update.getByRole('button', { name: 'Update event', exact: true })).toHaveCount(0);
+  await expect(update).toContainText('In your Calendar.');
+  await expect(update).toContainText('Jan 15, 2030 · 1:00 PM – 2:00 PM');
+
+  // Ada cancels it: the card offers to remove it.
+  await deliver(context, origin, fakeMail, account.id, 'Cancelled: Trail planning', message('Cancelled: Trail planning', 'invite-3', 'CANCEL',
+    invite({ method: 'CANCEL', sequence: 2, start: '20300115T180000Z', end: '20300115T190000Z', location: 'Trailhead' })));
+  const cancel = await open(page, 'Cancelled: Trail planning');
+  await expect(cancel).toContainText('Cancelled event');
+  await cancel.getByRole('button', { name: 'Remove from Calendar', exact: true }).click();
+  await expect(cancel.getByRole('button', { name: 'Remove from Calendar', exact: true })).toHaveCount(0);
+  await expect.poll(async () => {
+    const response = await context.request.get(origin + '/api/v1/calendar/events');
+    const body = (await response.json()) as { items?: { summary?: string }[] };
+    return (body.items ?? []).map((item) => item.summary);
+  }).not.toContain('Trail planning');
+});
+
+test('explains why an invitation cannot be answered when the account cannot send', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  await post(context, origin, '/calendars', { name: 'Personal' });
+  const account = await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+  await deliver(context, origin, fakeMail, account.id, 'Invitation: Trail planning', message('Invitation: Trail planning', 'invite-1', 'REQUEST',
+    invite({ method: 'REQUEST', sequence: 0, start: '20300115T150000Z', end: '20300115T160000Z', location: 'Ranger station' })));
+
+  await page.goto('/mail');
+  const card = await open(page, 'Invitation: Trail planning');
+  await expect(card.getByRole('heading', { name: 'Trail planning' })).toBeVisible();
+  const accept = card.getByRole('button', { name: 'Accept', exact: true });
+  await expect(accept).toHaveAttribute('aria-disabled', 'true');
+  await expect(card).toContainText(`Set up sending for ${me} in Mail settings to answer invitations.`);
+  expect(await fakeMail.smtpMessages()).toEqual([]);
+});
