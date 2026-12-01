@@ -409,6 +409,21 @@ type fetchedBody struct {
 // messages in one transaction. The blobs stay held until the returned done
 // runs, which then trims the cache; on error it is nil and nothing is held.
 func (s *Service) storeFetchedBodies(ctx context.Context, workspaceID, accountID, folderID string, bodies []fetchedBody) (done func(), err error) {
+	release, err := s.storeFetchedBodiesHeld(ctx, workspaceID, accountID, folderID, bodies)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		release()
+		s.enforceCacheLimitLogged(ctx, workspaceID)
+	}, nil
+}
+
+// storeFetchedBodiesHeld writes bodies to the blob store and onto their
+// messages in one transaction without trimming the cache yet. Callers that
+// store many bodies in a batch release the holds and call
+// enforceCacheLimitLogged once after releasing their IMAP connection.
+func (s *Service) storeFetchedBodiesHeld(ctx context.Context, workspaceID, accountID, folderID string, bodies []fetchedBody) (release func(), err error) {
 	if len(bodies) == 0 {
 		return func() {}, nil
 	}
@@ -505,10 +520,9 @@ func (s *Service) storeFetchedBodies(ctx context.Context, workspaceID, accountID
 		s.syncSvc.NotifyChange(change)
 	}
 	return func() {
-		for _, release := range held {
-			release()
+		for _, r := range held {
+			r()
 		}
-		s.enforceCacheLimitLogged(ctx, workspaceID)
 	}, nil
 }
 

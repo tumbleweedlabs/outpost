@@ -277,7 +277,9 @@ func (s *Service) removeStrayBlob(ctx context.Context, bs *BlobStore, workspaceI
 // enforceCacheLimitLogged trims the cache and logs, rather than returns, a
 // failure: the body that triggered it is already stored.
 func (s *Service) enforceCacheLimitLogged(ctx context.Context, workspaceID string) {
-	if err := s.enforceCacheLimit(context.WithoutCancel(ctx), workspaceID); err != nil {
+	trimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.enforceCacheLimit(trimCtx, workspaceID); err != nil {
 		s.logger.Warn("mail cache limit not enforced", "workspace_id", workspaceID, "error", err)
 	}
 }

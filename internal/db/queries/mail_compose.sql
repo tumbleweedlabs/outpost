@@ -1,11 +1,13 @@
 -- name: CreateMailDraft :one
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    in_reply_to, references_json, version, created_at, updated_at
+    in_reply_to, references_json, source_message_id, source_kind, quote_html,
+    version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
-    sqlc.arg(in_reply_to), sqlc.arg(references_json), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(source_message_id), sqlc.arg(source_kind),
+    sqlc.arg(quote_html), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
 
@@ -15,11 +17,13 @@ RETURNING *;
 -- version's ETag can't overwrite, discard or resend it.
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    in_reply_to, references_json, version, created_at, updated_at
+    in_reply_to, references_json, source_message_id, source_kind, quote_html,
+    version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
-    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(source_message_id), sqlc.arg(source_kind),
+    sqlc.arg(quote_html), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
 
@@ -43,6 +47,7 @@ SET mail_account_id = sqlc.arg(mail_account_id),
     bcc_json = sqlc.arg(bcc_json),
     subject = sqlc.arg(subject),
     body_html = sqlc.arg(body_html),
+    quote_html = sqlc.arg(quote_html),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id)
