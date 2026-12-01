@@ -72,16 +72,21 @@ func serveAttachmentsZip(w http.ResponseWriter, r *http.Request, deps RouteDeps)
 		writeRawProblem(w, err)
 		return
 	}
-	archive, err := svc.OpenAttachmentsArchive(ctx, principal.WorkspaceID, chi.URLParam(r, "id"))
+	messageID := chi.URLParam(r, "id")
+	if r.URL.Query().Get("check") == "true" {
+		if err := svc.CheckAttachmentsArchive(ctx, principal.WorkspaceID, messageID); err != nil {
+			writeRawProblem(w, mapAttachmentError(ctx, deps, err))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	archive, err := svc.OpenAttachmentsArchive(ctx, principal.WorkspaceID, messageID)
 	if err != nil {
 		writeRawProblem(w, mapAttachmentError(ctx, deps, err))
 		return
 	}
 	defer func() { _ = archive.Close() }()
-	if r.URL.Query().Get("check") == "true" {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": archive.Name})
 	if disposition == "" {
 		disposition = `attachment; filename="attachments.zip"`
@@ -116,7 +121,7 @@ func documentAttachmentsZipRoute(api huma.API) {
 		"Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, " +
 		"and with (2), (3) and so on added to names that would collide. " +
 		"When the message body is not stored on the Instance it is downloaded first, without marking the message read. " +
-		"With check=true it answers 204 once the archive is ready, without sending it. Returns 404 when the message has no attachments."
+		"With check=true it answers 204 once the message body is stored and has attachments, without building the archive. Returns 404 when the message has no attachments."
 	op.Errors = nil
 	op.MaxBodyBytes = 0
 	op.Parameters = []*huma.Param{
@@ -133,7 +138,7 @@ func documentAttachmentsZipRoute(api huma.API) {
 		}, Content: map[string]*huma.MediaType{"application/zip": {Schema: &huma.Schema{Type: huma.TypeString, Format: "binary"}}}},
 		"204": {Description: "check=true: the archive is ready."},
 	}
-	for _, status := range []int{401, 404, 500, 503} {
+	for _, status := range []int{401, 404, 422, 500, 503} {
 		op.Responses[strconv.Itoa(status)] = &huma.Response{Description: http.StatusText(status), Content: problem}
 	}
 	api.OpenAPI().AddOperation(&op)

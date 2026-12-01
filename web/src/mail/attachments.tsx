@@ -37,8 +37,12 @@ function mailLightboxSource(userID: string, messageID: string): LightboxSource {
   };
 }
 
+// Senders often label files application/octet-stream, so the name counts too.
 const previewExtensions = new Set([
   'csv', 'tsv', 'txt', 'md', 'log', 'json', 'xml', 'yaml', 'yml', 'ics', 'vcf', 'pdf',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'heic', 'heif', 'tif', 'tiff', 'svg',
+  'mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac',
+  'mp4', 'm4v', 'mov', 'webm', 'ogv',
 ]);
 
 function extension(name: string) {

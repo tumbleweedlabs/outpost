@@ -180,14 +180,31 @@ func copyMIMEPart(src io.Reader, partID string, dst io.Writer) (bool, error) {
 		if index != want {
 			continue
 		}
-		if _, err := io.Copy(dst, io.LimitReader(p.Body, maxBlobDecompressedBytes)); err != nil {
-			if errors.Is(err, ErrBlobCorrupt) {
-				return false, err
-			}
-			return false, fmt.Errorf("decode mail part: %w", err)
+		if err := copyPartBody(dst, p.Body); err != nil {
+			return false, err
 		}
 		return true, nil
 	}
+}
+
+// errPartTooLarge is returned for a part that decodes to more than
+// maxBlobDecompressedBytes, rather than sending it cut short.
+var errPartTooLarge = errors.New("mail: decoded part is too large")
+
+// copyPartBody copies one decoded part, failing rather than truncating
+// when it is larger than maxBlobDecompressedBytes.
+func copyPartBody(dst io.Writer, body io.Reader) error {
+	n, err := io.Copy(dst, io.LimitReader(body, maxBlobDecompressedBytes+1))
+	if err != nil {
+		if errors.Is(err, ErrBlobCorrupt) {
+			return err
+		}
+		return fmt.Errorf("decode mail part: %w", err)
+	}
+	if n > maxBlobDecompressedBytes {
+		return errPartTooLarge
+	}
+	return nil
 }
 
 // partTempFile creates a private temporary file for a decoded part, under

@@ -26501,7 +26501,7 @@
     },
     "/api/v1/mail/messages/{id}/attachments.zip": {
       "get": {
-        "description": "Streams a .zip of every attachment the message's attachments list names, decoded. Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, and with (2), (3) and so on added to names that would collide. When the message body is not stored on the Instance it is downloaded first, without marking the message read. With check=true it answers 204 once the archive is ready, without sending it. Returns 404 when the message has no attachments.",
+        "description": "Streams a .zip of every attachment the message's attachments list names, decoded. Entry names are the attachments' file names without any folder, with characters file systems refuse replaced, and with (2), (3) and so on added to names that would collide. When the message body is not stored on the Instance it is downloaded first, without marking the message read. With check=true it answers 204 once the message body is stored and has attachments, without building the archive. Returns 404 when the message has no attachments.",
         "operationId": "getMailMessageAttachmentsZip",
         "parameters": [
           {
@@ -26583,6 +26583,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
           },
           "500": {
             "content": {
