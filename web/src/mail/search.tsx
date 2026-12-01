@@ -6,6 +6,7 @@ import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
 import { RowCheckbox, type RowSelection } from './triage';
+import { MailRemoteSearch } from './remote-search';
 import './search.css';
 
 export type MailSearchHit = components['schemas']['MailSearchHit'];
@@ -79,6 +80,7 @@ export function useMailSearch(userID: string, query: string) {
   return {
     active: q !== '',
     ready,
+    query: settled,
     hits,
     total: ready ? results.data?.pages[0]?.total_count : undefined,
     results,
@@ -170,61 +172,64 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
   if (results.isError) {
     return <div className="mail-list-empty" role="alert"><p>Could not search Email.</p></div>;
   }
-  if (hits.length === 0) {
-    return <div className="mail-list-empty" role="status"><p>No messages match this search.</p></div>;
-  }
   return (
     <div className="mail-message-list-scroll" data-testid="mail-search-results">
-      <p className="mail-search-count" role="status">
-        {total === 1 ? '1 matching message' : `${total ?? hits.length} matching messages`}
-      </p>
-      <ul className="mail-message-list" role="list">
-        {hits.map((hit) => (
-          <li
-            key={hit.id}
-            className={checked ? 'mail-row-item' : undefined}
-            data-row-id={hit.id}
-            data-selected={checked?.has(hit.id) ? 'true' : undefined}
-          >
-            {checked && (
-              <RowCheckbox
-                checked={checked.has(hit.id)}
-                label={`Select ${hit.subject || '(No subject)'}`}
-                onToggle={(range) => checked.toggle(hit.id, range)}
-              />
-            )}
-            <button
-              type="button"
-              className="mail-message-row"
-              data-message-id={hit.id}
-              data-unread={hit.is_read ? 'false' : 'true'}
-              aria-current={selectedID === hit.id ? 'true' : undefined}
-              onClick={() => onSelect(hit.id)}
+      {hits.length === 0
+        ? <div className="mail-list-empty" role="status"><p>No messages match this search.</p></div>
+        : (
+          <p className="mail-search-count" role="status">
+            {total === 1 ? '1 matching message' : `${total ?? hits.length} matching messages`}
+          </p>
+        )}
+      {hits.length > 0 && (
+        <ul className="mail-message-list" role="list">
+          {hits.map((hit) => (
+            <li
+              key={hit.id}
+              className={checked ? 'mail-row-item' : undefined}
+              data-row-id={hit.id}
+              data-selected={checked?.has(hit.id) ? 'true' : undefined}
             >
-              <span className="mail-row-top">
-                <span className="mail-row-sender">
-                  <span className="mail-unread-dot" aria-hidden="true" />
-                  <bdi>{senderLabel(hit)}</bdi>
+              {checked && (
+                <RowCheckbox
+                  checked={checked.has(hit.id)}
+                  label={`Select ${hit.subject || '(No subject)'}`}
+                  onToggle={(range) => checked.toggle(hit.id, range)}
+                />
+              )}
+              <button
+                type="button"
+                className="mail-message-row"
+                data-message-id={hit.id}
+                data-unread={hit.is_read ? 'false' : 'true'}
+                aria-current={selectedID === hit.id ? 'true' : undefined}
+                onClick={() => onSelect(hit.id)}
+              >
+                <span className="mail-row-top">
+                  <span className="mail-row-sender">
+                    <span className="mail-unread-dot" aria-hidden="true" />
+                    <bdi>{senderLabel(hit)}</bdi>
+                  </span>
+                  <span className="mail-row-meta">
+                    {hit.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
+                    {hit.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
+                    <time dateTime={hit.received_at}>{shortDate(hit.received_at)}</time>
+                  </span>
                 </span>
-                <span className="mail-row-meta">
-                  {hit.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
-                  {hit.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
-                  <time dateTime={hit.received_at}>{shortDate(hit.received_at)}</time>
+                <span className="mail-row-subject">
+                  {hit.subject_highlight.text
+                    ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
+                    : '(No subject)'}
                 </span>
-              </span>
-              <span className="mail-row-subject">
-                {hit.subject_highlight.text
-                  ? <bdi><HighlightedTextView value={hit.subject_highlight} /></bdi>
-                  : '(No subject)'}
-              </span>
-              {hit.excerpt
-                ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
-                : hit.snippet && <span className="mail-row-snippet">{hit.snippet}</span>}
-              {hit.folder_name && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
-            </button>
-          </li>
-        ))}
-      </ul>
+                {hit.excerpt
+                  ? <span className="mail-row-snippet"><bdi><HighlightedTextView value={hit.excerpt} /></bdi></span>
+                  : hit.snippet && <span className="mail-row-snippet">{hit.snippet}</span>}
+                {hit.folder_name && <span className="mail-search-folder"><bdi>{hit.folder_name}</bdi></span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {results.hasNextPage && (
         <div className="mail-load-more">
           <button
@@ -237,6 +242,10 @@ export function MailSearchResults({ search, selectedID, checked, onSelect }: {
           </button>
         </div>
       )}
+      {/* Always last and always mounted here, so its summary stays put when
+          the search finds messages and the empty state becomes a list. Keyed
+          by the query, so a new search starts with a fresh button. */}
+      <MailRemoteSearch key={search.query} query={search.query} onFound={() => void results.refetch()} />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
+import { ComposeLink } from '../mail/people/compose-link';
 import { newIdempotencyKey } from '../notes/api';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
@@ -62,11 +63,11 @@ function displayName(contact: Summary) {
     contact.organization;
 }
 
-function ContactEmail({ value }: { value: string }) {
+// ContactEmail opens the Outpost composer addressed to the Contact.
+function ContactEmail({ value, name }: { value: string; name: string }) {
   const address = value.trim();
   if (!address.includes('@') || /[\u0000-\u001f\u007f]/.test(address)) return value;
-  const recipient = encodeURIComponent(address).replaceAll('%40', '@');
-  return <a className="contact-email" href={`mailto:${recipient}`}>{value}</a>;
+  return <ComposeLink className="compose-link contact-email" address={address} name={name}>{value}</ComposeLink>;
 }
 
 export function ContactsPage({ userID, contactID, onSelectContact, query, onQueryChange }: {
@@ -456,7 +457,7 @@ export function ContactsPage({ userID, contactID, onSelectContact, query, onQuer
                   <div key={d.line}><dt>{detailName(d)} {d.label && '· ' + d.label}</dt>
                     <dd>{d.address
                       ? addressFields.map(([field]) => d.address?.[field]).filter(Boolean).join('\n')
-                      : d.kind === 'EMAIL' ? <ContactEmail value={d.value} /> : d.value}</dd></div>
+                      : d.kind === 'EMAIL' ? <ContactEmail value={d.value} name={displayName(card)} /> : d.value}</dd></div>
                 ))}</dl>
                 {mode === 'delete' ? (
                   <>

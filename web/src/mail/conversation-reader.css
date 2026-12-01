@@ -80,3 +80,11 @@
     @apply grid min-w-0 gap-4 p-4;
   }
 }
+
+@layer components.mail {
+  /* Why Reply, Reply all and Forward are off. */
+  .mail-reply-note {
+    @apply text-xs;
+    color: var(--text-muted);
+  }
+}

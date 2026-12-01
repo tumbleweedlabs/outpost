@@ -33,7 +33,12 @@ test('creates, reads, edits and deletes a local Contact', async ({ page }) => {
   await page.getByRole('button', { name: 'Save Contact' }).click();
   await expect(page.getByRole('heading', { name: 'Augusta Ada Lovelace' })).toBeVisible();
   await expect(page.getByText('Email · Personal')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'ada&friends@example.test' })).toHaveAttribute('href', 'mailto:ada%26friends@example.test');
+  // The address opens Outpost's composer, not another mail app.
+  await page.getByRole('button', { name: 'ada&friends@example.test', exact: true }).click();
+  const compose = page.getByTestId('compose-sheet');
+  await expect(compose.getByRole('list', { name: 'To recipients' })).toContainText('ada&friends@example.test');
+  await compose.getByRole('button', { name: 'Discard draft' }).click();
+  await expect(compose).toHaveCount(0);
   await expect(page.getByText('1 Main St Suite 2 Springfield')).toBeVisible();
   const viewVCard = page.getByRole('button', { name: 'View raw vCard' });
   await viewVCard.click();
@@ -545,8 +550,8 @@ test('merges selected Contacts only after choosing a survivor and confirming', a
   await dialog.getByLabel('Contact to keep').selectOption({ label: 'Ada Lovelace' });
   await confirm.click();
   await expect(page.getByRole('heading', { name: 'Ada Lovelace' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'ada@home.test' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'ada@work.test' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'ada@home.test', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'ada@work.test', exact: true })).toBeVisible();
   await expect(page.getByText('+15550100')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ada Copy', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Edit Contact' }).click();

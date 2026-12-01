@@ -21,6 +21,9 @@ export type ShortcutActionId =
   | 'drive.hiddenFiles'
   | 'drive.details'
   | 'email.compose'
+  | 'email.reply'
+  | 'email.replyAll'
+  | 'email.forward'
   | 'mail.next'
   | 'mail.previous'
   | 'mail.archive'
@@ -102,6 +105,9 @@ export const shortcuts: readonly ShortcutDefinition[] = [
   { id: 'drive.hiddenFiles', label: 'Toggle hidden files', scope: 'Drive', description: 'Show or hide dotfiles in Drive', binding: 'mod+.' },
   { id: 'drive.details', label: 'Toggle Details', scope: 'Drive', description: 'Show or hide the Drive item inspector', binding: 'i' },
   { id: 'email.compose', label: 'Compose', scope: 'Email', description: 'Write a new message', binding: 'c' },
+  { id: 'email.reply', label: 'Reply', scope: 'Email', description: 'Reply to the open conversation', binding: 'r' },
+  { id: 'email.replyAll', label: 'Reply all', scope: 'Email', description: 'Reply to everyone in the open conversation', binding: 'a' },
+  { id: 'email.forward', label: 'Forward', scope: 'Email', description: 'Forward the open conversation’s newest message', binding: 'f' },
   { id: 'mail.next', label: 'Next message', scope: 'Email', description: 'Open the next message in the list', binding: 'j' },
   { id: 'mail.previous', label: 'Previous message', scope: 'Email', description: 'Open the previous message in the list', binding: 'k' },
   { id: 'mail.archive', label: 'Archive', scope: 'Email', description: 'Archive the open or checked messages', binding: 'e' },

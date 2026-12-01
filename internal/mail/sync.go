@@ -771,6 +771,21 @@ func (s *Service) commitMessageBatch(
 		if err != nil {
 			return err
 		}
+		if !uidValidityChanged {
+			folder, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
+				WorkspaceID: workspaceID,
+				ID:          folderID,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if folder.Uidvalidity != 0 && folder.Uidvalidity != batch[0].uidValidity {
+				return nil
+			}
+		}
 
 		stored := make([]string, 0, len(batch))
 		for _, m := range batch {
