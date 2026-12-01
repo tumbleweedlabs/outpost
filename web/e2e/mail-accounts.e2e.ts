@@ -23,7 +23,7 @@ test('picks provider presets, warns on Advanced TLS pinned cert, connects via Lo
   await expect(form.getByLabel('SMTP host')).toHaveValue('smtp.gmail.com');
   await expect(form.getByLabel('SMTP port')).toHaveValue('465');
   await expect(form.getByLabel(/Provider saves sent mail automatically/)).toBeChecked();
-  await expect(guide).toContainText('OAuth sign-in');
+  await expect(guide).toContainText('Sign in with Google');
 
   // Picking Microsoft 365 fills Office 365 servers (STARTTLS 587 for SMTP) and saves-sent-mail.
   await picker.getByRole('radio', { name: /^Microsoft 365/ }).check();
@@ -31,7 +31,7 @@ test('picks provider presets, warns on Advanced TLS pinned cert, connects via Lo
   await expect(form.getByLabel('SMTP host')).toHaveValue('smtp.office365.com');
   await expect(form.getByLabel('SMTP port')).toHaveValue('587');
   await expect(form.getByLabel(/Provider saves sent mail automatically/)).toBeChecked();
-  await expect(guide).toContainText('OAuth sign-in');
+  await expect(guide).toContainText('Sign in with Microsoft');
 
   // Picking Fastmail fills Fastmail servers, saves-sent-mail, and app-password guidance.
   await picker.getByRole('radio', { name: /^Fastmail/ }).check();

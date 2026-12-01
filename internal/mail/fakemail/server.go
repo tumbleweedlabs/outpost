@@ -98,6 +98,9 @@ type Options struct {
 	// POP3DisableTOP makes the POP3 server answer TOP with -ERR, as a
 	// server without the optional TOP command does.
 	POP3DisableTOP bool
+	// OAuthMechanisms are the OAuth sign-ins (MechOAuthBearer, MechXOAuth2)
+	// offered over IMAP and SMTP beside passwords. See oauth.go.
+	OAuthMechanisms []string
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -133,6 +136,9 @@ type Server struct {
 
 	smtp smtpState
 	pop3 pop3State
+
+	saslMu     sync.Mutex
+	saslErrors []string
 }
 
 // Account is one mailbox user on a Server, with helpers for seeding mailboxes
@@ -875,6 +881,11 @@ func (s *serverSession) Login(username, password string) error {
 		}
 		password = memPassword
 	}
+	return s.signIn(username, password)
+}
+
+// signIn signs the in-memory backend in with its own password.
+func (s *serverSession) signIn(username, password string) error {
 	if err := s.inner.Login(username, password); err != nil {
 		return err
 	}

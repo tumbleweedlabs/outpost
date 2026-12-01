@@ -18,6 +18,9 @@ type authState struct {
 	failure     *imap.Error
 	attempts    int
 	smtpTries   int
+	// accessToken is the one OAuth access token accepted (oauth.go).
+	accessToken string
+	tokensSeen  []string
 }
 
 // SetPassword changes the password the account accepts over IMAP and SMTP, as

@@ -201,9 +201,14 @@ type smtpSession struct {
 	to       []string
 }
 
-func (s *smtpSession) AuthMechanisms() []string { return []string{sasl.Plain} }
+func (s *smtpSession) AuthMechanisms() []string {
+	return append([]string{sasl.Plain}, s.server.opts.OAuthMechanisms...)
+}
 
 func (s *smtpSession) Auth(mech string) (sasl.Server, error) {
+	if s.server.offersOAuth(mech) {
+		return s.oauth(mech), nil
+	}
 	if mech != sasl.Plain {
 		return nil, smtp.ErrAuthUnknownMechanism
 	}
