@@ -28,6 +28,9 @@ const evictionPageSize = 64
 type blobCache struct {
 	mu    sync.Mutex
 	holds map[blobKey]int
+	// reapOnRelease marks held blobs that removeStrayBlob skipped. Releasing
+	// the last hold deletes the file unless its row exists by then.
+	reapOnRelease map[blobKey]bool
 	// pending marks Workspaces whose last trim skipped a held blob. The trim
 	// runs again when a hold on one of their blobs is released.
 	pending map[string]bool
@@ -69,14 +72,24 @@ func (s *Service) holdBlob(workspaceID, sha string) (release func()) {
 		once.Do(func() {
 			c.mu.Lock()
 			retrim := false
+			reap := false
 			if c.holds[k] <= 1 {
 				delete(c.holds, k)
 				retrim = c.pending[workspaceID]
 				delete(c.pending, workspaceID)
+				if c.reapOnRelease[k] {
+					delete(c.reapOnRelease, k)
+					reap = true
+				}
 			} else {
 				c.holds[k]--
 			}
 			c.mu.Unlock()
+			if reap {
+				if bs, err := s.BlobStore(); err == nil {
+					_ = s.removeStrayBlob(context.Background(), bs, workspaceID, sha)
+				}
+			}
 			if retrim {
 				// A trim skipped a held blob; now one is free, trim again.
 				s.enforceCacheLimitLogged(context.Background(), workspaceID)
@@ -256,12 +269,18 @@ func (s *Service) sweepStrayBlobsOnce(ctx context.Context, bs *BlobStore, worksp
 // removeStrayBlob deletes one blob file unless a writer holds it or its row
 // was committed since the sweep listed the rows. Writers hold a blob from
 // before its file is written until its row commits, so under the lock an
-// unheld blob with no row is not being written.
+// unheld blob with no row is not being written. A held blob is checked again
+// when its last hold is released.
 func (s *Service) removeStrayBlob(ctx context.Context, bs *BlobStore, workspaceID, sha string) error {
 	c := &s.cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.holds[blobKey{workspaceID, sha}] > 0 {
+	k := blobKey{workspaceID, sha}
+	if c.holds[k] > 0 {
+		if c.reapOnRelease == nil {
+			c.reapOnRelease = make(map[blobKey]bool)
+		}
+		c.reapOnRelease[k] = true
 		return nil
 	}
 	_, err := s.store.Queries().GetMailBlob(ctx, sqlcgen.GetMailBlobParams{WorkspaceID: workspaceID, Sha256: sha})
@@ -272,6 +291,33 @@ func (s *Service) removeStrayBlob(ctx context.Context, bs *BlobStore, workspaceI
 		return err
 	}
 	return bs.Delete(workspaceID, sha)
+}
+
+// clearWorkspaceBlobCache removes a deleted Workspace's on-disk blob directory
+// and clears its in-memory cache tracking state.
+func (s *Service) clearWorkspaceBlobCache(bs *BlobStore, workspaceID string) {
+	c := &s.cache
+	c.mu.Lock()
+	delete(c.pending, workspaceID)
+	delete(c.swept, workspaceID)
+	for k := range c.reapOnRelease {
+		if k.workspaceID == workspaceID {
+			delete(c.reapOnRelease, k)
+		}
+	}
+	for k := range c.holds {
+		if k.workspaceID == workspaceID {
+			if c.reapOnRelease == nil {
+				c.reapOnRelease = make(map[blobKey]bool)
+			}
+			c.reapOnRelease[k] = true
+		}
+	}
+	err := bs.DeleteWorkspace(workspaceID)
+	c.mu.Unlock()
+	if err != nil {
+		s.logger.Warn("mail: could not delete Workspace blob cache", "workspace_id", workspaceID, "error", err)
+	}
 }
 
 // enforceCacheLimitLogged trims the cache and logs, rather than returns, a

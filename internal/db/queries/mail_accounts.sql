@@ -45,11 +45,13 @@ SET name = sqlc.arg(name),
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
 RETURNING *;
 
--- name: ClearUnreadableMailCredentials :exec
+-- name: ClearUnreadableMailCredentials :execrows
 UPDATE mail_accounts
 SET credential_cipher = '',
+    credential_generation = credential_generation + 1,
     state = 'reauthorization_required',
     last_error = 'The saved credentials could not be recovered. Reconnect this Mail Account to resume sync.',
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
-WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id));
+WHERE workspace_id IN (SELECT id FROM workspaces WHERE user_id = sqlc.arg(user_id))
+  AND (credential_cipher <> '' OR state <> 'reauthorization_required');

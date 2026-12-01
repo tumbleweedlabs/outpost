@@ -261,7 +261,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	}
 	// Wait behind sync and flag write-back for the account's one command
 	// connection.
-	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
+	ctx, releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -21,6 +21,7 @@ import {
   useMailOAuthApplications,
 } from './mail-oauth';
 import { MailReconnect } from './mail-reconnect';
+import { MailRemoveAccount } from './mail-remove';
 import { MailRemoteImageSenders } from './mail-remote-images';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import './settings.css';
@@ -296,6 +297,9 @@ export function MailSettings({ userID }: { userID: string }) {
                     setEditingID(null);
                     setNotice(`Saved changes to ${updated.name}.`);
                   }}
+                  onRemoved={(removed) =>
+                    setNotice(`Removed ${removed.name} from Outpost. Your mailbox at the provider was not changed.`)
+                  }
                 />
               </li>
             ))}
@@ -324,6 +328,7 @@ function MailAccountCard({
   onEdit,
   onCancel,
   onSaved,
+  onRemoved,
 }: {
   userID: string;
   account: MailAccount;
@@ -332,6 +337,7 @@ function MailAccountCard({
   onEdit: () => void;
   onCancel: () => void;
   onSaved: (updated: MailAccount) => void;
+  onRemoved: (removed: MailAccount) => void;
 }) {
   const client = useQueryClient();
   const action = useAction();
@@ -445,6 +451,7 @@ function MailAccountCard({
       {!editing && <MailAllInboxesSwitch userID={userID} account={account} />}
       {!editing && <MailPlainTextDefault userID={userID} account={account} />}
       {!editing && <MailIdentities userID={userID} account={account} />}
+      {!editing && <MailRemoveAccount userID={userID} account={account} onRemoved={onRemoved} />}
 
       {editing && (
         <form

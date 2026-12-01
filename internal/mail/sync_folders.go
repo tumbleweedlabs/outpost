@@ -300,6 +300,16 @@ func (s *Service) storeListedFolders(
 	var changes []wsync.Change
 	var folders []sqlcgen.MailFolder
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+			WorkspaceID: acct.WorkspaceID,
+			ID:          acct.ID,
+		})
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && fresh.UserStatus != "active") {
+			return ErrAccountNotFound
+		}
+		if err != nil {
+			return err
+		}
 		changes = changes[:0]
 		touched := make(map[string]bool)
 		listedNames := make(map[string]bool, len(listed))

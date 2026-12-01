@@ -268,7 +268,7 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	// that held the slot is seen.
 	var res IMAPTestResult
 	var cfg IMAPConnectConfig
-	err := s.withCommandSlot(ctx, accountID, func() error {
+	err := s.withAccountCommandSlot(ctx, workspaceID, accountID, func(ctx context.Context) error {
 		var err error
 		if cfg, err = s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID); err != nil {
 			return err
@@ -293,7 +293,12 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	if err != nil {
 		return IMAPTestResult{}, err
 	}
-	smtpRes, err := s.TestSMTPConnection(ctx, smtpCfg)
+	var smtpRes SMTPTestResult
+	err = s.withAccountOp(ctx, workspaceID, accountID, func(ctx context.Context) error {
+		var err error
+		smtpRes, err = s.TestSMTPConnection(ctx, smtpCfg)
+		return err
+	})
 	if isPermanentSignInRejection(err) {
 		s.pauseAccountForSignIn(ctx, workspaceID, accountID, smtpCfg.sealedCipher(), ErrSMTPAuthFailed.Error())
 	}
