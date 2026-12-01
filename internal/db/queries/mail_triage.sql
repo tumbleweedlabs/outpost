@@ -1,0 +1,70 @@
+-- name: ListMailTriageMessagesByIDs :many
+-- Messages a triage action names, with the role of the folder each is in.
+SELECT sqlc.embed(m), f.role AS folder_role
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = sqlc.arg(workspace_id)
+  AND m.id IN (sqlc.slice(ids));
+
+-- name: ListMailTriageMessagesByThreads :many
+-- Every message in the named conversations, newest first, with the role of
+-- the folder each is in.
+SELECT sqlc.embed(m), f.role AS folder_role
+FROM mail_messages m
+JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
+WHERE m.workspace_id = sqlc.arg(workspace_id)
+  AND m.thread_id IN (sqlc.slice(thread_ids))
+ORDER BY m.received_at DESC, m.id DESC;
+
+-- name: NextMailPlaceholderUID :one
+-- The lowest placeholder UID in a folder. A message moved in Outpost waits
+-- under a negative UID and UIDVALIDITY 0 until the server names its new UID.
+SELECT CAST(COALESCE(MIN(uid), 0) AS INTEGER) AS min_uid
+FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity = 0;
+
+-- name: SetMailMessageLocation :execrows
+-- Moves a message row to a new folder position, only if it is still where the
+-- caller last saw it.
+UPDATE mail_messages
+SET folder_id = sqlc.arg(folder_id),
+    uidvalidity = sqlc.arg(uidvalidity),
+    uid = sqlc.arg(uid),
+    version = version + 1,
+    updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+  AND folder_id = sqlc.arg(from_folder_id)
+  AND uidvalidity = sqlc.arg(from_uidvalidity)
+  AND uid = sqlc.arg(from_uid);
+
+-- name: GetMailMessageIDAt :one
+SELECT id
+FROM mail_messages
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity = sqlc.arg(uidvalidity)
+  AND uid = sqlc.arg(uid);
+
+-- name: UpdateMailMessageLocalFlags :one
+-- Commits a flag change the User made in Outpost.
+UPDATE mail_messages
+SET flags_json = sqlc.arg(flags_json),
+    is_read = sqlc.arg(is_read),
+    is_flagged = sqlc.arg(is_flagged),
+    version = version + 1,
+    updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+RETURNING *;
+
+-- name: ListPendingMailFlagWrites :many
+-- Flag write-backs still waiting to reach the server; sync leaves those
+-- messages' local flags alone.
+SELECT CAST(COALESCE(dedupe_key, '') AS TEXT) AS dedupe_key, payload_json
+FROM jobs
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND kind = 'mail.store_flags'
+  AND status IN ('queued', 'running');

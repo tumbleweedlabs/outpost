@@ -235,6 +235,8 @@ func TestFakeIMAPExtensionSwitches(t *testing.T) {
 		{"no CONDSTORE", fakemail.Options{DisableCondStore: true}, []string{"CONDSTORE", "QRESYNC"}, []string{"LIST-STATUS"}},
 		{"no LIST-STATUS", fakemail.Options{DisableListStatus: true}, []string{"LIST-STATUS", "IMAP4rev2"}, []string{"SPECIAL-USE"}},
 		{"no SPECIAL-USE", fakemail.Options{DisableSpecialUse: true}, []string{"SPECIAL-USE"}, []string{"CONDSTORE"}},
+		{"no MOVE", fakemail.Options{DisableMove: true}, []string{"MOVE", "IMAP4rev2"}, []string{"UIDPLUS"}},
+		{"no UIDPLUS", fakemail.Options{DisableUIDPlus: true}, []string{"UIDPLUS", "IMAP4rev2"}, []string{"MOVE"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -314,6 +316,67 @@ func TestFakeIMAPMoveAndUIDValidityReset(t *testing.T) {
 	}
 	if flags, err := acct.MessageFlags("Archive", 1); err != nil || !slices.Contains(flags, imap.FlagFlagged) {
 		t.Fatalf("flags after reset = %v, %v; want \\Flagged kept", flags, err)
+	}
+}
+
+func TestFakeIMAPMoveAndUIDPlusSwitches(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{DisableMove: true, DisableUIDPlus: true})
+	if err := acct.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+		t.Fatalf("CreateMailbox: %v", err)
+	}
+	uid := deliver(t, acct, "INBOX", "copy me")
+	c := dialRaw(t, srv.PlainAddr(), "carol@example.test", "pw")
+	c.ok("SELECT INBOX")
+	if _, status := c.cmd(fmt.Sprintf("UID MOVE %d Archive", uid)); !strings.HasPrefix(status, "BAD") {
+		t.Errorf("UID MOVE = %q, want BAD", status)
+	}
+	untagged, status := c.cmd(fmt.Sprintf("UID COPY %d Archive", uid))
+	if !strings.HasPrefix(status, "OK") || strings.Contains(status, "COPYUID") || len(matching(untagged, "COPYUID")) > 0 {
+		t.Errorf("UID COPY = %q %q, want OK without COPYUID", untagged, status)
+	}
+	if _, status := c.cmd(fmt.Sprintf("UID EXPUNGE %d", uid)); !strings.HasPrefix(status, "BAD") {
+		t.Errorf("UID EXPUNGE = %q, want BAD", status)
+	}
+}
+
+func TestFakeIMAPConditionalStore(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{})
+	kept := deliver(t, acct, "INBOX", "kept")
+	changed := deliver(t, acct, "INBOX", "changed")
+	c := dialRaw(t, srv.PlainAddr(), "carol@example.test", "pw")
+	var base string
+	for _, l := range c.ok("SELECT INBOX (CONDSTORE)") {
+		if _, after, ok := strings.Cut(l, "[HIGHESTMODSEQ "); ok {
+			base, _, _ = strings.Cut(after, "]")
+		}
+	}
+	if base == "" {
+		t.Fatal("SELECT gave no HIGHESTMODSEQ")
+	}
+	// Another device flags one message after the client's snapshot.
+	if err := acct.SetFlags("INBOX", []imap.UID{changed}, imap.StoreFlagsAdd, imap.FlagFlagged); err != nil {
+		t.Fatalf("SetFlags: %v", err)
+	}
+
+	_, status := c.cmd(fmt.Sprintf("UID STORE %d (UNCHANGEDSINCE %s) +FLAGS.SILENT (\\Seen)", changed, base))
+	if want := fmt.Sprintf("OK [MODIFIED %d]", changed); !strings.HasPrefix(status, want) {
+		t.Fatalf("conditional STORE of a changed message = %q, want %q", status, want)
+	}
+	if flags, _ := acct.MessageFlags("INBOX", changed); slices.Contains(flags, imap.FlagSeen) {
+		t.Fatalf("refused STORE still set \\Seen: %v", flags)
+	}
+
+	_, status = c.cmd(fmt.Sprintf("UID STORE %d,%d (UNCHANGEDSINCE %s) +FLAGS.SILENT (\\Seen)", kept, changed, base))
+	if want := fmt.Sprintf("OK [MODIFIED %d]", changed); !strings.HasPrefix(status, want) {
+		t.Fatalf("partly refused STORE = %q, want %q", status, want)
+	}
+	if flags, _ := acct.MessageFlags("INBOX", kept); !slices.Contains(flags, imap.FlagSeen) {
+		t.Fatalf("unchanged message flags = %v, want \\Seen", flags)
+	}
+	if flags, _ := acct.MessageFlags("INBOX", changed); slices.Contains(flags, imap.FlagSeen) {
+		t.Fatalf("changed message flags = %v, want no \\Seen", flags)
 	}
 }
 

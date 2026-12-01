@@ -43,15 +43,17 @@ const (
 	defaultIMAPBatchTimeout   = 60 * time.Second
 	defaultSyncRunBudget      = 2 * time.Minute
 	defaultIMAPCommandTimeout = 30 * time.Second
-	maxFlagSyncIterations     = 5
 )
 
 type syncInboxPayload struct {
 	AccountID string `json:"account_id"`
 }
 
+// storeFlagsPayload carries flag write-backs. Jobs queued before #312 name
+// one MessageID; newer ones list Items.
 type storeFlagsPayload struct {
-	MessageID string `json:"message_id"`
+	MessageID string           `json:"message_id,omitempty"`
+	Items     []storeFlagsItem `json:"items,omitempty"`
 }
 
 // registerSyncJobs binds Mail's account sync, flag write-back, and periodic
@@ -974,115 +976,6 @@ func (s *Service) lockMessageFlagSync(messageID string) func() {
 	mu := val.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
-}
-
-func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) error {
-	var payload storeFlagsPayload
-	if err := json.Unmarshal(rc.Job.Payload, &payload); err != nil || payload.MessageID == "" {
-		return jobs.Permanent(errors.New("invalid store_flags job payload"))
-	}
-
-	unlock := s.lockMessageFlagSync(payload.MessageID)
-	defer unlock()
-
-	row, err := s.store.Queries().GetMailMessageForFlagSync(ctx, sqlcgen.GetMailMessageForFlagSyncParams{
-		WorkspaceID: rc.Job.WorkspaceID,
-		ID:          payload.MessageID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if row.UserStatus != "active" {
-		return nil
-	}
-	if row.CredentialCipher == "" || row.AccountState == "reauthorization_required" {
-		// Keep the write-back queued for retry instead of dropping it silently
-		// while the User reconnects the Mail Account.
-		return errors.New("mail account requires reconnection before writing read state")
-	}
-
-	creds, err := s.AccountCredentials(ctx, row.WorkspaceID, row.UserID, row.MailAccountID)
-	if err != nil {
-		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, row.WorkspaceID, row.MailAccountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-		}
-		return err
-	}
-
-	cmdCtx, cancel := context.WithTimeout(ctx, defaultIMAPCommandTimeout)
-	defer cancel()
-
-	client, conn, err := s.DialIMAP(cmdCtx, IMAPConnectConfig{
-		WorkspaceID: row.WorkspaceID,
-		AccountID:   row.MailAccountID,
-		Host:        row.ImapHost,
-		Port:        int(row.ImapPort),
-		Security:    row.ImapSecurity,
-		Username:    row.ImapUsername,
-		Password:    creds.IMAPPassword,
-	})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = client.Close() }()
-
-	if deadline, ok := cmdCtx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	stopWatch := cancelConnOnDone(cmdCtx, conn)
-	defer stopWatch()
-
-	if err := client.Login(row.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, row.WorkspaceID, row.MailAccountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return ErrMailAuthFailed
-		}
-		return classifyDialError(err, row.ImapSecurity == SecurityLocalBridge)
-	}
-
-	selectData, err := client.Select(row.FolderImapName, nil).Wait()
-	if err != nil {
-		return fmt.Errorf("select %s for flag write-back: %w", row.FolderImapName, err)
-	}
-	if int64(selectData.UIDValidity) != row.Uidvalidity {
-		// UIDVALIDITY changed on the server; do not mutate an unrelated UID.
-		_ = client.Logout().Wait()
-		return nil
-	}
-
-	current := row
-	for iter := 0; iter < maxFlagSyncIterations; iter++ {
-		var uidSet imap.UIDSet
-		uidSet.AddNum(imap.UID(current.Uid))
-		op := imap.StoreFlagsDel
-		if current.IsRead != 0 {
-			op = imap.StoreFlagsAdd
-		}
-		if err := client.Store(uidSet, &imap.StoreFlags{
-			Op:     op,
-			Silent: true,
-			Flags:  []imap.Flag{imap.FlagSeen},
-		}, nil).Close(); err != nil {
-			return fmt.Errorf("imap store flags uid %d: %w", current.Uid, err)
-		}
-
-		// Re-check local state in case the User toggled read/unread again while STORE was in flight.
-		fresh, err := s.store.Queries().GetMailMessageForFlagSync(ctx, sqlcgen.GetMailMessageForFlagSyncParams{
-			WorkspaceID: rc.Job.WorkspaceID,
-			ID:          payload.MessageID,
-		})
-		if err != nil || fresh.Version == current.Version || fresh.IsRead == current.IsRead {
-			break
-		}
-		current = fresh
-	}
-
-	_ = client.Logout().Wait()
-	return nil
 }
 
 func (s *Service) recordAccountSyncFailure(ctx context.Context, workspaceID, accountID, accountState, sseState, detail string) {

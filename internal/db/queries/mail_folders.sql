@@ -93,13 +93,3 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND folder_id = sqlc.arg(folder_id)
   AND uidvalidity = sqlc.arg(uidvalidity)
   AND uid = sqlc.arg(uid);
-
--- name: ListPendingMailFlagWriteKeys :many
--- Dedupe keys of flag write-backs still waiting to reach the server; sync
--- leaves those messages' local flags alone.
-SELECT CAST(dedupe_key AS TEXT) AS dedupe_key
-FROM jobs
-WHERE workspace_id = sqlc.arg(workspace_id)
-  AND kind = 'mail.store_flags'
-  AND status IN ('queued', 'running')
-  AND dedupe_key IS NOT NULL;

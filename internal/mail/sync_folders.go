@@ -798,18 +798,28 @@ func (s *Service) touchFolderSynced(ctx context.Context, acct sqlcgen.GetMailAcc
 // pendingFlagWrites returns the IDs of messages whose flag write-back has not
 // reached the server yet.
 func (s *Service) pendingFlagWrites(ctx context.Context, workspaceID string) (map[string]bool, error) {
-	keys, err := s.store.Queries().ListPendingMailFlagWriteKeys(ctx, sql.NullString{String: workspaceID, Valid: true})
+	rows, err := s.store.Queries().ListPendingMailFlagWrites(ctx, sql.NullString{String: workspaceID, Valid: true})
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		rest, ok := strings.CutPrefix(k, KindStoreFlags+":")
-		if !ok {
+	out := map[string]bool{}
+	for _, r := range rows {
+		// Jobs queued before #312 name the message only in their dedupe key.
+		if rest, ok := strings.CutPrefix(r.DedupeKey, KindStoreFlags+":"); ok {
+			if msgID, _, _ := strings.Cut(rest, ":"); msgID != "" && msgID != "batch" {
+				out[msgID] = true
+			}
+		}
+		var p storeFlagsPayload
+		if json.Unmarshal([]byte(r.PayloadJson), &p) != nil {
 			continue
 		}
-		msgID, _, _ := strings.Cut(rest, ":")
-		out[msgID] = true
+		if p.MessageID != "" {
+			out[p.MessageID] = true
+		}
+		for _, it := range p.Items {
+			out[it.MessageID] = true
+		}
 	}
 	return out, nil
 }
