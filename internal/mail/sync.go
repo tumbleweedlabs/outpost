@@ -63,13 +63,13 @@ func (s *Service) registerSyncJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return nil
 	}
-	if err := mgr.Register(KindSyncAccount, jobs.PoolIO, s.runSyncAccountJob); err != nil {
+	if err := mgr.Register(KindSyncAccount, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSyncAccountJob)); err != nil {
 		return err
 	}
-	if err := mgr.Register(KindSyncInbox, jobs.PoolIO, s.runSyncAccountJob); err != nil {
+	if err := mgr.Register(KindSyncInbox, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSyncAccountJob)); err != nil {
 		return err
 	}
-	if err := mgr.Register(KindStoreFlags, jobs.PoolIO, s.runStoreFlagsJob); err != nil {
+	if err := mgr.Register(KindStoreFlags, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runStoreFlagsJob)); err != nil {
 		return err
 	}
 	if err := mgr.Register(KindPollAccounts, jobs.PoolMaintenance, s.runPollAccountsJob); err != nil {
@@ -796,7 +796,13 @@ func (s *Service) fetchMessageBatch(
 			return nil
 		})
 		if err != nil {
+			// A fetch cut short (by removal, suspension or a dropped
+			// connection) leaves no row for the bodies it wrote, so remove
+			// their files unless something else now uses them.
 			releaseAll()
+			for _, b := range bodies {
+				_ = s.removeStrayBlob(context.Background(), bs, workspaceID, b.meta.SHA256)
+			}
 			return nil, err
 		}
 	}
@@ -1161,14 +1167,10 @@ func (s *Service) commitMessageBatch(
 		changed = true
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if changed && s.syncSvc != nil {
-		s.syncSvc.NotifyChange(batchChange)
-	}
-	releaseStaged(batch)
-	if skipped {
+	if err != nil || skipped {
+		// Nothing committed (the account or its User is gone, or the write
+		// failed): remove the bodies this batch wrote unless something else
+		// uses them. A held body goes when the deferred release runs.
 		if bs, berr := s.BlobStore(); berr == nil {
 			for _, m := range batch {
 				if m.bodyFetched && m.blob.SHA256 != "" {
@@ -1176,8 +1178,12 @@ func (s *Service) commitMessageBatch(
 				}
 			}
 		}
-		return nil
+		return err
 	}
+	if changed && s.syncSvc != nil {
+		s.syncSvc.NotifyChange(batchChange)
+	}
+	releaseStaged(batch)
 	s.enforceCacheLimitLogged(ctx, workspaceID)
 	return nil
 }

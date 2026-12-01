@@ -34,13 +34,13 @@ func (s *Service) registerComposeJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return nil
 	}
-	if err := mgr.Register(KindSendMessage, jobs.PoolIO, s.runSendMessageJob); err != nil {
+	if err := mgr.Register(KindSendMessage, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSendMessageJob)); err != nil {
 		return err
 	}
-	if err := mgr.Register(KindSyncDraft, jobs.PoolIO, s.runSyncDraftJob); err != nil {
+	if err := mgr.Register(KindSyncDraft, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runSyncDraftJob)); err != nil {
 		return err
 	}
-	return mgr.Register(KindCleanupDraft, jobs.PoolIO, s.runCleanupDraftJob)
+	return mgr.Register(KindCleanupDraft, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runCleanupDraftJob))
 }
 
 // runSendMessageJob hands one Outbox entry to SMTP, then saves the exact
@@ -122,6 +122,7 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 		wasScheduled := row.Scheduled
 		sendAt := s.clock.Now().UTC()
 		var ownerSuspended bool
+		queuedRow := row
 		row, err = s.updateOutbox(ctx, func(ctx context.Context, q *sqlcgen.Queries) (sqlcgen.MailOutbox, error) {
 			freshAcct, aerr := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 				WorkspaceID: workspaceID, ID: row.MailAccountID,
@@ -154,7 +155,8 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 			return marked, nil
 		})
 		if ownerSuspended {
-			s.failOutbox(ctx, row, "The account owner is not active.")
+			// row is empty here: the transaction returned nothing.
+			s.failOutbox(ctx, queuedRow, "The account owner is not active.")
 			return jobs.Permanent(errors.New("mail send: owner not active"))
 		}
 		if errors.Is(err, sql.ErrNoRows) {

@@ -126,10 +126,10 @@ func (s *Service) registerTriageJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return nil
 	}
-	if err := mgr.Register(KindMoveMessages, jobs.PoolIO, s.runMoveMessagesJob); err != nil {
+	if err := mgr.Register(KindMoveMessages, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runMoveMessagesJob)); err != nil {
 		return err
 	}
-	return mgr.Register(KindDeleteMessages, jobs.PoolIO, s.runDeleteMessagesJob)
+	return mgr.Register(KindDeleteMessages, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runDeleteMessagesJob))
 }
 
 // lockMessages holds the per-message write-back locks for every ID, taken in

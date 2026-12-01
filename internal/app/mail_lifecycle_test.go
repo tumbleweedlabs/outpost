@@ -21,18 +21,28 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
-// stallConn holds the first write that carries an IMAP FETCH once stall is
-// armed, until the connection is closed: a sync stuck mid-command.
+// stallConn holds the first write that carries marker (an IMAP " FETCH " by
+// default) once stall is armed, until the connection is closed: a sync stuck
+// mid-command. The held write never reaches the server. onClose, when set,
+// runs as Outpost closes the connection.
 type stallConn struct {
 	net.Conn
+	marker  []byte
 	stall   *atomic.Bool
 	entered chan<- struct{}
 	closed  chan struct{}
 	once    sync.Once
+	onClose func()
+	held    atomic.Bool
 }
 
 func (c *stallConn) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte(" FETCH ")) && c.stall.CompareAndSwap(true, false) {
+	marker := c.marker
+	if marker == nil {
+		marker = []byte(" FETCH ")
+	}
+	if bytes.Contains(p, marker) && c.stall.CompareAndSwap(true, false) {
+		c.held.Store(true)
 		c.entered <- struct{}{}
 		<-c.closed
 		return 0, net.ErrClosed
@@ -41,7 +51,12 @@ func (c *stallConn) Write(p []byte) (int, error) {
 }
 
 func (c *stallConn) Close() error {
-	c.once.Do(func() { close(c.closed) })
+	c.once.Do(func() {
+		if c.onClose != nil {
+			c.onClose()
+		}
+		close(c.closed)
+	})
 	return c.Conn.Close()
 }
 
@@ -405,4 +420,115 @@ func TestMailMasterKeyRecoveryClearsOAuthTokensHTTP(t *testing.T) {
 	if got, _ := getMailAccountHTTP(t, f.isolationFixture, acct.ID); got.State == "reauthorization_required" || got.LastError != "" {
 		t.Fatalf("account after Reconnect = %+v", got)
 	}
+}
+
+// TestMailAccountRemovalClosesPOP3SessionBeforeDeletingHTTP removes a POP3
+// account whose sync has sent DELE under an immediate retention and is about
+// to send QUIT, which is what makes the server delete. Removal closes that
+// session while the account's rows still exist, so QUIT never goes and the
+// provider keeps the message.
+func TestMailAccountRemovalClosesPOP3SessionBeforeDeletingHTTP(t *testing.T) {
+	t.Parallel()
+	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"pop.example.test"}})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = fake.Close() })
+	_, portStr, err := net.SplitHostPort(fake.POP3PlainAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portStr)
+	box, err := fake.AddAccount("alice@example.test", "pop3-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.DeliverPOP3Message(fakemail.SeedMessage{
+		From: "sender@example.test", To: []string{"alice@example.test"},
+		Subject: "Only copy", Body: "Keep me on the server.",
+	})
+
+	var (
+		stall    atomic.Bool
+		entered  = make(chan struct{}, 1)
+		rowsLeft atomic.Int64
+		f        isolationFixture
+	)
+	rowsLeft.Store(-1)
+	baseNet := fake.ProviderNetwork(true, "pop.example.test")
+	stallNet := baseNet
+	stallNet.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := baseNet.Dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		c := &stallConn{Conn: conn, marker: []byte("QUIT"), stall: &stall, entered: entered, closed: make(chan struct{})}
+		c.onClose = func() {
+			if !c.held.Load() {
+				return
+			}
+			var n int64
+			if err := f.ti.DB.Reader().QueryRow(`SELECT count(*) FROM mail_accounts WHERE workspace_id = ?`, f.alice.WorkspaceID).Scan(&n); err != nil {
+				n = -2
+			}
+			rowsLeft.Store(n)
+		}
+		return c, nil
+	}
+	f = newIsolationFixture(t, testutil.WithProviderNetwork(stallNet))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider": "pop3", "name": "Alice POP3", "email": "alice@example.test",
+		"imap_host": "127.0.0.1", "imap_port": port, "imap_security": "local_bridge",
+		"imap_username": "alice@example.test", "imap_password": "pop3-pw",
+	})
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if n := cachedSubjectCount(t, f, "Only copy"); n != 1 {
+		t.Fatalf("cached %d copies after the first sync, want 1", n)
+	}
+
+	headers := sameOriginHeaders(f.ti)
+	headers["If-Match"] = acct.ETag
+	resp, raw := doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+acct.ID+"/pop3",
+		map[string]any{"retention": "immediate", "retention_days": 30, "delete_on_empty_trash": false}, f.aliceCookie, headers)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+
+	quitsBefore := countPOP3(fake.POP3Log(), "QUIT")
+	stall.Store(true)
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailAccountsPath+"/"+acct.ID+"/sync", nil, f.aliceCookie, sameOriginHeaders(f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+	select {
+	case <-entered:
+	case <-t.Context().Done():
+		t.Fatal("the sync never reached QUIT")
+	}
+	if err := fake.WaitPOP3Log(t.Context(), "DELE 1"); err != nil {
+		t.Fatalf("the sync sent no DELE before QUIT: %v (log %v)", err, fake.POP3Log())
+	}
+
+	resp, raw = deleteMailAccountHTTP(t, f, f.aliceCookie, acct.ID, "")
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+
+	if got := rowsLeft.Load(); got != 1 {
+		t.Fatalf("mail_accounts rows when the POP3 session closed = %d, want 1 (closed before the delete)", got)
+	}
+	if msgs := box.POP3Messages(); len(msgs) != 1 {
+		t.Fatalf("server keeps %d messages after removal, want 1", len(msgs))
+	}
+	if n := countPOP3(fake.POP3Log(), "QUIT"); n != quitsBefore {
+		t.Fatalf("the server received QUIT during removal: %v", fake.POP3Log())
+	}
+	if n := queryCount(t, f.ti.DB.Reader(), `SELECT count(*) FROM mail_accounts WHERE id = ?`, acct.ID); n != 0 {
+		t.Fatalf("mail_accounts rows after removal = %d, want 0", n)
+	}
+}
+
+func countPOP3(log []string, line string) int {
+	n := 0
+	for _, l := range log {
+		if l == line {
+			n++
+		}
+	}
+	return n
 }

@@ -29,7 +29,7 @@ func (s *Service) registerSnoozeJobs(mgr *jobs.Manager) error {
 	if mgr == nil {
 		return nil
 	}
-	return mgr.Register(KindWakeSnooze, jobs.PoolIO, s.runWakeSnoozeJob)
+	return mgr.Register(KindWakeSnooze, jobs.PoolIO, s.endsQuietlyOnRemoval(s.runWakeSnoozeJob))
 }
 
 // runWakeSnoozeJob wakes one snooze. The local change and the queued server
