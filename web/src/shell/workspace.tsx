@@ -10,6 +10,7 @@ import { CalendarReminderToasts } from '../calendar/reminder-toasts';
 import { applyAppearance } from '../appearance/use-appearance';
 import { AdminStorageNotice } from '../admin/storage-usage';
 import { DriveUploads, useDriveCapabilities } from '../drive/uploads';
+import { MailDockedComposerMount, useMailShellSlots } from '../mail/shell-slots';
 import { clearNoteDrafts } from '../notes/note-recovery';
 import { useToday } from '../notes/today';
 import { useWorkspaceEvents } from '../realtime/use-workspace-events';
@@ -67,7 +68,10 @@ function WorkspaceChrome({ user }: { user: User }) {
     const page = currentPillar?.title ?? (path.startsWith('/admin') ? 'Admin' : 'User Settings');
     document.title = page + ' | Outpost';
   }, [currentPillar, path]);
-  useEffect(() => () => setOverlay(null), [setOverlay]);
+  useEffect(() => () => {
+    setOverlay(null);
+    useMailShellSlots.getState().resetMailShellSlots();
+  }, [setOverlay]);
 
   const onAction = useCallback((action: ShortcutActionId) => {
     const target = pillars.find((pillar) => pillar.action === action);
@@ -148,7 +152,7 @@ function WorkspaceChrome({ user }: { user: User }) {
       <DriveUploads userID={user.id}>
         <div className="workspace" data-testid="workspace-shell">
           <a className="skip-link" href="#workspace-main">Skip to main content</a>
-          <Rail paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
+          <Rail userID={user.id} paletteBinding={shortcutBinding('palette.open', shortcuts)} userName={user.display_name || user.username} email={user.email} isAdmin={user.is_admin}
             signingOut={signOut.isPending} signOut={() => signOut.mutate()} />
           <form ref={signOutForm} method="post" action="/api/v1/auth/logout" hidden />
           <main id="workspace-main" className="workspace-main" tabIndex={-1}>
@@ -164,6 +168,7 @@ function WorkspaceChrome({ user }: { user: User }) {
               {status === 'reconnecting' && <><WifiOff size={15} aria-hidden="true" /> Reconnecting…</>}
             </div>
           </main>
+          <MailDockedComposerMount userID={user.id} />
           {capabilities?.features.calendar && prefs && <CalendarReminderToasts userID={user.id}
             timezone={prefs.calendar_timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}
             desktop={prefs.calendar_desktop_notifications} />}

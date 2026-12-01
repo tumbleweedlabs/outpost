@@ -8,7 +8,7 @@ import { accountLinkToken } from '../account/auth-links';
 import { Standalone } from '../account/standalone';
 import { instanceQuery, profileQuery } from '../api/queries';
 import { useAppearance } from '../appearance/use-appearance';
-import { PillarFrame } from '../shell/pillar-frame';
+import { MailPage } from '../mail/mail-page';
 import { DriveBrowser, type DriveRouteView } from '../drive/browser';
 import type { DriveSearchParams, DriveSearchSort } from '../drive/search';
 import { NotesPage } from '../notes/notes-page';
@@ -27,6 +27,7 @@ import { AdminStorageUsage } from '../admin/storage-usage';
 import { StorageSettings } from '../admin/storage';
 import { Users } from '../admin/users';
 import { ProfileAndAppearance, SettingsLayout } from '../settings/layout';
+import { MailSettings } from '../settings/mail';
 import { Security } from '../settings/security';
 import { NotificationSettings } from '../settings/notifications';
 import { NotesSettings } from '../settings/notes';
@@ -78,11 +79,11 @@ const home = createRoute({
   beforeLoad: () => { throw redirect({ to: '/mail', replace: true }); },
 });
 
-const pillarRoutes = pillars.filter((pillar) => pillar.path !== '/drive' && pillar.path !== '/notes' && pillar.path !== '/calendar' && pillar.path !== '/contacts').map((pillar) => createRoute({
+const mail = createRoute({
   getParentRoute: () => workspace,
-  path: pillar.path,
-  component: () => <PillarFrame pillar={pillar} key={pillar.path} />,
-}));
+  path: '/mail',
+  component: MailPage,
+});
 
 const calendar = createRoute({
   getParentRoute: () => workspace,
@@ -202,6 +203,12 @@ const storageSettings = createRoute({
   getParentRoute: () => settings,
   path: '/storage',
   component: () => <UserStorageSettings userID={storageSettings.useRouteContext().user.id} />,
+});
+
+const mailSettings = createRoute({
+  getParentRoute: () => settings,
+  path: '/mail',
+  component: () => <MailSettings userID={mailSettings.useRouteContext().user.id} />,
 });
 
 const notificationSettings = createRoute({
@@ -369,8 +376,8 @@ const publicShareCatchAll = createRoute({
 
 const routeTree = root.addChildren([
   workspace.addChildren([
-    home, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]), ...pillarRoutes,
-    settings.addChildren([appearance, storageSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
+    home, mail, drive, calendar, contacts, notes.addChildren([notesIndex, noteDetail]),
+    settings.addChildren([appearance, storageSettings, mailSettings, notesSettings, notificationSettings, syncDAV, security, securityActivity, shortcutSettings]),
     admin.addChildren([adminUsers, adminInvites, adminGeneral, adminStorage, adminOIDC]),
   ]),
   login, setup, registration, invite, ...resetRoutes, publicShareIndex, publicShare, publicShareCatchAll,
