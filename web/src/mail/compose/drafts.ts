@@ -5,6 +5,7 @@ import { addressOf } from './recipient-field';
 
 export type MailDraft = components['schemas']['MailDraftResource'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
+export type MailReplySeed = components['schemas']['MailReplySeed'];
 type MailAddress = components['schemas']['MailAddress'];
 
 // What the sheet edits. Recipients are the chip strings the user typed:
@@ -16,6 +17,11 @@ export interface ComposeFields {
   bcc: string[];
   subject: string;
   bodyHTML: string;
+  // The original message quoted below the reply. Empty once the user quotes
+  // it inline or removes it, and for a new message.
+  quoteHTML: string;
+  // The message this answers. Fixed when the draft is first stored.
+  source: { messageID: string; kind: 'reply' | 'reply_all' | 'forward' } | null;
 }
 
 // The stored draft the sheet is writing to, and the version it last saw.
@@ -43,13 +49,18 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
     bcc: (draft.bcc ?? []).map(fromAddress),
     subject: draft.subject,
     bodyHTML: draft.body_html,
+    quoteHTML: draft.quote_html,
+    source: draft.source_kind && draft.source_message_id
+      ? { messageID: draft.source_message_id, kind: draft.source_kind }
+      : null,
   };
 }
 
 // An editor with nothing typed still holds an empty paragraph.
 export function isBlank(fields: ComposeFields): boolean {
   const text = fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
-  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text;
+  return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
+    !fields.quoteHTML;
 }
 
 function draftBody(fields: ComposeFields) {
@@ -60,7 +71,19 @@ function draftBody(fields: ComposeFields) {
     bcc: fields.bcc.map(toAddress),
     subject: fields.subject,
     body_html: fields.bodyHTML,
+    quote_html: fields.quoteHTML,
+    // Read when the draft is created, so the server can thread the reply.
+    ...(fields.source ? { source_message_id: fields.source.messageID, source_kind: fields.source.kind } : {}),
   };
+}
+
+// getReplySeed asks the server what a reply, reply all or forward starts
+// with: the account that received the message, the recipients, the subject
+// and the cleaned quote.
+export async function getReplySeed(messageID: string, kind: 'reply' | 'reply_all' | 'forward'): Promise<MailReplySeed> {
+  return requireData(await apiClient.GET('/api/v1/mail/messages/{id}/reply-seed', {
+    params: { path: { id: messageID }, query: { kind } },
+  }));
 }
 
 export async function getDraft(id: string): Promise<MailDraft> {

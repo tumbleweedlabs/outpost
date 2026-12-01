@@ -1,18 +1,22 @@
 import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
+import { undoAndReopen } from '../outbox/outbox';
 import { sendDraft, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
+import { QuotedOriginal } from './quoted-original';
 import { isValidRecipient, RecipientField } from './recipient-field';
-import { undoAndReopen } from '../outbox/outbox';
 import { SendToast } from './send-toast';
-import { announceSent, openCompose, takeUndoRequest, useCompose, type ComposeSession } from './store';
+import {
+  announceSent, openCompose, takeUndoRequest, useCompose,
+  type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
+} from './store';
 import './compose.css';
 
 export type { ComposeFields } from './drafts';
@@ -26,8 +30,19 @@ function initialFields(session: ComposeSession): ComposeFields {
     bcc: seed.bcc ?? [],
     subject: seed.subject ?? '',
     bodyHTML: seed.bodyHTML ?? '',
+    quoteHTML: seed.quoteHTML ?? '',
+    source: seed.reply ? { messageID: seed.reply.messageID, kind: seed.reply.kind } : null,
   };
 }
+
+// What an inline reply hands the docked sheet when the user leaves its
+// conversation, so nothing typed is lost.
+function seedFromFields(fields: ComposeFields, session: ComposeSession): ComposeSeed {
+  const { source: _source, ...rest } = fields;
+  return { ...session.seed, ...rest, draft: undefined };
+}
+
+const replyTitles: Record<ReplyKind, string> = { reply: 'Reply', reply_all: 'Reply all', forward: 'Forward' };
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
@@ -37,14 +52,15 @@ type Status = { text: string; error?: boolean } | null;
 
 // The composer. Docked, it is a non-modal popover dialog in the bottom-right
 // corner of the workspace shell, so the rest of the app stays usable beside
-// it and it stays open when the user switches pillars. Popped out, the same
-// form fills its own browser window.
+// it and it stays open when the user switches pillars. Inline, a reply sits
+// at the top of the conversation it answers. Popped out, the same form fills
+// its own browser window.
 export function ComposeSheet({
   userID, session, mode = 'docked', onDone,
 }: {
   userID: string;
   session: ComposeSession;
-  mode?: 'docked' | 'window';
+  mode?: 'docked' | 'inline' | 'window';
   onDone?: () => void;
 }) {
   const storedView = useCompose((s) => s.view);
@@ -52,7 +68,8 @@ export function ComposeSheet({
   const closeSession = useCompose((s) => s.close);
   const setFlush = useCompose((s) => s.setFlush);
   const setSending = useCompose((s) => s.setSending);
-  const view = mode === 'window' ? 'window' : storedView;
+  const dock = useCompose((s) => s.dock);
+  const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleID = useId();
@@ -65,19 +82,33 @@ export function ComposeSheet({
   const [showBcc, setShowBcc] = useState(fields.bcc.length > 0);
   const [status, setStatus] = useState<Status>(null);
   const [busy, setBusy] = useState(false);
+  // Quoting inline rewrites the body, so the editor starts over from it.
+  const [editorKey, setEditorKey] = useState(0);
   const sendingNow = useRef(false);
   const closeFailed = useRef(false);
-  const accountID = fields.accountID || sendable[0]?.id || '';
+  // A reply or reopened draft keeps the account it started from. If that
+  // account cannot send or is no longer connected, it stays chosen and the
+  // User picks another one themselves, so a message never goes out from an
+  // address they did not pick.
+  const cannotSend = (accounts ?? []).find(({ id, has_smtp }) => id === fields.accountID && !has_smtp);
+  const missingAccount = accounts !== undefined && fields.accountID !== '' && !accounts.some(({ id }) => id === fields.accountID);
+  const accountID = fields.accountID !== ''
+    ? fields.accountID
+    : sendable[0]?.id ?? '';
   const account = sendable.find(({ id }) => id === accountID);
+  const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
+  const accountNote = cannotSend
+    ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
+    : missingAccount
+      ? 'The original account is no longer available. Choose the account to send from.'
+      : '';
   const current = useMemo(() => ({ ...fields, accountID }), [fields, accountID]);
   // Handlers read the latest fields through this ref, so a save started by a
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
   latest.current = current;
-  const draft = useDraft(session.seed.draft, fields);
+  const draft = useDraft(session.key, session.seed.draft, fields);
   useAutosave(current, draft.autosave);
-  // Loading the other copy after a conflict remounts the editor with it.
-  const [editorKey, setEditorKey] = useState(0);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
   // sending again.
@@ -89,7 +120,7 @@ export function ComposeSheet({
   }, []);
 
   useEffect(() => {
-    if (mode !== 'docked') return undefined;
+    if (mode === 'window') return undefined;
     setFlush(async () => {
       try {
         await draft.save(latest.current);
@@ -102,6 +133,21 @@ export function ComposeSheet({
     });
     return () => setFlush(null);
   }, [draft, mode, setFlush]);
+
+  // Leaving the conversation moves an inline reply to the docked sheet with
+  // what was typed. The store ignores this once the message is closed, sent
+  // or replaced.
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (mode !== 'inline') return undefined;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current) dock(session.key, seedFromFields(latest.current, session));
+      });
+    };
+  }, [dock, mode, session]);
 
   useEffect(() => {
     const onHide = () => {
@@ -121,23 +167,31 @@ export function ComposeSheet({
     const message = latest.current;
     const recipients = [...message.to, ...message.cc, ...message.bcc];
     const invalid = recipients.find((entry) => !isValidRecipient(entry));
-    if (!message.accountID) return setStatus({ text: 'Add an account that can send mail in Settings → Mail.', error: true });
+    if (!account) {
+      return setStatus({
+        text: accountNote || 'Add an account that can send mail in Settings → Mail.',
+        error: true,
+      });
+    }
     if (recipients.length === 0) return setStatus({ text: 'Add at least one recipient.', error: true });
     if (invalid) return setStatus({ text: `${invalid} is not an email address.`, error: true });
     sendingNow.current = true;
-    // Docked, the sheet closes at once and the toast takes over; a send the
-    // server never takes reopens the message from the toast.
+    // Docked or inline, the sheet closes at once and the toast takes over; a
+    // send the server never takes reopens the message from the toast.
     const docked = mode !== 'window';
+    const origin: ReplyOrigin | undefined = mode === 'inline' && session.seed.reply?.threadID
+      ? { placement: 'inline', threadID: session.seed.reply.threadID }
+      : undefined;
     const sendID = crypto.randomUUID();
     const since = Date.now();
     if (docked) {
-      setSending({ kind: 'submitting', sendID, undo: false });
+      setSending({ kind: 'submitting', sendID, undo: false, origin });
       done();
     } else {
       setBusy(true);
       setStatus({ text: 'Sending…' });
     }
-    let saved: DraftRef | null = session.seed.draft ?? null;
+    let saved: DraftRef | null = draft.currentRef();
     try {
       saved = await draft.save(message, true);
       if (!saved) throw new Error('This draft could not be saved.');
@@ -152,25 +206,33 @@ export function ComposeSheet({
       const notice = useCompose.getState().sending;
       const ours = notice?.kind === 'submitting' && notice.sendID === sendID;
       if (takeUndoRequest(sendID)) {
-        if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since });
-        await undoAndReopen(entry.id).then(
+        if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since, origin });
+        await undoAndReopen(entry.id, origin).then(
           () => { if (ours) setSending(null); },
           // Too late to take back: show where the message is instead.
-          () => setSending({ kind: 'outbox', outboxID: entry.id, since }),
+          () => setSending({ kind: 'outbox', outboxID: entry.id, since, origin }),
         );
         return;
       }
       // A newer send's toast stays up; this one is in the Outbox if it fails.
-      if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since });
+      if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since, origin });
     } catch (error) {
       takeUndoRequest(sendID);
-      if (docked) setSending({ kind: 'error', text: errorText(error), seed: { ...message, draft: saved ?? undefined } });
-      else setStatus({ text: errorText(error), error: true });
+      if (docked) {
+        setSending({
+          kind: 'error',
+          text: errorText(error),
+          seed: { ...seedFromFields(message, session), draft: saved ?? undefined },
+          origin,
+        });
+      } else {
+        setStatus({ text: errorText(error), error: true });
+      }
     } finally {
       sendingNow.current = false;
       if (!docked) setBusy(false);
     }
-  }, [done, draft, mode, session.seed.draft, setSending]);
+  }, [account, accountNote, done, draft, mode, session, setSending]);
 
   const close = useCallback(async () => {
     try {
@@ -220,13 +282,19 @@ export function ComposeSheet({
     }
   }
 
-  const title = fields.subject.trim() || 'New message';
+  const quoteInline = useCallback(() => {
+    setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML || '<p></p>'}${value.quoteHTML}`, quoteHTML: '' }));
+    setEditorKey((value) => value + 1);
+  }, []);
+
+  const replyKind = session.seed.reply?.kind;
+  const title = mode === 'inline' && replyKind ? replyTitles[replyKind] : fields.subject.trim() || 'New message';
   const minimized = view === 'minimized';
 
   const header = (
     <header className="compose-header">
       <h2 id={titleID} className="compose-title">
-        {mode === 'window' ? <span className="compose-title-text">{title}</span> : (
+        {mode !== 'docked' ? <span className="compose-title-text">{title}</span> : (
           <button type="button" className="compose-title-button" aria-expanded={!minimized}
             onClick={() => changeView(minimized ? 'docked' : 'minimized')}>
             {title}
@@ -244,10 +312,12 @@ export function ComposeSheet({
               title={view === 'expanded' ? 'Shrink' : 'Expand'} onClick={() => changeView(view === 'expanded' ? 'docked' : 'expanded')}>
               {view === 'expanded' ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
             </button>
-            <button type="button" className="icon-button" aria-label="Pop out" title="Pop out" onClick={() => void popOut()}>
-              <ExternalLink size={14} aria-hidden="true" />
-            </button>
           </>
+        )}
+        {mode !== 'window' && (
+          <button type="button" className="icon-button" aria-label="Pop out" title="Pop out" onClick={() => void popOut()}>
+            <ExternalLink size={14} aria-hidden="true" />
+          </button>
         )}
         <button type="button" className="icon-button" aria-label="Close" title="Close"
           onClick={() => { if (closeFailed.current) done(); else void close(); }}>
@@ -261,9 +331,16 @@ export function ComposeSheet({
     <div className="compose-form" hidden={minimized}>
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
-        {sendable.length > 1 ? (
+        {sendable.length > 1 || needsAccountChoice ? (
           <select id={`${titleID}-from`} className="compose-from" value={accountID}
+            aria-describedby={needsAccountChoice ? `${titleID}-from-note` : undefined}
             onChange={(event) => update({ accountID: event.target.value })}>
+            {cannotSend && (
+              <option value={cannotSend.id} disabled>{cannotSend.name} &lt;{cannotSend.email}&gt; (cannot send)</option>
+            )}
+            {missingAccount && (
+              <option value={accountID} disabled>Original account (unavailable)</option>
+            )}
             {sendable.map((option) => <option key={option.id} value={option.id}>{option.name} &lt;{option.email}&gt;</option>)}
           </select>
         ) : (
@@ -272,7 +349,13 @@ export function ComposeSheet({
           </output>
         )}
       </div>
+      {needsAccountChoice && (
+        <p id={`${titleID}-from-note`} className="compose-from-note">
+          {accountNote}
+        </p>
+      )}
       <RecipientField
+        userID={userID}
         label="To"
         values={fields.to}
         onChange={(to) => update({ to })}
@@ -284,8 +367,8 @@ export function ComposeSheet({
           </span>
         )}
       />
-      {showCc && <RecipientField label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
-      {showBcc && <RecipientField label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
+      {showCc && <RecipientField userID={userID} label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
+      {showBcc && <RecipientField userID={userID} label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-subject`}>Subject</label>
         <input id={`${titleID}-subject`} className="compose-subject" type="text" value={fields.subject}
@@ -309,7 +392,12 @@ export function ComposeSheet({
           }, (error) => setStatus({ text: errorText(error), error: true }))} />
       )}
       <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
+        autoFocus={replyKind !== undefined && fields.to.length > 0}
         onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
+      {fields.quoteHTML && (
+        <QuotedOriginal html={fields.quoteHTML} forward={replyKind === 'forward'} onQuoteInline={quoteInline}
+          onRemove={() => update({ quoteHTML: '' })} />
+      )}
       <footer className="compose-footer">
         <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
@@ -333,6 +421,14 @@ export function ComposeSheet({
       </main>
     );
   }
+  if (mode === 'inline') {
+    return (
+      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" aria-labelledby={titleID} onKeyDown={onKeyDown}>
+        {header}
+        {form}
+      </section>
+    );
+  }
   return (
     <dialog
       ref={dialogRef}
@@ -350,14 +446,15 @@ export function ComposeSheet({
 }
 
 // ComposeHost lives in the workspace shell. It owns the C shortcut (Email
-// scope) and renders the one open message, if any.
+// scope) and renders the open message when it is docked. An inline reply is
+// rendered by its conversation (reply.tsx).
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
   const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ scope }) => scope === 'Email'), [prefs?.shortcuts]);
+    .filter(({ id }) => id === 'email.compose'), [prefs?.shortcuts]);
   const onAction = useCallback((action: ShortcutActionId) => {
     if (action === 'email.compose') void openCompose();
   }, []);
@@ -365,7 +462,7 @@ export function ComposeHost({ userID }: { userID: string }) {
 
   return (
     <>
-      {session && <ComposeSheet key={session.key} userID={userID} session={session} />}
+      {session?.placement === 'docked' && <ComposeSheet key={session.key} userID={userID} session={session} />}
       {sending && <SendToast key={sending.kind === 'outbox' ? sending.outboxID : sending.kind === 'submitting' ? sending.sendID : 'error'} userID={userID} notice={sending} />}
     </>
   );

@@ -99,6 +99,17 @@ type CalendarEvent struct {
 	DavName             sql.NullString `json:"dav_name"`
 }
 
+type CalendarEventInvitation struct {
+	EventID         string `json:"event_id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	AttendeeAddress string `json:"attendee_address"`
+	MessageIDHeader string `json:"message_id_header"`
+	ReferencesJson  string `json:"references_json"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type CalendarFt struct {
 	WsToken      string `json:"ws_token"`
 	EventToken   string `json:"event_token"`
@@ -109,6 +120,15 @@ type CalendarFt struct {
 	Location     string `json:"location"`
 	Attendees    string `json:"attendees"`
 	Description  string `json:"description"`
+}
+
+type CalendarInvitationCancellation struct {
+	WorkspaceID      string `json:"workspace_id"`
+	Uid              string `json:"uid"`
+	OrganizerAddress string `json:"organizer_address"`
+	Sequence         int64  `json:"sequence"`
+	Stamp            string `json:"stamp"`
+	CreatedAt        string `json:"created_at"`
 }
 
 type CalendarSearchUpdate struct {
@@ -534,6 +554,23 @@ type MailBlob struct {
 	CreatedAt       string `json:"created_at"`
 }
 
+type MailCorrespondent struct {
+	ID             int64  `json:"id"`
+	MailAccountID  string `json:"mail_account_id"`
+	WorkspaceID    string `json:"workspace_id"`
+	AddressKey     string `json:"address_key"`
+	Address        string `json:"address"`
+	Name           string `json:"name"`
+	LastSentAt     string `json:"last_sent_at"`
+	LastReceivedAt string `json:"last_received_at"`
+}
+
+type MailCorrespondentsFt struct {
+	WsToken string `json:"ws_token"`
+	Address string `json:"address"`
+	Name    string `json:"name"`
+}
+
 type MailDraft struct {
 	ID                   string `json:"id"`
 	WorkspaceID          string `json:"workspace_id"`
@@ -548,6 +585,9 @@ type MailDraft struct {
 	Version              int64  `json:"version"`
 	CreatedAt            string `json:"created_at"`
 	UpdatedAt            string `json:"updated_at"`
+	SourceMessageID      string `json:"source_message_id"`
+	SourceKind           string `json:"source_kind"`
+	QuoteHtml            string `json:"quote_html"`
 	BodyText             string `json:"body_text"`
 	Snippet              string `json:"snippet"`
 	SyncedVersion        int64  `json:"synced_version"`

@@ -68,9 +68,13 @@ type MailDraftResource struct {
 	Bcc       []MailAddress `json:"bcc"`
 	Subject   string        `json:"subject"`
 	BodyHTML  string        `json:"body_html" doc:"The composer's HTML. It is cleaned when the message is sent."`
-	ETag      string        `json:"etag"`
-	CreatedAt string        `json:"created_at"`
-	UpdatedAt string        `json:"updated_at"`
+	QuoteHTML string        `json:"quote_html" doc:"The quoted original of a reply or forward, sent below body_html. Empty when there is none."`
+	// The message a reply or forward answers. Both are empty for a new message.
+	SourceMessageID string `json:"source_message_id" doc:"The message this draft replies to or forwards (msg_...), or empty."`
+	SourceKind      string `json:"source_kind" enum:",reply,reply_all,forward" doc:"reply, reply_all or forward, or empty for a new message."`
+	ETag            string `json:"etag"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 // DraftParams are the fields the composer saves.
@@ -81,6 +85,11 @@ type DraftParams struct {
 	Bcc       []MailAddress
 	Subject   string
 	BodyHTML  string
+	QuoteHTML string
+	// SourceMessageID and SourceKind are read when the draft is created and
+	// cannot change after.
+	SourceMessageID string
+	SourceKind      string
 }
 
 // MailOutboxResource is the public JSON representation of an Outbox entry.
@@ -119,9 +128,13 @@ func draftFromRow(r sqlcgen.MailDraft) MailDraftResource {
 		Bcc:       decodeAddressList(r.BccJson),
 		Subject:   r.Subject,
 		BodyHTML:  r.BodyHtml,
-		ETag:      mailDraftETag(r.ID, r.Version),
-		CreatedAt: r.CreatedAt,
-		UpdatedAt: r.UpdatedAt,
+		QuoteHTML: r.QuoteHtml,
+
+		SourceMessageID: r.SourceMessageID,
+		SourceKind:      r.SourceKind,
+		ETag:            mailDraftETag(r.ID, r.Version),
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
 	}
 }
 
@@ -186,12 +199,20 @@ func normalizeDraft(in DraftParams) (DraftParams, error) {
 	if len(in.Subject) > maxComposeSubject {
 		return in, fmt.Errorf("%w: the subject is too long", ErrInvalidDraft)
 	}
-	if len(in.BodyHTML) > maxDraftBodyBytes {
+	if len(in.BodyHTML)+len(in.QuoteHTML) > maxDraftBodyBytes {
 		return in, fmt.Errorf("%w: the message is too long", ErrInvalidDraft)
 	}
-	if !utf8.ValidString(in.Subject) || !utf8.ValidString(in.BodyHTML) {
+	if !utf8.ValidString(in.Subject) || !utf8.ValidString(in.BodyHTML) || !utf8.ValidString(in.QuoteHTML) {
 		return in, fmt.Errorf("%w: the text is not valid UTF-8", ErrInvalidDraft)
 	}
+	if in.SourceMessageID != "" || in.SourceKind != "" {
+		if !validReplyKind(in.SourceKind) || !id.IsValid(id.PrefixMessage, in.SourceMessageID) {
+			return in, fmt.Errorf("%w: the message this answers is not in this Workspace", ErrInvalidDraft)
+		}
+	}
+	// The quote is shown in the composer, so it is cleaned when saved, not
+	// only when sent.
+	in.QuoteHTML = cleanQuoteHTML(in.QuoteHTML)
 	return in, nil
 }
 
@@ -250,6 +271,16 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 		if _, err := requireAccountTx(ctx, q, workspaceID, in.AccountID); err != nil {
 			return err
 		}
+		inReplyTo, references := "", []string{}
+		if in.SourceMessageID != "" {
+			if inReplyTo, references, err = replySourceTx(ctx, q, workspaceID, in.SourceMessageID, in.SourceKind); err != nil {
+				return err
+			}
+		}
+		refsJSON, err := json.Marshal(references)
+		if err != nil {
+			return err
+		}
 		draftID, err := id.New(id.PrefixMailDraft)
 		if err != nil {
 			return err
@@ -267,10 +298,14 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			BodyHtml:       in.BodyHTML,
 			BodyText:       bodyText,
 			Snippet:        snippet,
-			InReplyTo:      "",
-			ReferencesJson: "[]",
-			CreatedAt:      nowStr,
-			UpdatedAt:      nowStr,
+			InReplyTo:      inReplyTo,
+			ReferencesJson: string(refsJSON),
+
+			SourceMessageID: in.SourceMessageID,
+			SourceKind:      in.SourceKind,
+			QuoteHtml:       in.QuoteHTML,
+			CreatedAt:       nowStr,
+			UpdatedAt:       nowStr,
 		})
 		if err != nil {
 			return err
@@ -382,6 +417,7 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 			BodyHtml:      in.BodyHTML,
 			BodyText:      bodyText,
 			Snippet:       snippet,
+			QuoteHtml:     in.QuoteHTML,
 			UpdatedAt:     db.FormatTime(s.clock.Now().UTC()),
 			WorkspaceID:   workspaceID,
 			ID:            draftID,
@@ -539,7 +575,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			Cc:         draftRes.Cc,
 			Bcc:        draftRes.Bcc,
 			Subject:    draft.Subject,
-			HTML:       draft.BodyHtml,
+			HTML:       draft.BodyHtml + draft.QuoteHtml,
 			Date:       now,
 			InReplyTo:  draft.InReplyTo,
 			References: refs,

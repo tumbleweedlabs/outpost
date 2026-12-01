@@ -143,6 +143,12 @@ func (p *proxy) clientLoop() {
 			return
 		}
 		if m := literalSuffix.FindStringSubmatch(line); m != nil {
+			if p.rejectsCharset(line) {
+				if !p.refuseCharsetSearch(r, line) {
+					return
+				}
+				continue
+			}
 			// Commands with literals (APPEND, odd LOGIN names) go through untouched.
 			if !p.forwardLiterals(r, line) {
 				return
@@ -175,6 +181,52 @@ func (p *proxy) clientLoop() {
 			return
 		}
 	}
+}
+
+// rejectsCharset reports a SEARCH naming a CHARSET on a server set up to
+// search US-ASCII only.
+func (p *proxy) rejectsCharset(line string) bool {
+	if !p.server.opts.DisableUTF8Search {
+		return false
+	}
+	_, name, _, args := splitCommand(strings.TrimRight(line, "\r\n"))
+	if name != "SEARCH" {
+		return false
+	}
+	rest := strings.TrimSpace(args)
+	if strings.HasPrefix(strings.ToUpper(rest), "RETURN ") {
+		if closeIdx := strings.Index(rest, ")"); closeIdx >= 0 {
+			rest = strings.TrimSpace(rest[closeIdx+1:])
+		}
+	}
+	fields := strings.Fields(strings.ToUpper(rest))
+	return len(fields) >= 2 && fields[0] == "CHARSET" && fields[1] != "US-ASCII"
+}
+
+// refuseCharsetSearch reads the rest of the command, literals included,
+// and answers it with NO [BADCHARSET] as a US-ASCII-only server does.
+func (p *proxy) refuseCharsetSearch(r *bufio.Reader, line string) bool {
+	tag, _, _, _ := splitCommand(strings.TrimRight(line, "\r\n"))
+	for {
+		m := literalSuffix.FindStringSubmatch(line)
+		if m == nil {
+			break
+		}
+		if !strings.Contains(m[0], "+}") {
+			if p.writeClient([]byte("+ Ready for literal data\r\n")) != nil {
+				return false
+			}
+		}
+		n, _ := strconv.ParseInt(m[1], 10, 64)
+		if _, err := io.CopyN(io.Discard, r, n); err != nil {
+			return false
+		}
+		var err error
+		if line, err = r.ReadString('\n'); err != nil {
+			return false
+		}
+	}
+	return p.writeClient([]byte(tag+" NO [BADCHARSET (US-ASCII)] Only US-ASCII searches are supported\r\n")) == nil
 }
 
 func (p *proxy) forwardLiterals(r *bufio.Reader, line string) bool {
@@ -214,6 +266,9 @@ func (p *proxy) rewriteCommand(line string) (out, reply string, upgrade bool) {
 		}
 	}
 
+	if name == "SEARCH" && p.rejectsCharset(line) {
+		return "", tag + " NO [BADCHARSET (US-ASCII)] Only US-ASCII searches are supported\r\n", false
+	}
 	cmd := &pendingCmd{name: name}
 	switch name {
 	case "ENABLE":
@@ -516,6 +571,12 @@ func (p *proxy) rewriteCaps(list string, condstore, qresync bool) string {
 		}
 	}
 	opts := p.server.opts
+	if opts.DisableUTF8Search {
+		// An IMAP4rev2 server searches UTF-8 without being asked.
+		caps = slices.DeleteFunc(caps, func(c string) bool {
+			return strings.EqualFold(c, "IMAP4rev2") || strings.EqualFold(c, "UTF8=ACCEPT")
+		})
+	}
 	if opts.DisableListStatus {
 		// IMAP4rev2 includes LIST-STATUS, so a server without it is IMAP4rev1.
 		caps = slices.DeleteFunc(caps, func(c string) bool {

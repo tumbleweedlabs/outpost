@@ -598,7 +598,7 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 			Cc:         draftRes.Cc,
 			Bcc:        draftRes.Bcc,
 			Subject:    draft.Subject,
-			HTML:       draft.BodyHtml,
+			HTML:       draft.BodyHtml + draft.QuoteHtml,
 			Date:       updatedAt,
 			MessageID:  msgID,
 			InReplyTo:  draft.InReplyTo,

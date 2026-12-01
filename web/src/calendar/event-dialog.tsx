@@ -11,6 +11,7 @@ import { AlarmEditor, type AlarmDraft } from './alarm-editor';
 import { AttendeeField } from './attendee-field';
 import { addAttendees, splitAddresses } from './attendees';
 import { RecurrenceEditor, type RecurrenceRule } from './recurrence-editor';
+import { ComposeLink, ComposeLinks } from '../mail/people/compose-link';
 
 type EventDocument = components['schemas']['CalendarEventDocument'];
 const editorTitles = {
@@ -373,7 +374,8 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
               {shown.location && <><dt>Location</dt><dd>{shown.location}</dd></>}
               {shown.description && <><dt>Description</dt><dd className="calendar-event-description">{shown.description}</dd></>}
               <dt>Availability</dt><dd>{shown.availability === 'free' ? 'Free' : 'Busy'}</dd>
-              {!!shown.attendees?.length && <><dt>Attendees</dt><dd>{shown.attendees.join(', ')}</dd></>}
+              {shown.organizer && <><dt>Organizer</dt><dd><ComposeLink address={shown.organizer} onOpen={onClose} /></dd></>}
+              {!!shown.attendees?.length && <><dt>Attendees</dt><dd><ComposeLinks addresses={shown.attendees} onOpen={onClose} /></dd></>}
               {!!shown.alarm_offsets?.length && <><dt>Reminders</dt><dd>{shown.alarm_offsets
                 .map(({ minutes_before }) => minutes_before === 0 ? 'At start' : minutes_before + ' min before start').join(', ')}</dd></>}
               {recurring && <><dt>Repeats</dt><dd>{event?.recurrence_summary || 'Recurring series'}</dd></>}
