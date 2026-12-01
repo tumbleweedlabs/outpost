@@ -101,7 +101,10 @@ func NewService(opts Options) (*Service, error) {
 // schedules on the Instance job manager. Later Mail tickets add their jobs
 // here without modifying internal/app/instance.go.
 func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
-	return s.registerSyncJobs(mgr)
+	if err := s.registerSyncJobs(mgr); err != nil {
+		return err
+	}
+	return s.registerComposeJobs(mgr)
 }
 
 // Start launches Mail's long-lived coordinators after the Instance job manager

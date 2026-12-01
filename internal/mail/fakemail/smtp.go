@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-
 	"fmt"
 	"io"
 	"net"
 	"sync"
 	"time"
 
+	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 )
@@ -256,3 +256,39 @@ func (discardLogger) Printf(string, ...interface{}) {}
 func (discardLogger) Println(...interface{})        {}
 
 var _ smtp.AuthSession = (*smtpSession)(nil)
+
+// StoredMessage is one message in a fake mailbox, as Account.Messages reads it.
+type StoredMessage struct {
+	UID   imap.UID
+	Flags []imap.Flag
+	Raw   []byte
+}
+
+// Messages returns every message in mailbox with its flags and exact bytes,
+// without setting \Seen. Send tests use it to check the copy saved to Sent.
+func (a *Account) Messages(mailbox string) ([]StoredMessage, error) {
+	client, err := a.innerClient()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	sel, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return nil, err
+	}
+	if sel.NumMessages == 0 {
+		return nil, nil
+	}
+	var all imap.SeqSet
+	all.AddRange(1, 0)
+	section := &imap.FetchItemBodySection{Peek: true}
+	msgs, err := client.Fetch(all, &imap.FetchOptions{UID: true, Flags: true, BodySection: []*imap.FetchItemBodySection{section}}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]StoredMessage, len(msgs))
+	for i, m := range msgs {
+		out[i] = StoredMessage{UID: m.UID, Flags: append([]imap.Flag(nil), m.Flags...), Raw: bytes.Clone(m.FindBodySection(section))}
+	}
+	return out, nil
+}
