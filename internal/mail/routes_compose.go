@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -81,10 +82,15 @@ type deleteMailDraftInput struct {
 	IfMatch string `header:"If-Match" required:"false" doc:"Optional ETag; when set, the draft is only deleted if it still matches."`
 }
 
+type sendMailDraftBody struct {
+	DeliverAt *time.Time `json:"deliver_at,omitempty" doc:"Optional future RFC 3339 time to schedule the message to send later. Omit to send now with the User's Undo Send delay."`
+}
+
 type sendMailDraftInput struct {
-	ID             string `path:"id" doc:"Draft identifier (drf_...)."`
-	IfMatch        string `header:"If-Match" required:"false" doc:"Optional ETag; when set, the draft is only sent if it still matches."`
-	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"UUID retry key. A retried send with the same key returns the same Outbox entry and never sends twice."`
+	ID             string             `path:"id" doc:"Draft identifier (drf_...)."`
+	IfMatch        string             `header:"If-Match" required:"false" doc:"Optional ETag; when set, the draft is only sent if it still matches."`
+	IdempotencyKey string             `header:"Idempotency-Key" required:"false" doc:"UUID retry key. A retried send with the same key returns the same Outbox entry and never sends twice."`
+	Body           *sendMailDraftBody `required:"false"`
 }
 
 type mailListLimitInput struct {
@@ -278,7 +284,11 @@ func registerComposeRoutes(deps RouteDeps) {
 		if err != nil {
 			return nil, err
 		}
-		o, _, err := svc.SendDraft(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, in.IdempotencyKey)
+		var deliverAt *time.Time
+		if in.Body != nil {
+			deliverAt = in.Body.DeliverAt
+		}
+		o, _, err := svc.SendDraftAt(ctx, principal.WorkspaceID, principal.UserID, in.ID, in.IfMatch, in.IdempotencyKey, deliverAt)
 		if err != nil {
 			return nil, mapComposeError(ctx, deps, err)
 		}
@@ -389,6 +399,8 @@ func mapComposeError(ctx context.Context, deps RouteDeps, err error) error {
 		return newProblem(ctx, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrInvalidDraft), errors.Is(err, ErrInvalidCompose):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+	case errors.Is(err, ErrScheduleTimePassed):
+		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_schedule_time_passed", err.Error())
 	case errors.Is(err, ErrAttachmentTooLarge):
 		return newProblem(ctx, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error())
 	case errors.Is(err, ErrMessageTooLarge):

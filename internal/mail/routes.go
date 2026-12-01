@@ -356,6 +356,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerPOP3Routes(deps)
 	registerOAuthRoutes(deps)
 	registerIdentityRoutes(deps)
+	registerScheduledRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {

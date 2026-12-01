@@ -229,3 +229,14 @@ RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
     status, attempts, max_attempts, run_at,
     lease_owner, lease_expires_at, progress_json, last_error,
     created_at, updated_at;
+
+-- name: RescheduleQueuedJobByDedupeKey :many
+UPDATE jobs
+SET run_at = sqlc.arg(run_at), updated_at = sqlc.arg(updated_at)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND dedupe_key = sqlc.arg(dedupe_key)
+  AND status = 'queued'
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at;

@@ -783,6 +783,7 @@ type MailOutbox struct {
 	RemoteDraftUid              int64  `json:"remote_draft_uid"`
 	RemoteDraftMessageID        string `json:"remote_draft_message_id"`
 	RemoteDraftPendingMessageID string `json:"remote_draft_pending_message_id"`
+	Scheduled                   bool   `json:"scheduled"`
 }
 
 type MailPop3Seen struct {
