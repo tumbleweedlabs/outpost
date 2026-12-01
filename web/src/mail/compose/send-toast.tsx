@@ -1,8 +1,11 @@
-import { CheckCircle2, CircleAlert, Loader2, X } from 'lucide-react';
+import { CalendarClock, CheckCircle2, CircleAlert, Loader2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { preferencesQuery } from '../../api/queries';
 import { APIError } from '../../api/result';
 import { sendNow, undoAndReopen } from '../outbox/outbox';
+import { scheduledKey } from '../scheduled/scheduled';
+import { formatScheduledTime, userTimeZone } from '../time-presets';
 import { getOutboxEntry } from './drafts';
 import { openCompose, placementFor, requestUndo, useCompose, type ReplyOrigin, type SendNotice } from './store';
 
@@ -123,6 +126,57 @@ function OutboxToastBody({
   );
 }
 
+function ScheduledToastBody({
+  userID, outboxID, deliverAt, origin, focused, announce,
+}: {
+  userID: string;
+  outboxID: string;
+  deliverAt: string;
+  origin?: ReplyOrigin;
+  focused: boolean;
+  announce: (text: string) => void;
+}) {
+  const setSending = useCompose((s) => s.setSending);
+  const queryClient = useQueryClient();
+  const prefs = useQuery(preferencesQuery(userID)).data;
+  const zone = userTimeZone(prefs?.calendar_timezone);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (focused) return undefined;
+    const timer = window.setTimeout(() => setSending(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [focused, setSending]);
+
+  const text = actionError ?? `Message scheduled for ${formatScheduledTime(new Date(deliverAt), zone)}`;
+  useEffect(() => announce(text), [announce, text]);
+
+  const undo = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await undoAndReopen(outboxID, origin);
+      await queryClient.invalidateQueries({ queryKey: scheduledKey(userID) });
+      setSending(null);
+    } catch (err) {
+      setActionError(undoErrorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <CalendarClock size={15} aria-hidden="true" />
+      <span className="compose-notice-text" data-state="scheduled">{text}</span>
+      <button type="button" className="text-button" disabled={busy} onClick={() => void undo()} data-testid="send-undo">
+        Undo
+      </button>
+    </>
+  );
+}
+
 // SendToast follows the last message sent. While the server holds it for the
 // Undo delay it counts down with Undo and Send now; then it says whether the
 // message went. The Outbox offers the same actions, so nothing here is the
@@ -142,13 +196,18 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
   let state = 'queued';
   if (notice.kind === 'outbox') {
     body = <OutboxToastBody userID={userID} outboxID={notice.outboxID} since={notice.since} origin={notice.origin} focused={focused} announce={announce} />;
+  } else if (notice.kind === 'scheduled') {
+    state = 'scheduled';
+    body = <ScheduledToastBody userID={userID} outboxID={notice.outboxID} deliverAt={notice.deliverAt} origin={notice.origin} focused={focused} announce={announce} />;
   } else if (notice.kind === 'submitting') {
     // Undo pressed before the server answered waits for the Outbox entry,
     // then pulls it straight back.
     body = (
       <>
         <Loader2 size={15} className="compose-notice-spin" aria-hidden="true" />
-        <span className="compose-notice-text">{notice.undo ? 'Undoing…' : 'Sending…'}</span>
+        <span className="compose-notice-text">
+          {notice.undo ? 'Undoing…' : notice.scheduled ? 'Scheduling…' : 'Sending…'}
+        </span>
         {!notice.undo && (
           <button
             type="button"
@@ -199,7 +258,15 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
       }}
     >
       {body}
-      <span className="sr-only" role="status">{notice.kind === 'outbox' ? spoken : notice.kind === 'error' ? `Couldn't send this message. ${notice.text}` : 'Sending'}</span>
+      <span className="sr-only" role="status">
+        {notice.kind === 'outbox' || notice.kind === 'scheduled'
+          ? spoken
+          : notice.kind === 'error'
+            ? `Couldn't send this message. ${notice.text}`
+            : notice.scheduled
+              ? 'Scheduling'
+              : 'Sending'}
+      </span>
       <button type="button" className="icon-button" aria-label="Dismiss" title="Dismiss" onClick={() => setSending(null)}>
         <X size={14} aria-hidden="true" />
       </button>

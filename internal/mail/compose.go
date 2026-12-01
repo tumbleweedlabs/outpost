@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
@@ -116,11 +117,13 @@ type MailOutboxResource struct {
 	DraftID        string   `json:"draft_id" doc:"The draft this message was sent from. The draft itself is gone."`
 	MessageID      string   `json:"message_id" doc:"The Message-ID header, without angle brackets."`
 	Subject        string   `json:"subject"`
+	Snippet        string   `json:"snippet,omitempty" doc:"Short plain-text preview of the message body."`
 	Recipients     []string `json:"recipients" doc:"Every address the message goes to, Bcc included."`
 	Status         string   `json:"status" enum:"queued,sending,sent,failed"`
 	Attempts       int64    `json:"attempts"`
 	LastError      string   `json:"last_error,omitempty"`
 	DeliverAt      string   `json:"deliver_at"`
+	Scheduled      bool     `json:"scheduled,omitempty" doc:"True while this message is waiting in Scheduled for its deliver_at time."`
 	SMTPAcceptedAt string   `json:"smtp_accepted_at,omitempty" doc:"When the SMTP server accepted the message."`
 	SentCopy       string   `json:"sent_copy" enum:"pending,appended,skipped,failed" doc:"Whether the copy in Sent was saved, or skipped because the provider saves it."`
 	ETag           string   `json:"etag"`
@@ -183,17 +186,26 @@ func outboxFromRow(r sqlcgen.MailOutbox) MailOutboxResource {
 	if rcpts == nil {
 		rcpts = []string{}
 	}
+	var snippet string
+	if r.DraftJson != "" && r.DraftJson != "{}" {
+		var saved outboxDraft
+		if json.Unmarshal([]byte(r.DraftJson), &saved) == nil {
+			_, snippet = draftBodyText(saved.PlainText, saved.BodyHTML, saved.BodyText)
+		}
+	}
 	return MailOutboxResource{
 		ID:             r.ID,
 		AccountID:      r.MailAccountID,
 		DraftID:        r.DraftID,
 		MessageID:      r.MessageIDHeader,
 		Subject:        r.Subject,
+		Snippet:        snippet,
 		Recipients:     rcpts,
 		Status:         r.Status,
 		Attempts:       r.Attempts,
 		LastError:      r.LastError,
 		DeliverAt:      r.DeliverAt,
+		Scheduled:      r.Scheduled,
 		SMTPAcceptedAt: r.SmtpAcceptedAt,
 		SentCopy:       r.SentCopyState,
 		ETag:           fmt.Sprintf(`"%s-%d"`, r.ID, r.Version),
@@ -592,14 +604,22 @@ func (s *Service) DeleteDraft(ctx context.Context, workspaceID, userID, draftID,
 	return nil
 }
 
-// SendDraft turns a draft into an Outbox entry and queues it for SMTP.
+// SendDraft turns a draft into an Outbox entry and queues it for SMTP using
+// the User's Undo Send delay.
+func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, ifMatch, rawIdempotencyKey string) (out MailOutboxResource, created bool, err error) {
+	return s.SendDraftAt(ctx, workspaceID, userID, draftID, ifMatch, rawIdempotencyKey, nil)
+}
+
+// SendDraftAt turns a draft into an Outbox entry and queues it for SMTP. When
+// scheduleAt is non-nil, it must be in the future: the entry is marked
+// scheduled and queued for that exact time instead of the Undo Send delay.
 //
 // A retried request never sends twice: the same Idempotency-Key returns the
 // entry it made (and reusing the key for another draft is refused), and a
 // retry without a key finds the entry its draft became. ifMatch, when set,
 // must match the draft, so what is sent is what the User last saw saved.
 // created is false when an existing entry is returned.
-func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, ifMatch, rawIdempotencyKey string) (out MailOutboxResource, created bool, err error) {
+func (s *Service) SendDraftAt(ctx context.Context, workspaceID, userID, draftID, ifMatch, rawIdempotencyKey string, scheduleAt *time.Time) (out MailOutboxResource, created bool, err error) {
 	if !id.IsValid(id.PrefixMailDraft, draftID) {
 		return MailOutboxResource{}, false, ErrDraftNotFound
 	}
@@ -632,6 +652,16 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 				return err
 			}
 		}
+		now := s.clock.Now().UTC()
+		scheduled := false
+		var deliverAt time.Time
+		if scheduleAt != nil {
+			if scheduleAt.IsZero() || !scheduleAt.After(now) {
+				return ErrScheduleTimePassed
+			}
+			scheduled = true
+			deliverAt = scheduleAt.UTC()
+		}
 		draft, err := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draftID})
 		if errors.Is(err, sql.ErrNoRows) {
 			// The draft is gone. If it was sent, this is a retry: return that entry.
@@ -657,7 +687,18 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			return ErrSMTPNotConfigured
 		}
 
-		now := s.clock.Now().UTC()
+		if !scheduled {
+			// The message waits out the User's Undo delay before the job runs.
+			delay, err := undoSendDelayTx(ctx, q, workspaceID)
+			if err != nil {
+				return err
+			}
+			deliverAt = now.Add(delay)
+		}
+		msgDate := now
+		if scheduled {
+			msgDate = deliverAt
+		}
 		var refs []string
 		_ = json.Unmarshal([]byte(draft.ReferencesJson), &refs)
 		files, inline, err := outgoingPartsTx(ctx, q, workspaceID, draft.ID)
@@ -687,7 +728,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			Text:        draftSendText(draft),
 			Attachments: files,
 			Inline:      inline,
-			Date:        now,
+			Date:        msgDate,
 			InReplyTo:   draft.InReplyTo,
 			References:  refs,
 		})
@@ -715,12 +756,6 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		if err != nil {
 			return err
 		}
-		// The message waits out the User's Undo delay before the job runs.
-		delay, err := undoSendDelayTx(ctx, q, workspaceID)
-		if err != nil {
-			return err
-		}
-		deliverAt := now.Add(delay)
 		nowStr := db.FormatTime(now)
 		row, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
 			ID:                          outboxID,
@@ -741,6 +776,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			RemoteDraftMessageID:        draft.RemoteMessageID,
 			RemoteDraftPendingMessageID: draft.PendingSyncMessageID,
 			DeliverAt:                   db.FormatTime(deliverAt),
+			Scheduled:                   scheduled,
 			CreatedAt:                   nowStr,
 			UpdatedAt:                   nowStr,
 		})

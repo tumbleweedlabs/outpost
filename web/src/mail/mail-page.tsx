@@ -67,7 +67,7 @@ import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
 import { snoozeAllowed, useMailSnooze, useMailUnsnooze, useSnoozedCount } from './snooze/snooze-api';
 import { SnoozedUntil } from './snooze/snoozed-until';
 import { ScheduledView } from './scheduled/scheduled-view';
-import { usePlaceholderScheduled } from './scheduled/scheduled';
+import { useScheduledMessages } from './scheduled/scheduled';
 import { userTimeZone } from './time-presets';
 import './mail.css';
 
@@ -323,7 +323,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const scheduledOpen = !search.active && selection.kind === 'scheduled';
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
-  const scheduledCount = usePlaceholderScheduled((s) => s.items.length);
+  const scheduledCount = useScheduledMessages(userID).data?.pages[0]?.total_count ?? 0;
 
   // Triage: checked rows, the actions this folder or view offers, and the action runner.
   const actionScopeRole = search.active || selection.kind === 'scheduled'
