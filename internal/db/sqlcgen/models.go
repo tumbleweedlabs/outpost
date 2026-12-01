@@ -99,6 +99,17 @@ type CalendarEvent struct {
 	DavName             sql.NullString `json:"dav_name"`
 }
 
+type CalendarEventInvitation struct {
+	EventID         string `json:"event_id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	AttendeeAddress string `json:"attendee_address"`
+	MessageIDHeader string `json:"message_id_header"`
+	ReferencesJson  string `json:"references_json"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type CalendarFt struct {
 	WsToken      string `json:"ws_token"`
 	EventToken   string `json:"event_token"`
@@ -109,6 +120,15 @@ type CalendarFt struct {
 	Location     string `json:"location"`
 	Attendees    string `json:"attendees"`
 	Description  string `json:"description"`
+}
+
+type CalendarInvitationCancellation struct {
+	WorkspaceID      string `json:"workspace_id"`
+	Uid              string `json:"uid"`
+	OrganizerAddress string `json:"organizer_address"`
+	Sequence         int64  `json:"sequence"`
+	Stamp            string `json:"stamp"`
+	CreatedAt        string `json:"created_at"`
 }
 
 type CalendarSearchUpdate struct {
@@ -512,6 +532,7 @@ type MailAccount struct {
 	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
 	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow     string `json:"local_copy_window"`
+	IncludeInAllInboxes bool   `json:"include_in_all_inboxes"`
 }
 
 type MailAccountSyncState struct {
@@ -596,6 +617,21 @@ type MailFolderRoleOverride struct {
 	UpdatedAt     string         `json:"updated_at"`
 }
 
+type MailFt struct {
+	WsToken     string `json:"ws_token"`
+	MessageID   string `json:"message_id"`
+	Subject     string `json:"subject"`
+	Sender      string `json:"sender"`
+	Recipients  string `json:"recipients"`
+	Attachments string `json:"attachments"`
+	Body        string `json:"body"`
+}
+
+type MailFtsEntry struct {
+	FtsRowid  int64  `json:"fts_rowid"`
+	MessageID string `json:"message_id"`
+}
+
 type MailMessage struct {
 	ID                string `json:"id"`
 	WorkspaceID       string `json:"workspace_id"`
@@ -671,6 +707,10 @@ type MailRemoteImageSender struct {
 	WorkspaceID string `json:"workspace_id"`
 	Address     string `json:"address"`
 	CreatedAt   string `json:"created_at"`
+}
+
+type MailSearchUpdate struct {
+	ID string `json:"id"`
 }
 
 type MailThreadAlias struct {

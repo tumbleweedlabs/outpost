@@ -1,0 +1,69 @@
+@reference "../../styles.css";
+
+@layer components.mail {
+  /* The Outbox view fills the work surface in place of the list and reader. */
+  .outbox-pane {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  .outbox-scroll {
+    @apply flex-1 overflow-y-auto;
+    overscroll-behavior: contain;
+  }
+
+  .outbox-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .outbox-row {
+    @apply grid gap-2 px-3.5 py-3;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .outbox-row-main { @apply grid min-w-0 gap-0.5; }
+
+  .outbox-row-subject {
+    @apply truncate text-sm font-semibold;
+    color: var(--text-primary);
+  }
+
+  .outbox-row-to {
+    @apply truncate text-xs;
+    color: var(--text-secondary);
+  }
+
+  .outbox-row-state {
+    @apply flex items-start gap-1.5 text-xs;
+    color: var(--text-muted);
+  }
+
+  .outbox-row-state svg { @apply mt-px shrink-0; }
+
+  .outbox-row[data-status="failed"] .outbox-row-state { color: var(--status-err); }
+
+  .outbox-row-actions {
+    @apply flex flex-wrap items-start justify-end gap-1.5;
+  }
+
+  .outbox-row-actions .secondary-button { @apply min-h-8 px-2.5 text-xs; }
+
+  /* Below the actions on narrow screens, so the text keeps its width. */
+  @container (max-width: 34rem) {
+    .outbox-row { grid-template-columns: minmax(0, 1fr); }
+    .outbox-row-actions { justify-content: flex-start; }
+  }
+
+  .outbox-pane { container-type: inline-size; }
+
+  .outbox-nav-item[data-failed] svg,
+  .outbox-nav-item[data-failed] .mail-nav-count { color: var(--status-err); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .outbox-spin { animation: outbox-spin 1s linear infinite; }
+  }
+
+  @keyframes outbox-spin { to { rotate: 360deg; } }
+}
