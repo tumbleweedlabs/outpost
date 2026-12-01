@@ -601,6 +601,7 @@ type MailDraft struct {
 	PendingSyncVersion   int64  `json:"pending_sync_version"`
 	PendingSyncMessageID string `json:"pending_sync_message_id"`
 	PlainText            bool   `json:"plain_text"`
+	IdentityID           string `json:"identity_id"`
 }
 
 type MailDraftAttachment struct {
@@ -682,6 +683,22 @@ type MailFt struct {
 type MailFtsEntry struct {
 	FtsRowid  int64  `json:"fts_rowid"`
 	MessageID string `json:"message_id"`
+}
+
+type MailIdentity struct {
+	ID                 string `json:"id"`
+	WorkspaceID        string `json:"workspace_id"`
+	MailAccountID      string `json:"mail_account_id"`
+	IsPrimary          bool   `json:"is_primary"`
+	Email              string `json:"email"`
+	DisplayName        string `json:"display_name"`
+	ReplyTo            string `json:"reply_to"`
+	SignatureHtml      string `json:"signature_html"`
+	SignatureText      string `json:"signature_text"`
+	SignatureOnReplies bool   `json:"signature_on_replies"`
+	Version            int64  `json:"version"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
 }
 
 type MailMessage struct {
