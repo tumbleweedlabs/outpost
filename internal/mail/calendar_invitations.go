@@ -36,7 +36,8 @@ type CalendarSender struct {
 
 // CalendarSenderTx checks the identity a User picked to send invitations
 // from. It must be in the User's Workspace and on an account with SMTP set
-// up; an account waiting for sign-in still queues, and sends once it is back.
+// up. An account paused for sign-in still queues: the entry fails at once
+// and waits in the Outbox to be retried after Reconnect.
 func CalendarSenderTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, userID, identityID string) (CalendarSender, error) {
 	user, err := q.GetUserWithWorkspaceByID(ctx, userID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (user.Status != "active" || user.WorkspaceID != workspaceID)) {

@@ -13,7 +13,7 @@ export function getCalendarEvent(id: string, signal?: AbortSignal) {
 }
 
 export function patchCalendarEvent({ id, etag }: Pick<CalendarEvent, 'id' | 'etag'>,
-  body: CalendarEventPatch, query?: { scope: RecurrenceScope; recurrence_id?: string }) {
+  body: CalendarEventPatch, query?: { scope?: RecurrenceScope; recurrence_id?: string; send_invitations_from?: string }) {
   return apiClient.PATCH('/api/v1/calendar/events/{id}', {
     body, params: { path: { id }, query, header: { 'If-Match': etag } },
   }).then(requireData);

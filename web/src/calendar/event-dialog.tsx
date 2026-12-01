@@ -362,10 +362,9 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
   // sendFrom is the Sending Identity that emails the attendees, or undefined
   // to save without emailing anyone.
   function commit(action: SavingMode | 'duplicate', sendFrom?: string) {
-    // TODO(#335): send sendFrom once the API takes it.
-    void sendFrom;
-    const query = !snapshot?.recurring ? undefined : wholeSeries
-      ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID };
+    const sending = sendFrom ? { send_invitations_from: sendFrom } : {};
+    const query = { ...(!snapshot?.recurring ? {} : wholeSeries
+      ? { scope: 'series' as const } : { scope, recurrence_id: recurrenceID }), ...sending };
     void save(async () => {
       if (action === 'delete' && snapshot) {
         checkResponse(await apiClient.DELETE('/api/v1/calendar/events/{id}', {
@@ -392,7 +391,7 @@ export function EventDialog({ selection, createTime, timeChange, userID, calenda
       }
       const body = { ...payload(draft), calendar_id: draft.calendar_id };
       onSaved(requireData(await apiClient.POST('/api/v1/calendar/events', {
-        body, params: { header: { 'Idempotency-Key': retryKey(body) } },
+        body, params: { query: sending, header: { 'Idempotency-Key': retryKey({ ...body, ...sending }) } },
       })));
     });
   }
