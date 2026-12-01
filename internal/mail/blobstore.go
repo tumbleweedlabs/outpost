@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -49,6 +51,11 @@ func NewBlobStore(dir string) (*BlobStore, error) {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("mail: create blob store root: %w", err)
+	}
+	// Decoded parts are removed when their response ends; any left here
+	// are from a process that stopped mid-response.
+	if err := os.RemoveAll(filepath.Join(dir, ".parts")); err != nil {
+		return nil, fmt.Errorf("mail: clear part directory: %w", err)
 	}
 	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
 	if err != nil {
@@ -209,6 +216,59 @@ func (b *BlobStore) Delete(workspaceID, sha256Hex string) error {
 	return nil
 }
 
+// workspaceFiles lists a Workspace's blob files by digest, and the
+// unfinished writes old enough to be abandoned.
+type workspaceFiles struct {
+	digests    []string
+	staleTemps []string
+}
+
+// listWorkspaceFiles walks a Workspace's blob directory. A temporary file
+// counts as abandoned once it is older than tempAge.
+func (b *BlobStore) listWorkspaceFiles(workspaceID string, tempAge time.Duration) (workspaceFiles, error) {
+	var out workspaceFiles
+	if err := validateWorkspaceKey(workspaceID); err != nil {
+		return out, err
+	}
+	shards, err := os.ReadDir(filepath.Join(b.root, workspaceID))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, fmt.Errorf("mail: list blob shards: %w", err)
+	}
+	for _, shard := range shards {
+		if !shard.IsDir() {
+			continue
+		}
+		dir := filepath.Join(b.root, workspaceID, shard.Name())
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return out, fmt.Errorf("mail: list blob files: %w", err)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			switch {
+			case strings.HasSuffix(name, ".tmp"):
+				if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > tempAge {
+					out.staleTemps = append(out.staleTemps, filepath.Join(dir, name))
+				}
+			case strings.HasSuffix(name, ".zst"):
+				sha := strings.TrimSuffix(name, ".zst")
+				if isLowerHexSHA256(sha) && strings.HasPrefix(sha, shard.Name()) {
+					out.digests = append(out.digests, sha)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// removeFile removes one file the store listed, ignoring a missing one.
+func (b *BlobStore) removeFile(path string) {
+	_ = os.Remove(path)
+}
+
 // DeleteWorkspace removes the entire mail blob directory for workspaceID.
 func (b *BlobStore) DeleteWorkspace(workspaceID string) error {
 	if err := validateWorkspaceKey(workspaceID); err != nil {
@@ -245,4 +305,73 @@ func isLowerHexSHA256(s string) bool {
 		}
 	}
 	return true
+}
+
+// blobDigest is the lowercase hex SHA-256 a blob of raw is stored under.
+func blobDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Open streams a cached blob's decompressed bytes without holding the whole
+// message in memory. The reader returns ErrBlobCorrupt at EOF when the bytes
+// do not hash to sha256Hex, and stops with ErrBlobCorrupt past the size cap.
+func (b *BlobStore) Open(workspaceID, sha256Hex string) (io.ReadCloser, error) {
+	target, err := b.Path(workspaceID, sha256Hex)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrBlobNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("mail: open blob: %w", err)
+	}
+	dec, err := zstd.NewReader(f, zstd.WithDecoderMaxMemory(maxBlobDecompressedBytes), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %v", ErrBlobCorrupt, err)
+	}
+	return &verifiedBlobReader{file: f, dec: dec, hash: sha256.New(), want: sha256Hex}, nil
+}
+
+type verifiedBlobReader struct {
+	file *os.File
+	dec  *zstd.Decoder
+	hash hash.Hash
+	want string
+	read int64
+	err  error
+}
+
+func (r *verifiedBlobReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.dec.Read(p)
+	r.read += int64(n)
+	r.hash.Write(p[:n])
+	if r.read > maxBlobDecompressedBytes {
+		r.err = fmt.Errorf("%w: decompressed blob exceeds size limit", ErrBlobCorrupt)
+		return n, r.err
+	}
+	if errors.Is(err, io.EOF) {
+		if hex.EncodeToString(r.hash.Sum(nil)) != r.want {
+			r.err = fmt.Errorf("%w: sha256 mismatch", ErrBlobCorrupt)
+			return n, r.err
+		}
+		r.err = io.EOF
+		return n, io.EOF
+	}
+	if err != nil {
+		r.err = fmt.Errorf("%w: %v", ErrBlobCorrupt, err)
+		return n, r.err
+	}
+	return n, nil
+}
+
+func (r *verifiedBlobReader) Close() error {
+	r.dec.Close()
+	return r.file.Close()
 }

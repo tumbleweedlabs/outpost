@@ -68,6 +68,8 @@ type Service struct {
 	blobs         *BlobStore
 	testInFlight  sync.Map
 	flagSyncLocks sync.Map
+	// cache keeps blob eviction away from blobs in use.
+	cache blobCache
 }
 
 // NewService constructs a Mail service bound to an Instance's collaborators.

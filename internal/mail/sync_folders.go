@@ -163,6 +163,21 @@ func (s *Service) syncAccountFolders(
 		}
 	}
 
+	if !res.hasMore {
+		// Bodies inside the local-copy window that were never downloaded:
+		// mail synced before the window was widened. Evicted bodies are
+		// left until they are opened.
+		r, err := s.prefetchWindowBodies(ctx, run)
+		res.progressMade = res.progressMade || r.progressMade
+		res.hasMore = r.hasMore
+		if err != nil {
+			if pubErr := s.publishFolderCounts(context.WithoutCancel(ctx), acct, before); pubErr != nil {
+				slog.Warn("mail counts not published", "account_id", acct.ID, "error", pubErr)
+			}
+			return res, err
+		}
+	}
+
 	if err := s.publishFolderCounts(ctx, acct, before); err != nil {
 		return res, err
 	}
@@ -528,7 +543,8 @@ func (s *Service) syncFolderChanges(ctx context.Context, run *accountSyncRun, f 
 		}
 		batch := delta.newUIDs[start:min(start+syncBatchSize, len(delta.newUIDs))]
 		_ = run.conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
-		staged, err := s.fetchMessageBatch(run.client, bs, ws, uidValidity, batch)
+		cutoff := localCopyCutoff(run.acct.LocalCopyWindow, s.clock.Now().UTC())
+		staged, err := s.fetchMessageBatch(run.client, bs, ws, uidValidity, batch, cutoff)
 		if err != nil {
 			return res, err
 		}
