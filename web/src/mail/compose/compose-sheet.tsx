@@ -23,6 +23,9 @@ import { QuotedOriginal } from './quoted-original';
 import { signatureOf, swapSignatureHTML, swapSignatureText } from './signature';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
+import { ScheduleMenu } from '../scheduled/schedule-menu';
+import { usePlaceholderScheduled } from '../scheduled/scheduled';
+import { userTimeZone } from '../time-presets';
 import {
   announceSent, openCompose, takeUndoRequest, useCompose,
   type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
@@ -111,6 +114,9 @@ export function ComposeSheet({
     queryKey: ['capabilities', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
   }).data;
+  const prefs = useQuery(preferencesQuery(userID)).data;
+  const zone = userTimeZone(prefs?.calendar_timezone);
+  const addPlaceholderScheduled = usePlaceholderScheduled((s) => s.add);
   const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
   // Set while the User is asked to confirm that plain text drops formatting.
   const [plainWarning, setPlainWarning] = useState<{ images: boolean } | null>(null);
@@ -308,6 +314,30 @@ export function ComposeSheet({
       if (!docked) setBusy(false);
     }
   }, [account, accountNote, done, draft, mode, session, setSending]);
+
+  const schedule = useCallback((deliverAt: Date) => {
+    if (sendingNow.current || draft.state.kind === 'conflict') return;
+    const message = latest.current;
+    const recipients = [...message.to, ...message.cc, ...message.bcc];
+    const invalid = recipients.find((entry) => !isValidRecipient(entry));
+    if (!account) {
+      return setStatus({
+        text: accountNote || 'Add an account that can send mail in Settings → Mail.',
+        error: true,
+      });
+    }
+    if (recipients.length === 0) return setStatus({ text: 'Add at least one recipient.', error: true });
+    if (uploading.current > 0) return setStatus({ text: 'Wait for the files to finish attaching.', error: true });
+    if (invalid) return setStatus({ text: `${invalid} is not an email address.`, error: true });
+    addPlaceholderScheduled({
+      id: `obx_placeholder_${Date.now()}`,
+      account_id: account.id,
+      subject: message.subject,
+      recipients,
+      deliver_at: deliverAt.toISOString(),
+    });
+    done();
+  }, [account, accountNote, addPlaceholderScheduled, done, draft.state.kind]);
 
   const close = useCallback(async () => {
     // A file still uploading is added to this sheet only, so it waits.
@@ -577,9 +607,17 @@ export function ComposeSheet({
         onDismissUpload={(key) => setUploads((list) => list.filter((upload) => upload.key !== key))} />
       <SizeWarning messageBytes={messageBytes} limitBytes={limitBytes} />
       <footer className="compose-footer">
-        <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
-          Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
-        </button>
+        <div className="compose-send-split">
+          <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
+            Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
+          </button>
+          <ScheduleMenu
+            variant="split"
+            zone={zone}
+            disabled={!account || busy || draft.state.kind === 'conflict'}
+            onSchedule={schedule}
+          />
+        </div>
         <AttachButton onFiles={addFiles} disabled={busy} />
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>

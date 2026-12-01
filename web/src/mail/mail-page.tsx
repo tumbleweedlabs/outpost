@@ -65,8 +65,10 @@ import {
 } from './unified-nav';
 import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
 import { snoozeAllowed, useMailSnooze, useMailUnsnooze, useSnoozedCount } from './snooze/snooze-api';
-import { snoozeZone } from './snooze/snooze-times';
 import { SnoozedUntil } from './snooze/snoozed-until';
+import { ScheduledView } from './scheduled/scheduled-view';
+import { usePlaceholderScheduled } from './scheduled/scheduled';
+import { userTimeZone } from './time-presets';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -161,7 +163,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // The default view can change by itself, as when a single account's Inbox
   // appears after its first sync. Keep what the User is reading open across
   // that switch, so the reader and a reply being written there stay put.
-  const defaultViewKey = pickedSelection ? null : `${selection.kind}:${selection.id}`;
+  const defaultViewKey = pickedSelection ? null : selection.kind === 'scheduled' ? 'scheduled' : `${selection.kind}:${selection.id}`;
   const [shownDefaultView, setShownDefaultView] = useState(defaultViewKey);
   if (defaultViewKey !== shownDefaultView) {
     setShownDefaultView(defaultViewKey);
@@ -201,12 +203,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const allInboxesUnread = useMemo(() => countAllInboxesUnread(accounts, folders), [accounts, folders]);
 
   const messageFilter = useMemo(
-    () => (selection.kind === 'folder' ? { folderID: selection.id } : { view: selection.id }),
-    [selection.kind, selection.id],
+    () =>
+      selection.kind === 'folder'
+        ? { folderID: selection.id }
+        : selection.kind === 'unified'
+          ? { view: selection.id }
+          : {},
+    [selection],
   );
 
   // Wait for the folders too, so a single account opens on its Inbox without first loading All Inboxes.
-  const listEnabled = accounts.length > 0 && prefsSettled && foldersSettled;
+  const listEnabled = accounts.length > 0 && prefsSettled && foldersSettled && selection.kind !== 'scheduled';
   const messagesQuery = useMailMessages(userID, messageFilter, listEnabled && !grouping);
   const conversationsQuery = useMailConversations(userID, messageFilter, listEnabled && grouping);
   const listQuery = grouping ? conversationsQuery : messagesQuery;
@@ -300,6 +307,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   }, [activeMessageID, activeMessageIsRead, markReadDelay, selectionSeq, updateReadMutate]);
 
   const headingLabel = useMemo(() => {
+    if (selection.kind === 'scheduled') return 'Scheduled';
     if (selection.kind === 'unified') return unifiedViewLabel(selection.id);
     const folder = folders.find((f) => f.id === selection.id);
     return folder ? folderLabel(folder) : 'Folder';
@@ -312,11 +320,13 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // Drafts, unified or one account's, list Outpost's drafts beside the
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
+  const scheduledOpen = !search.active && selection.kind === 'scheduled';
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
   const snoozedCount = useSnoozedCount(userID, folders, grouping);
+  const scheduledCount = usePlaceholderScheduled((s) => s.items.length);
 
   // Triage: checked rows, the actions this folder or view offers, and the action runner.
-  const actionScopeRole = search.active
+  const actionScopeRole = search.active || selection.kind === 'scheduled'
     ? undefined
     : selection.kind === 'folder'
       ? selectedFolderRole
@@ -329,7 +339,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const rowIDs = useMemo(() => visibleRows.map((row) => row.id), [visibleRows]);
   const checked = useRowSelection(
     rowIDs,
-    search.active ? `search:${filter.trim()}` : `${selection.kind}:${selection.id}:${grouping}`,
+    search.active
+      ? `search:${filter.trim()}`
+      : selection.kind === 'scheduled'
+        ? 'scheduled'
+        : `${selection.kind}:${selection.id}:${grouping}`,
   );
   const mailAction = useMailAction(userID);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
@@ -424,7 +438,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   }
 
   // Snooze: the rows leave the list now and come back to the Inbox at the chosen time.
-  const zone = snoozeZone(prefsQuery.data?.calendar_timezone);
+  const zone = userTimeZone(prefsQuery.data?.calendar_timezone);
   const mailSnooze = useMailSnooze(userID);
   const mailUnsnooze = useMailUnsnooze(userID);
   const bulkSnoozeRef = useRef<SnoozeMenuHandle>(null);
@@ -508,7 +522,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       case 'mail.move': openMovePicker(); break;
       case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
     }
-  }, overlay !== null || outboxOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
+  }, overlay !== null || outboxOpen || scheduledOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
     setOutboxOpen(false);
@@ -575,11 +589,22 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           <MailSearchBox value={filter} onChange={setFilter} />
 
           <MailUnifiedNav
-            selected={selection.kind === 'unified' ? selection.id : null}
+            selected={
+              outboxOpen
+                ? null
+                : selection.kind === 'scheduled'
+                  ? 'scheduled'
+                  : selection.kind === 'unified'
+                    ? selection.id
+                    : null
+            }
             unreadCount={allInboxesUnread}
             draftsCount={draftsCount}
             snoozedCount={snoozedCount}
-            onSelect={(id) => selectView({ kind: 'unified', id })}
+            scheduledCount={scheduledCount}
+            onSelect={(id) =>
+              selectView(id === 'scheduled' ? { kind: 'scheduled' } : { kind: 'unified', id })
+            }
           />
 
           {accounts.length > 0 && (
@@ -682,6 +707,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           </div>
         ) : outboxOpen ? (
           <OutboxView userID={userID} />
+        ) : scheduledOpen ? (
+          <ScheduledView userID={userID} accounts={accounts} zone={zone} />
         ) : draftsOpen ? (
           <DraftsView userID={userID} accounts={accounts} title={headingLabel}
             accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
