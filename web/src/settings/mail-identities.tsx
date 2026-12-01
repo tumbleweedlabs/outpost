@@ -99,26 +99,28 @@ function IdentityForm({ userID, account, identity, ownName, onDone }: {
   const [signature, setSignature] = useState(identity?.signature_html ?? '');
   const primary = identity?.is_primary ?? false;
 
+  const saveIdentity = submit((data) => {
+    void action.run(async () => {
+      const fields: IdentityFields = {
+        display_name: value(data, 'display_name').trim(),
+        reply_to: value(data, 'reply_to').trim(),
+        signature_html: signature,
+        signature_on_replies: data.get('signature_on_replies') === 'on',
+      };
+      // The account's own address can't change here.
+      if (identity) {
+        await updateIdentity(identity, primary ? fields : { ...fields, email: value(data, 'email').trim() });
+      } else {
+        await createIdentity(account.id, { ...fields, email: value(data, 'email').trim() });
+      }
+      await client.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
+      onDone();
+    });
+  });
+
   return (
     <form className="mail-identity-form" aria-labelledby={`${formID}-title`}
-      onSubmit={submit((data) => {
-        void action.run(async () => {
-          const fields: IdentityFields = {
-            display_name: value(data, 'display_name').trim(),
-            reply_to: value(data, 'reply_to').trim(),
-            signature_html: signature,
-            signature_on_replies: data.get('signature_on_replies') === 'on',
-          };
-          // The account's own address can't change here.
-          if (identity) {
-            await updateIdentity(identity, primary ? fields : { ...fields, email: value(data, 'email').trim() });
-          } else {
-            await createIdentity(account.id, { ...fields, email: value(data, 'email').trim() });
-          }
-          await client.invalidateQueries({ queryKey: mailIdentitiesKey(userID) });
-          onDone();
-        });
-      })}>
+      onSubmit={saveIdentity}>
       <h4 id={`${formID}-title`} className="mail-identity-form-title">
         {identity ? `Edit ${identity.email}` : 'Add an address'}
       </h4>

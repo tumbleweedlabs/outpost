@@ -33,7 +33,9 @@ function canonical(root: Node): string {
       return;
     }
     const block = blockTags.has(node.tagName);
-    if (block) out += '\n\n';
+    // A paragraph (the server writes a div as one) is plain; any other block
+    // keeps its name, so turning a line into a heading or a list is an edit.
+    if (block) out += node.tagName === 'P' || node.tagName === 'DIV' ? '\n\n' : `\n\n<${node.tagName.toLowerCase()}>`;
     const inline = !block ? node.tagName.toLowerCase() : '';
     const href = node.tagName === 'A' ? ` ${node.getAttribute('href') ?? ''}` : '';
     if (inline) out += `<${inline}${href}>`;
@@ -83,20 +85,42 @@ function plainSignature(identity: MailIdentity) {
   return `${signatureSeparator}\n${identity.signature_text}`;
 }
 
+// A signature's words line by line, without blank lines: the editor and the
+// server space paragraphs differently, and that is not an edit.
+function lineWords(text: string) {
+  return text.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim() !== '').join('\n');
+}
+
+// textSignature finds the signature in a plain-text body: the lines after the
+// "-- " line, up to the quote or the end, without the blank lines that follow.
+function textSignature(lines: readonly string[]) {
+  const start = lines.indexOf(signatureSeparator);
+  if (start < 0) return undefined;
+  let end = lines.findIndex((line, index) => index > start && line.startsWith('>'));
+  if (end < 0) end = lines.length;
+  while (end > start + 1 && lines[end - 1]!.trim() === '') end -= 1;
+  return { start, end, text: lines.slice(start + 1, end).join('\n') };
+}
+
+function untouchedText(lines: readonly string[], identity: MailIdentity | undefined) {
+  const found = textSignature(lines);
+  if (!found || !identity) return undefined;
+  return lineWords(found.text) === lineWords(identity.signature_text) ? found : undefined;
+}
+
 // swapSignatureText does the same for a plain-text body, where the signature
 // is the old identity's text after a "-- " line. It is swapped only while
-// that text is still there word for word.
+// every line of it is still there as it was, and nothing was added to it.
 export function swapSignatureText(body: string, old: MailIdentity | undefined, next: MailIdentity | undefined): string {
   const lines = body.split('\n');
-  const separator = lines.indexOf(signatureSeparator);
-  if (separator >= 0) {
-    if (!old) return body;
-    const oldText = plainSignature(old);
-    const at = body.lastIndexOf(oldText);
-    const end = at + oldText.length;
-    if (at < 0 || (end < body.length && body[end] !== '\n')) return body;
-    if (next) return body.slice(0, at) + plainSignature(next) + body.slice(end);
-    return (body.slice(0, at).trimEnd() + body.slice(end)).replace(/^\n+/u, '');
+  if (textSignature(lines)) {
+    const found = untouchedText(lines, old);
+    if (!found) return body;
+    const head = lines.slice(0, found.start);
+    const tail = lines.slice(found.end);
+    if (next) return [...head, ...plainSignature(next).split('\n'), ...tail].join('\n');
+    while (head.length > 0 && head[head.length - 1]!.trim() === '') head.pop();
+    return [...head, ...tail].join('\n').replace(/^\n+/u, '');
   }
   if (old || !next) return body;
   const quote = lines.findIndex((line) => line.startsWith('>'));
@@ -105,19 +129,22 @@ export function swapSignatureText(body: string, old: MailIdentity | undefined, n
   return `${before}\n\n${plainSignature(next)}\n\n${lines.slice(quote).join('\n')}`;
 }
 
-// withoutSignature is the body with its signature taken out, to tell whether
-// the User has written anything.
-export function withoutSignatureHTML(body: string): string {
-  if (!body.includes('data-signature')) return body;
+// withoutSignature is the body with the identity's untouched signature taken
+// out, to tell whether the User has written anything. A signature they typed
+// into counts as writing.
+export function withoutSignatureHTML(body: string, identity: MailIdentity | undefined): string {
+  if (!identity || !body.includes('data-signature')) return body;
   const root = parse(body);
-  root.querySelectorAll(signatureSelector).forEach((block) => block.remove());
+  const block = root.querySelector(signatureSelector);
+  if (!block || canonical(block) !== canonical(parse(identity.signature_html))) return body;
+  block.remove();
   return root.innerHTML;
 }
 
-export function withoutSignatureText(body: string): string {
+export function withoutSignatureText(body: string, identity: MailIdentity | undefined): string {
   const lines = body.split('\n');
-  const separator = lines.indexOf(signatureSeparator);
-  return separator < 0 ? body : lines.slice(0, separator).join('\n');
+  const found = untouchedText(lines, identity);
+  return found ? [...lines.slice(0, found.start), ...lines.slice(found.end)].join('\n') : body;
 }
 
 // Plain text to HTML and back keep the signature a signature: the HTML block

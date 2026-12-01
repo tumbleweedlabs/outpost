@@ -495,11 +495,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     }
   }
 
-  // A new message starts from the account the User is looking at: the open
-  // folder's, or in a view across accounts, the open message's.
+  // A new message starts from the account whose folder is open. A view across
+  // accounts (All Inboxes) starts from the primary account (ADR-0015).
   const viewedAccount = accountsByID.get(
-    (selection.kind === 'folder' ? folders.find(({ id }) => id === selection.id)?.account_id : undefined)
-      ?? visibleRows.find(({ id }) => id === selectedMessageID)?.accountID ?? '');
+    (selection.kind === 'folder' ? folders.find(({ id }) => id === selection.id)?.account_id : undefined) ?? '');
   const composeAccountID = viewedAccount && cannotSendReason(viewedAccount) === '' ? viewedAccount.id : '';
   useEffect(() => {
     setComposeAccount(composeAccountID);

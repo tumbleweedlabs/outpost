@@ -24,6 +24,9 @@ var (
 	ErrIdentityExists   = errors.New("This account already sends from that address.")
 	ErrIdentityPrimary  = errors.New("The account's own address can't be removed.")
 	ErrInvalidIdentity  = errors.New("This address can't be saved as it is")
+	// ErrIdentityRemoved refuses to send a message whose From address was
+	// removed after it was picked, rather than send it from another address.
+	ErrIdentityRemoved = fmt.Errorf("%w: the From address it was written from was removed. Choose another From", ErrInvalidCompose)
 )
 
 // MailIdentityResource is a Sending Identity: one From address a Mail Account
@@ -377,8 +380,9 @@ func senderFor(identity sqlcgen.MailIdentity, ownName string) (from MailAddress,
 }
 
 // draftIdentityTx checks the identity a saved draft names. One on another of
-// the Workspace's accounts is refused; one that isn't in the Workspace is
-// dropped, so its existence is never revealed.
+// the Workspace's accounts is refused. One that isn't in the Workspace (most
+// likely removed since it was picked) is kept, so sending refuses it rather
+// than send from another address; nothing reveals whether it exists elsewhere.
 func draftIdentityTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID, identityID string) (string, error) {
 	if identityID == "" {
 		return "", nil
@@ -388,7 +392,7 @@ func draftIdentityTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accou
 	}
 	row, err := q.GetMailIdentity(ctx, sqlcgen.GetMailIdentityParams{WorkspaceID: workspaceID, ID: identityID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return identityID, nil
 	}
 	if err != nil {
 		return "", err

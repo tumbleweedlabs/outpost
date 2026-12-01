@@ -430,11 +430,13 @@ func addressLine(list []MailAddress) string {
 	return strings.Join(parts, ", ")
 }
 
-// replyIdentity picks the identity a reply or forward starts from: the
-// address the message was sent to (To, then Cc), on the account that
-// received it first and else on another account that can send; for a
-// message the User sent, the address it was sent from; and otherwise the
-// receiving account's own address.
+// replyIdentity picks the identity a reply or forward starts from. A message
+// the User sent from this account (its From is one of the account's
+// addresses) starts from that address, so a reply to it goes on to its
+// recipients even when they are the User's other addresses. Otherwise it is
+// the address the message was sent to (To, then Cc), on the account that
+// received it first and else on another account that can send; then a From
+// address on another account; and else the receiving account's own address.
 func replyIdentity(identities []sqlcgen.MailIdentity, canSend func(accountID string) bool, receivingAccountID string, orig replyOriginal) (sqlcgen.MailIdentity, bool) {
 	key := func(addr string) string { return strings.ToLower(strings.TrimSpace(addr)) }
 	find := func(list []MailAddress, ok func(sqlcgen.MailIdentity) bool) (sqlcgen.MailIdentity, bool) {
@@ -451,16 +453,17 @@ func replyIdentity(identities []sqlcgen.MailIdentity, canSend func(accountID str
 	elsewhere := func(i sqlcgen.MailIdentity) bool {
 		return i.MailAccountID != receivingAccountID && canSend(i.MailAccountID)
 	}
+	if i, found := find(orig.From, onReceiving); found {
+		return i, true
+	}
 	recipients := append(append([]MailAddress{}, orig.To...), orig.Cc...)
 	for _, ok := range []func(sqlcgen.MailIdentity) bool{onReceiving, elsewhere} {
 		if i, found := find(recipients, ok); found {
 			return i, true
 		}
 	}
-	for _, ok := range []func(sqlcgen.MailIdentity) bool{onReceiving, elsewhere} {
-		if i, found := find(orig.From, ok); found {
-			return i, true
-		}
+	if i, found := find(orig.From, elsewhere); found {
+		return i, true
 	}
 	for _, i := range identities {
 		if i.MailAccountID == receivingAccountID && i.IsPrimary {
