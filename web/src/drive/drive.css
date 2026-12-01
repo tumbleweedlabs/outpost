@@ -174,7 +174,8 @@
   .drive-details dt, .drive-details p { color: var(--text-secondary); }
   .drive-details dd { overflow-wrap: anywhere; }
   .drive-picker-path { @apply text-sm font-semibold; overflow-wrap: anywhere; }
-  .drive-picker-up { justify-self: start; }
+  .drive-picker-tools { @apply flex flex-wrap gap-2; }
+  .drive-picker-new { @apply grid gap-2; }
   .drive-picker-folders { @apply grid; }
   .drive-picker-folder { @apply flex min-h-9 w-full min-w-0 items-center gap-2 rounded px-2 text-start text-sm; }
   .drive-picker-folder:not(:disabled):hover { background: var(--bg-hover); }
