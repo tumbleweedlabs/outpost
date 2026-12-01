@@ -43,7 +43,13 @@ func TestParseRemoteSearchTranslatesOperators(t *testing.T) {
 		{"trail-notes", imap.SearchCriteria{Text: []string{"trail", "notes"}}},
 		{`"trail notes"`, imap.SearchCriteria{Text: []string{"trail notes"}}},
 		{`say") OR ALL (`, imap.SearchCriteria{Text: []string{"say", "OR", "ALL"}}},
-		{"-draft budget", imap.SearchCriteria{Text: []string{"budget"}, Not: []imap.SearchCriteria{{Text: []string{"draft"}}}}},
+		// IMAP matches substrings, so NOT TEXT "draft" would also drop mail
+		// about "drafting" that local search keeps. Word and address
+		// exclusions are left to local search.
+		{"-draft budget", imap.SearchCriteria{Text: []string{"budget"}}},
+		{`-"first draft" budget`, imap.SearchCriteria{Text: []string{"budget"}}},
+		{"-from:bob budget", imap.SearchCriteria{Text: []string{"budget"}}},
+		{"-to:bob budget", imap.SearchCriteria{Text: []string{"budget"}}},
 		{"from:samira@studio.example", imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{from("samira@studio.example")}}},
 		{`from:"Samira Haddad"`, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{from("Samira Haddad")}}},
 		{"to:bob", imap.SearchCriteria{Or: [][2]imap.SearchCriteria{toOrCc("bob")}}},
@@ -85,7 +91,7 @@ func TestParseRemoteSearchDropsControlCharacters(t *testing.T) {
 func TestParseRemoteSearchRejectsEmptyAndHugeQueries(t *testing.T) {
 	t.Parallel()
 	hyphenated := strings.TrimSuffix(strings.Repeat("word-", remoteSearchMaxTerms+1), "-")
-	for _, q := range []string{"", "!!!", "has:attachment", "account:Work in:anywhere", strings.Repeat("word ", remoteSearchMaxTerms+1), hyphenated} {
+	for _, q := range []string{"", "!!!", "has:attachment", "account:Work in:anywhere", "-draft -from:bob", strings.Repeat("word ", remoteSearchMaxTerms+1), hyphenated} {
 		if _, err := parseRemoteSearch(q, time.UTC); !errors.Is(err, ErrInvalidSearch) {
 			t.Errorf("parseRemoteSearch(%q) err = %v, want ErrInvalidSearch", q, err)
 		}
@@ -98,9 +104,9 @@ func TestNormalizeUIDRangesAndChunkWalk(t *testing.T) {
 	t.Parallel()
 	data := &imap.SearchData{
 		All: imap.UIDSet{
-			{Start: 0, Stop: 5},             // dynamic: skipped safely
-			{Start: 10, Stop: 5},            // reversed
-			{Start: 1, Stop: 10_000_000},    // huge range
+			{Start: 0, Stop: 5},                   // dynamic: skipped safely
+			{Start: 10, Stop: 5},                  // reversed
+			{Start: 1, Stop: 10_000_000},          // huge range
 			{Start: 10_000_001, Stop: 10_000_002}, // adjacent
 		},
 	}

@@ -6431,7 +6431,7 @@ export interface components {
             starred: boolean;
         };
         SearchMailRemoteInputBody: {
-            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, exclusions, from:, to:, is:, before:, after:, account:, folder: and in: are sent to the server; has:attachment is applied when the results are searched locally. */
+            /** @description The Email search to run on the mail servers, in the same syntax as GET /api/v1/mail/search. Words, quoted phrases, from:, to:, is: (and -is:), before:, after:, account:, folder: and in: are sent to the server; has:attachment and excluded words, phrases and addresses (-word, -from:) are applied when the results are searched locally. */
             q: string;
             /** @description IANA time zone in which before: and after: dates are read. Defaults to UTC. */
             timezone?: string;

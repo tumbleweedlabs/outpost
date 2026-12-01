@@ -104,6 +104,12 @@ type remoteSearchQuery struct {
 func parseRemoteSearch(raw string, loc *time.Location) (remoteSearchQuery, error) {
 	var q remoteSearchQuery
 	add := func(c imap.SearchCriteria, negated bool) {
+		if negated && (len(c.Text) > 0 || len(c.Header) > 0 || len(c.Or) > 0) {
+			// IMAP matches words and addresses as substrings, so NOT TEXT
+			// "draft" would also drop mail about "drafting" that local
+			// search keeps. Local search applies these exclusions instead.
+			return
+		}
 		q.terms += max(1, len(c.Text))
 		if negated {
 			q.criteria.Not = append(q.criteria.Not, c)
