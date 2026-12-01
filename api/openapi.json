@@ -5741,6 +5741,10 @@
               "null"
             ]
           },
+          "scheduled": {
+            "description": "True while this message is waiting in Scheduled for its deliver_at time.",
+            "type": "boolean"
+          },
           "sent_copy": {
             "description": "Whether the copy in Sent was saved, or skipped because the provider saves it.",
             "enum": [
@@ -5753,6 +5757,10 @@
           },
           "smtp_accepted_at": {
             "description": "When the SMTP server accepted the message.",
+            "type": "string"
+          },
+          "snippet": {
+            "description": "Short plain-text preview of the message body.",
             "type": "string"
           },
           "status": {
@@ -5974,6 +5982,44 @@
           "attachments",
           "body_html",
           "body_text"
+        ],
+        "type": "object"
+      },
+      "MailScheduledPage": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/MailOutboxResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_count": {
+            "description": "Total scheduled messages waiting to send.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_count",
+          "items",
+          "next_cursor",
+          "has_more"
         ],
         "type": "object"
       },
@@ -9219,6 +9265,20 @@
         ],
         "type": "object"
       },
+      "RescheduleMailScheduledInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deliver_at": {
+            "description": "New future RFC 3339 time when the message should be sent.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deliver_at"
+        ],
+        "type": "object"
+      },
       "ResetLink": {
         "additionalProperties": false,
         "properties": {
@@ -9858,6 +9918,17 @@
           "metadata",
           "created_at"
         ],
+        "type": "object"
+      },
+      "SendMailDraftBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deliver_at": {
+            "description": "Optional future RFC 3339 time to schedule the message to send later. Omit to send now with the User's Undo Send delay.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "SessionResponse": {
@@ -30114,6 +30185,15 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendMailDraftBody"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -36416,6 +36496,357 @@
           }
         ],
         "summary": "Stop always loading remote images from a sender",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/scheduled": {
+      "get": {
+        "operationId": "listMailScheduled",
+        "parameters": [
+          {
+            "description": "Optional Mail Account identifier (mac_...) to filter scheduled messages to one account.",
+            "explode": false,
+            "in": "query",
+            "name": "account_id",
+            "schema": {
+              "description": "Optional Mail Account identifier (mac_...) to filter scheduled messages to one account.",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque keyset pagination cursor from the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque keyset pagination cursor from the previous page.",
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum scheduled messages per page (default 50, max 200).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum scheduled messages per page (default 50, max 200).",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailScheduledPage"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List the Workspace's scheduled messages, soonest to send first, with a total count",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/scheduled/{id}": {
+      "patch": {
+        "operationId": "rescheduleMailScheduled",
+        "parameters": [
+          {
+            "description": "Scheduled Outbox entry identifier (obx_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Scheduled Outbox entry identifier (obx_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional ETag; when set, the schedule only changes if it still matches.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional ETag; when set, the schedule only changes if it still matches.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RescheduleMailScheduledInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailOutboxResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change when a scheduled message will be sent. 409 once it is already sending or sent",
         "tags": [
           "Mail"
         ]

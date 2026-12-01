@@ -79,8 +79,9 @@ export function placementFor(origin?: ReplyOrigin): ComposePlacement {
 // `since` is when the send began in this tab, so the Undo countdown never
 // outlasts the server's hold.
 export type SendNotice =
-  | { kind: 'submitting'; sendID: string; undo: boolean; origin?: ReplyOrigin }
+  | { kind: 'submitting'; sendID: string; undo: boolean; scheduled?: boolean; origin?: ReplyOrigin }
   | { kind: 'outbox'; outboxID: string; since?: number; origin?: ReplyOrigin }
+  | { kind: 'scheduled'; outboxID: string; deliverAt: string; origin?: ReplyOrigin }
   | { kind: 'error'; text: string; seed: ComposeSeed; origin?: ReplyOrigin };
 
 // The sends Undo was pressed on before the server answered. A send checks
@@ -218,10 +219,21 @@ export async function openDraft(id: string) {
 // send toast shows where the user is.
 const sentChannel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('outpost-compose-sent');
 
-export function announceSent(outboxID: string) {
-  sentChannel?.postMessage(outboxID);
+export function announceSent(outboxID: string, deliverAt?: string) {
+  sentChannel?.postMessage(deliverAt ? { outboxID, deliverAt } : outboxID);
 }
 
 sentChannel?.addEventListener('message', (event: MessageEvent<unknown>) => {
-  if (typeof event.data === 'string') useCompose.getState().setSending({ kind: 'outbox', outboxID: event.data });
+  if (typeof event.data === 'string') {
+    useCompose.getState().setSending({ kind: 'outbox', outboxID: event.data });
+  } else if (
+    event.data &&
+    typeof event.data === 'object' &&
+    'outboxID' in event.data &&
+    typeof event.data.outboxID === 'string' &&
+    'deliverAt' in event.data &&
+    typeof event.data.deliverAt === 'string'
+  ) {
+    useCompose.getState().setSending({ kind: 'scheduled', outboxID: event.data.outboxID, deliverAt: event.data.deliverAt });
+  }
 });

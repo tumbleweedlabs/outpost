@@ -878,6 +878,70 @@ func (q *Queries) RequeueFailedDriveS3Job(ctx context.Context, arg RequeueFailed
 	return result.RowsAffected()
 }
 
+const rescheduleQueuedJobByDedupeKey = `-- name: RescheduleQueuedJobByDedupeKey :many
+UPDATE jobs
+SET run_at = ?1, updated_at = ?2
+WHERE workspace_id = ?3
+  AND dedupe_key = ?4
+  AND status = 'queued'
+RETURNING id, workspace_id, pool, kind, dedupe_key, payload_json,
+    status, attempts, max_attempts, run_at,
+    lease_owner, lease_expires_at, progress_json, last_error,
+    created_at, updated_at
+`
+
+type RescheduleQueuedJobByDedupeKeyParams struct {
+	RunAt       string         `json:"run_at"`
+	UpdatedAt   string         `json:"updated_at"`
+	WorkspaceID sql.NullString `json:"workspace_id"`
+	DedupeKey   sql.NullString `json:"dedupe_key"`
+}
+
+func (q *Queries) RescheduleQueuedJobByDedupeKey(ctx context.Context, arg RescheduleQueuedJobByDedupeKeyParams) ([]Job, error) {
+	rows, err := q.db.QueryContext(ctx, rescheduleQueuedJobByDedupeKey,
+		arg.RunAt,
+		arg.UpdatedAt,
+		arg.WorkspaceID,
+		arg.DedupeKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Job{}
+	for rows.Next() {
+		var i Job
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Pool,
+			&i.Kind,
+			&i.DedupeKey,
+			&i.PayloadJson,
+			&i.Status,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.RunAt,
+			&i.LeaseOwner,
+			&i.LeaseExpiresAt,
+			&i.ProgressJson,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const retryJob = `-- name: RetryJob :execrows
 UPDATE jobs
 SET status = 'queued',

@@ -1,0 +1,233 @@
+@reference "../../styles.css";
+
+@layer components.mail.scheduled {
+  /* Split Send + Schedule send control in the composer footer. */
+  .compose-send-split {
+    @apply inline-flex shrink-0 items-stretch;
+  }
+
+  .compose-send-split > .primary-button {
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  .compose-send-split-toggle {
+    @apply inline-grid place-items-center px-2;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+    border-inline-start: 1px solid color-mix(in oklab, var(--accent-fg) 22%, transparent);
+  }
+
+  /* Popover menu for picking a schedule time (composer and Scheduled view). */
+  .mail-schedule-menu {
+    padding: 0.25rem;
+    min-inline-size: 16rem;
+    max-inline-size: calc(100vw - 2rem);
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.5rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  @supports (position-area: block-end) {
+    .mail-schedule-menu {
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      inset: auto;
+      margin: 0.25rem 0;
+    }
+
+    .mail-schedule-menu[data-placement="above"] {
+      position-area: block-start span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+
+  .mail-schedule-heading {
+    @apply px-2.5 py-1.5 text-xs;
+    color: var(--text-muted);
+  }
+
+  .mail-schedule-item {
+    @apply flex w-full items-baseline justify-between gap-4 rounded px-2.5 py-1.5 text-left text-sm;
+    color: var(--text-primary);
+  }
+
+  .mail-schedule-item > span {
+    @apply inline-flex items-center gap-1.5;
+  }
+
+  .mail-schedule-item small {
+    @apply text-xs tabular-nums;
+    color: var(--text-muted);
+  }
+
+  .mail-schedule-item:hover:not(:disabled),
+  .mail-schedule-item:focus-visible {
+    background: var(--bg-hover);
+    outline: none;
+  }
+
+  .mail-schedule-item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+
+  .mail-schedule-item:disabled {
+    color: var(--text-muted);
+    cursor: default;
+  }
+
+  .mail-schedule-dialog {
+    margin: auto;
+    padding: 1rem;
+    inline-size: min(22rem, calc(100vw - 2rem));
+    border: 1px solid var(--border-hairline);
+    border-radius: 0.75rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .mail-schedule-dialog::backdrop {
+    background: rgb(0 0 0 / 0.4);
+  }
+
+  .mail-schedule-dialog form {
+    @apply grid gap-3;
+  }
+
+  .mail-schedule-dialog h2 {
+    @apply text-base font-semibold;
+  }
+
+  .mail-schedule-dialog label {
+    @apply grid gap-1 text-sm;
+  }
+
+  .mail-schedule-dialog input {
+    @apply rounded px-2 py-1.5 text-sm;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    color-scheme: light dark;
+  }
+
+  .mail-schedule-zone {
+    @apply text-xs;
+    color: var(--text-muted);
+  }
+
+  .mail-schedule-error:empty {
+    display: none;
+  }
+
+  .mail-schedule-error {
+    @apply text-xs;
+    color: var(--status-err);
+  }
+
+  .mail-schedule-dialog-actions {
+    @apply flex justify-end gap-2;
+  }
+
+  /* Scheduled view: fills the work surface in place of the list and reader. */
+  .scheduled-pane {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+    container-type: inline-size;
+  }
+
+  .scheduled-scroll {
+    @apply flex-1 overflow-y-auto;
+    overscroll-behavior: contain;
+  }
+
+  .scheduled-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .scheduled-row {
+    @apply grid gap-2 px-3.5 py-3;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .scheduled-row-main {
+    @apply grid min-w-0 gap-0.5;
+  }
+
+  .scheduled-row-top {
+    @apply flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5;
+  }
+
+  .scheduled-row-to {
+    @apply min-w-0 truncate text-xs;
+    color: var(--text-secondary);
+  }
+
+  /* Matches .mail-row-snoozed in Snoozed view. */
+  .scheduled-row-when {
+    @apply inline-flex shrink-0 items-center gap-1 text-xs tabular-nums;
+    color: var(--accent-text);
+  }
+
+  .scheduled-row-subject {
+    @apply truncate text-sm font-semibold;
+    color: var(--text-primary);
+  }
+
+  .scheduled-row-snippet {
+    @apply truncate text-xs;
+    color: var(--text-secondary);
+  }
+
+  .scheduled-row-error {
+    @apply text-xs;
+    color: var(--status-err);
+  }
+
+  .scheduled-row-actions {
+    @apply flex flex-wrap items-start justify-end gap-1.5;
+  }
+
+  .scheduled-row-actions .secondary-button {
+    @apply inline-flex min-h-8 items-center gap-1.5 px-2.5 text-xs;
+  }
+
+  .scheduled-more {
+    @apply m-3;
+  }
+
+  @container (max-width: 36rem) {
+    .scheduled-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .scheduled-row-actions {
+      justify-content: flex-start;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mail-schedule-menu {
+      opacity: 0;
+      translate: 0 -0.25rem;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.12s;
+      transition-behavior: allow-discrete;
+    }
+
+    .mail-schedule-menu:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.08s;
+
+      @starting-style {
+        opacity: 0;
+        translate: 0 -0.25rem;
+      }
+    }
+  }
+}

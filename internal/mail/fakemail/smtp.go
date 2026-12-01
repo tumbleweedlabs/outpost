@@ -45,10 +45,12 @@ type smtpState struct {
 	// starts would leave Serve blocked in Accept.
 	listeners []net.Listener
 
-	mu       sync.Mutex
-	received []SMTPMessage
-	changed  chan struct{}
-	failures []SMTPFailure
+	mu          sync.Mutex
+	received    []SMTPMessage
+	changed     chan struct{}
+	failures    []SMTPFailure
+	holdEntered chan struct{}
+	holdRelease chan struct{}
 
 	plainAddr    string
 	startTLSAddr string
@@ -101,6 +103,33 @@ func (s *Server) FailSMTP(failures ...SMTPFailure) {
 	s.smtp.mu.Lock()
 	defer s.smtp.mu.Unlock()
 	s.smtp.failures = append(s.smtp.failures, failures...)
+}
+
+// HoldNextSMTPData pauses the next SMTP DATA command after reading the message
+// and before recording or acknowledging it. entered closes once paused; call
+// release to continue.
+func (s *Server) HoldNextSMTPData() (entered <-chan struct{}, release func()) {
+	s.smtp.mu.Lock()
+	defer s.smtp.mu.Unlock()
+	ent := make(chan struct{})
+	rel := make(chan struct{})
+	s.smtp.holdEntered = ent
+	s.smtp.holdRelease = rel
+	var once sync.Once
+	return ent, func() { once.Do(func() { close(rel) }) }
+}
+
+func (s *Server) maybeHoldSMTPData() {
+	s.smtp.mu.Lock()
+	ent, rel := s.smtp.holdEntered, s.smtp.holdRelease
+	s.smtp.holdEntered = nil
+	s.smtp.holdRelease = nil
+	s.smtp.mu.Unlock()
+	if ent == nil {
+		return
+	}
+	close(ent)
+	<-rel
 }
 
 func (s *Server) startSMTP() error {
@@ -246,6 +275,7 @@ func (s *smtpSession) Data(r io.Reader) error {
 	if err != nil {
 		return err
 	}
+	s.server.maybeHoldSMTPData()
 	if err := s.server.takeSMTPFailure("data"); err != nil {
 		return err
 	}
