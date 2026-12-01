@@ -2,7 +2,11 @@ package outbound
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 )
@@ -111,5 +115,45 @@ func TestFeedURLAcceptsWebcalLinks(t *testing.T) {
 	}
 	if _, err := FeedURL("webcal://127.0.0.1/feed"); !errors.Is(err, ErrDestination) {
 		t.Errorf("FeedURL accepted loopback: %v", err)
+	}
+}
+
+// iCloud picks HTTP/2 whenever the client offers it. The policy client clones
+// its transport per request, so it must offer only the HTTP/1.1 it speaks.
+func TestClientReachesServerThatPrefersHTTP2(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Proto", r.Proto)
+		w.WriteHeader(http.StatusMultiStatus)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	policy := Policy{Network: Network{
+		LookupIP: func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		},
+	}}
+	client := policy.Client()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	client.Transport.(policyTransport).transport.TLSClientConfig.RootCAs = roots
+
+	// The httptest certificate names example.com.
+	req, err := http.NewRequestWithContext(t.Context(), "PROPFIND", "https://example.com/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("PROPFIND to an HTTP/2-capable server: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMultiStatus || resp.Header.Get("X-Proto") != "HTTP/1.1" {
+		t.Fatalf("got %d over %q, want 207 over HTTP/1.1", resp.StatusCode, resp.Header.Get("X-Proto"))
 	}
 }

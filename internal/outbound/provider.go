@@ -3,6 +3,7 @@ package outbound
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -185,6 +186,11 @@ func (p Policy) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error)
 // It dials a vetted literal while retaining the original Host and TLS name.
 func (p Policy) Client() *http.Client {
 	transport := &http.Transport{
+		// RoundTrip clones this transport per request. Clone fills in "h2"
+		// for TLS protocol negotiation but leaves out the HTTP/2 handler, so
+		// a server that picks HTTP/2 (iCloud does) gets HTTP/1.1 and the
+		// reply can't be read. Offer only HTTP/1.1.
+		TLSClientConfig:        &tls.Config{NextProtos: []string{"http/1.1"}},
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: 32 << 10,
 		TLSHandshakeTimeout:    5 * time.Second,
