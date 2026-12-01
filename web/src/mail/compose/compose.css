@@ -213,6 +213,19 @@
 
   .compose-status[data-error] { color: var(--status-err); }
 
+  /* A save that lost to a newer copy: the sheet stops autosaving and asks. */
+  .compose-conflict {
+    @apply flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-sm;
+    border-block: 1px solid var(--border-hairline);
+    border-inline-start: 3px solid var(--status-warn);
+  }
+
+  .compose-conflict p { @apply m-0 min-w-0 flex-1; }
+
+  .compose-conflict-actions { @apply flex gap-2; }
+
+  .compose-conflict .secondary-button { @apply min-h-8 py-1; }
+
   /* Narrow screens: the sheet spans the width above the bottom bar. */
   @media (max-width: 40rem) {
     .compose-sheet,

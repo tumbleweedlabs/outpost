@@ -43,6 +43,8 @@ import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } 
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
+import { DraftsView } from './drafts/drafts-view';
+import { useDraftsView } from './drafts/drafts';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
 import {
   allInboxesUnread as countAllInboxesUnread,
@@ -288,6 +290,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const selectedFolderRole =
     selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.role : undefined;
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
+  // Drafts, unified or one account's, list Outpost's drafts beside the
+  // provider's and open in the composer.
+  const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
+  const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
 
   function selectView(next: MailSelection) {
     setOutboxOpen(false);
@@ -346,6 +352,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           <MailUnifiedNav
             selected={selection.kind === 'unified' ? selection.id : null}
             unreadCount={allInboxesUnread}
+            draftsCount={draftsCount}
             onSelect={(id) => selectView({ kind: 'unified', id })}
           />
 
@@ -434,6 +441,9 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           </div>
         ) : outboxOpen ? (
           <OutboxView userID={userID} />
+        ) : draftsOpen ? (
+          <DraftsView userID={userID} accounts={accounts} title={headingLabel}
+            accountID={selection.kind === 'folder' ? folders.find((f) => f.id === selection.id)?.account_id : undefined} />
         ) : (
           <MailReadingSplit
             layout={readingLayout.layout}
