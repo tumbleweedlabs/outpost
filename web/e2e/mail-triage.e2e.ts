@@ -241,3 +241,35 @@ test('triages rows in All Inboxes and in search results', async ({ page, context
   await bulkBar.getByRole('button', { name: 'Flag', exact: true }).click();
   await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
 });
+
+test('U in an open conversation marks it unread and keeps it unread', async ({ page, context, origin, fakeMail }) => {
+  await post(context, origin, '/auth/setup', admin);
+  // Grouped conversations, marked read as soon as they open.
+  await setPreferences(context, origin, { mail_mark_read_delay: 'immediate', mail_conversation_grouping: true });
+  const uids = await seedInbox(fakeMail);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, { name: 'Personal' });
+
+  await page.goto('/mail');
+  const listPane = page.getByTestId('mail-list-pane');
+  const readingPane = page.getByTestId('mail-reading-pane');
+  const row = (subject: string) => listPane.locator('.mail-message-row', { hasText: subject });
+
+  await row('Cedar invoice').click();
+  await expect(readingPane.getByRole('heading', { name: 'Cedar invoice', exact: true })).toBeVisible();
+  await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'false');
+  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Seen');
+  // The reader has its own read toggle, so the action buttons leave it out.
+  await expect(readingPane.getByRole('button', { name: /^Mark (read|unread)$/ })).toHaveCount(1);
+
+  await page.keyboard.press('u');
+  await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'true');
+  await expect(readingPane.getByRole('button', { name: 'Mark read', exact: true })).toBeVisible();
+  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).not.toContain('\\Seen');
+
+  // A later round trip to the server finds it still unread: opening it does
+  // not mark it read again.
+  await page.keyboard.press('s');
+  await expect.poll(async () => (await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).toContain('\\Flagged');
+  expect((await fakeMail.messageFlags(uids['Cedar invoice']!)).flags).not.toContain('\\Seen');
+  await expect(row('Cedar invoice')).toHaveAttribute('data-unread', 'true');
+});

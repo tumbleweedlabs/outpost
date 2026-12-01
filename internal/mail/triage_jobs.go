@@ -28,8 +28,29 @@ const (
 	KindDeleteMessages = "mail.delete_messages"
 
 	moveJobMaxAttempts = 10
-	triageJobBudget    = 2 * time.Minute
+	flagJobMaxAttempts = 20
+	// triageSpareAttempts are attempts a triage job keeps beyond its last real
+	// try. The job manager fails a job whose last attempt was cut off (a
+	// restart, a lost lease) without running its handler again, so without
+	// them nothing would put the local copy back in line with the server.
+	triageSpareAttempts = 2
+	triageJobBudget     = 2 * time.Minute
 )
+
+// finalTriageAttempt reports whether this attempt is the job's last real try.
+// The spare attempts after it only run when that try was cut off.
+func finalTriageAttempt(job jobs.Job) bool {
+	return job.Attempts >= job.MaxAttempts-triageSpareAttempts
+}
+
+// giveUp ends a triage job after its last real try, so the spare attempts
+// stay unused.
+func giveUp(job jobs.Job, err error) error {
+	if err != nil && finalTriageAttempt(job) {
+		return jobs.Permanent(err)
+	}
+	return err
+}
 
 // moveJobItem is one message a move job carries: where it was on the server,
 // and the placeholder position it waits at in the destination until the
@@ -51,6 +72,28 @@ type moveJobPayload struct {
 	Items          []moveJobItem `json:"items"`
 }
 
+// moveJobProgress is what a move job without MOVE saves before it copies,
+// so a retry can tell its own copies from other mail that shares a
+// Message-ID. DestUIDNext is the destination's UIDNEXT before the first copy:
+// every copy the job made has a UID at or above it. Copied holds the new UID
+// of each message the server named in COPYUID.
+type moveJobProgress struct {
+	DestUIDValidity uint32            `json:"dest_uidvalidity,omitempty"`
+	DestUIDNext     uint32            `json:"dest_uidnext,omitempty"`
+	Copied          map[string]uint32 `json:"copied,omitempty"`
+}
+
+func (p moveJobProgress) save(ctx context.Context, rc jobs.RunContext) error {
+	if rc.UpdateProgress == nil {
+		return nil
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return rc.UpdateProgress(ctx, raw)
+}
+
 type deleteJobItem struct {
 	MessageID string `json:"message_id"`
 	UID       int64  `json:"uid"`
@@ -65,14 +108,15 @@ type deleteJobPayload struct {
 }
 
 // storeFlagsItem is one message a flag write-back carries. PriorFlags are the
-// message's flags before the User's change, and BaseModSeq the folder's
-// mod-sequence Outpost had seen when the User made it. An item with no
-// FolderID was queued before #312 and writes \Seen only.
+// message's flags before the User's change, and BaseModSeq the mod-sequence
+// Outpost had seen when the User made it, valid only under BaseUIDValidity.
+// An item with no FolderID was queued before #312 and writes \Seen only.
 type storeFlagsItem struct {
-	MessageID  string   `json:"message_id"`
-	FolderID   string   `json:"folder_id,omitempty"`
-	BaseModSeq int64    `json:"base_modseq,omitempty"`
-	PriorFlags []string `json:"prior_flags,omitempty"`
+	MessageID       string   `json:"message_id"`
+	FolderID        string   `json:"folder_id,omitempty"`
+	BaseUIDValidity int64    `json:"base_uidvalidity,omitempty"`
+	BaseModSeq      int64    `json:"base_modseq,omitempty"`
+	PriorFlags      []string `json:"prior_flags,omitempty"`
 }
 
 func (s *Service) registerTriageJobs(mgr *jobs.Manager) error {
@@ -259,15 +303,20 @@ func pairUIDs(src, dst imap.NumSet, uidValidity uint32, out map[imap.UID]destLoc
 }
 
 // findByHeader looks up messages in the selected mailbox by Message-ID and
-// returns the newest UID for each item found.
-func findByHeader(c *imapclient.Client, uidValidity uint32, items []moveJobItem, out map[string]destLoc) error {
+// returns the newest UID for each item found. A minUID above zero only looks
+// at UIDs from minUID up.
+func findByHeader(c *imapclient.Client, uidValidity uint32, minUID imap.UID, items []moveJobItem, out map[string]destLoc) error {
 	for _, it := range items {
 		if it.MessageIDHeader == "" {
 			continue
 		}
-		data, err := c.UIDSearch(&imap.SearchCriteria{
+		criteria := &imap.SearchCriteria{
 			Header: []imap.SearchCriteriaHeaderField{{Key: "Message-ID", Value: it.MessageIDHeader}},
-		}, nil).Wait()
+		}
+		if minUID > 0 {
+			criteria.UID = []imap.UIDSet{{imap.UIDRange{Start: minUID, Stop: 0}}}
+		}
+		data, err := c.UIDSearch(criteria, nil).Wait()
 		if err != nil {
 			return fmt.Errorf("imap search Message-ID: %w", err)
 		}
@@ -291,13 +340,13 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 	defer unlock()
 
 	err := s.moveMessages(ctx, rc, p)
-	if err != nil && rc.Job.Attempts >= rc.Job.MaxAttempts {
+	if err != nil && finalTriageAttempt(rc.Job) {
 		// The server still has the mail where it was: show it there again.
 		if rerr := s.settleMove(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p, nil, true, nil); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 	}
-	return err
+	return giveUp(rc.Job, err)
 }
 
 func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJobPayload) error {
@@ -345,24 +394,62 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 
 	hasMove := c.Caps().Has(imap.CapMove)
+	var prog moveJobProgress
+	if len(rc.Job.Progress) > 0 {
+		_ = json.Unmarshal(rc.Job.Progress, &prog)
+	}
 	mapped := map[string]destLoc{}
 	// Mail no longer at its source UID may already be in the destination: an
 	// earlier attempt moved it, or another device did. On a retry without
 	// MOVE, an earlier attempt may also have copied mail it did not get to
-	// remove from the source.
-	var lookup []moveJobItem
+	// remove from the source. Only this job's own copies count for that, since
+	// the original is removed once its copy is found: the UID the server named
+	// for the copy, or a Message-ID match among the UIDs the job's copies took.
+	var gone, copiedBefore []moveJobItem
 	for _, it := range p.Items {
-		if !present[imap.UID(it.UID)] || (!hasMove && rc.Job.Attempts > 1) {
-			lookup = append(lookup, it)
+		switch {
+		case !present[imap.UID(it.UID)]:
+			gone = append(gone, it)
+		case !hasMove && prog.DestUIDNext > 0:
+			copiedBefore = append(copiedBefore, it)
 		}
 	}
-	if slices.ContainsFunc(lookup, func(it moveJobItem) bool { return it.MessageIDHeader != "" }) {
+	if len(gone)+len(copiedBefore) > 0 {
 		dsel, err := c.Select(dest.ImapName, &imap.SelectOptions{ReadOnly: true}).Wait()
 		if err != nil {
 			return fmt.Errorf("examine %s: %w", dest.ImapName, err)
 		}
-		if err := findByHeader(c, dsel.UIDValidity, lookup, mapped); err != nil {
+		sameDest := dsel.UIDValidity == prog.DestUIDValidity
+		if sameDest && len(prog.Copied) > 0 {
+			var known []imap.UID
+			for _, it := range append(slices.Clone(gone), copiedBefore...) {
+				if uid, ok := prog.Copied[it.MessageID]; ok {
+					known = append(known, imap.UID(uid))
+				}
+			}
+			still, err := presentUIDs(c, known)
+			if err != nil {
+				return err
+			}
+			for mid, uid := range prog.Copied {
+				if still[imap.UID(uid)] {
+					mapped[mid] = destLoc{uidValidity: dsel.UIDValidity, uid: imap.UID(uid)}
+				}
+			}
+		}
+		unmapped := func(items []moveJobItem) []moveJobItem {
+			return slices.DeleteFunc(slices.Clone(items), func(it moveJobItem) bool {
+				_, ok := mapped[it.MessageID]
+				return ok
+			})
+		}
+		if err := findByHeader(c, dsel.UIDValidity, 0, unmapped(gone), mapped); err != nil {
 			return err
+		}
+		if sameDest {
+			if err := findByHeader(c, dsel.UIDValidity, imap.UID(prog.DestUIDNext), unmapped(copiedBefore), mapped); err != nil {
+				return err
+			}
 		}
 		if sel, err = c.Select(src.ImapName, nil).Wait(); err != nil {
 			return fmt.Errorf("select %s: %w", src.ImapName, err)
@@ -395,11 +482,36 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			pairUIDs(data.SourceUIDs, data.DestUIDs, data.UIDValidity, byUID)
 		} else {
 			if len(toCopy) > 0 {
+				status, err := c.Status(dest.ImapName, &imap.StatusOptions{UIDNext: true, UIDValidity: true}).Wait()
+				if err != nil {
+					return fmt.Errorf("imap status %s: %w", dest.ImapName, err)
+				}
+				if prog.DestUIDNext == 0 || prog.DestUIDValidity != status.UIDValidity {
+					prog = moveJobProgress{DestUIDValidity: status.UIDValidity, DestUIDNext: uint32(status.UIDNext)}
+					if err := prog.save(ctx, rc); err != nil {
+						return err
+					}
+				}
 				data, err := c.Copy(toCopy, dest.ImapName).Wait()
 				if err != nil {
 					return fmt.Errorf("imap copy to %s: %w", dest.ImapName, err)
 				}
 				pairUIDs(data.SourceUIDs, data.DestUIDs, data.UIDValidity, byUID)
+				if data.UIDValidity == prog.DestUIDValidity {
+					for _, it := range moved {
+						if loc, ok := byUID[imap.UID(it.UID)]; ok {
+							if prog.Copied == nil {
+								prog.Copied = map[string]uint32{}
+							}
+							prog.Copied[it.MessageID] = uint32(loc.uid)
+						}
+					}
+					if len(prog.Copied) > 0 {
+						if err := prog.save(ctx, rc); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			// The copy is safe on the server before the original is removed.
 			if err := markDeleted(c, all); err != nil {
@@ -424,7 +536,11 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 		if err != nil {
 			return fmt.Errorf("examine %s: %w", dest.ImapName, err)
 		}
-		if err := findByHeader(c, dsel.UIDValidity, unnamed, mapped); err != nil {
+		var minUID imap.UID
+		if prog.DestUIDValidity == dsel.UIDValidity {
+			minUID = imap.UID(prog.DestUIDNext)
+		}
+		if err := findByHeader(c, dsel.UIDValidity, minUID, unnamed, mapped); err != nil {
 			return err
 		}
 	}
@@ -556,14 +672,14 @@ func (s *Service) runDeleteMessagesJob(ctx context.Context, rc jobs.RunContext) 
 		return jobs.Permanent(errors.New("invalid delete job payload"))
 	}
 	err := s.deleteMessages(ctx, rc.Job.WorkspaceID, p)
-	if err != nil && rc.Job.Attempts >= rc.Job.MaxAttempts {
+	if err != nil && finalTriageAttempt(rc.Job) {
 		// The delete never reached the server: reset the folder's sync point so
 		// sync restores any message the server still holds.
 		if rerr := s.reconcileFolders(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p.AccountID, []string{p.FolderID}); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 	}
-	return err
+	return giveUp(rc.Job, err)
 }
 
 func (s *Service) deleteMessages(ctx context.Context, ws string, p deleteJobPayload) error {
@@ -731,7 +847,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	if runErr == nil && moving {
 		runErr = errors.New("a message is still being moved; its flags are written once the move finishes")
 	}
-	if runErr != nil && rc.Job.Attempts >= rc.Job.MaxAttempts {
+	if runErr != nil && finalTriageAttempt(rc.Job) {
 		// The flag write never reached the server: reset each affected folder's
 		// sync point so the next sync restores the server's flags.
 		for _, accountID := range sortedKeys(keysOf(byAccount)) {
@@ -740,7 +856,7 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 			}
 		}
 	}
-	return runErr
+	return giveUp(rc.Job, runErr)
 }
 
 func keysOf[V any](m map[string]V) map[string]bool {
@@ -858,9 +974,28 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		return done, conflict
 	}
 
+	// The change is conditional on the mod-sequence Outpost had seen when the
+	// User made it, or on Outpost's own later write to the message, whichever
+	// is newer. A mod-sequence only means something under the UIDVALIDITY it
+	// was seen with.
 	var base uint64
-	if condstore && t.item.FolderID == t.row.FolderID && t.item.BaseModSeq > 0 {
-		base = uint64(t.item.BaseModSeq)
+	if condstore && t.item.FolderID == t.row.FolderID && t.item.BaseUIDValidity == t.row.Uidvalidity {
+		base = uint64(max(t.item.BaseModSeq, t.row.Modseq))
+	}
+	if base > 0 {
+		// A message changed since the base is the server's to win, even when a
+		// conditional store would leave no trace of being refused (adding a
+		// flag the other device also added).
+		server, modseq, found, err := fetchFlags(c, uid, true)
+		if err != nil || !found {
+			return err
+		}
+		if modseq > base {
+			if done, conflict := settled(server); done && !conflict {
+				return s.recordMessageModSeq(ctx, t.row, modseq)
+			}
+			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
+		}
 	}
 	if base == 0 {
 		server, modseq, found, err := fetchFlags(c, uid, condstore)

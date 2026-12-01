@@ -1,5 +1,5 @@
 import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Code2, MailCheck, MailOpen, Paperclip, Star } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   useMailConversation,
   useMailMessage,
@@ -30,6 +30,8 @@ interface ConversationReaderProps {
   showAccount: boolean;
   /** Archive, trash and the other triage buttons for this conversation. */
   actions?: ReactNode;
+  /** Set to this reader's read toggle, so the U shortcut does what its button does. */
+  toggleReadRef?: RefObject<(() => void) | null>;
   onBack: () => void;
 }
 
@@ -46,6 +48,7 @@ export function ConversationReader({
   accountsByID,
   showAccount,
   actions,
+  toggleReadRef,
   onBack,
 }: ConversationReaderProps) {
   const conversationQuery = useMailConversation(userID, threadID, includeTrash);
@@ -112,6 +115,14 @@ export function ConversationReader({
       updateRead.mutate({ ids: newest.copy_ids ?? [newest.id], isRead: false });
     }
   }
+
+  useEffect(() => {
+    if (!toggleReadRef) return;
+    toggleReadRef.current = handleToggleRead;
+    return () => {
+      toggleReadRef.current = null;
+    };
+  });
 
   function setAll(open: boolean) {
     setOpenIDs(Object.fromEntries(messages.map((m) => [m.id, open])));

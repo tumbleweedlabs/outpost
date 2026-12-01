@@ -289,8 +289,7 @@ func (q *Queries) NextMailPlaceholderUID(ctx context.Context, arg NextMailPlaceh
 
 const resetMailFolderSyncState = `-- name: ResetMailFolderSyncState :exec
 UPDATE mail_folders
-SET uidvalidity = 0,
-    highest_modseq = 0,
+SET highest_modseq = 0,
     last_synced_uid = 0,
     status_fingerprint = ''
 WHERE workspace_id = ?1
@@ -303,7 +302,8 @@ type ResetMailFolderSyncStateParams struct {
 }
 
 // Clears a folder's sync checkpoint so the next sync reconciles every message
-// and flag against the server.
+// and flag against the server. UIDVALIDITY stays, so a later change of UID
+// generation is still seen and the old generation's rows dropped.
 func (q *Queries) ResetMailFolderSyncState(ctx context.Context, arg ResetMailFolderSyncStateParams) error {
 	_, err := q.db.ExecContext(ctx, resetMailFolderSyncState, arg.WorkspaceID, arg.ID)
 	return err

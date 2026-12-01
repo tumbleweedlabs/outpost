@@ -582,7 +582,7 @@ func (r *triageRun) mark(ctx context.Context, action string, rows []triageRow, s
 			jobsByAccount[m.MailAccountID] = pl
 			order = append(order, m.MailAccountID)
 		}
-		pl.Items = append(pl.Items, storeFlagsItem{MessageID: m.ID, FolderID: m.FolderID, BaseModSeq: base, PriorFlags: prior})
+		pl.Items = append(pl.Items, storeFlagsItem{MessageID: m.ID, FolderID: m.FolderID, BaseUIDValidity: m.Uidvalidity, BaseModSeq: base, PriorFlags: prior})
 		r.touch(m.MailAccountID, m.FolderID)
 		if err := r.record(ctx, updated.ID, updated.FolderID, updated.Version, wsync.OpUpsert); err != nil {
 			return err
@@ -711,7 +711,7 @@ func (s *Service) enqueueMoveTx(ctx context.Context, q *sqlcgen.Queries, ws, kin
 		Kind:        kind,
 		DedupeKey:   kind + ":" + key,
 		Payload:     raw,
-		MaxAttempts: moveJobMaxAttempts,
+		MaxAttempts: moveJobMaxAttempts + triageSpareAttempts,
 	})
 	return err
 }
@@ -735,7 +735,7 @@ func (s *Service) enqueueStoreFlagsTx(ctx context.Context, q *sqlcgen.Queries, w
 		Kind:        KindStoreFlags,
 		DedupeKey:   KindStoreFlags + ":batch:" + key,
 		Payload:     raw,
-		MaxAttempts: 20,
+		MaxAttempts: flagJobMaxAttempts + triageSpareAttempts,
 	})
 	return err
 }

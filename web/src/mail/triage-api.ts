@@ -21,6 +21,9 @@ export interface MailActionRequest {
 
 type Page = { items?: { id: string }[] | null };
 
+/** The most rows one action request takes (the API's maxItems). */
+const MAX_ACTION_IDS = 500;
+
 /**
  * Runs a message action. Rows that leave the current list disappear from the
  * cached pages at once; everything refetches when the server answers.
@@ -29,20 +32,28 @@ export function useMailAction(userID: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (req: MailActionRequest) => {
-      const conversationIDs = req.rowIDs.filter((id) => id.startsWith('thr_'));
-      const messageIDs = req.rowIDs.filter((id) => !id.startsWith('thr_'));
-      return requireData(
-        await apiClient.POST('/api/v1/mail/messages/actions', {
-          body: {
-            action: req.action,
-            message_ids: messageIDs.length ? messageIDs : undefined,
-            conversation_ids: conversationIDs.length ? conversationIDs : undefined,
-            folder_id: req.folderID || undefined,
-            view: req.folderID ? undefined : req.view,
-            destination_folder_id: req.destinationFolderID || undefined,
-          },
-        }),
-      );
+      // The API takes up to MAX_ACTION_IDS rows a request, so Select all
+      // over a long list goes in batches, one after another.
+      const changed: string[] = [];
+      for (let start = 0; start < req.rowIDs.length; start += MAX_ACTION_IDS) {
+        const batch = req.rowIDs.slice(start, start + MAX_ACTION_IDS);
+        const conversationIDs = batch.filter((id) => id.startsWith('thr_'));
+        const messageIDs = batch.filter((id) => !id.startsWith('thr_'));
+        const result = requireData(
+          await apiClient.POST('/api/v1/mail/messages/actions', {
+            body: {
+              action: req.action,
+              message_ids: messageIDs.length ? messageIDs : undefined,
+              conversation_ids: conversationIDs.length ? conversationIDs : undefined,
+              folder_id: req.folderID || undefined,
+              view: req.folderID ? undefined : req.view,
+              destination_folder_id: req.destinationFolderID || undefined,
+            },
+          }),
+        );
+        changed.push(...(result.message_ids ?? []));
+      }
+      return { message_ids: changed };
     },
     onMutate: async (req) => {
       if (!movingActions.has(req.action)) return;

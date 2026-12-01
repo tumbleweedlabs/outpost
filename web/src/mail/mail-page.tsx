@@ -315,6 +315,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     search.active ? `search:${filter.trim()}` : `${selection.kind}:${selection.id}:${grouping}`,
   );
   const mailAction = useMailAction(userID);
+  const conversationToggleReadRef = useRef<(() => void) | null>(null);
 
   const selectedRow = useMemo(
     () => visibleRows.find((row) => row.id === selectedMessageID) ?? null,
@@ -324,7 +325,14 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     ? folders.find((f) => f.id === activeMessage.folder_id)?.role
     : undefined;
   const readerActions = useMemo(() => {
-    if (readingConversation) return actions;
+    if (readingConversation) {
+      // The conversation reader has its own read toggle, which also keeps the
+      // conversation from being marked read again after the delay.
+      const withoutRead = new Set(actions);
+      withoutRead.delete('mark_read');
+      withoutRead.delete('mark_unread');
+      return withoutRead;
+    }
     const role = activeMessageFolderRole ?? selectedRow?.folderRole ?? actionScopeRole;
     return availableActions(role);
   }, [readingConversation, actions, activeMessageFolderRole, selectedRow?.folderRole, actionScopeRole]);
@@ -358,11 +366,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets(), allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions) {
     if (rows.length === 0 || !allowed.has(action)) return;
     const ids = rows.map((row) => row.id);
-    const leavesList =
-      movingActions.has(action) &&
-      !((action === 'archive' || action === 'move') && !search.active && selection.kind === 'unified' && (selection.id === 'all_mail' || selection.id === 'flagged'));
     // Archive, trash and the other moves open the next message in the list.
-    if (leavesList && selectedMessageID && ids.includes(selectedMessageID)) {
+    if (movingActions.has(action) && selectedMessageID && ids.includes(selectedMessageID)) {
       const gone = new Set(ids);
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
       const next =
@@ -410,7 +415,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       case 'mail.trash': runAction('trash', rows); break;
       case 'mail.flag': runAction(rows.every((row) => row.isFlagged) ? 'unflag' : 'flag', rows); break;
       case 'mail.toggleRead':
-        if ((!grouping || search.active) && checked.ids.size === 0 && activeMessage) handleToggleRead();
+        if (checked.ids.size === 0 && readingConversation && conversationToggleReadRef.current) conversationToggleReadRef.current();
+        else if ((!grouping || search.active) && checked.ids.size === 0 && activeMessage) handleToggleRead();
         else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
         break;
       case 'mail.select': if (selectedRow) checked.toggle(selectedRow.id, false); break;
@@ -746,6 +752,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         />
                       ) : undefined
                     }
+                    toggleReadRef={conversationToggleReadRef}
                     onBack={() => {
                       setSelectedMessageID(null);
                       setSourceOpen(false);
