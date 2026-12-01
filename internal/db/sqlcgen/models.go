@@ -533,21 +533,33 @@ type MailBlob struct {
 }
 
 type MailFolder struct {
-	ID            string `json:"id"`
-	WorkspaceID   string `json:"workspace_id"`
-	MailAccountID string `json:"mail_account_id"`
-	ImapName      string `json:"imap_name"`
-	DisplayName   string `json:"display_name"`
-	Delimiter     string `json:"delimiter"`
-	Role          string `json:"role"`
-	Uidvalidity   int64  `json:"uidvalidity"`
-	HighestModseq int64  `json:"highest_modseq"`
-	LastSyncedUid int64  `json:"last_synced_uid"`
-	UnreadCount   int64  `json:"unread_count"`
-	TotalCount    int64  `json:"total_count"`
-	LastSyncedAt  string `json:"last_synced_at"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID                string `json:"id"`
+	WorkspaceID       string `json:"workspace_id"`
+	MailAccountID     string `json:"mail_account_id"`
+	ImapName          string `json:"imap_name"`
+	DisplayName       string `json:"display_name"`
+	Delimiter         string `json:"delimiter"`
+	Role              string `json:"role"`
+	Uidvalidity       int64  `json:"uidvalidity"`
+	HighestModseq     int64  `json:"highest_modseq"`
+	LastSyncedUid     int64  `json:"last_synced_uid"`
+	UnreadCount       int64  `json:"unread_count"`
+	TotalCount        int64  `json:"total_count"`
+	LastSyncedAt      string `json:"last_synced_at"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+	DetectedRole      string `json:"detected_role"`
+	Selectable        bool   `json:"selectable"`
+	StatusFingerprint string `json:"status_fingerprint"`
+}
+
+type MailFolderRoleOverride struct {
+	WorkspaceID   string         `json:"workspace_id"`
+	MailAccountID string         `json:"mail_account_id"`
+	Role          string         `json:"role"`
+	FolderID      sql.NullString `json:"folder_id"`
+	CreatedAt     string         `json:"created_at"`
+	UpdatedAt     string         `json:"updated_at"`
 }
 
 type MailMessage struct {

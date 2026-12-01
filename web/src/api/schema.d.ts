@@ -1536,7 +1536,7 @@ export interface paths {
         };
         /**
          * Stream live Workspace events via Server-Sent Events
-         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, and resync.required events plus ': ping' keepalives every 25s.
+         * @description Authenticated per-User thin-signal SSE stream emitting item.changed (with monotonic seq as SSE id), job.updated, sync.status, preview.ready, auth.expired, resync.required, and mail.counts_updated events plus ': ping' keepalives every 25s.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -1620,6 +1620,24 @@ export interface paths {
         patch: operations["updateMailAccount"];
         trace?: never;
     };
+    "/api/v1/mail/accounts/{id}/folder-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List which folder holds each role (Sent, Drafts, Archive, Trash, Spam, Snoozed) for a Mail Account */
+        get: operations["listMailFolderRoles"];
+        /** Replace the User's folder-role choices for a Mail Account */
+        put: operations["setMailFolderRoles"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/accounts/{id}/sync": {
         parameters: {
             query?: never;
@@ -1629,7 +1647,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Trigger an immediate INBOX sync for a connected Mail Account */
+        /** Trigger an immediate sync of every folder in a connected Mail Account */
         post: operations["syncMailAccount"];
         delete?: never;
         options?: never;
@@ -4047,6 +4065,15 @@ export interface components {
             /** @description Human-readable validation message. */
             message: string;
         };
+        FolderRoleChoice: {
+            /** @description Folder to use (mfl_...), or empty for no folder. */
+            folder_id: string;
+            /**
+             * @description Folder role.
+             * @enum {string}
+             */
+            role: "sent" | "drafts" | "archive" | "trash" | "spam" | "snoozed";
+        };
         GeneralSetting: {
             key: string;
             locked: boolean;
@@ -4414,18 +4441,54 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        MailFolderCounts: {
+            /** @description Mail Folder identifier (mfl_...). */
+            folder_id: string;
+            /**
+             * Format: int64
+             * @description Messages in the folder.
+             */
+            total_count: number;
+            /**
+             * Format: int64
+             * @description Unread messages in the folder.
+             */
+            unread_count: number;
+        };
         MailFolderResource: {
             account_id: string;
             delimiter: string;
+            /** @description Role found from SPECIAL-USE or the folder name, before User overrides. */
+            detected_role?: string;
             display_name: string;
             id: string;
             imap_name: string;
             last_synced_at?: string;
+            /** @description Parent folder (mfl_...) in the account's folder tree, if any. */
+            parent_id?: string;
             role?: string;
+            /** @description False for folders that only hold other folders (\Noselect). */
+            selectable: boolean;
             /** Format: int64 */
             total_count: number;
             /** Format: int64 */
             unread_count: number;
+        };
+        MailFolderRoleResource: {
+            /** @description Folder Outpost found from SPECIAL-USE or the folder name, if any. */
+            detected_folder_id?: string;
+            /** @description Folder that holds the role now (mfl_...), if any. */
+            folder_id?: string;
+            /** @description True when the User chose the folder (or chose none) in Settings → Mail. */
+            overridden: boolean;
+            /**
+             * @description Folder role.
+             * @enum {string}
+             */
+            role: "sent" | "drafts" | "archive" | "trash" | "spam" | "snoozed";
+        };
+        MailFolderRolesOutputBody: {
+            items: components["schemas"]["MailFolderRoleResource"][] | null;
         };
         MailHeader: {
             name: string;
@@ -5439,9 +5502,9 @@ export interface components {
         };
         /**
          * SSEEventEnvelope
-         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required).
+         * @description Union of JSON event data payloads emitted on GET /api/v1/events (event: item.changed, job.updated, sync.status, preview.ready, auth.expired, resync.required, mail.counts_updated).
          */
-        SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEPreviewReadyEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"];
+        SSEEventEnvelope: components["schemas"]["SSEItemChangedEvent"] | components["schemas"]["SSEJobUpdatedEvent"] | components["schemas"]["SSESyncStatusEvent"] | components["schemas"]["SSEPreviewReadyEvent"] | components["schemas"]["SSEAuthExpiredEvent"] | components["schemas"]["SSEResyncRequiredEvent"] | components["schemas"]["SSEMailCountsUpdatedEvent"];
         SSEItemChangedEvent: {
             /** @description Opaque resource ETag after the change. */
             etag?: string;
@@ -5478,6 +5541,17 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+        };
+        SSEMailCountsUpdatedEvent: {
+            /** @description Mail Account identifier (mac_...). */
+            account_id: string;
+            /** @description Folders whose counts changed. */
+            folders: components["schemas"]["MailFolderCounts"][] | null;
+            /**
+             * @description Always mail.
+             * @enum {string}
+             */
+            pillar: "mail";
         };
         SSEPreviewReadyEvent: {
             /** @description True when the 1920 px display preview is ready. Otherwise the grid thumbnail is ready. */
@@ -5619,6 +5693,10 @@ export interface components {
             item_ids: string[] | null;
             show_hidden?: boolean;
             starred: boolean;
+        };
+        SetMailFolderRolesInputBody: {
+            /** @description Roles the User sets. Roles left out go back to automatic detection. */
+            overrides: components["schemas"]["FolderRoleChoice"][] | null;
         };
         SetNotePinnedInputBody: {
             pinned: boolean;
@@ -16445,6 +16523,238 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailAccountResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailFolderRoles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail Account identifier (mac_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailFolderRolesOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setMailFolderRoles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail Account identifier (mac_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetMailFolderRolesInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailFolderRolesOutputBody"];
                 };
             };
             /** @description Bad Request */

@@ -9,6 +9,8 @@ export type MailMessageSummary = components['schemas']['MailMessageSummary'];
 export type MailMessageDetail = components['schemas']['MailMessageDetail'];
 export type MailMessageSource = components['schemas']['MailMessageSourceResource'];
 export type MailAddress = components['schemas']['MailAddress'];
+export type MailFolderRole = components['schemas']['MailFolderRoleResource'];
+export type MailFolderRoleChoice = components['schemas']['FolderRoleChoice'];
 export type MailView = 'all_inboxes' | 'flagged' | 'all_mail';
 
 export interface MailMessageFilter {
@@ -19,6 +21,8 @@ export interface MailMessageFilter {
 }
 
 export const mailFoldersKey = (userID: string) => ['mail', userID, 'folders'] as const;
+export const mailFolderRolesKey = (userID: string, accountID: string) =>
+  ['mail', userID, 'folder-roles', accountID] as const;
 export const mailMessagesKey = (userID: string, filter: MailMessageFilter) =>
   ['mail', userID, 'messages', filter.accountID ?? '', filter.folderID ?? '', filter.view ?? ''] as const;
 export const mailMessageKey = (userID: string, messageID: string) =>
@@ -33,6 +37,54 @@ export function useMailFolders(userID: string) {
       const data = requireData(await apiClient.GET('/api/v1/mail/folders', { signal }));
       return data.items ?? [];
     },
+  });
+}
+
+export function useMailFolderRoles(userID: string, accountID: string, enabled = true) {
+  return useQuery({
+    queryKey: mailFolderRolesKey(userID, accountID),
+    enabled,
+    queryFn: async ({ signal }) => {
+      const data = requireData(
+        await apiClient.GET('/api/v1/mail/accounts/{id}/folder-roles', {
+          signal,
+          params: { path: { id: accountID } },
+        }),
+      );
+      return data.items ?? [];
+    },
+  });
+}
+
+export function useSetMailFolderRoles(userID: string, accountID: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (overrides: MailFolderRoleChoice[]) => {
+      const data = requireData(
+        await apiClient.PUT('/api/v1/mail/accounts/{id}/folder-roles', {
+          params: { path: { id: accountID } },
+          body: { overrides },
+        }),
+      );
+      return data.items ?? [];
+    },
+    onSuccess: (items) => {
+      client.setQueryData(mailFolderRolesKey(userID, accountID), items);
+      void client.invalidateQueries({ queryKey: mailFoldersKey(userID) });
+    },
+  });
+}
+
+/** Applies a mail.counts_updated event to the cached folder list without refetching it. */
+export function applyMailCounts(
+  folders: MailFolder[] | undefined,
+  update: { folders?: { folder_id: string; unread_count: number; total_count: number }[] | null },
+): MailFolder[] | undefined {
+  if (!folders || !update.folders?.length) return folders;
+  const counts = new Map(update.folders.map((f) => [f.folder_id, f]));
+  return folders.map((f) => {
+    const c = counts.get(f.id);
+    return c ? { ...f, unread_count: c.unread_count, total_count: c.total_count } : f;
   });
 }
 

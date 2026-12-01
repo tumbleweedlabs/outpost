@@ -144,6 +144,10 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND message_id_header <> ''
   AND message_id_header = sqlc.arg(message_id_header)
   AND raw_blob_sha256 = sqlc.arg(raw_blob_sha256)
+  -- Only a row from the old UIDVALIDITY hands on its ID. A row already
+  -- stored under the new one is a different server message, even when it is
+  -- a byte-identical copy.
+  AND uidvalidity <> sqlc.arg(uidvalidity)
 LIMIT 1;
 
 -- name: DeleteMailMessagesForOldUIDValidity :exec

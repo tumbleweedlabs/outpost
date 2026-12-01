@@ -153,7 +153,7 @@ func triggerMailSyncAndWaitSSE(t *testing.T, f isolationFixture, stream *mailSSE
 	if gotLoc := resp.Header.Get("Location"); gotLoc != "/api/v1/jobs/"+accepted.JobID {
 		t.Fatalf("Location = %q, want /api/v1/jobs/%s", gotLoc, accepted.JobID)
 	}
-	stream.waitJob(t, accepted.JobID, mail.KindSyncInbox, wantStatus)
+	stream.waitJob(t, accepted.JobID, mail.KindSyncAccount, wantStatus)
 }
 
 func countSucceededPollJobs(t *testing.T, f isolationFixture) int {
@@ -165,6 +165,15 @@ func countSucceededPollJobs(t *testing.T, f isolationFixture) int {
 		mail.KindPollAccounts,
 	).Scan(&n); err != nil {
 		t.Fatalf("count poll jobs: %v", err)
+	}
+	return n
+}
+
+func countJobsOfKind(t *testing.T, f isolationFixture, kind string) int {
+	t.Helper()
+	var n int
+	if err := f.ti.DB.Reader().QueryRowContext(t.Context(), `SELECT count(*) FROM jobs WHERE kind = ?`, kind).Scan(&n); err != nil {
+		t.Fatalf("count %s jobs: %v", kind, err)
 	}
 	return n
 }
@@ -449,33 +458,33 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		t.Fatalf("expected \\Seen removed on IMAP server after mark unread, got %v", serverFlags)
 	}
 
-	// 5. Scheduled INBOX poll on the Instance test clock (default 15 minutes).
+	// 5. Scheduled poll on the Instance test clock. Alice has Outpost open
+	// (the SSE stream), so the account is checked every 3 minutes.
 	uidPolled, err := fakeAcct.DeliverMessage("INBOX", fakemail.SeedMessage{
 		From:    "Alerts <alerts@example.test>",
 		To:      []string{"alice@example.test"},
 		Subject: "Scheduled poll arrival",
-		Body:    "Delivered after first sync to verify 15-minute polling.",
+		Body:    "Delivered after first sync to verify active polling.",
 		Date:    time.Date(2026, 11, 30, 12, 30, 0, 0, time.UTC),
 	})
 	if err != nil {
 		t.Fatalf("DeliverMessage polled: %v", err)
 	}
 
-	// Advancing 14 minutes triggers the periodic poller check, but must NOT sync before 15 minutes.
+	// Two minutes in, the poller runs but enqueues no sync: the poll job's
+	// transaction is where a sync would be enqueued, so its success is the
+	// point to look.
 	prevPolls := countSucceededPollJobs(t, f)
-	f.ti.Clock.Advance(14 * time.Minute)
+	prevSyncs := countJobsOfKind(t, f, mail.KindSyncAccount)
+	f.ti.Clock.Advance(2 * time.Minute)
 	waitForPollJobCount(t, f, prevPolls+1)
-
-	beforeDue := listMailMessagesHTTP(t, f, f.aliceCookie, "")
-	for _, item := range beforeDue.Items {
-		if item.UID == int64(uidPolled) {
-			t.Fatalf("scheduled poll synced early at 14m (default interval is 15m)")
-		}
+	if got := countJobsOfKind(t, f, mail.KindSyncAccount); got != prevSyncs {
+		t.Fatalf("poll enqueued a sync at 2m (active interval is 3m): %d sync jobs, want %d", got, prevSyncs)
 	}
 
-	// Advancing 2 more minutes crosses the 15-minute interval and triggers the scheduled INBOX poll.
+	// Two more minutes crosses the 3-minute active interval.
 	f.ti.Clock.Advance(2 * time.Minute)
-	stream.waitJob(t, "", mail.KindSyncInbox, "succeeded")
+	stream.waitJob(t, "", mail.KindSyncAccount, "succeeded")
 
 	afterPoll := listMailMessagesHTTP(t, f, f.aliceCookie, "")
 	var foundPolled, foundStable bool
@@ -491,7 +500,7 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 		}
 	}
 	if !foundPolled {
-		t.Fatal("scheduled 15-minute INBOX poll did not sync new message")
+		t.Fatal("active 3-minute poll did not sync new message")
 	}
 	if !foundStable {
 		t.Fatal("previously synced message disappeared after poll")

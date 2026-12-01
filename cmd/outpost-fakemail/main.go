@@ -158,6 +158,31 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, map[string]string{"username": acct.Username()})
 	})
+	mux.HandleFunc("POST /mailboxes", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Username   string   `json:"username"`
+			Name       string   `json:"name"`
+			SpecialUse []string `json:"special_use"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		acct := srv.Account(strings.TrimSpace(body.Username))
+		if acct == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
+			return
+		}
+		attrs := make([]imap.MailboxAttr, 0, len(body.SpecialUse))
+		for _, a := range body.SpecialUse {
+			attrs = append(attrs, imap.MailboxAttr(a))
+		}
+		if err := acct.CreateMailbox(strings.TrimSpace(body.Name), attrs...); err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"name": body.Name})
+	})
 	mux.HandleFunc("POST /messages", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Username string            `json:"username"`
