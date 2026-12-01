@@ -214,7 +214,12 @@ func listMailMessagesHTTP(t *testing.T, f isolationFixture, cookie *http.Cookie,
 func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 	t.Parallel()
 
-	fake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.example.test"}})
+	fake, err := fakemail.Start(fakemail.Options{
+		Hostnames: []string{"imap.example.test"},
+		// No IDLE, so step 5 sees the poll, not IDLE, pick up new mail
+		// (mail_live_test.go covers IDLE).
+		DisableIdle: true,
+	})
 	if err != nil {
 		t.Fatalf("fakemail.Start: %v", err)
 	}
@@ -459,7 +464,8 @@ func TestMailInboxSyncPollReadAndWriteBackHTTP(t *testing.T) {
 	}
 
 	// 5. Scheduled poll on the Instance test clock. Alice has Outpost open
-	// (the SSE stream), so the account is checked every 3 minutes.
+	// (the SSE stream) and the server has no IDLE, so the account is checked
+	// every 3 minutes.
 	uidPolled, err := fakeAcct.DeliverMessage("INBOX", fakemail.SeedMessage{
 		From:    "Alerts <alerts@example.test>",
 		To:      []string{"alice@example.test"},

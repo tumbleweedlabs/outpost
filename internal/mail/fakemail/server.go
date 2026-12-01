@@ -58,6 +58,9 @@ type Options struct {
 	DisableListStatus bool
 	DisableCondStore  bool
 	DisableQResync    bool
+	// DisableIdle hides IDLE from the capability list, as on a server
+	// that has no IDLE.
+	DisableIdle bool
 
 	// DisableSMTP skips the SMTP listeners that otherwise start beside each
 	// enabled IMAP listener (see smtp.go).
@@ -112,6 +115,7 @@ type Account struct {
 	specialUse map[string][]imap.MailboxAttr
 
 	modseq modseqTracker
+	conns  connTracker
 }
 
 // SeedMessage defines structured fields for Account.DeliverMessage.
@@ -728,9 +732,10 @@ type serverSession struct {
 	inner  imapserver.Session
 	acct   *Account
 	proxy  *proxy
-}
 
-func (s *serverSession) Close() error { return s.inner.Close() }
+	counted   bool
+	closeOnce sync.Once
+}
 
 func (s *serverSession) Login(username, password string) error {
 	if err := s.inner.Login(username, password); err != nil {
@@ -740,6 +745,7 @@ func (s *serverSession) Login(username, password string) error {
 	if s.proxy != nil && s.acct != nil {
 		s.proxy.acct.Store(s.acct)
 	}
+	s.countLogin()
 	return nil
 }
 
@@ -778,9 +784,6 @@ func (s *serverSession) Append(mailbox string, r imap.LiteralReader, options *im
 }
 func (s *serverSession) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 	return s.inner.Poll(w, allowExpunge)
-}
-func (s *serverSession) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
-	return s.inner.Idle(w, stop)
 }
 func (s *serverSession) Unselect() error {
 	if u, ok := s.inner.(imapserver.SessionIMAP4rev2); ok {

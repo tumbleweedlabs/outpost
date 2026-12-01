@@ -202,6 +202,12 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err != nil {
 		return SentCopyPending, err
 	}
+	// The Sent copy uses the account's one command connection.
+	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	if err != nil {
+		return SentCopyPending, err
+	}
+	defer releaseSlot()
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
 		WorkspaceID: acct.WorkspaceID,
 		AccountID:   acct.ID,

@@ -159,6 +159,9 @@ type Hub struct {
 	byToken     map[string]map[*subscriber]struct{}
 	totalConns  int
 
+	presenceMu        sync.RWMutex
+	presenceListeners []func(workspaceID string)
+
 	activeWG sync.WaitGroup
 }
 
@@ -439,14 +442,18 @@ func (h *Hub) DisconnectWorkspace(workspaceID string) {
 	for sub := range subs {
 		toDisconnect = append(toDisconnect, sub)
 	}
+	var emptied []string
 	for _, sub := range toDisconnect {
-		h.removeLocked(sub)
+		if h.removeLocked(sub) {
+			emptied = append(emptied, sub.workspaceID)
+		}
 	}
 	h.mu.Unlock()
 
 	for _, sub := range toDisconnect {
 		sub.disconnect()
 	}
+	h.notifyPresence(emptied...)
 }
 
 // DisconnectToken immediately terminates all active SSE streams authenticated
@@ -461,14 +468,18 @@ func (h *Hub) DisconnectToken(tokenID string) {
 	for sub := range subs {
 		toDisconnect = append(toDisconnect, sub)
 	}
+	var emptied []string
 	for _, sub := range toDisconnect {
-		h.removeLocked(sub)
+		if h.removeLocked(sub) {
+			emptied = append(emptied, sub.workspaceID)
+		}
 	}
 	h.mu.Unlock()
 
 	for _, sub := range toDisconnect {
 		sub.disconnect()
 	}
+	h.notifyPresence(emptied...)
 }
 
 // Shutdown rejects new SSE streams, disconnects all active streams cleanly,
@@ -482,14 +493,18 @@ func (h *Hub) Shutdown() {
 			toDisconnect = append(toDisconnect, sub)
 		}
 	}
+	var emptied []string
 	for _, sub := range toDisconnect {
-		h.removeLocked(sub)
+		if h.removeLocked(sub) {
+			emptied = append(emptied, sub.workspaceID)
+		}
 	}
 	h.mu.Unlock()
 
 	for _, sub := range toDisconnect {
 		sub.disconnect()
 	}
+	h.notifyPresence(emptied...)
 	h.activeWG.Wait()
 }
 
@@ -500,6 +515,31 @@ func (h *Hub) ActiveConnections() int {
 	return h.totalConns
 }
 
+// OnWorkspacePresence registers fn to run when a Workspace's first SSE
+// stream opens or its last one closes. fn gets only the Workspace ID and
+// reads the current state with WorkspaceConnected, so calls that race each
+// other still end on the right answer. fn runs on the goroutine that changed
+// presence, outside the Hub's locks, and must return quickly.
+func (h *Hub) OnWorkspacePresence(fn func(workspaceID string)) {
+	h.presenceMu.Lock()
+	defer h.presenceMu.Unlock()
+	h.presenceListeners = append(h.presenceListeners, fn)
+}
+
+func (h *Hub) notifyPresence(workspaceIDs ...string) {
+	if len(workspaceIDs) == 0 {
+		return
+	}
+	h.presenceMu.RLock()
+	listeners := h.presenceListeners
+	h.presenceMu.RUnlock()
+	for _, workspaceID := range workspaceIDs {
+		for _, fn := range listeners {
+			fn(workspaceID)
+		}
+	}
+}
+
 // WorkspaceConnections returns the number of currently connected SSE streams for workspaceID.
 func (h *Hub) WorkspaceConnections(workspaceID string) int {
 	h.mu.RLock()
@@ -508,15 +548,26 @@ func (h *Hub) WorkspaceConnections(workspaceID string) int {
 }
 
 func (h *Hub) register(sub *subscriber) bool {
+	first, ok := h.registerLocked(sub)
+	if first {
+		h.notifyPresence(sub.workspaceID)
+	}
+	return ok
+}
+
+// registerLocked adds sub and reports whether it is its Workspace's first
+// open stream.
+func (h *Hub) registerLocked(sub *subscriber) (first, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		return false
+		return false, false
 	}
 	wsSet := h.byWorkspace[sub.workspaceID]
 	if wsSet == nil {
 		wsSet = make(map[*subscriber]struct{})
 		h.byWorkspace[sub.workspaceID] = wsSet
+		first = true
 	}
 	wsSet[sub] = struct{}{}
 
@@ -532,17 +583,22 @@ func (h *Hub) register(sub *subscriber) bool {
 	// Increment activeWG while holding h.mu so Shutdown cannot call activeWG.Wait()
 	// concurrently with an accepted registration's Add(1).
 	h.activeWG.Add(1)
-	return true
+	return first, true
 }
 
 func (h *Hub) unregister(sub *subscriber) {
 	h.mu.Lock()
-	h.removeLocked(sub)
+	emptied := h.removeLocked(sub)
 	h.mu.Unlock()
 	sub.disconnect()
+	if emptied {
+		h.notifyPresence(sub.workspaceID)
+	}
 }
 
-func (h *Hub) removeLocked(sub *subscriber) {
+// removeLocked removes sub and reports whether it was its Workspace's last
+// open stream.
+func (h *Hub) removeLocked(sub *subscriber) (emptied bool) {
 	wsSet := h.byWorkspace[sub.workspaceID]
 	if wsSet != nil {
 		if _, exists := wsSet[sub]; exists {
@@ -550,6 +606,7 @@ func (h *Hub) removeLocked(sub *subscriber) {
 			h.totalConns--
 			if len(wsSet) == 0 {
 				delete(h.byWorkspace, sub.workspaceID)
+				emptied = true
 			}
 		}
 	}
@@ -561,6 +618,7 @@ func (h *Hub) removeLocked(sub *subscriber) {
 			}
 		}
 	}
+	return emptied
 }
 
 func (h *Hub) deliver(workspaceID, pillar string, msg outboundMessage) {
@@ -582,14 +640,18 @@ func (h *Hub) deliver(workspaceID, pillar string, msg outboundMessage) {
 			stalled = append(stalled, sub)
 		}
 	}
+	var emptied []string
 	for _, sub := range stalled {
-		h.removeLocked(sub)
+		if h.removeLocked(sub) {
+			emptied = append(emptied, sub.workspaceID)
+		}
 	}
 	h.mu.Unlock()
 
 	for _, sub := range stalled {
 		sub.disconnect()
 	}
+	h.notifyPresence(emptied...)
 }
 
 func formatItemChanged(ch wsync.Change) []byte {
