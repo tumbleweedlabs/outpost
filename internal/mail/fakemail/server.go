@@ -779,6 +779,7 @@ func (s *serverSession) List(w *imapserver.ListWriter, ref string, patterns []st
 func (s *serverSession) Status(mailbox string, options *imap.StatusOptions) (*imap.StatusData, error) {
 	return s.inner.Status(mailbox, options)
 }
+
 // DropAfterAppend arms a one-shot fault: the next APPEND to mailbox stores the
 // message in memory, then drops the IMAP connection before replying, simulating
 // a link loss after the server already accepted the draft.

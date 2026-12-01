@@ -94,7 +94,7 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 	}
 
 	var (
-		msgFrom, draftFrom         string
+		msgFrom, draftFrom           string
 		msgWhereArgs, draftWhereArgs []any
 	)
 	if query.hasText() {
@@ -298,6 +298,7 @@ func loadSearchDraftSummaryRow(ctx context.Context, tx *sql.Tx, workspaceID, dra
 		folderID    string
 		displayName string
 		accountMail string
+		htmlBytes   int64
 	)
 	err := tx.QueryRowContext(ctx, `
 SELECT d.id, d.mail_account_id, coalesce(df.id, ''), d.remote_uid, d.subject,
@@ -315,7 +316,7 @@ LEFT JOIN mail_folders df ON df.id = (
 WHERE d.workspace_id = ? AND d.id = ?`, workspaceID, draftID).Scan(
 		&d.ID, &d.MailAccountID, &folderID, &d.RemoteUid, &d.Subject,
 		&displayName, &accountMail, &d.ToJson, &d.Snippet, &d.UpdatedAt,
-		&d.RemoteUidvalidity, &d.Version)
+		&htmlBytes, &d.Version)
 	if err != nil {
 		return MailMessageSummary{}, err
 	}
@@ -331,8 +332,8 @@ WHERE d.workspace_id = ? AND d.id = ?`, workspaceID, draftID).Scan(
 		ReceivedAt: d.UpdatedAt,
 		IsRead:     true,
 		IsDraft:    true,
-		HasHTML:    d.RemoteUidvalidity > 0,
-		SizeBytes:  d.RemoteUidvalidity,
+		HasHTML:    htmlBytes > 0,
+		SizeBytes:  htmlBytes,
 		ETag:       mailDraftETag(d.ID, d.Version),
 	}, nil
 }

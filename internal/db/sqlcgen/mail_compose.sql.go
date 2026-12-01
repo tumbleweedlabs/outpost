@@ -1187,8 +1187,12 @@ SET synced_version = ?1,
     remote_uidvalidity = ?4,
     remote_uid = ?5,
     remote_message_id = ?6,
-    pending_sync_version = CASE WHEN pending_sync_version = ?1 THEN 0 ELSE pending_sync_version END,
-    pending_sync_message_id = CASE WHEN pending_sync_version = ?1 THEN '' ELSE pending_sync_message_id END
+    pending_sync_version = CASE
+        WHEN pending_sync_version = ?1 OR pending_sync_message_id = ?6 THEN 0
+        ELSE pending_sync_version END,
+    pending_sync_message_id = CASE
+        WHEN pending_sync_version = ?1 OR pending_sync_message_id = ?6 THEN ''
+        ELSE pending_sync_message_id END
 WHERE workspace_id = ?7 AND id = ?8
 RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
@@ -1300,40 +1304,41 @@ INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
     body_text, snippet, in_reply_to, references_json,
     synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id,
-    version, created_at, updated_at
+    pending_sync_message_id, version, created_at, updated_at
 ) VALUES (
     ?1, ?2, ?3,
     ?4, ?5, ?6, ?7, ?8,
     ?9, ?10, ?11, ?12,
     ?13, ?14, ?15,
     ?16, ?17, ?18,
-    ?19, ?20, ?21
+    ?19, ?20, ?21, ?22
 )
 RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, body_text, snippet, synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id, pending_sync_version, pending_sync_message_id
 `
 
 type RestoreMailDraftParams struct {
-	ID                string `json:"id"`
-	WorkspaceID       string `json:"workspace_id"`
-	MailAccountID     string `json:"mail_account_id"`
-	ToJson            string `json:"to_json"`
-	CcJson            string `json:"cc_json"`
-	BccJson           string `json:"bcc_json"`
-	Subject           string `json:"subject"`
-	BodyHtml          string `json:"body_html"`
-	BodyText          string `json:"body_text"`
-	Snippet           string `json:"snippet"`
-	InReplyTo         string `json:"in_reply_to"`
-	ReferencesJson    string `json:"references_json"`
-	SyncedVersion     int64  `json:"synced_version"`
-	RemoteAccountID   string `json:"remote_account_id"`
-	RemoteFolderName  string `json:"remote_folder_name"`
-	RemoteUidvalidity int64  `json:"remote_uidvalidity"`
-	RemoteUid         int64  `json:"remote_uid"`
-	RemoteMessageID   string `json:"remote_message_id"`
-	Version           int64  `json:"version"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	ID                   string `json:"id"`
+	WorkspaceID          string `json:"workspace_id"`
+	MailAccountID        string `json:"mail_account_id"`
+	ToJson               string `json:"to_json"`
+	CcJson               string `json:"cc_json"`
+	BccJson              string `json:"bcc_json"`
+	Subject              string `json:"subject"`
+	BodyHtml             string `json:"body_html"`
+	BodyText             string `json:"body_text"`
+	Snippet              string `json:"snippet"`
+	InReplyTo            string `json:"in_reply_to"`
+	ReferencesJson       string `json:"references_json"`
+	SyncedVersion        int64  `json:"synced_version"`
+	RemoteAccountID      string `json:"remote_account_id"`
+	RemoteFolderName     string `json:"remote_folder_name"`
+	RemoteUidvalidity    int64  `json:"remote_uidvalidity"`
+	RemoteUid            int64  `json:"remote_uid"`
+	RemoteMessageID      string `json:"remote_message_id"`
+	PendingSyncMessageID string `json:"pending_sync_message_id"`
+	Version              int64  `json:"version"`
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
 }
 
 // Brings back a draft taken out of the Outbox under its old ID, one version
@@ -1359,6 +1364,7 @@ func (q *Queries) RestoreMailDraft(ctx context.Context, arg RestoreMailDraftPara
 		arg.RemoteUidvalidity,
 		arg.RemoteUid,
 		arg.RemoteMessageID,
+		arg.PendingSyncMessageID,
 		arg.Version,
 		arg.CreatedAt,
 		arg.UpdatedAt,
