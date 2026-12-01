@@ -4851,6 +4851,93 @@
         ],
         "type": "object"
       },
+      "MailMessageActionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id.",
+            "enum": [
+              "archive",
+              "trash",
+              "delete",
+              "spam",
+              "not_spam",
+              "move",
+              "mark_read",
+              "mark_unread",
+              "flag",
+              "unflag"
+            ],
+            "type": "string"
+          },
+          "conversation_ids": {
+            "description": "Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "destination_folder_id": {
+            "description": "Target folder for move (mfl_...), in the same Mail Account as each message.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "folder_id": {
+            "description": "The folder the User is looking at (mfl_...), which scopes conversation_ids.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "message_ids": {
+            "description": "Messages to act on (msg_...).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.",
+            "enum": [
+              "all_inboxes",
+              "flagged",
+              "drafts",
+              "sent",
+              "all_mail"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "MailMessageActionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "message_ids": {
+            "description": "Every stored message (msg_...) the action changed, moved or deleted.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "message_ids"
+        ],
+        "type": "object"
+      },
       "MailMessageDetail": {
         "additionalProperties": false,
         "properties": {
@@ -29231,6 +29318,152 @@
           }
         ],
         "summary": "List keyset-paginated synced mail messages in the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/actions": {
+      "post": {
+        "operationId": "actOnMailMessages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailMessageActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailMessageActionResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Archive, trash, delete, move, mark or flag mail messages; the change is local at once and reaches the server in the background",
         "tags": [
           "Mail"
         ]

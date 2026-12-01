@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
+import { RowCheckbox, type RowSelection } from './triage';
 import { MailRemoteSearch } from './remote-search';
 import './search.css';
 
@@ -158,9 +159,10 @@ function shortDate(iso: string): string {
 }
 
 /** The Email search results that replace the message list while a search is active. */
-export function MailSearchResults({ search, selectedID, onSelect }: {
+export function MailSearchResults({ search, selectedID, checked, onSelect }: {
   search: MailSearchState;
   selectedID: string | null;
+  checked?: RowSelection;
   onSelect: (id: string) => void;
 }) {
   const { results, hits, total, ready } = search;
@@ -182,7 +184,19 @@ export function MailSearchResults({ search, selectedID, onSelect }: {
       {hits.length > 0 && (
         <ul className="mail-message-list" role="list">
           {hits.map((hit) => (
-            <li key={hit.id}>
+            <li
+              key={hit.id}
+              className={checked ? 'mail-row-item' : undefined}
+              data-row-id={hit.id}
+              data-selected={checked?.has(hit.id) ? 'true' : undefined}
+            >
+              {checked && (
+                <RowCheckbox
+                  checked={checked.has(hit.id)}
+                  label={`Select ${hit.subject || '(No subject)'}`}
+                  onToggle={(range) => checked.toggle(hit.id, range)}
+                />
+              )}
               <button
                 type="button"
                 className="mail-message-row"

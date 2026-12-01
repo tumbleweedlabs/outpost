@@ -180,6 +180,7 @@ LIMIT 1;
 DELETE FROM mail_messages
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity <> 0
   AND uidvalidity <> sqlc.arg(uidvalidity);
 
 -- name: DeleteMailMessageByID :exec
@@ -281,29 +282,3 @@ SET is_read = sqlc.arg(is_read),
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
 RETURNING *;
-
--- name: GetMailMessageForFlagSync :one
-SELECT
-    m.id,
-    m.workspace_id,
-    m.mail_account_id,
-    m.folder_id,
-    m.uidvalidity,
-    m.uid,
-    m.is_read,
-    m.version,
-    f.imap_name AS folder_imap_name,
-    a.imap_host,
-    a.imap_port,
-    a.imap_security,
-    a.imap_username,
-    a.credential_cipher,
-    a.state AS account_state,
-    u.id AS user_id,
-    u.status AS user_status
-FROM mail_messages m
-JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
-JOIN mail_accounts a ON a.id = m.mail_account_id AND a.workspace_id = m.workspace_id
-JOIN workspaces w ON w.id = m.workspace_id
-JOIN users u ON u.id = w.user_id
-WHERE m.workspace_id = sqlc.arg(workspace_id) AND m.id = sqlc.arg(id);

@@ -1828,6 +1828,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive, trash, delete, move, mark or flag mail messages; the change is local at once and reaches the server in the background */
+        post: operations["actOnMailMessages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}": {
         parameters: {
             query?: never;
@@ -5250,6 +5267,30 @@ export interface components {
             event_id: string;
             /** @description The copy is on a synced Calendar, so the provider sends answers and applies updates. */
             synced: boolean;
+        };
+        MailMessageActionRequest: {
+            /**
+             * @description What to do. delete removes the messages for good and is allowed only in Trash and Spam. move needs destination_folder_id.
+             * @enum {string}
+             */
+            action: "archive" | "trash" | "delete" | "spam" | "not_spam" | "move" | "mark_read" | "mark_unread" | "flag" | "unflag";
+            /** @description Conversations to act on (thr_...). Moves and deletes take only the conversation's messages in folder_id or view; mark and flag take every copy. */
+            conversation_ids?: string[] | null;
+            /** @description Target folder for move (mfl_...), in the same Mail Account as each message. */
+            destination_folder_id?: string;
+            /** @description The folder the User is looking at (mfl_...), which scopes conversation_ids. */
+            folder_id?: string;
+            /** @description Messages to act on (msg_...). */
+            message_ids?: string[] | null;
+            /**
+             * @description The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.
+             * @enum {string}
+             */
+            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail";
+        };
+        MailMessageActionResult: {
+            /** @description Every stored message (msg_...) the action changed, moved or deleted. */
+            message_ids: string[] | null;
         };
         MailMessageDetail: {
             account_id: string;
@@ -19438,6 +19479,121 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PageMailMessageSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    actOnMailMessages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailMessageActionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailMessageActionResult"];
                 };
             };
             /** @description Bad Request */
