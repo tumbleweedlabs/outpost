@@ -82,7 +82,7 @@ const home = createRoute({
 const mail = createRoute({
   getParentRoute: () => workspace,
   path: '/mail',
-  component: MailPage,
+  component: () => <MailPage userID={mail.useRouteContext().user.id} />,
 });
 
 const calendar = createRoute({
