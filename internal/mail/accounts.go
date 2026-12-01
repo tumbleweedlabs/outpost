@@ -1,0 +1,699 @@
+package mail
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	netmail "net/mail"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/pagination"
+	wsync "github.com/tumbleweedlabs/outpost/internal/sync"
+)
+
+const (
+	// CredentialPurpose is the AEAD Associated Data purpose string binding
+	// sealed Mail Account credentials to their record and purpose.
+	CredentialPurpose = "mail_account_credentials"
+
+	defaultAccountColor = "#3b82f6"
+	providerGeneric     = "generic"
+	protocolIMAP        = "imap"
+	authKindPassword    = "password"
+	statePending        = "pending"
+
+	idempotencyTTL          = 24 * time.Hour
+	retryResponsePurpose    = "idempotency_response"
+	retryRequestHashPurpose = "idempotency_request_hash"
+	sealedRequestHashPrefix = "sealed:"
+)
+
+var (
+	colorHexPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	hostNamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+	// ErrAccountNotFound indicates no Mail Account with the given ID exists in the Workspace.
+	ErrAccountNotFound = errors.New("Mail Account not found.")
+	// ErrVersionConflict indicates a stale If-Match precondition on an update.
+	ErrVersionConflict = errors.New("Mail Account was modified by another request. Reload and try again.")
+	// ErrUnauthenticated indicates the User or Workspace is no longer active.
+	ErrUnauthenticated = errors.New("authentication required")
+	// ErrIdempotencyConflict indicates an Idempotency-Key was reused with a different request body.
+	ErrIdempotencyConflict = errors.New("Idempotency-Key was already used with a different request body.")
+	// ErrIdempotencyUnavailable indicates the saved idempotency response cannot be decrypted.
+	ErrIdempotencyUnavailable = errors.New("The request completed, but its saved response could not be recovered.")
+)
+
+// VersionConflictError carries the current server ETag for RFC 9457 412 responses.
+type VersionConflictError struct {
+	CurrentETag string
+}
+
+func (e *VersionConflictError) Error() string { return ErrVersionConflict.Error() }
+func (e *VersionConflictError) Unwrap() error { return ErrVersionConflict }
+
+// AccountCredentials is the decrypted secret payload sealed under the User's
+// DEK in mail_accounts.credential_cipher. It never leaves the server.
+type AccountCredentials struct {
+	IMAPPassword string `json:"imap_password,omitempty"`
+	SMTPPassword string `json:"smtp_password,omitempty"`
+}
+
+// MailAccountResource is the public JSON representation of a connected Mail Account.
+// Credentials are never included.
+type MailAccountResource struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Email        string `json:"email"`
+	Color        string `json:"color" doc:"Display color as #rrggbb."`
+	Provider     string `json:"provider" doc:"Provider preset identifier (currently generic)."`
+	Protocol     string `json:"protocol" enum:"imap,pop3"`
+	AuthKind     string `json:"auth_kind" enum:"password,oauth"`
+	IMAPHost     string `json:"imap_host"`
+	IMAPPort     int64  `json:"imap_port"`
+	IMAPSecurity string `json:"imap_security" enum:"tls,starttls,local_bridge"`
+	IMAPUsername string `json:"imap_username"`
+	SMTPHost     string `json:"smtp_host,omitempty"`
+	SMTPPort     int64  `json:"smtp_port,omitempty"`
+	SMTPSecurity string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
+	SMTPUsername string `json:"smtp_username,omitempty"`
+	HasSMTP      bool   `json:"has_smtp" doc:"True when outgoing SMTP settings are configured."`
+	State        string `json:"state" enum:"pending,ready,error,reauthorization_required"`
+	LastError    string `json:"last_error,omitempty" doc:"Most recent sync or sign-in error, if any."`
+	LastSyncedAt string `json:"last_synced_at,omitempty" doc:"Last successful sync timestamp (UTC RFC 3339), if synced."`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+	ETag         string `json:"etag"`
+}
+
+// CreateAccountParams holds the validated fields for creating a Generic IMAP/SMTP account.
+type CreateAccountParams struct {
+	Name         string
+	Email        string
+	Color        string
+	Provider     string
+	IMAPHost     string
+	IMAPPort     int
+	IMAPSecurity string
+	IMAPUsername string
+	IMAPPassword string
+	SMTPHost     string
+	SMTPPort     int
+	SMTPSecurity string
+	SMTPUsername string
+	SMTPPassword string
+}
+
+// UpdateAccountParams holds optional mutable fields for PATCH /api/v1/mail/accounts/{id}.
+type UpdateAccountParams struct {
+	Name    *string
+	Color   *string
+	IfMatch string
+}
+
+// SealAccountCredentials encrypts creds under userID's existing DEK bound to
+// (userID, accountID, CredentialPurpose).
+func (s *Service) SealAccountCredentials(ctx context.Context, userID, accountID string, creds AccountCredentials) (string, error) {
+	if s.crypto == nil {
+		return "", errors.New("mail: crypto service unavailable")
+	}
+	raw, err := json.Marshal(creds)
+	if err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	return s.crypto.EncryptWithExistingUserDEK(ctx, userID, accountID, CredentialPurpose, raw)
+}
+
+// AccountCredentials loads and decrypts the sealed credentials for accountID in
+// workspaceID. Used by sync and SMTP delivery workers in downstream tickets.
+func (s *Service) AccountCredentials(ctx context.Context, workspaceID, userID, accountID string) (AccountCredentials, error) {
+	if !id.IsValid(id.PrefixMailAccount, accountID) {
+		return AccountCredentials{}, ErrAccountNotFound
+	}
+	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		WorkspaceID: workspaceID,
+		ID:          accountID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccountCredentials{}, ErrAccountNotFound
+	}
+	if err != nil {
+		return AccountCredentials{}, err
+	}
+	if row.CredentialCipher == "" {
+		return AccountCredentials{}, ErrMailAuthFailed
+	}
+	raw, err := s.crypto.DecryptForUser(ctx, userID, row.ID, CredentialPurpose, row.CredentialCipher)
+	if err != nil {
+		return AccountCredentials{}, err
+	}
+	defer clear(raw)
+	var creds AccountCredentials
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		return AccountCredentials{}, err
+	}
+	return creds, nil
+}
+
+// CreateAccount validates, encrypts credentials, persists a new Mail Account,
+// and records a workspace_changes upsert in one SQLite transaction.
+func (s *Service) CreateAccount(ctx context.Context, workspaceID, userID string, in CreateAccountParams) (MailAccountResource, error) {
+	return s.createAccountWithIdempotency(ctx, workspaceID, userID, in, "", "", "")
+}
+
+func (s *Service) createAccountWithIdempotency(
+	ctx context.Context,
+	workspaceID, userID string,
+	in CreateAccountParams,
+	method, path, rawIdempotencyKey string,
+) (MailAccountResource, error) {
+	idemKey, validKey := parseIdempotencyKey(rawIdempotencyKey)
+	if !validKey {
+		return MailAccountResource{}, fmt.Errorf("%w: supply one Idempotency-Key in UUID format", ErrInvalidAccount)
+	}
+
+	normalized, err := normalizeCreateAccount(in)
+	if err != nil {
+		return MailAccountResource{}, err
+	}
+
+	var requestHash string
+	if idemKey != "" {
+		digest, err := hashCreateRequest(normalized)
+		if err != nil {
+			return MailAccountResource{}, err
+		}
+		requestHash = digest
+	}
+
+	var (
+		resource MailAccountResource
+		change   wsync.Change
+		recorded bool
+	)
+
+	err = s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+			return err
+		}
+
+		now := s.clock.Now().UTC()
+		nowStr := db.FormatTime(now)
+		cacheKey := sqlcgen.GetIdempotencyKeyParams{
+			WorkspaceID: workspaceID,
+			Method:      method,
+			Path:        path,
+			Key:         idemKey,
+		}
+
+		if idemKey != "" {
+			existing, err := q.GetIdempotencyKey(ctx, cacheKey)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil && existing.ExpiresAt > nowStr {
+				storedHash := existing.RequestHash
+				if envelope, sealed := strings.CutPrefix(storedHash, sealedRequestHashPrefix); sealed {
+					plain, derr := s.crypto.DecryptForUser(ctx, userID, retryRecordID(cacheKey), retryRequestHashPurpose, envelope)
+					if derr != nil {
+						return ErrIdempotencyUnavailable
+					}
+					storedHash = string(plain)
+					clear(plain)
+				}
+				if storedHash != requestHash {
+					return ErrIdempotencyConflict
+				}
+				if len(existing.ResponseBody) == 0 {
+					return ErrIdempotencyUnavailable
+				}
+				plainResp, derr := s.crypto.DecryptForUser(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, string(existing.ResponseBody))
+				if derr != nil {
+					return ErrIdempotencyUnavailable
+				}
+				defer clear(plainResp)
+				return json.Unmarshal(plainResp, &resource)
+			}
+			if err == nil {
+				if err := q.DeleteExpiredIdempotencyKey(ctx, sqlcgen.DeleteExpiredIdempotencyKeyParams{
+					WorkspaceID: workspaceID, Method: method, Path: path, Key: idemKey, ExpiresAt: nowStr,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
+		accountID, err := id.New(id.PrefixMailAccount)
+		if err != nil {
+			return err
+		}
+		cipher, err := s.SealAccountCredentials(ctx, userID, accountID, AccountCredentials{
+			IMAPPassword: normalized.IMAPPassword,
+			SMTPPassword: normalized.SMTPPassword,
+		})
+		if err != nil {
+			return err
+		}
+
+		row, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
+			ID:               accountID,
+			WorkspaceID:      workspaceID,
+			Name:             normalized.Name,
+			Email:            normalized.Email,
+			Color:            normalized.Color,
+			Provider:         normalized.Provider,
+			Protocol:         protocolIMAP,
+			AuthKind:         authKindPassword,
+			ImapHost:         normalized.IMAPHost,
+			ImapPort:         int64(normalized.IMAPPort),
+			ImapSecurity:     normalized.IMAPSecurity,
+			ImapUsername:     normalized.IMAPUsername,
+			SmtpHost:         normalized.SMTPHost,
+			SmtpPort:         int64(normalized.SMTPPort),
+			SmtpSecurity:     normalized.SMTPSecurity,
+			SmtpUsername:     normalized.SMTPUsername,
+			CredentialCipher: cipher,
+			State:            statePending,
+			LastError:        "",
+			LastSyncedAt:     "",
+			CreatedAt:        nowStr,
+			UpdatedAt:        nowStr,
+		})
+		if err != nil {
+			return err
+		}
+		resource = accountFromRow(row)
+
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_account",
+			ResourceID:   row.ID,
+			Op:           wsync.OpUpsert,
+			ETag:         resource.ETag,
+		})
+		if err != nil {
+			return err
+		}
+		change = ch
+		recorded = true
+
+		if idemKey != "" {
+			respBytes, err := json.Marshal(resource)
+			if err != nil {
+				return err
+			}
+			sealedBody, err := s.crypto.EncryptWithExistingUserDEK(ctx, userID, retryRecordID(cacheKey), retryResponsePurpose, respBytes)
+			if err != nil {
+				return err
+			}
+			// Seal the request digest because the request body contains credentials.
+			sealedHash, err := s.crypto.EncryptWithExistingUserDEK(ctx, userID, retryRecordID(cacheKey), retryRequestHashPurpose, []byte(requestHash))
+			if err != nil {
+				return err
+			}
+			if err := q.InsertIdempotencyKey(ctx, sqlcgen.InsertIdempotencyKeyParams{
+				WorkspaceID:         workspaceID,
+				Method:              method,
+				Path:                path,
+				Key:                 idemKey,
+				RequestHash:         sealedRequestHashPrefix + sealedHash,
+				ResponseStatus:      201,
+				ResponseHeadersJson: "{}",
+				ResponseBody:        []byte(sealedBody),
+				CreatedAt:           nowStr,
+				ExpiresAt:           db.FormatTime(now.Add(idempotencyTTL)),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return MailAccountResource{}, err
+	}
+	if recorded && s.syncSvc != nil {
+		s.syncSvc.NotifyChange(change)
+	}
+	return resource, nil
+}
+
+// ListAccounts returns a keyset-paginated list of Mail Accounts for workspaceID.
+func (s *Service) ListAccounts(ctx context.Context, workspaceID, after string, limit int) (pagination.Page[MailAccountResource], error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var afterID string
+	if after != "" {
+		cursor, err := pagination.DecodeCursor(after)
+		if err != nil || !id.IsValid(id.PrefixMailAccount, cursor.ID) {
+			return pagination.Page[MailAccountResource]{}, fmt.Errorf("%w: invalid pagination cursor", ErrInvalidAccount)
+		}
+		afterID = cursor.ID
+	}
+
+	rows, err := s.store.Queries().ListMailAccounts(ctx, sqlcgen.ListMailAccountsParams{
+		WorkspaceID: workspaceID,
+		AfterID:     afterID,
+		PageSize:    int64(limit + 1),
+	})
+	if err != nil {
+		return pagination.Page[MailAccountResource]{}, err
+	}
+
+	items := make([]MailAccountResource, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, accountFromRow(r))
+	}
+	return pagination.BuildPage(items, limit, func(a MailAccountResource) pagination.Cursor {
+		return pagination.Cursor{Timestamp: a.CreatedAt, ID: a.ID}
+	})
+}
+
+// GetAccount loads one Mail Account belonging to workspaceID.
+func (s *Service) GetAccount(ctx context.Context, workspaceID, accountID string) (MailAccountResource, error) {
+	if !id.IsValid(id.PrefixMailAccount, accountID) {
+		return MailAccountResource{}, ErrAccountNotFound
+	}
+	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		WorkspaceID: workspaceID,
+		ID:          accountID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return MailAccountResource{}, ErrAccountNotFound
+	}
+	if err != nil {
+		return MailAccountResource{}, err
+	}
+	return accountFromRow(row), nil
+}
+
+// UpdateAccount renames a Mail Account and/or changes its display color.
+// If in.IfMatch is provided and does not match the current ETag, it returns
+// *VersionConflictError.
+func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accountID string, in UpdateAccountParams) (MailAccountResource, error) {
+	if !id.IsValid(id.PrefixMailAccount, accountID) {
+		return MailAccountResource{}, ErrAccountNotFound
+	}
+	if in.Name == nil && in.Color == nil {
+		return MailAccountResource{}, fmt.Errorf("%w: provide a name or color to update", ErrInvalidAccount)
+	}
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
+		if trimmed == "" || len(trimmed) > 128 {
+			return MailAccountResource{}, fmt.Errorf("%w: account name must be 1 to 128 characters", ErrInvalidAccount)
+		}
+		in.Name = &trimmed
+	}
+	if in.Color != nil {
+		c := strings.ToLower(strings.TrimSpace(*in.Color))
+		if !colorHexPattern.MatchString(c) {
+			return MailAccountResource{}, fmt.Errorf("%w: color must be a #rrggbb hex value", ErrInvalidAccount)
+		}
+		in.Color = &c
+	}
+
+	var (
+		resource MailAccountResource
+		change   wsync.Change
+	)
+	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := ensureActiveWorkspaceTx(ctx, q, userID, workspaceID); err != nil {
+			return err
+		}
+		existing, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+			WorkspaceID: workspaceID,
+			ID:          accountID,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAccountNotFound
+		}
+		if err != nil {
+			return err
+		}
+		currentETag := mailAccountETag(existing.ID, existing.Version)
+		if in.IfMatch != "" && !etagMatches(in.IfMatch, currentETag) {
+			return &VersionConflictError{CurrentETag: currentETag}
+		}
+
+		name := existing.Name
+		if in.Name != nil {
+			name = *in.Name
+		}
+		color := existing.Color
+		if in.Color != nil {
+			color = *in.Color
+		}
+		nowStr := db.FormatTime(s.clock.Now().UTC())
+		updated, err := q.UpdateMailAccount(ctx, sqlcgen.UpdateMailAccountParams{
+			Name:        name,
+			Color:       color,
+			UpdatedAt:   nowStr,
+			WorkspaceID: workspaceID,
+			ID:          accountID,
+		})
+		if err != nil {
+			return err
+		}
+		resource = accountFromRow(updated)
+		ch, err := wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
+			WorkspaceID:  workspaceID,
+			Pillar:       "mail",
+			ResourceType: "mail_account",
+			ResourceID:   updated.ID,
+			Op:           wsync.OpUpsert,
+			ETag:         resource.ETag,
+		})
+		if err != nil {
+			return err
+		}
+		change = ch
+		return nil
+	})
+	if err != nil {
+		return MailAccountResource{}, err
+	}
+	if s.syncSvc != nil {
+		s.syncSvc.NotifyChange(change)
+	}
+	return resource, nil
+}
+
+func accountFromRow(r sqlcgen.MailAccount) MailAccountResource {
+	return MailAccountResource{
+		ID:           r.ID,
+		Name:         r.Name,
+		Email:        r.Email,
+		Color:        r.Color,
+		Provider:     r.Provider,
+		Protocol:     r.Protocol,
+		AuthKind:     r.AuthKind,
+		IMAPHost:     r.ImapHost,
+		IMAPPort:     r.ImapPort,
+		IMAPSecurity: r.ImapSecurity,
+		IMAPUsername: r.ImapUsername,
+		SMTPHost:     r.SmtpHost,
+		SMTPPort:     r.SmtpPort,
+		SMTPSecurity: r.SmtpSecurity,
+		SMTPUsername: r.SmtpUsername,
+		HasSMTP:      r.SmtpHost != "",
+		State:        r.State,
+		LastError:    r.LastError,
+		LastSyncedAt: r.LastSyncedAt,
+		CreatedAt:    r.CreatedAt,
+		UpdatedAt:    r.UpdatedAt,
+		ETag:         mailAccountETag(r.ID, r.Version),
+	}
+}
+
+func mailAccountETag(accountID string, version int64) string {
+	return fmt.Sprintf(`"%s-%d"`, accountID, version)
+}
+
+func etagMatches(header, current string) bool {
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	for _, part := range strings.Split(header, ",") {
+		tag := strings.TrimSpace(part)
+		tag = strings.TrimPrefix(tag, "W/")
+		if tag == current {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureActiveWorkspaceTx(ctx context.Context, q *sqlcgen.Queries, userID, workspaceID string) error {
+	row, err := q.GetUserWithWorkspaceByID(ctx, userID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (row.Status != "active" || row.WorkspaceID != workspaceID)) {
+		return ErrUnauthenticated
+	}
+	return err
+}
+
+func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, error) {
+	out := in
+	out.Name = strings.TrimSpace(in.Name)
+	if out.Name == "" || len(out.Name) > 128 {
+		return out, fmt.Errorf("%w: account name must be 1 to 128 characters", ErrInvalidAccount)
+	}
+
+	out.Email = strings.TrimSpace(in.Email)
+	if out.Email == "" || len(out.Email) > 320 {
+		return out, fmt.Errorf("%w: enter a valid email address", ErrInvalidAccount)
+	}
+	parsedAddr, err := netmail.ParseAddress(out.Email)
+	if err != nil || parsedAddr.Address != out.Email || !strings.Contains(parsedAddr.Address, "@") {
+		return out, fmt.Errorf("%w: enter a valid email address", ErrInvalidAccount)
+	}
+
+	out.Color = strings.ToLower(strings.TrimSpace(in.Color))
+	if out.Color == "" {
+		out.Color = defaultAccountColor
+	} else if !colorHexPattern.MatchString(out.Color) {
+		return out, fmt.Errorf("%w: color must be a #rrggbb hex value", ErrInvalidAccount)
+	}
+
+	out.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
+	if out.Provider == "" {
+		out.Provider = providerGeneric
+	}
+	if out.Provider != providerGeneric {
+		return out, fmt.Errorf("%w: only generic IMAP/SMTP accounts are supported here", ErrInvalidAccount)
+	}
+
+	imapHost, imapPort, err := validateEndpoint(in.IMAPHost, in.IMAPPort, in.IMAPSecurity)
+	if err != nil {
+		return out, err
+	}
+	out.IMAPHost = imapHost
+	out.IMAPPort = imapPort
+
+	out.IMAPUsername = strings.TrimSpace(in.IMAPUsername)
+	if out.IMAPUsername == "" || len(out.IMAPUsername) > 320 {
+		return out, fmt.Errorf("%w: enter the IMAP username", ErrInvalidAccount)
+	}
+	if in.IMAPPassword == "" || len(in.IMAPPassword) > 1024 {
+		return out, fmt.Errorf("%w: enter the IMAP password or app password", ErrInvalidAccount)
+	}
+
+	smtpHostRaw := strings.TrimSpace(in.SMTPHost)
+	if smtpHostRaw == "" {
+		if in.SMTPPort != 0 || in.SMTPSecurity != "" || strings.TrimSpace(in.SMTPUsername) != "" || in.SMTPPassword != "" {
+			return out, fmt.Errorf("%w: enter an SMTP host or leave all outgoing SMTP settings blank", ErrInvalidAccount)
+		}
+		out.SMTPHost = ""
+		out.SMTPPort = 0
+		out.SMTPSecurity = ""
+		out.SMTPUsername = ""
+		out.SMTPPassword = ""
+	} else {
+		smtpHost, smtpPort, err := validateEndpoint(smtpHostRaw, in.SMTPPort, in.SMTPSecurity)
+		if err != nil {
+			return out, err
+		}
+		out.SMTPHost = smtpHost
+		out.SMTPPort = smtpPort
+		out.SMTPUsername = strings.TrimSpace(in.SMTPUsername)
+		if out.SMTPUsername == "" {
+			out.SMTPUsername = out.IMAPUsername
+		}
+		if len(out.SMTPUsername) > 320 {
+			return out, fmt.Errorf("%w: SMTP username is too long", ErrInvalidAccount)
+		}
+		if len(in.SMTPPassword) > 1024 {
+			return out, fmt.Errorf("%w: SMTP password is too long", ErrInvalidAccount)
+		}
+	}
+
+	return out, nil
+}
+
+func validateEndpoint(rawHost string, port int, security string) (string, int, error) {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n/:@") {
+		return "", 0, fmt.Errorf("%w: enter a valid server host name or IP address", ErrInvalidAccount)
+	}
+	if port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("%w: port must be between 1 and 65535", ErrInvalidAccount)
+	}
+	switch security {
+	case SecurityTLS, SecurityStartTLS:
+		if ip, err := netip.ParseAddr(host); err == nil {
+			ip = ip.Unmap()
+			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() || ip.Zone() != "" {
+				return "", 0, ErrMailDestinationBlocked
+			}
+			return ip.String(), port, nil
+		}
+		if !hostNamePattern.MatchString(host) ||
+			strings.HasSuffix(host, ".localhost") ||
+			strings.HasSuffix(host, ".localdomain") ||
+			host == "metadata.google.internal" ||
+			host == "instance-data.ec2.internal" {
+			return "", 0, ErrMailDestinationBlocked
+		}
+		return host, port, nil
+
+	case SecurityLocalBridge:
+		if ip, err := netip.ParseAddr(host); err == nil {
+			ip = ip.Unmap()
+			if !ip.IsValid() || ip.Zone() != "" || !ip.IsLoopback() {
+				return "", 0, fmt.Errorf("%w: Local bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)", ErrMailDestinationBlocked)
+			}
+			return ip.String(), port, nil
+		}
+		if host == "localhost" || (strings.HasSuffix(host, ".localhost") && hostNamePattern.MatchString(host)) {
+			return host, port, nil
+		}
+		return "", 0, fmt.Errorf("%w: Local bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)", ErrMailDestinationBlocked)
+
+	default:
+		return "", 0, fmt.Errorf("%w: choose TLS, STARTTLS, or Local bridge", ErrInvalidAccount)
+	}
+}
+
+func parseIdempotencyKey(raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	if len(raw) != 36 {
+		return "", false
+	}
+	parsed, err := uuid.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	return parsed.String(), true
+}
+
+func retryRecordID(key sqlcgen.GetIdempotencyKeyParams) string {
+	return strings.Join([]string{key.WorkspaceID, key.Method, key.Path, key.Key}, "\x00")
+}
+
+func hashCreateRequest(p CreateAccountParams) (string, error) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	defer clear(raw)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
