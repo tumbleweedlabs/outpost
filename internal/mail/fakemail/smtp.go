@@ -40,6 +40,10 @@ type SMTPFailure struct {
 // the Server's accounts (for AUTH) and certificate (for TLS and STARTTLS).
 type smtpState struct {
 	servers []*smtp.Server
+	// listeners are closed by closeSMTP too: smtp.Server.Close only closes
+	// listeners Serve has registered, so a Close that runs before Serve
+	// starts would leave Serve blocked in Accept.
+	listeners []net.Listener
 
 	mu       sync.Mutex
 	received []SMTPMessage
@@ -132,6 +136,7 @@ func (s *Server) startSMTP() error {
 			ln = tls.NewListener(ln, s.tlsCfg.Clone())
 		}
 		s.smtp.servers = append(s.smtp.servers, srv)
+		s.smtp.listeners = append(s.smtp.listeners, ln)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -160,6 +165,9 @@ func (s *Server) startSMTP() error {
 func (s *Server) closeSMTP() {
 	for _, srv := range s.smtp.servers {
 		_ = srv.Close()
+	}
+	for _, ln := range s.smtp.listeners {
+		_ = ln.Close()
 	}
 }
 
