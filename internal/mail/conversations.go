@@ -78,15 +78,7 @@ func (s *Service) ListConversations(ctx context.Context, workspaceID string, par
 		return pagination.Page[MailConversationSummary]{}, err
 	}
 	q := s.store.Queries()
-	heads, err := q.ListMailConversationHeads(ctx, sqlcgen.ListMailConversationHeadsParams{
-		WorkspaceID:      workspaceID,
-		AccountID:        f.accountID,
-		FolderID:         f.folderID,
-		ViewFilter:       f.view,
-		CursorReceivedAt: f.cursorReceivedAt,
-		CursorID:         f.cursorID,
-		PageSize:         int64(limit + 1),
-	})
+	heads, err := s.listConversationHeadRows(ctx, workspaceID, f, int64(limit+1))
 	if err != nil {
 		return pagination.Page[MailConversationSummary]{}, err
 	}
