@@ -2,8 +2,10 @@ package mail
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 )
@@ -26,8 +28,17 @@ const evictionPageSize = 64
 type blobCache struct {
 	mu    sync.Mutex
 	holds map[blobKey]int
+	// pending marks Workspaces whose last trim skipped a held blob. The trim
+	// runs again when a hold on one of their blobs is released.
+	pending map[string]bool
+	// swept marks Workspaces whose stray blob files were removed since the
+	// process started.
+	swept map[string]bool
 	// bodyLocks serialise on-demand downloads of one message's body.
 	bodyLocks sync.Map
+	// accountLocks let one on-demand download per account talk to the
+	// mail server at a time.
+	accountLocks sync.Map
 	// slots bounds how many message parts are extracted at once.
 	slotsOnce sync.Once
 	slots     chan struct{}
@@ -56,12 +67,19 @@ func (s *Service) holdBlob(workspaceID, sha string) (release func()) {
 	return func() {
 		once.Do(func() {
 			c.mu.Lock()
+			retrim := false
 			if c.holds[k] <= 1 {
 				delete(c.holds, k)
+				retrim = c.pending[workspaceID]
+				delete(c.pending, workspaceID)
 			} else {
 				c.holds[k]--
 			}
 			c.mu.Unlock()
+			if retrim {
+				// A trim skipped a held blob; now one is free, trim again.
+				s.enforceCacheLimitLogged(context.Background(), workspaceID)
+			}
 		})
 	}
 }
@@ -107,7 +125,13 @@ func (s *Service) enforceCacheLimit(ctx context.Context, workspaceID string) err
 	if err != nil {
 		return err
 	}
+	if err := s.sweepStrayBlobsOnce(ctx, bs, workspaceID); err != nil {
+		s.logger.Warn("mail blob files not swept", "workspace_id", workspaceID, "error", err)
+	}
 	limit := s.mailCacheLimit()
+	// skipped counts blobs this pass left in place (held, or read since
+	// they were listed); the next page starts after them.
+	var skipped int64
 	for {
 		used, err := s.store.Queries().SumUnpinnedMailBlobBytes(ctx, workspaceID)
 		if err != nil {
@@ -118,58 +142,135 @@ func (s *Service) enforceCacheLimit(ctx context.Context, workspaceID string) err
 		}
 		candidates, err := s.store.Queries().ListEvictableMailBlobs(ctx, sqlcgen.ListEvictableMailBlobsParams{
 			WorkspaceID: workspaceID,
+			PageOffset:  skipped,
 			PageSize:    evictionPageSize,
 		})
 		if err != nil {
 			return err
 		}
-		removed := false
+		if len(candidates) == 0 {
+			// Everything left is held; releasing a hold trims again.
+			return nil
+		}
 		for _, c := range candidates {
 			if used <= limit {
 				return nil
 			}
-			ok, err := s.evictBlob(ctx, bs, workspaceID, c.Sha256)
+			ok, err := s.evictBlob(ctx, bs, workspaceID, c.Sha256, c.LastAccessedAt)
 			if err != nil {
 				return err
 			}
 			if ok {
 				used -= c.CompressedBytes
-				removed = true
+			} else {
+				skipped++
 			}
-		}
-		if !removed {
-			// Everything left is held by a writer or reader; the next
-			// pass after they finish trims it.
-			return nil
 		}
 	}
 }
 
-// evictBlob removes one unpinned blob's row and file unless the blob is held.
-func (s *Service) evictBlob(ctx context.Context, bs *BlobStore, workspaceID, sha string) (bool, error) {
+// evictBlob removes one unpinned blob's row and file unless the blob is
+// held, or was pinned or read after listedAccessedAt. The file is removed
+// inside the transaction that deletes the row, so a failed delete keeps
+// both. A failed commit after that leaves a row with no file, which reads
+// as evicted and downloads again.
+func (s *Service) evictBlob(ctx context.Context, bs *BlobStore, workspaceID, sha, listedAccessedAt string) (bool, error) {
 	c := &s.cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.holds[blobKey{workspaceID, sha}] > 0 {
+		if c.pending == nil {
+			c.pending = make(map[string]bool)
+		}
+		c.pending[workspaceID] = true
 		return false, nil
 	}
 	var deleted int64
 	err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		n, err := q.DeleteUnpinnedMailBlob(ctx, sqlcgen.DeleteUnpinnedMailBlobParams{
-			WorkspaceID: workspaceID,
-			Sha256:      sha,
+			WorkspaceID:      workspaceID,
+			Sha256:           sha,
+			ListedAccessedAt: listedAccessedAt,
 		})
+		if err != nil || n == 0 {
+			// Pinned or read since it was listed, or already gone.
+			return err
+		}
 		deleted = n
-		return err
+		return bs.Delete(workspaceID, sha)
 	})
-	if err != nil || deleted == 0 {
-		// Pinned since it was listed, or already gone.
+	if err != nil {
 		return false, err
 	}
-	if err := bs.Delete(workspaceID, sha); err != nil {
-		return true, err
+	return deleted > 0, nil
+}
+
+// strayTempFileAge is how old an unfinished blob write must be before the
+// sweep removes it.
+const strayTempFileAge = time.Hour
+
+// sweepStrayBlobsOnce removes, once per Workspace per process, blob files
+// that no mail_blobs row registers: files a crash left between writing a
+// blob and committing its row, or between removing a row and its file.
+func (s *Service) sweepStrayBlobsOnce(ctx context.Context, bs *BlobStore, workspaceID string) error {
+	c := &s.cache
+	c.mu.Lock()
+	done := c.swept[workspaceID]
+	c.mu.Unlock()
+	if done {
+		return nil
 	}
-	return true, nil
+	files, err := bs.listWorkspaceFiles(workspaceID, strayTempFileAge)
+	if err != nil {
+		return err
+	}
+	registered, err := s.store.Queries().ListMailBlobDigests(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(registered))
+	for _, sha := range registered {
+		known[sha] = true
+	}
+	for _, sha := range files.digests {
+		if known[sha] {
+			continue
+		}
+		if err := s.removeStrayBlob(ctx, bs, workspaceID, sha); err != nil {
+			return err
+		}
+	}
+	for _, path := range files.staleTemps {
+		bs.removeFile(path)
+	}
+	c.mu.Lock()
+	if c.swept == nil {
+		c.swept = make(map[string]bool)
+	}
+	c.swept[workspaceID] = true
+	c.mu.Unlock()
+	return nil
+}
+
+// removeStrayBlob deletes one blob file unless a writer holds it or its row
+// was committed since the sweep listed the rows. Writers hold a blob from
+// before its file is written until its row commits, so under the lock an
+// unheld blob with no row is not being written.
+func (s *Service) removeStrayBlob(ctx context.Context, bs *BlobStore, workspaceID, sha string) error {
+	c := &s.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.holds[blobKey{workspaceID, sha}] > 0 {
+		return nil
+	}
+	_, err := s.store.Queries().GetMailBlob(ctx, sqlcgen.GetMailBlobParams{WorkspaceID: workspaceID, Sha256: sha})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return bs.Delete(workspaceID, sha)
 }
 
 // enforceCacheLimitLogged trims the cache and logs, rather than returns, a
@@ -217,6 +318,20 @@ func (s *Service) PinBlob(ctx context.Context, workspaceID, sha string, pinned b
 func (s *Service) partSlots() chan struct{} {
 	s.cache.slotsOnce.Do(func() { s.cache.slots = make(chan struct{}, maxConcurrentPartReads) })
 	return s.cache.slots
+}
+
+// lockAccountDownload lets one on-demand body download per account use the
+// mail server at a time, so opening many old messages at once does not open
+// a connection for each.
+func (s *Service) lockAccountDownload(ctx context.Context, accountID string) (func(), error) {
+	val, _ := s.cache.accountLocks.LoadOrStore(accountID, make(chan struct{}, 1))
+	ch := val.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // lockMessageBody serialises on-demand body downloads of one message.

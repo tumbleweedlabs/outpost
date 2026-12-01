@@ -193,26 +193,18 @@ func (s *Service) messageRaw(ctx context.Context, workspaceID, messageID string)
 // messageRow loads a message and its stored raw source, scoped to the
 // Workspace.
 func (s *Service) messageRow(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, []byte, error) {
-	// EnsureMessageBody downloads the body when it is older than the
-	// local-copy window or was evicted from the cache.
-	row, err := s.EnsureMessageBody(ctx, workspaceID, messageID)
+	// The body downloads when it is older than the local-copy window or
+	// was evicted from the cache, and stays held while it is read.
+	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}
+	defer release()
 	bs, err := s.BlobStore()
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}
-	release := s.holdBlob(workspaceID, row.RawBlobSha256)
-	defer release()
 	raw, err := bs.Get(workspaceID, row.RawBlobSha256)
-	if errors.Is(err, ErrBlobNotFound) {
-		// Evicted between the check and the hold; download it again.
-		if row, err = s.EnsureMessageBody(ctx, workspaceID, messageID); err != nil {
-			return sqlcgen.MailMessage{}, nil, err
-		}
-		raw, err = bs.Get(workspaceID, row.RawBlobSha256)
-	}
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}

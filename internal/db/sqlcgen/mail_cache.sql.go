@@ -12,15 +12,18 @@ import (
 const deleteUnpinnedMailBlob = `-- name: DeleteUnpinnedMailBlob :execrows
 DELETE FROM mail_blobs
 WHERE workspace_id = ?1 AND sha256 = ?2 AND pinned = 0
+  AND last_accessed_at <= ?3
 `
 
 type DeleteUnpinnedMailBlobParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	Sha256      string `json:"sha256"`
+	WorkspaceID      string `json:"workspace_id"`
+	Sha256           string `json:"sha256"`
+	ListedAccessedAt string `json:"listed_accessed_at"`
 }
 
+// Removes a blob eviction picked, unless it was pinned or read since.
 func (q *Queries) DeleteUnpinnedMailBlob(ctx context.Context, arg DeleteUnpinnedMailBlobParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteUnpinnedMailBlob, arg.WorkspaceID, arg.Sha256)
+	result, err := q.db.ExecContext(ctx, deleteUnpinnedMailBlob, arg.WorkspaceID, arg.Sha256, arg.ListedAccessedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -37,6 +40,7 @@ WHERE workspace_id = ?1
   AND message_id_header = ?4
   AND size_bytes = ?5
   AND uidvalidity <> ?6
+  AND (CAST(?7 AS INTEGER) = 0 OR raw_blob_sha256 = '')
 LIMIT 1
 `
 
@@ -47,10 +51,13 @@ type FindMailMessageIDByHeaderMatchParams struct {
 	MessageIDHeader string `json:"message_id_header"`
 	SizeBytes       int64  `json:"size_bytes"`
 	Uidvalidity     int64  `json:"uidvalidity"`
+	OnlyHeadersOnly int64  `json:"only_headers_only"`
 }
 
 // Hands a message's ID on across a UIDVALIDITY change when only its headers
-// were downloaded, matching on Message-ID and size instead of the body.
+// were downloaded, matching on Message-ID and size instead of the body. With
+// only_headers_only set it matches only old rows that never stored a body,
+// for a new copy that has one.
 func (q *Queries) FindMailMessageIDByHeaderMatch(ctx context.Context, arg FindMailMessageIDByHeaderMatchParams) (string, error) {
 	row := q.db.QueryRowContext(ctx, findMailMessageIDByHeaderMatch,
 		arg.WorkspaceID,
@@ -59,6 +66,7 @@ func (q *Queries) FindMailMessageIDByHeaderMatch(ctx context.Context, arg FindMa
 		arg.MessageIDHeader,
 		arg.SizeBytes,
 		arg.Uidvalidity,
+		arg.OnlyHeadersOnly,
 	)
 	var id string
 	err := row.Scan(&id)
@@ -95,25 +103,27 @@ func (q *Queries) GetMailBlob(ctx context.Context, arg GetMailBlobParams) (MailB
 }
 
 const listEvictableMailBlobs = `-- name: ListEvictableMailBlobs :many
-SELECT sha256, compressed_bytes
+SELECT sha256, compressed_bytes, last_accessed_at
 FROM mail_blobs
 WHERE workspace_id = ?1 AND pinned = 0
 ORDER BY last_accessed_at ASC, created_at ASC, sha256 ASC
-LIMIT ?2
+LIMIT ?3 OFFSET ?2
 `
 
 type ListEvictableMailBlobsParams struct {
 	WorkspaceID string `json:"workspace_id"`
+	PageOffset  int64  `json:"page_offset"`
 	PageSize    int64  `json:"page_size"`
 }
 
 type ListEvictableMailBlobsRow struct {
 	Sha256          string `json:"sha256"`
 	CompressedBytes int64  `json:"compressed_bytes"`
+	LastAccessedAt  string `json:"last_accessed_at"`
 }
 
 func (q *Queries) ListEvictableMailBlobs(ctx context.Context, arg ListEvictableMailBlobsParams) ([]ListEvictableMailBlobsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listEvictableMailBlobs, arg.WorkspaceID, arg.PageSize)
+	rows, err := q.db.QueryContext(ctx, listEvictableMailBlobs, arg.WorkspaceID, arg.PageOffset, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +131,100 @@ func (q *Queries) ListEvictableMailBlobs(ctx context.Context, arg ListEvictableM
 	items := []ListEvictableMailBlobsRow{}
 	for rows.Next() {
 		var i ListEvictableMailBlobsRow
-		if err := rows.Scan(&i.Sha256, &i.CompressedBytes); err != nil {
+		if err := rows.Scan(&i.Sha256, &i.CompressedBytes, &i.LastAccessedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailBlobDigests = `-- name: ListMailBlobDigests :many
+SELECT sha256
+FROM mail_blobs
+WHERE workspace_id = ?1
+`
+
+func (q *Queries) ListMailBlobDigests(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listMailBlobDigests, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var sha256 string
+		if err := rows.Scan(&sha256); err != nil {
+			return nil, err
+		}
+		items = append(items, sha256)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMailBlobsOutsideWindow = `-- name: ListMailBlobsOutsideWindow :many
+SELECT DISTINCT b.sha256, b.last_accessed_at
+FROM mail_messages m
+JOIN mail_blobs b ON b.workspace_id = m.workspace_id AND b.sha256 = m.raw_blob_sha256
+WHERE m.workspace_id = ?1
+  AND m.mail_account_id = ?2
+  AND m.body_fetched = 1
+  AND m.received_at < ?3
+  AND b.pinned = 0
+  AND b.last_accessed_at < ?4
+  AND NOT EXISTS (
+    SELECT 1 FROM mail_messages o
+    WHERE o.workspace_id = m.workspace_id
+      AND o.raw_blob_sha256 = m.raw_blob_sha256
+      AND (o.mail_account_id <> m.mail_account_id OR o.received_at >= ?3)
+  )
+LIMIT ?5
+`
+
+type ListMailBlobsOutsideWindowParams struct {
+	WorkspaceID    string `json:"workspace_id"`
+	MailAccountID  string `json:"mail_account_id"`
+	ReceivedBefore string `json:"received_before"`
+	AccessedBefore string `json:"accessed_before"`
+	PageSize       int64  `json:"page_size"`
+}
+
+type ListMailBlobsOutsideWindowRow struct {
+	Sha256         string `json:"sha256"`
+	LastAccessedAt string `json:"last_accessed_at"`
+}
+
+// Unpinned blobs that only an account's mail from before its local-copy
+// window points at, and that nobody has opened lately. A blob another
+// account or newer mail still uses is kept.
+func (q *Queries) ListMailBlobsOutsideWindow(ctx context.Context, arg ListMailBlobsOutsideWindowParams) ([]ListMailBlobsOutsideWindowRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMailBlobsOutsideWindow,
+		arg.WorkspaceID,
+		arg.MailAccountID,
+		arg.ReceivedBefore,
+		arg.AccessedBefore,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMailBlobsOutsideWindowRow{}
+	for rows.Next() {
+		var i ListMailBlobsOutsideWindowRow
+		if err := rows.Scan(&i.Sha256, &i.LastAccessedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
