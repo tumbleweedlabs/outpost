@@ -1,0 +1,24 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Odd names",
+    "html": "<p>See attached.</p>",
+    "attachments": [
+      {"filename": "evil\r\nBcc: x@example.test\r\n\".txt", "content_type": "text/plain\r\nX-Injected: yes", "data": "a"},
+      {"filename": "../../etc/passwd", "content_type": "application/octet-stream", "data": "b"}
+    ]
+  },
+  "want": {
+    "subject": "Odd names",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "See attached.",
+    "structure": "multipart/mixed(multipart/alternative(text/plain,text/html),application/octet-stream,application/octet-stream)",
+    "attachments": [
+      {"filename": "evil  Bcc: x@example.test \".txt", "content_type": "application/octet-stream", "data": "a"},
+      {"filename": "passwd", "content_type": "application/octet-stream", "data": "b"}
+    ],
+    "raw_excludes": ["\r\nBcc:", "\r\nX-Injected:"]
+  }
+}

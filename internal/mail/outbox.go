@@ -206,7 +206,8 @@ func (s *Service) submitOutbox(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err := json.Unmarshal([]byte(row.RecipientsJson), &rcpts); err != nil || len(rcpts) == 0 {
 		return errNoRecipients
 	}
-	err = s.submitSMTP(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	maxSize, err := s.submitSMTPSized(ctx, cfg, row.EnvelopeFrom, rcpts, row.RawMessage)
+	s.recordSMTPMaxMessageBytes(ctx, acct.WorkspaceID, acct.ID, maxSize)
 	if isPermanentSignInRejection(err) {
 		// One Reconnect fixes both passwords, so a refused outgoing sign-in
 		// pauses the whole account rather than failing every send.
@@ -226,7 +227,7 @@ func sendErrorIsTemporary(err error) bool {
 	case errors.Is(err, ErrSMTPAuthFailed), errors.Is(err, ErrSMTPNotConfigured),
 		errors.Is(err, ErrMailDestinationBlocked), errors.Is(err, ErrAccountNotFound),
 		errors.Is(err, ErrMailAuthFailed), errors.Is(err, ErrInvalidAccount), errors.Is(err, errNoRecipients),
-		errors.Is(err, ErrSMTPOutcomeUnknown):
+		errors.Is(err, ErrSMTPOutcomeUnknown), errors.Is(err, ErrMessageTooLarge):
 		return false
 	}
 	return true

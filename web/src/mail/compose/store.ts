@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { fieldsFromDraft, getDraft, type DraftRef, type MailDraft } from './drafts';
+import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
 
@@ -32,6 +32,11 @@ export interface ComposeSeed {
   // inline or removes it.
   quoteHTML?: string;
   reply?: ReplySource;
+  // The files on the message: a forward starts with the original's.
+  attachments?: ComposeAttachment[];
+  inlineImages?: ComposeInlineImage[];
+  plainText?: boolean | null;
+  bodyText?: string;
   // The stored draft these fields came from, when reopening one.
   draft?: DraftRef;
 }

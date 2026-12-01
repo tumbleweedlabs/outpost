@@ -533,6 +533,8 @@ type MailAccount struct {
 	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow     string `json:"local_copy_window"`
 	IncludeInAllInboxes bool   `json:"include_in_all_inboxes"`
+	PlainTextDefault    bool   `json:"plain_text_default"`
+	SmtpMaxMessageBytes int64  `json:"smtp_max_message_bytes"`
 }
 
 type MailAccountSyncState struct {
@@ -598,6 +600,23 @@ type MailDraft struct {
 	RemoteMessageID      string `json:"remote_message_id"`
 	PendingSyncVersion   int64  `json:"pending_sync_version"`
 	PendingSyncMessageID string `json:"pending_sync_message_id"`
+	PlainText            bool   `json:"plain_text"`
+}
+
+type MailDraftAttachment struct {
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	DraftID         string `json:"draft_id"`
+	Position        int64  `json:"position"`
+	Attached        bool   `json:"attached"`
+	Inline          bool   `json:"inline"`
+	Filename        string `json:"filename"`
+	ContentType     string `json:"content_type"`
+	SizeBytes       int64  `json:"size_bytes"`
+	Data            []byte `json:"data"`
+	SourceMessageID string `json:"source_message_id"`
+	SourcePartID    string `json:"source_part_id"`
+	CreatedAt       string `json:"created_at"`
 }
 
 type MailDraftFtsEntry struct {

@@ -50,6 +50,8 @@ type MailReplySeed struct {
 	QuoteHTML       string        `json:"quote_html" doc:"The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts."`
 	SourceMessageID string        `json:"source_message_id" doc:"The message being answered (msg_...). Pass it with source_kind when creating the draft."`
 	SourceKind      string        `json:"source_kind" enum:"reply,reply_all,forward"`
+	// Attachments are the files a forward sends on, unless the User removes them.
+	Attachments []MailAttachmentMeta `json:"attachments" nullable:"false" doc:"Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply."`
 }
 
 func validReplyKind(kind string) bool {
@@ -332,7 +334,7 @@ func cleanComposeFragment(raw string, dst *html.Node) {
 		return
 	}
 	for _, n := range nodes {
-		copyComposeNodeStyled(n, dst, 0, false)
+		copyComposeNodeStyled(n, dst, 0, false, nil)
 	}
 }
 
@@ -473,6 +475,7 @@ func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind st
 		QuoteHTML:       replyQuote(kind, orig, htmlBody, row.TextBody),
 		SourceMessageID: row.ID,
 		SourceKind:      kind,
+		Attachments:     forwardedFiles(kind, row.AttachmentsJson),
 	}, nil
 }
 
