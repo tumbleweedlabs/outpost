@@ -19,7 +19,8 @@ import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
-import { openDraft } from './compose/store';
+import { openDraft, setComposeAccount } from './compose/store';
+import { cannotSendReason } from './identities';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
@@ -37,6 +38,7 @@ import {
 import { ConversationReader } from './conversation-reader';
 import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
+import { FolderDialog, MAIL_ROWS_DRAG_TYPE, MoveFolderPicker, type FolderDialogState } from './folder-manage';
 import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
 import { MailPeople, MailPerson } from './people/mail-person';
@@ -61,6 +63,10 @@ import {
   unifiedViewLabel,
   type MailSelection,
 } from './unified-nav';
+import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
+import { snoozeAllowed, useMailSnooze, useMailUnsnooze, useSnoozedCount } from './snooze/snooze-api';
+import { snoozeZone } from './snooze/snooze-times';
+import { SnoozedUntil } from './snooze/snoozed-until';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -84,6 +90,8 @@ interface ListRow {
   isFlagged: boolean;
   hasAttachments: boolean;
   count: number;
+  /** When a snoozed row comes back. */
+  snoozedUntil?: string;
 }
 
 function conversationRow(c: MailConversationSummary): ListRow {
@@ -101,6 +109,7 @@ function conversationRow(c: MailConversationSummary): ListRow {
     isFlagged: c.is_flagged,
     hasAttachments: c.has_attachments,
     count: c.message_count,
+    snoozedUntil: c.snoozed_until || undefined,
   };
 }
 
@@ -118,6 +127,7 @@ function messageRow(m: MailMessageSummary): ListRow {
     isFlagged: m.is_flagged,
     hasAttachments: m.has_attachments,
     count: 1,
+    snoozedUntil: m.snoozed_until || undefined,
   };
 }
 
@@ -303,6 +313,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   // provider's and open in the composer.
   const draftsOpen = !search.active && (selectedFolderRole === 'drafts' || (selection.kind === 'unified' && selection.id === 'drafts'));
   const draftsCount = useDraftsView(userID).data?.pages[0]?.total_count ?? 0;
+  const snoozedCount = useSnoozedCount(userID, folders, grouping);
 
   // Triage: checked rows, the actions this folder or view offers, and the action runner.
   const actionScopeRole = search.active
@@ -311,7 +322,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       ? selectedFolderRole
       : selection.id === 'all_inboxes'
         ? 'inbox'
-        : selection.id === 'drafts' || selection.id === 'sent'
+        : selection.id === 'drafts' || selection.id === 'sent' || selection.id === 'snoozed'
           ? selection.id
           : undefined;
   const actions = useMemo(() => availableActions(actionScopeRole), [actionScopeRole]);
@@ -321,6 +332,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     search.active ? `search:${filter.trim()}` : `${selection.kind}:${selection.id}:${grouping}`,
   );
   const mailAction = useMailAction(userID);
+  const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
+  const [moveRows, setMoveRows] = useState<ListRow[] | null>(null);
+  const [dragRows, setDragRows] = useState<ListRow[] | null>(null);
+  const dragAccountIDs = useMemo(() => [...new Set((dragRows ?? []).map((row) => row.accountID))], [dragRows]);
   const conversationToggleReadRef = useRef<(() => void) | null>(null);
 
   const selectedRow = useMemo(
@@ -359,6 +374,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     return actions;
   }, [search.active, actions, visibleRows, checked]);
 
+  // The checked rows, which a folder's menu can move into it when they share
+  // one account.
+  const checkedRows = useMemo(() => visibleRows.filter((row) => checked.has(row.id)), [visibleRows, checked]);
+  const checkedAccountIDs = useMemo(() => [...new Set(checkedRows.map((row) => row.accountID))], [checkedRows]);
+
   /** The checked rows, or the open row when nothing is checked. */
   function actionTargets(): ListRow[] {
     if (checked.ids.size > 0) return visibleRows.filter((row) => checked.has(row.id));
@@ -369,11 +389,28 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     return [];
   }
 
-  function runAction(action: MailMessageAction, rows: ListRow[] = actionTargets(), allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions) {
-    if (rows.length === 0 || !allowed.has(action)) return;
+  function runAction(
+    action: MailMessageAction,
+    rows: ListRow[] = actionTargets(),
+    allowed: ReadonlySet<MailMessageAction> = checked.ids.size > 0 ? bulkActions : readerActions,
+    destinationFolderID?: string,
+  ) {
+    // A move to a folder the User chose goes through the same action and job.
+    if (rows.length === 0 || (action === 'move' ? !destinationFolderID : !allowed.has(action))) return;
     const ids = rows.map((row) => row.id);
-    // Archive, trash and the other moves open the next message in the list.
-    if (movingActions.has(action) && selectedMessageID && ids.includes(selectedMessageID)) {
+    if (movingActions.has(action)) leaveRows(ids);
+    mailAction.mutate({
+      action,
+      rowIDs: ids,
+      folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+      view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
+      destinationFolderID,
+    });
+  }
+
+  /** Archive, trash, snooze and the other moves open the next message in the list. */
+  function leaveRows(ids: string[]) {
+    if (selectedMessageID && ids.includes(selectedMessageID)) {
       const gone = new Set(ids);
       const index = visibleRows.findIndex((row) => row.id === selectedMessageID);
       const next =
@@ -384,12 +421,54 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       setSelectionSeq((n) => n + 1);
       setSourceOpen(false);
     }
-    mailAction.mutate({
-      action,
+  }
+
+  // Snooze: the rows leave the list now and come back to the Inbox at the chosen time.
+  const zone = snoozeZone(prefsQuery.data?.calendar_timezone);
+  const mailSnooze = useMailSnooze(userID);
+  const mailUnsnooze = useMailUnsnooze(userID);
+  const bulkSnoozeRef = useRef<SnoozeMenuHandle>(null);
+  const readerSnoozeRef = useRef<SnoozeMenuHandle>(null);
+  const inSnoozed = actionScopeRole === 'snoozed';
+  function canSnooze(rows: ListRow[]) {
+    return rows.length > 0 && rows.every((row) => snoozeAllowed(row.folderRole ?? actionScopeRole));
+  }
+  function runSnooze(rows: ListRow[], wakeAt: Date) {
+    if (!canSnooze(rows)) return;
+    const ids = rows.map((row) => row.id);
+    // Mail already snoozed only gets a new time, so it stays in the list.
+    if (!rows.every((row) => (row.folderRole ?? actionScopeRole) === 'snoozed')) leaveRows(ids);
+    mailSnooze.mutate({
       rowIDs: ids,
+      wakeAt,
       folderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
       view: !search.active && selection.kind === 'unified' ? selection.id : undefined,
     });
+  }
+  function runUnsnooze(rows: ListRow[]) {
+    const ids = rows.map((row) => row.id);
+    leaveRows(ids);
+    mailUnsnooze.mutate(ids);
+  }
+  function snoozeMenu(variant: 'icon' | 'toolbar', rows: ListRow[]) {
+    if (!canSnooze(rows)) return null;
+    return (
+      <SnoozeMenu
+        ref={variant === 'icon' ? bulkSnoozeRef : readerSnoozeRef}
+        variant={variant}
+        zone={zone}
+        snoozedUntil={rows.length === 1 ? rows[0]?.snoozedUntil : undefined}
+        canUnsnooze={inSnoozed}
+        pending={mailSnooze.isPending || mailUnsnooze.isPending}
+        onSnooze={(wakeAt) => runSnooze(rows, wakeAt)}
+        onUnsnooze={() => runUnsnooze(rows)}
+      />
+    );
+  }
+
+  function openMovePicker() {
+    const rows = actionTargets();
+    if (rows.length > 0) setMoveRows(rows);
   }
 
   function moveOpenRow(step: 1 | -1) {
@@ -405,7 +484,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
 
   const overlay = useShellState((state) => state.overlay);
   const triageShortcutIDs = useMemo(
-    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select']),
+    () => new Set<ShortcutActionId>(['mail.next', 'mail.previous', 'mail.archive', 'mail.trash', 'mail.flag', 'mail.toggleRead', 'mail.select', 'mail.move', 'mail.snooze']),
     [],
   );
   const emailShortcuts = useMemo(
@@ -426,8 +505,10 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
         else runAction(rows.some((row) => !row.isRead) ? 'mark_read' : 'mark_unread', rows);
         break;
       case 'mail.select': if (selectedRow) checked.toggle(selectedRow.id, false); break;
+      case 'mail.move': openMovePicker(); break;
+      case 'mail.snooze': (checked.ids.size > 0 ? bulkSnoozeRef : readerSnoozeRef).current?.open(); break;
     }
-  }, overlay !== null || outboxOpen, emailShortcuts);
+  }, overlay !== null || outboxOpen || folderDialog !== null || moveRows !== null, emailShortcuts);
 
   function selectView(next: MailSelection) {
     setOutboxOpen(false);
@@ -471,6 +552,16 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
     }
   }
 
+  // A new message starts from the account whose folder is open. A view across
+  // accounts (All Inboxes) starts from the primary account (ADR-0015).
+  const viewedAccount = accountsByID.get(
+    (selection.kind === 'folder' ? folders.find(({ id }) => id === selection.id)?.account_id : undefined) ?? '');
+  const composeAccountID = viewedAccount && cannotSendReason(viewedAccount) === '' ? viewedAccount.id : '';
+  useEffect(() => {
+    setComposeAccount(composeAccountID);
+    return () => setComposeAccount('');
+  }, [composeAccountID]);
+
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;
   const isReading = selectedSummary !== null;
@@ -487,6 +578,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             selected={selection.kind === 'unified' ? selection.id : null}
             unreadCount={allInboxesUnread}
             draftsCount={draftsCount}
+            snoozedCount={snoozedCount}
             onSelect={(id) => selectView({ kind: 'unified', id })}
           />
 
@@ -539,6 +631,20 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             folders={acctFolders}
                             selectedID={selection.kind === 'folder' ? selection.id : undefined}
                             onSelect={(id) => selectView({ kind: 'folder', id })}
+                            manage={{
+                              onNewFolder: (parent) => setFolderDialog({ kind: 'create', accountID: account.id, parent }),
+                              onRename: (folder) => setFolderDialog({ kind: 'rename', folder }),
+                              onDelete: (folder) => setFolderDialog({ kind: 'delete', folder }),
+                              dragAccountID: dragAccountIDs.length === 1 ? dragAccountIDs[0]! : null,
+                              dragFromFolderID: !search.active && selection.kind === 'folder' ? selection.id : undefined,
+                              onDropRows: (folder) => {
+                                if (dragRows) runAction('move', dragRows, undefined, folder.id);
+                                setDragRows(null);
+                              },
+                              checkedCount: checkedAccountIDs.length === 1 ? checkedRows.length : 0,
+                              checkedAccountID: checkedAccountIDs.length === 1 ? checkedAccountIDs[0]! : null,
+                              onMoveChecked: (folder) => runAction('move', checkedRows, undefined, folder.id),
+                            }}
                           />
                         )}
                       </ul>
@@ -625,13 +731,16 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     pending={mailAction.isPending}
                     onAction={(action) => runAction(action, actionTargets(), bulkActions)}
                     onClear={checked.clear}
-                  />
+                    onMove={openMovePicker}
+                  >
+                    {snoozeMenu('icon', actionTargets())}
+                  </MailBulkBar>
                 )}
 
-                {mailAction.isError && (
+                {(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error) && (
                   <div className="mail-sync-banner" role="alert" data-testid="mail-action-error">
                     <AlertTriangle size={15} aria-hidden="true" />
-                    <span>{mailAction.error.message}</span>
+                    <span>{(mailAction.error ?? mailSnooze.error ?? mailUnsnooze.error)?.message}</span>
                   </div>
                 )}
 
@@ -685,6 +794,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             className="mail-row-item"
                             data-row-id={row.id}
                             data-selected={checked.has(row.id) ? 'true' : undefined}
+                            draggable
+                            onDragStart={(e) => {
+                              // The row item is what drags: Chromium starts no drag from a
+                              // button. Dragging a checked row moves every checked row.
+                              const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+                              e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+                              setDragRows(rows);
+                            }}
+                            onDragEnd={() => setDragRows(null)}
                           >
                             <RowCheckbox
                               checked={checked.has(row.id)}
@@ -721,6 +841,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                                 <span className="mail-row-meta">
                                   {row.isFlagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
                                   {row.hasAttachments && <Paperclip size={13} aria-label="Has attachment" />}
+                                  {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
                                   <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
                                 </span>
                               </span>
@@ -761,12 +882,15 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     showAccount={showMultipleAccounts}
                     actions={
                       selectedRow ? (
-                        <MailMessageActions
-                          available={readerActions}
-                          flagged={selectedRow.isFlagged}
-                          pending={mailAction.isPending}
-                          onAction={(action) => runAction(action, [selectedRow], readerActions)}
-                        />
+                        <>
+                          <MailMessageActions
+                            available={readerActions}
+                            flagged={selectedRow.isFlagged}
+                            pending={mailAction.isPending}
+                            onAction={(action) => runAction(action, [selectedRow], readerActions)}
+                          />
+                          {snoozeMenu('toolbar', [selectedRow])}
+                        </>
                       ) : undefined
                     }
                     toggleReadRef={conversationToggleReadRef}
@@ -801,6 +925,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             }}
                           />
                         )}
+                        {snoozeMenu('toolbar', selectedRow ? [selectedRow] : activeMessage ? [messageRow(activeMessage)] : [])}
                         <ReplyActions
                           userID={userID}
                           threadID={selectedSummary.id}
@@ -950,6 +1075,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
           subject={activeMessage?.subject ?? ''}
           open={sourceOpen}
           onClose={() => setSourceOpen(false)}
+        />
+      )}
+      {folderDialog && <FolderDialog userID={userID} state={folderDialog} onClose={() => setFolderDialog(null)} />}
+      {moveRows && (
+        <MoveFolderPicker
+          folders={folders}
+          accountIDs={[...new Set(moveRows.map((row) => row.accountID))]}
+          count={moveRows.length}
+          excludeFolderID={!search.active && selection.kind === 'folder' ? selection.id : undefined}
+          onMove={(folder) => runAction('move', moveRows, undefined, folder.id)}
+          onClose={() => setMoveRows(null)}
         />
       )}
     </PillarLayout>

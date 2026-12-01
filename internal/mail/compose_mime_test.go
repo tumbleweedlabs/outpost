@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
 )
 
@@ -23,6 +25,11 @@ type composeCorpusCase struct {
 		Bcc     []MailAddress `json:"bcc"`
 		Subject string        `json:"subject"`
 		HTML    string        `json:"html"`
+		// PlainText sends Text as the only body, with no HTML part.
+		PlainText   bool                `json:"plain_text"`
+		Text        string              `json:"text"`
+		Attachments []composeCorpusPart `json:"attachments"`
+		Inline      []composeCorpusPart `json:"inline"`
 	} `json:"input"`
 	Want struct {
 		Subject      string   `json:"subject"`
@@ -34,7 +41,74 @@ type composeCorpusCase struct {
 		HTMLContains []string `json:"html_contains"`
 		HTMLExcludes []string `json:"html_excludes"`
 		RawExcludes  []string `json:"raw_excludes"`
+		// Structure is the MIME tree, such as
+		// multipart/mixed(multipart/alternative(text/plain,text/html),application/pdf).
+		Structure   string                  `json:"structure"`
+		NoHTML      bool                    `json:"no_html"`
+		Attachments []composeCorpusWantPart `json:"attachments"`
 	} `json:"want"`
+}
+
+type composeCorpusPart struct {
+	Source      string `json:"source"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Data        string `json:"data"`
+}
+
+type composeCorpusWantPart struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Data        string `json:"data"`
+	Inline      bool   `json:"inline"`
+}
+
+func corpusParts(in []composeCorpusPart) []OutgoingPart {
+	out := make([]OutgoingPart, len(in))
+	for i, p := range in {
+		out[i] = OutgoingPart{Source: p.Source, Filename: p.Filename, ContentType: p.ContentType, Data: []byte(p.Data)}
+	}
+	return out
+}
+
+// mimeTree describes a message's MIME structure as nested content types and
+// collects every leaf that is not a text body, with its decoded bytes and
+// the Content-ID each one carries.
+func mimeTree(t *testing.T, e *message.Entity, leaves *[]mimeLeaf) string {
+	t.Helper()
+	ct, _, err := e.Header.ContentType()
+	if err != nil {
+		t.Fatalf("Content-Type: %v", err)
+	}
+	mr := e.MultipartReader()
+	if mr == nil {
+		body, err := io.ReadAll(e.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		disp, params, _ := e.Header.ContentDisposition()
+		*leaves = append(*leaves, mimeLeaf{
+			contentType: ct, disposition: disp, filename: params["filename"],
+			contentID: strings.Trim(e.Header.Get("Content-Id"), "<>"), data: string(body),
+		})
+		return ct
+	}
+	var children []string
+	for {
+		p, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("NextPart: %v", err)
+		}
+		children = append(children, mimeTree(t, p, leaves))
+	}
+	return ct + "(" + strings.Join(children, ",") + ")"
+}
+
+type mimeLeaf struct {
+	contentType, disposition, filename, contentID, data string
 }
 
 func formatAddresses(in []MailAddress) []string {
@@ -108,6 +182,8 @@ func TestComposeMIMERoundTripCorpus(t *testing.T) {
 			built, err := BuildMessage(OutgoingMessage{
 				From: tc.Input.From, To: tc.Input.To, Cc: tc.Input.Cc, Bcc: tc.Input.Bcc,
 				Subject: tc.Input.Subject, HTML: tc.Input.HTML, Date: date,
+				PlainText: tc.Input.PlainText, Text: tc.Input.Text,
+				Attachments: corpusParts(tc.Input.Attachments), Inline: corpusParts(tc.Input.Inline),
 			})
 			if err != nil {
 				t.Fatalf("BuildMessage: %v", err)
@@ -166,10 +242,43 @@ func TestComposeMIMERoundTripCorpus(t *testing.T) {
 			if built.Text != tc.Want.Text {
 				t.Errorf("built.Text = %q", built.Text)
 			}
+			entity, err := message.Read(bytes.NewReader(built.Raw))
+			if err != nil {
+				t.Fatalf("message.Read: %v", err)
+			}
+			var leaves []mimeLeaf
+			structure := mimeTree(t, entity, &leaves)
+			if tc.Want.Structure != "" && structure != tc.Want.Structure {
+				t.Errorf("structure\n got: %s\nwant: %s", structure, tc.Want.Structure)
+			}
+			if tc.Want.Attachments != nil {
+				var got []composeCorpusWantPart
+				for _, l := range leaves {
+					if l.disposition == "" {
+						continue // a text body
+					}
+					got = append(got, composeCorpusWantPart{Filename: l.filename, ContentType: l.contentType, Data: l.data, Inline: l.disposition == "inline"})
+				}
+				if !slices.Equal(got, tc.Want.Attachments) {
+					t.Errorf("attachments\n got: %+v\nwant: %+v", got, tc.Want.Attachments)
+				}
+			}
+			if tc.Want.NoHTML {
+				if parsed.HasHTML {
+					t.Error("plain-text message has an HTML part")
+				}
+				return
+			}
 			if !parsed.HasHTML {
 				t.Error("no HTML part")
 			}
 			html := htmlPart(t, built.Raw)
+			// Every cid: the HTML uses names an inline part of the message.
+			for _, m := range regexp.MustCompile(`cid:([^"]+)`).FindAllStringSubmatch(html, -1) {
+				if !slices.ContainsFunc(leaves, func(l mimeLeaf) bool { return l.contentID == m[1] && l.disposition == "inline" }) {
+					t.Errorf("HTML refers to cid:%s, which no inline part carries", m[1])
+				}
+			}
 			for _, s := range tc.Want.HTMLContains {
 				if !strings.Contains(html, s) {
 					t.Errorf("HTML lacks %q:\n%s", s, html)

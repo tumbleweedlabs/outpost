@@ -60,6 +60,9 @@ type moveJobItem struct {
 	UID             int64  `json:"uid"`
 	MessageIDHeader string `json:"message_id_header,omitempty"`
 	PlaceholderUID  int64  `json:"placeholder_uid"`
+	// Unseen clears the message's read flag once it is in the destination,
+	// for mail that comes back from Snooze unread.
+	Unseen bool `json:"unseen,omitempty"`
 }
 
 // moveJobPayload moves messages from one folder to another in one account.
@@ -188,7 +191,7 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	}
 	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
 		// Keep the job queued while the User reconnects the Mail Account.
-		return nil, ctx, nil, errors.New("mail account requires reconnection before changing mail on the server")
+		return nil, ctx, nil, ErrMailAccountNeedsReconnect
 	}
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
@@ -359,6 +362,10 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 		if rerr := s.settleMove(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p, nil, true, nil); rerr != nil {
 			return errors.Join(err, rerr)
 		}
+		// Mail a wake could not bring back tries again later.
+		if rerr := s.retryFailedWake(context.WithoutCancel(ctx), rc.Job.WorkspaceID, p); rerr != nil {
+			return errors.Join(err, rerr)
+		}
 	}
 	return giveUp(rc.Job, err)
 }
@@ -366,16 +373,24 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJobPayload) error {
 	ws := rc.Job.WorkspaceID
 	q := s.store.Queries()
-	src, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
-	srcErr := err
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	// The folders are read again once the connection is held: a folder can
+	// be renamed or deleted while the job waits for it.
+	folders := func(ctx context.Context) (src, dest sqlcgen.MailFolder, gone bool, err error) {
+		src, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
+		srcErr := err
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return src, dest, false, err
+		}
+		dest, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return src, dest, false, err
+		}
+		return src, dest, srcErr != nil || err != nil, nil
 	}
-	dest, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if srcErr != nil || err != nil {
+	if _, _, gone, err := folders(ctx); err != nil || gone {
+		if err != nil {
+			return err
+		}
 		// A folder was removed: drop the placeholders and let sync find the mail.
 		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
 	}
@@ -386,6 +401,13 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 	defer closeFn()
 	c := sess.client
+	src, dest, removed, err := folders(ctx)
+	if err != nil {
+		return err
+	}
+	if removed {
+		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
+	}
 
 	sel, err := c.Select(src.ImapName, nil).Wait()
 	if err != nil {
@@ -556,7 +578,39 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			return err
 		}
 	}
+	if err := clearSeenInDest(c, dest.ImapName, p.Items, mapped); err != nil {
+		return err
+	}
 	return s.settleMove(ctx, ws, p, mapped, false, rc.CompleteTx)
+}
+
+// clearSeenInDest clears the read flag of the moved messages marked Unseen,
+// at their new UIDs in the destination.
+func clearSeenInDest(c *imapclient.Client, destName string, items []moveJobItem, mapped map[string]destLoc) error {
+	var set imap.UIDSet
+	var validity uint32
+	for _, it := range items {
+		loc, ok := mapped[it.MessageID]
+		if !it.Unseen || !ok {
+			continue
+		}
+		set.AddNum(loc.uid)
+		validity = loc.uidValidity
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	sel, err := c.Select(destName, nil).Wait()
+	if err != nil {
+		return fmt.Errorf("select %s: %w", destName, err)
+	}
+	if sel.UIDValidity != validity {
+		return nil
+	}
+	if err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+		return fmt.Errorf("imap store -flags \\Seen in %s: %w", destName, err)
+	}
+	return nil
 }
 
 // settleMove records where a move job's messages ended up. A mapped message

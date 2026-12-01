@@ -43,13 +43,20 @@ const (
 
 // MailReplySeed is what a reply or forward starts with.
 type MailReplySeed struct {
-	AccountID       string        `json:"account_id" doc:"The Mail Account that received the message (mac_...). The reply starts from it."`
+	AccountID       string        `json:"account_id" doc:"The Mail Account the reply starts from (mac_...): the one whose address the message was sent to, else the one that received it."`
+	IdentityID      string        `json:"identity_id" doc:"The Sending Identity the reply starts from (sid_...): the address the message was sent to, else the account's own."`
 	To              []MailAddress `json:"to"`
 	Cc              []MailAddress `json:"cc"`
 	Subject         string        `json:"subject"`
 	QuoteHTML       string        `json:"quote_html" doc:"The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts."`
 	SourceMessageID string        `json:"source_message_id" doc:"The message being answered (msg_...). Pass it with source_kind when creating the draft."`
 	SourceKind      string        `json:"source_kind" enum:"reply,reply_all,forward"`
+	// Attachments are the files a forward sends on, unless the User removes them.
+	Attachments []MailAttachmentMeta `json:"attachments" nullable:"false" doc:"Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply."`
+	// BodyHTML and BodyText start the reply with the identity's signature,
+	// above the quote, when it adds its signature to replies.
+	BodyHTML string `json:"body_html" doc:"What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty."`
+	BodyText string `json:"body_text" doc:"What the reply's body starts with in plain text: the signature after a \"-- \" line, or empty."`
 }
 
 func validReplyKind(kind string) bool {
@@ -332,7 +339,7 @@ func cleanComposeFragment(raw string, dst *html.Node) {
 		return
 	}
 	for _, n := range nodes {
-		copyComposeNodeStyled(n, dst, 0, false)
+		copyComposeNodeStyled(n, dst, 0, false, nil)
 	}
 }
 
@@ -423,26 +430,99 @@ func addressLine(list []MailAddress) string {
 	return strings.Join(parts, ", ")
 }
 
-// ownAddressesTx returns checks for the address of the Mail Account
-// accountID (isSender) and for every Mail Account address in the Workspace
-// (isOwn), so Reply all never copies the User.
-func ownAddressesTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string) (isSender, isOwn func(string) bool, err error) {
+// replyIdentity picks the identity a reply or forward starts from. A message
+// the User sent from this account (its From is one of the account's
+// addresses) starts from that address, so a reply to it goes on to its
+// recipients even when they are the User's other addresses. Otherwise it is
+// the address the message was sent to (To, then Cc), on the account that
+// received it first and else on another account that can send; then a From
+// address on another account; and else the receiving account's own address.
+func replyIdentity(identities []sqlcgen.MailIdentity, canSend func(accountID string) bool, receivingAccountID string, orig replyOriginal) (sqlcgen.MailIdentity, bool) {
+	key := func(addr string) string { return strings.ToLower(strings.TrimSpace(addr)) }
+	find := func(list []MailAddress, ok func(sqlcgen.MailIdentity) bool) (sqlcgen.MailIdentity, bool) {
+		for _, a := range list {
+			for _, i := range identities {
+				if key(i.Email) == key(a.Address) && ok(i) {
+					return i, true
+				}
+			}
+		}
+		return sqlcgen.MailIdentity{}, false
+	}
+	onReceiving := func(i sqlcgen.MailIdentity) bool { return i.MailAccountID == receivingAccountID }
+	elsewhere := func(i sqlcgen.MailIdentity) bool {
+		return i.MailAccountID != receivingAccountID && canSend(i.MailAccountID)
+	}
+	if i, found := find(orig.From, onReceiving); found {
+		return i, true
+	}
+	recipients := append(append([]MailAddress{}, orig.To...), orig.Cc...)
+	for _, ok := range []func(sqlcgen.MailIdentity) bool{onReceiving, elsewhere} {
+		if i, found := find(recipients, ok); found {
+			return i, true
+		}
+	}
+	if i, found := find(orig.From, elsewhere); found {
+		return i, true
+	}
+	for _, i := range identities {
+		if i.MailAccountID == receivingAccountID && i.IsPrimary {
+			return i, true
+		}
+	}
+	return sqlcgen.MailIdentity{}, false
+}
+
+// replyStartTx picks the account and identity a reply starts from, and
+// returns checks for that account's addresses (isSender) and for every
+// address the Workspace sends as (isOwn), so Reply all never copies the User.
+func replyStartTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, receivingAccountID string, orig replyOriginal) (identity sqlcgen.MailIdentity, found bool, isSender, isOwn func(string) bool, err error) {
 	accounts, err := q.ListMailAccounts(ctx, sqlcgen.ListMailAccountsParams{WorkspaceID: workspaceID, AfterID: "", PageSize: ownAccountsLimit})
 	if err != nil {
-		return nil, nil, err
+		return identity, false, nil, nil, err
+	}
+	identities, err := q.ListMailIdentities(ctx, workspaceID)
+	if err != nil {
+		return identity, false, nil, nil, err
+	}
+	sending := make(map[string]bool, len(accounts))
+	for _, a := range accounts {
+		sending[a.ID] = strings.TrimSpace(a.SmtpHost) != "" && a.State != accountStatePaused
+	}
+	identity, found = replyIdentity(identities, func(id string) bool { return sending[id] }, receivingAccountID, orig)
+	accountID := receivingAccountID
+	if found {
+		accountID = identity.MailAccountID
 	}
 	key := func(addr string) string { return strings.ToLower(strings.TrimSpace(addr)) }
-	own := make(map[string]bool, len(accounts))
-	sender := ""
+	own := map[string]bool{}
+	sender := map[string]bool{}
 	for _, a := range accounts {
 		own[key(a.Email)] = true
 		if a.ID == accountID {
-			sender = key(a.Email)
+			sender[key(a.Email)] = true
 		}
 	}
-	isSender = func(addr string) bool { return sender != "" && key(addr) == sender }
+	for _, i := range identities {
+		own[key(i.Email)] = true
+		if i.MailAccountID == accountID {
+			sender[key(i.Email)] = true
+		}
+	}
+	isSender = func(addr string) bool { return sender[key(addr)] }
 	isOwn = func(addr string) bool { return own[key(addr)] }
-	return isSender, isOwn, nil
+	return identity, found, isSender, isOwn, nil
+}
+
+// replySignature is what a reply's body starts with: the identity's
+// signature, marked so the composer can find and swap it, above the quote.
+// It is empty when the identity has no signature or leaves it off replies.
+func replySignature(identity sqlcgen.MailIdentity) (bodyHTML, bodyText string) {
+	if !identity.SignatureOnReplies || identity.SignatureHtml == "" {
+		return "", ""
+	}
+	return "<p></p><div data-signature=\"\">" + identity.SignatureHtml + "</div>",
+		"\n\n-- \n" + identity.SignatureText
 }
 
 // ReplySeed builds what a reply, reply all or forward of messageID starts
@@ -458,21 +538,30 @@ func (s *Service) ReplySeed(ctx context.Context, workspaceID, messageID, kind st
 	if err != nil {
 		return MailReplySeed{}, err
 	}
-	isSender, isOwn, err := ownAddressesTx(ctx, s.store.Queries(), workspaceID, row.MailAccountID)
+	orig := originalFromRow(row)
+	identity, found, isSender, isOwn, err := replyStartTx(ctx, s.store.Queries(), workspaceID, row.MailAccountID, orig)
 	if err != nil {
 		return MailReplySeed{}, err
 	}
+	accountID := row.MailAccountID
+	if found {
+		accountID = identity.MailAccountID
+	}
+	bodyHTML, bodyText := replySignature(identity)
 	htmlBody, _ := findHTMLBody(raw)
-	orig := originalFromRow(row)
 	to, cc := replyAddressees(kind, orig, isSender, isOwn)
 	return MailReplySeed{
-		AccountID:       row.MailAccountID,
+		AccountID:       accountID,
+		IdentityID:      identity.ID,
+		BodyHTML:        bodyHTML,
+		BodyText:        bodyText,
 		To:              to,
 		Cc:              cc,
 		Subject:         replySubject(kind, orig.Subject),
 		QuoteHTML:       replyQuote(kind, orig, htmlBody, row.TextBody),
 		SourceMessageID: row.ID,
 		SourceKind:      kind,
+		Attachments:     forwardedFiles(kind, row.AttachmentsJson),
 	}, nil
 }
 

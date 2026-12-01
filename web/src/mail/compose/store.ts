@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { fieldsFromDraft, getDraft, type DraftRef, type MailDraft } from './drafts';
+import { fieldsFromDraft, getDraft, type ComposeAttachment, type ComposeInlineImage, type DraftRef, type MailDraft } from './drafts';
 
 export type ComposeView = 'docked' | 'minimized' | 'expanded';
 
@@ -23,6 +23,7 @@ export interface ReplySource {
 // passes nothing.
 export interface ComposeSeed {
   accountID?: string;
+  identityID?: string;
   to?: string[];
   cc?: string[];
   bcc?: string[];
@@ -32,6 +33,11 @@ export interface ComposeSeed {
   // inline or removes it.
   quoteHTML?: string;
   reply?: ReplySource;
+  // The files on the message: a forward starts with the original's.
+  attachments?: ComposeAttachment[];
+  inlineImages?: ComposeInlineImage[];
+  plainText?: boolean | null;
+  bodyText?: string;
   // The stored draft these fields came from, when reopening one.
   draft?: DraftRef;
 }
@@ -171,8 +177,17 @@ export const useCompose = create<ComposeState>((set, get) => ({
 
 // openCompose is the one entry point other screens use: Mail's Compose
 // button, the C shortcut, and reply and forward (inline).
+// The account a new message starts from when its caller names none: the one
+// the User is looking at in Mail, or '' for the first that can send.
+let composeAccountID = '';
+
+export function setComposeAccount(accountID: string) {
+  composeAccountID = accountID;
+}
+
 export function openCompose(seed?: ComposeSeed, placement?: ComposePlacement) {
-  return useCompose.getState().open(seed, placement);
+  const start = seed?.accountID === undefined && composeAccountID ? { ...seed, accountID: composeAccountID } : seed;
+  return useCompose.getState().open(start, placement);
 }
 
 // seedFromDraft reopens a stored draft with everything it holds, including

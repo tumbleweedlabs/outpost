@@ -518,11 +518,19 @@ func TestMailSearchBackfillsExistingMailHTTP(t *testing.T) {
 	older := testutil.NewTestInstance(t, testutil.WithDataDir(dataDir), testutil.WithMigrationsFS(testutil.MigrationsBefore(t, "mail_search")), network)
 	_, cookie := setupAdminHTTP(t, older, "mail-upgrade@example.test", "mail-upgrade", isolationPassword)
 	before := isolationFixture{ti: older, aliceCookie: cookie}
-	// Today's sync reads mail_messages.modseq and
-	// mail_accounts.oauth_application_id and credential_generation, which the mail_message_modseq and
-	// mail_oauth migrations after mail_search add. The older schema has the
-	// columns for this sync only, and loses them before the upgrade adds
-	// them for real.
+	// Today's sync reads mail_messages.modseq, which the mail_message_modseq
+	// migration after mail_search adds. The older schema has the column for
+	// this sync only, and loses it before the upgrade adds it for real.
+	//
+	// Today's account code reads mail_accounts.plain_text_default and
+	// smtp_max_message_bytes, which the mail_draft_attachments migration after
+	// mail_search adds. The older schema has the columns for this sync only,
+	// and loses them before the upgrade adds them for real.
+	//
+	// Today's sync reads mail_accounts.oauth_application_id and
+	// credential_generation, which the mail_oauth migration after mail_search
+	// adds. The older schema has the columns for this sync only, and loses
+	// them before the upgrade adds them for real.
 	alterOlder := func(stmt string) {
 		t.Helper()
 		if _, err := older.DB.Writer().ExecContext(t.Context(), stmt); err != nil {
@@ -530,12 +538,18 @@ func TestMailSearchBackfillsExistingMailHTTP(t *testing.T) {
 		}
 	}
 	alterOlder(`ALTER TABLE mail_messages ADD COLUMN modseq INTEGER NOT NULL DEFAULT 0`)
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN plain_text_default BOOLEAN NOT NULL DEFAULT FALSE`)
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN smtp_max_message_bytes INTEGER NOT NULL DEFAULT 0`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN oauth_application_id TEXT`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN credential_generation INTEGER NOT NULL DEFAULT 0`)
+	undoSnooze := snoozeSchemaForOlderSync(alterOlder)
 	stream := openMailSSE(t, before, cookie)
 	acct := createLocalCopyAccount(t, before)
 	triggerMailSyncAndWaitSSE(t, before, stream, cookie, acct.ID, "succeeded")
+	undoSnooze()
 	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN plain_text_default`)
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN smtp_max_message_bytes`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN oauth_application_id`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN credential_generation`)
 	if err := older.Instance.Close(); err != nil {
