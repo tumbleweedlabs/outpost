@@ -1935,6 +1935,46 @@
         ],
         "type": "object"
       },
+      "CreateMailIdentityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "The Mail Account that sends as this address (mac_...).",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "display_name": {
+            "description": "The From name. Empty sends with the User's own display name.",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "email": {
+            "description": "The From address. The account's mail server must let it send as this address.",
+            "maxLength": 320,
+            "minLength": 1,
+            "type": "string"
+          },
+          "reply_to": {
+            "description": "The Reply-To address, or empty for none.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "signature_html": {
+            "description": "The signature as HTML. It is cleaned like a composed body.",
+            "type": "string"
+          },
+          "signature_on_replies": {
+            "description": "Also add the signature to replies and forwards. Defaults to true.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "account_id",
+          "email"
+        ],
+        "type": "object"
+      },
       "CreateNoteInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -4379,6 +4419,11 @@
               "null"
             ]
           },
+          "identity_id": {
+            "description": "The Sending Identity on account_id to send as (sid_...). Leave it out to send as the account's own address.",
+            "maxLength": 64,
+            "type": "string"
+          },
           "plain_text": {
             "description": "Send body_text as text/plain only. Left out, a new draft takes the account's plain_text_default and a saved one keeps its mode.",
             "type": "boolean"
@@ -4489,6 +4534,10 @@
             "description": "Draft identifier (drf_...).",
             "type": "string"
           },
+          "identity_id": {
+            "description": "The Sending Identity the draft sends as (sid_...). Empty, or one removed since, sends as the account's own address.",
+            "type": "string"
+          },
           "plain_text": {
             "description": "The message is plain text: body_text is sent as text/plain only, and body_html is not used.",
             "type": "boolean"
@@ -4530,6 +4579,7 @@
         "required": [
           "id",
           "account_id",
+          "identity_id",
           "to",
           "cc",
           "bcc",
@@ -4785,6 +4835,89 @@
         "required": [
           "name",
           "value"
+        ],
+        "type": "object"
+      },
+      "MailIdentityListOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MailIdentityResource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "MailIdentityResource": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "The Mail Account that sends as this address (mac_...).",
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "display_name": {
+            "description": "The From name. Empty sends with the User's own display name.",
+            "type": "string"
+          },
+          "email": {
+            "description": "The From address.",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Identity identifier (sid_...).",
+            "type": "string"
+          },
+          "is_primary": {
+            "description": "The account's own address. It can't be removed and its email can't change.",
+            "type": "boolean"
+          },
+          "reply_to": {
+            "description": "The Reply-To address, or empty for none.",
+            "type": "string"
+          },
+          "signature_html": {
+            "description": "The signature, cleaned like a composed body.",
+            "type": "string"
+          },
+          "signature_on_replies": {
+            "description": "Also add the signature to replies and forwards, not only new messages.",
+            "type": "boolean"
+          },
+          "signature_text": {
+            "description": "The signature as plain text, for plain-text messages.",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "account_id",
+          "email",
+          "display_name",
+          "reply_to",
+          "signature_html",
+          "signature_text",
+          "signature_on_replies",
+          "is_primary",
+          "etag",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -5711,7 +5844,7 @@
         "additionalProperties": false,
         "properties": {
           "account_id": {
-            "description": "The Mail Account that received the message (mac_...). The reply starts from it.",
+            "description": "The Mail Account the reply starts from (mac_...): the one whose address the message was sent to, else the one that received it.",
             "type": "string"
           },
           "attachments": {
@@ -5721,6 +5854,14 @@
             },
             "type": "array"
           },
+          "body_html": {
+            "description": "What the reply's body starts with in HTML: the identity's signature in a div marked data-signature, or empty.",
+            "type": "string"
+          },
+          "body_text": {
+            "description": "What the reply's body starts with in plain text: the signature after a \"-- \" line, or empty.",
+            "type": "string"
+          },
           "cc": {
             "items": {
               "$ref": "#/components/schemas/MailAddress"
@@ -5729,6 +5870,10 @@
               "array",
               "null"
             ]
+          },
+          "identity_id": {
+            "description": "The Sending Identity the reply starts from (sid_...): the address the message was sent to, else the account's own.",
+            "type": "string"
           },
           "quote_html": {
             "description": "The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts.",
@@ -5761,13 +5906,16 @@
         },
         "required": [
           "account_id",
+          "identity_id",
           "to",
           "cc",
           "subject",
           "quote_html",
           "source_message_id",
           "source_kind",
-          "attachments"
+          "attachments",
+          "body_html",
+          "body_text"
         ],
         "type": "object"
       },
@@ -11606,6 +11754,33 @@
             "description": "Replacement PEM certificate to pin, or empty string to clear the pin.",
             "maxLength": 16384,
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateMailIdentityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "email": {
+            "description": "The From address. The primary identity's address can't change.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "reply_to": {
+            "description": "An empty value removes the Reply-To.",
+            "maxLength": 320,
+            "type": "string"
+          },
+          "signature_html": {
+            "description": "An empty value removes the signature.",
+            "type": "string"
+          },
+          "signature_on_replies": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -30337,6 +30512,619 @@
           }
         ],
         "summary": "Rename a folder on the mail server",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/identities": {
+      "get": {
+        "operationId": "listMailIdentities",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIdentityListOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "List every Sending Identity of the Workspace's Mail Accounts, each account's own address first",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "post": {
+        "operationId": "createMailIdentity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMailIdentityBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIdentityResource"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Add an address a Mail Account sends as",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/identities/{id}": {
+      "delete": {
+        "operationId": "deleteMailIdentity",
+        "parameters": [
+          {
+            "description": "Identity identifier (sid_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Identity identifier (sid_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional ETag; when set, the identity is only removed if it still matches.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional ETag; when set, the identity is only removed if it still matches.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Remove a Sending Identity. The account's own address can't be removed",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "patch": {
+        "operationId": "updateMailIdentity",
+        "parameters": [
+          {
+            "description": "Identity identifier (sid_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Identity identifier (sid_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The identity's current ETag. Required: a change without it is refused with 428.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The identity's current ETag. Required: a change without it is refused with 428.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMailIdentityBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIdentityResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Change a Sending Identity. If-Match is required",
         "tags": [
           "Mail"
         ]

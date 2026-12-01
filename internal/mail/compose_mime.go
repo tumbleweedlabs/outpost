@@ -25,7 +25,9 @@ const (
 
 // OutgoingMessage is what BuildMessage turns into RFC 5322 bytes.
 type OutgoingMessage struct {
-	From    MailAddress
+	From MailAddress
+	// ReplyTo, when set, is written as the Reply-To header.
+	ReplyTo []MailAddress
 	To      []MailAddress
 	Cc      []MailAddress
 	Bcc     []MailAddress
@@ -169,9 +171,17 @@ func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 		return BuiltMessage{}, err
 	}
 
+	replyTo, err := checkReplyTo(m.ReplyTo)
+	if err != nil {
+		return BuiltMessage{}, err
+	}
+
 	var h gomail.Header
 	h.SetDate(m.Date)
 	h.SetAddressList("From", toGoAddresses([]MailAddress{from}))
+	if len(replyTo) > 0 {
+		h.SetAddressList("Reply-To", toGoAddresses(replyTo))
+	}
 	if len(m.To) > 0 {
 		h.SetAddressList("To", toGoAddresses(m.To))
 	}
@@ -210,6 +220,19 @@ func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 		return BuiltMessage{}, err
 	}
 	return BuiltMessage{Raw: raw, MessageID: messageID, Recipients: recipients, Text: text}, nil
+}
+
+// checkReplyTo checks each Reply-To address like a recipient's.
+func checkReplyTo(in []MailAddress) ([]MailAddress, error) {
+	out := make([]MailAddress, 0, len(in))
+	for _, a := range in {
+		checked, err := checkAddress(a)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, checked)
+	}
+	return out, nil
 }
 
 func toGoAddresses(in []MailAddress) []*gomail.Address {
