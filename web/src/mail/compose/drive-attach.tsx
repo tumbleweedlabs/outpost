@@ -151,6 +151,9 @@ export function ComposeDriveActions({
         className="compose-drive-dialog"
         data-testid="compose-drive-dialog"
         aria-labelledby={titleID}
+        // Keys typed here belong to the dialog: Cmd/Ctrl+Enter must not
+        // reach the composer and send the message before the link is in it.
+        onKeyDown={(event) => event.stopPropagation()}
         onCancel={(event) => {
           event.preventDefault();
           close();
@@ -316,8 +319,11 @@ function ShareLinkOptionsStep({
   const [passwordInput, setPasswordInput] = useState('');
   const [copiedPassword, setCopiedPassword] = useState(false);
   const [formError, setFormError] = useState('');
-  // One retry key per submit attempt payload so a flaky retry does not create a second Share Link.
-  const retryKey = useRef<{ key: string; snapshot: string } | null>(null);
+  // One retry key per set of choices, so retrying after a lost response
+  // returns the link already made instead of a second one. The expiry is
+  // resolved once per key: a relative choice ("7 days") resolved again on
+  // retry would differ and the server would refuse the retry.
+  const retryKey = useRef<{ key: string; snapshot: string; expiresAt: string | undefined } | null>(null);
 
   const labelID = useId();
   const presetID = useId();
@@ -351,16 +357,16 @@ function ShareLinkOptionsStep({
     }
 
     const password = value(new FormData(event.currentTarget), passwordName);
+    const snapshot = JSON.stringify({ item_id: item.id, label: label.trim(), preset, customExpiry, password });
+    if (retryKey.current?.snapshot !== snapshot) {
+      retryKey.current = { key: crypto.randomUUID(), snapshot, expiresAt: resolved.iso };
+    }
     const body = {
       item_id: item.id,
       label: label.trim() || undefined,
-      expires_at: resolved.iso,
+      expires_at: retryKey.current.expiresAt,
       password: password || undefined,
     };
-    const snapshot = JSON.stringify({ item_id: body.item_id, label: body.label ?? '', preset, customExpiry, hasPassword: Boolean(password) });
-    if (retryKey.current?.snapshot !== snapshot) {
-      retryKey.current = { key: crypto.randomUUID(), snapshot };
-    }
 
     setPending(true);
     try {
