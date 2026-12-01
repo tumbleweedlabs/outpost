@@ -315,6 +315,10 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 	alterOlder(`ALTER TABLE mail_messages ADD COLUMN modseq INTEGER NOT NULL DEFAULT 0`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN plain_text_default BOOLEAN NOT NULL DEFAULT FALSE`)
 	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN smtp_max_message_bytes INTEGER NOT NULL DEFAULT 0`)
+	// The same goes for the POP3 retention columns from mail_pop3.
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention TEXT NOT NULL DEFAULT 'keep'`)
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN pop3_retention_days INTEGER NOT NULL DEFAULT 14`)
+	alterOlder(`ALTER TABLE mail_accounts ADD COLUMN pop3_delete_on_empty_trash BOOLEAN NOT NULL DEFAULT FALSE`)
 	stream := openMailSSE(t, older, older.aliceCookie)
 	acct := createMailAccountHTTP(t, older, older.aliceCookie, map[string]any{
 		"name": "Work", "email": "alice@example.test",
@@ -338,6 +342,9 @@ func TestMailCorrespondentsUpgradeBackfill(t *testing.T) {
 	alterOlder(`ALTER TABLE mail_messages DROP COLUMN modseq`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN plain_text_default`)
 	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN smtp_max_message_bytes`)
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention`)
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN pop3_retention_days`)
+	alterOlder(`ALTER TABLE mail_accounts DROP COLUMN pop3_delete_on_empty_trash`)
 	if err := older.ti.Instance.Close(); err != nil {
 		t.Fatal(err)
 	}

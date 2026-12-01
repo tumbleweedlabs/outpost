@@ -131,8 +131,7 @@ var providerPresets = []ProviderPreset{
 		ID:                  ProviderPOP3,
 		Name:                "POP3/SMTP",
 		Protocol:            protocolPOP3,
-		Enabled:             false,
-		DisabledReason:      "POP3 support is not enabled yet.",
+		Enabled:             true,
 		IncomingHost:        "",
 		IncomingPort:        995,
 		IncomingSecurity:    SecurityTLS,
@@ -141,7 +140,7 @@ var providerPresets = []ProviderPreset{
 		SMTPSecurity:        SecurityTLS,
 		RecommendedAuth:     RecommendedAuthPassword,
 		AppPasswordRequired: false,
-		AuthGuidance:        "POP3/SMTP accounts will be available once POP3 sync is enabled.",
+		AuthGuidance:        "Enter the POP3 and SMTP server settings from your mail provider. Outpost downloads your mail and keeps it in its own folders; Settings → Mail chooses whether it stays on the server. Use an app password if your provider has two-factor authentication enabled.",
 		SavesSentMail:       false,
 	},
 }

@@ -118,6 +118,9 @@ type MailAccountResource struct {
 	CreatedAt             string `json:"created_at"`
 	UpdatedAt             string `json:"updated_at"`
 	ETag                  string `json:"etag"`
+
+	// POP3 is set for a POP3 account only.
+	POP3 *MailAccountPOP3 `json:"pop3,omitempty" doc:"Server retention, for a POP3 account only."`
 }
 
 // CreateAccountParams holds the validated fields for creating a Mail Account.
@@ -315,7 +318,7 @@ func (s *Service) createAccountWithIdempotency(
 			Email:               normalized.Email,
 			Color:               normalized.Color,
 			Provider:            normalized.Provider,
-			Protocol:            protocolIMAP,
+			Protocol:            presetProtocol(normalized.Provider),
 			AuthKind:            authKindPassword,
 			ImapHost:            normalized.IMAPHost,
 			ImapPort:            int64(normalized.IMAPPort),
@@ -337,6 +340,11 @@ func (s *Service) createAccountWithIdempotency(
 		})
 		if err != nil {
 			return err
+		}
+		if isLocalAccount(row.Protocol) {
+			if err := s.ensureLocalFoldersTx(ctx, q, workspaceID, row.ID); err != nil {
+				return err
+			}
 		}
 		resource = accountFromRow(row)
 
@@ -630,6 +638,7 @@ func accountFromRow(r sqlcgen.MailAccount) MailAccountResource {
 		UpdatedAt:           r.UpdatedAt,
 		ETag:                mailAccountETag(r.ID, r.Version),
 	}
+	res.POP3 = pop3FromRow(r)
 	if r.TlsPinnedCertPem != "" {
 		if parsed, err := ParsePinnedCertPEM(r.TlsPinnedCertPem); err == nil {
 			if res.TLSPinnedCertSHA256 == "" {

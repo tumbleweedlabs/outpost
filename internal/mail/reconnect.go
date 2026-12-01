@@ -156,8 +156,8 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 	if in.IfMatch != "" && !etagMatches(in.IfMatch, currentETag) {
 		return MailAccountResource{}, &VersionConflictError{CurrentETag: currentETag}
 	}
-	if row.Protocol != protocolIMAP || row.AuthKind != "password" {
-		return MailAccountResource{}, fmt.Errorf("%w: only IMAP accounts that sign in with a password can be reconnected here", ErrInvalidAccount)
+	if (row.Protocol != protocolIMAP && row.Protocol != protocolPOP3) || row.AuthKind != "password" {
+		return MailAccountResource{}, fmt.Errorf("%w: only IMAP and POP3 accounts that sign in with a password can be reconnected here", ErrInvalidAccount)
 	}
 
 	next := AccountCredentials{IMAPPassword: in.IMAPPassword}
@@ -175,7 +175,7 @@ func (s *Service) ReconnectAccount(ctx context.Context, workspaceID, userID, acc
 	// Signs in on the account's one command connection, so the check never
 	// opens a third connection beside IDLE and a running sync.
 	err = s.withCommandSlot(ctx, accountID, func() error {
-		_, err := s.testIMAPConnection(ctx, IMAPConnectConfig{
+		_, err := s.testSavedIncomingConnection(ctx, IMAPConnectConfig{
 			WorkspaceID:   workspaceID,
 			AccountID:     accountID,
 			Host:          row.ImapHost,

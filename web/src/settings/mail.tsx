@@ -746,6 +746,7 @@ function AddMailAccountForm({
                 const res = requireData(
                   await apiClient.POST(mailAccountsTestPath, {
                     body: {
+                      provider,
                       imap_host: trimmedIMAPHost,
                       imap_port: parsedIMAPPort,
                       imap_security: imapSecurity,

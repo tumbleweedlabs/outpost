@@ -3,7 +3,8 @@
 // and the standalone Playwright test server (cmd/outpost-fakemail).
 //
 // Beside each IMAP listener runs a fake SMTP listener (smtp.go) that checks
-// the same accounts and records what it receives. Later tickets add POP3.
+// the same accounts and records what it receives, and a fake POP3 listener
+// (pop3.go) serves each account's separate POP3 maildrop.
 package fakemail
 
 import (
@@ -80,6 +81,20 @@ type Options struct {
 	// SMTPMaxMessageBytes is the SIZE the SMTP listeners advertise and
 	// enforce. It defaults to 50 MB.
 	SMTPMaxMessageBytes int64
+
+	// DisablePOP3 skips the POP3 listeners that otherwise start beside each
+	// enabled IMAP listener (see pop3.go). The POP3 maildrop is separate
+	// from the IMAP mailboxes.
+	DisablePOP3 bool
+	// POP3ListenAddr is where the plain POP3 listener binds. It defaults to
+	// ListenAddr's host on a free port.
+	POP3ListenAddr string
+	// POP3DisableUIDL makes the POP3 server answer UIDL with -ERR, as a
+	// server without the optional command would.
+	POP3DisableUIDL bool
+	// POP3DisableSTLS hides STLS on the STLS listener and refuses it, as a
+	// server (or an attacker stripping it) would.
+	POP3DisableSTLS bool
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -114,6 +129,7 @@ type Server struct {
 	tlsAddr      string
 
 	smtp smtpState
+	pop3 pop3State
 }
 
 // Account is one mailbox user on a Server, with helpers for seeding mailboxes
@@ -279,6 +295,12 @@ func Start(opts Options) (*Server, error) {
 			return nil, err
 		}
 	}
+	if !opts.DisablePOP3 {
+		if err := s.startPOP3(); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
@@ -335,6 +357,7 @@ func (s *Server) Close() error {
 		_ = c.Close()
 	}
 	s.closeSMTP()
+	s.closePOP3()
 	// Stop the inner Serve loop before closing the inner server: imapserver
 	// races if Close runs while Serve is still starting.
 	_ = s.innerLn.Close()
@@ -366,7 +389,8 @@ func (s *Server) Certificate() *x509.Certificate { return s.cert }
 // ProviderNetwork returns an outbound.Network that resolves hosts to a public
 // IP and routes port 993 to the implicit TLS listener, port 143 to the STARTTLS
 // listener, SMTP ports 465 (implicit TLS) and 587 or 25 (STARTTLS) to the fake
-// SMTP listeners, and any other port (including loopback dials) to the plain
+// SMTP listeners, POP3 ports 995 (implicit TLS) and 110 (STLS) to the fake
+// POP3 listeners, and any other port (including loopback dials) to the plain
 // IMAP listener.
 // Pass trustCert=true so verified TLS trusts this Server's generated certificate.
 func (s *Server) ProviderNetwork(trustCert bool, hosts ...string) outbound.Network {
@@ -406,7 +430,8 @@ func (s *Server) ProviderNetwork(trustCert bool, hosts ...string) outbound.Netwo
 				// Direct loopback dials (Local bridge) hit the literal address if it
 				// matches one of our listeners, otherwise fall back to PlainAddr.
 				if address == s.plainAddr || address == s.startTLSAddr || address == s.tlsAddr ||
-					address == s.smtp.plainAddr || address == s.smtp.startTLSAddr || address == s.smtp.tlsAddr {
+					address == s.smtp.plainAddr || address == s.smtp.startTLSAddr || address == s.smtp.tlsAddr ||
+					address == s.pop3.plainAddr || address == s.pop3.startTLSAddr || address == s.pop3.tlsAddr {
 					target = address
 				} else {
 					target = s.plainAddr
@@ -421,6 +446,10 @@ func (s *Server) ProviderNetwork(trustCert bool, hosts ...string) outbound.Netwo
 					target = s.smtp.tlsAddr
 				case "587", "25":
 					target = s.smtp.startTLSAddr
+				case "995":
+					target = s.pop3.tlsAddr
+				case "110":
+					target = s.pop3.startTLSAddr
 				default:
 					if s.plainAddr != "" {
 						target = s.plainAddr
@@ -558,6 +587,18 @@ func (a *Account) Deliver(mailbox string, raw []byte, opts ...DeliverOption) (im
 // DeliverMessage constructs a minimal RFC 5322 plain-text message from msg and
 // delivers it into mailbox (defaulting to "INBOX").
 func (a *Account) DeliverMessage(mailbox string, msg SeedMessage) (imap.UID, error) {
+	var opts []DeliverOption
+	if len(msg.Flags) > 0 {
+		opts = append(opts, WithFlags(msg.Flags...))
+	}
+	if !msg.Date.IsZero() {
+		opts = append(opts, WithInternalDate(msg.Date))
+	}
+	return a.Deliver(mailbox, a.buildSeedMessage(msg), opts...)
+}
+
+// buildSeedMessage renders msg as a plain-text RFC 5322 message.
+func (a *Account) buildSeedMessage(msg SeedMessage) []byte {
 	date := msg.Date
 	if date.IsZero() {
 		date = time.Now().UTC()
@@ -586,15 +627,7 @@ func (a *Account) DeliverMessage(mailbox string, msg SeedMessage) (imap.UID, err
 	if !strings.HasSuffix(body, "\r\n") {
 		buf.WriteString("\r\n")
 	}
-
-	var opts []DeliverOption
-	if len(msg.Flags) > 0 {
-		opts = append(opts, WithFlags(msg.Flags...))
-	}
-	if !msg.Date.IsZero() {
-		opts = append(opts, WithInternalDate(msg.Date))
-	}
-	return a.Deliver(mailbox, buf.Bytes(), opts...)
+	return buf.Bytes()
 }
 
 // SetFlags modifies flags on the given UIDs in mailbox, simulating a change

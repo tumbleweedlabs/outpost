@@ -290,7 +290,7 @@ func TestProviderPresetsAndSavesSentMailDefaults(t *testing.T) {
 		mail.ProviderFastmail:     {true, "imap", "imap.fastmail.com", 993, mail.SecurityTLS, "smtp.fastmail.com", 465, mail.SecurityTLS, true, true},
 		mail.ProviderICloud:       {true, "imap", "imap.mail.me.com", 993, mail.SecurityTLS, "smtp.mail.me.com", 587, mail.SecurityStartTLS, true, false},
 		mail.ProviderGeneric:      {true, "imap", "", 993, mail.SecurityTLS, "", 465, mail.SecurityTLS, false, false},
-		mail.ProviderPOP3:         {false, "pop3", "", 995, mail.SecurityTLS, "", 465, mail.SecurityTLS, false, false},
+		mail.ProviderPOP3:         {true, "pop3", "", 995, mail.SecurityTLS, "", 465, mail.SecurityTLS, false, false},
 	}
 	for id, want := range checks {
 		got, ok := mail.LookupProviderPreset(id)
@@ -378,8 +378,8 @@ func TestProviderPresetsAndSavesSentMailDefaults(t *testing.T) {
 		t.Fatalf("expected UpdateAccount to toggle saves_sent_mail=true")
 	}
 
-	// Disabled POP3 preset and unknown provider are rejected.
-	for _, badProvider := range []string{mail.ProviderPOP3, "yahoo"} {
+	// An unknown provider is rejected.
+	for _, badProvider := range []string{"yahoo"} {
 		_, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
 			Name:         "Bad",
 			Email:        "alice@example.test",

@@ -69,6 +69,7 @@ type mailAccountTestOutput struct {
 
 type testMailAccountInput struct {
 	Body struct {
+		Provider         string `json:"provider,omitempty" enum:"gmail,microsoft365,fastmail,icloud,generic,pop3" doc:"Provider preset; pop3 tests the incoming server over POP3 instead of IMAP."`
 		IMAPHost         string `json:"imap_host" minLength:"1" maxLength:"253" doc:"IMAP server hostname or loopback address."`
 		IMAPPort         int    `json:"imap_port" minimum:"1" maximum:"65535" doc:"IMAP server TCP port (typically 993 for TLS, 143 for STARTTLS)."`
 		IMAPSecurity     string `json:"imap_security" enum:"tls,starttls,local_bridge" doc:"Transport security mode: tls, starttls, or loopback-only local_bridge."`
@@ -165,7 +166,7 @@ func RegisterRoutes(deps RouteDeps) {
 		}
 		defer svc.testInFlight.Delete(principal.UserID)
 
-		res, err := svc.TestIMAPConnection(ctx, IMAPConnectConfig{
+		res, err := svc.TestIncomingConnection(ctx, in.Body.Provider, IMAPConnectConfig{
 			Host:          in.Body.IMAPHost,
 			Port:          in.Body.IMAPPort,
 			Security:      in.Body.IMAPSecurity,
@@ -349,6 +350,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerRecipientRoutes(deps)
 	registerSearchRemoteRoutes(deps)
 	registerReconnectRoutes(deps)
+	registerPOP3Routes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {
