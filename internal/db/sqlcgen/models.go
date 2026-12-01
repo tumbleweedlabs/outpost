@@ -510,6 +510,83 @@ type MailAccount struct {
 	UpdatedAt        string `json:"updated_at"`
 }
 
+type MailAccountSyncState struct {
+	MailAccountID       string         `json:"mail_account_id"`
+	WorkspaceID         string         `json:"workspace_id"`
+	PollIntervalMinutes int64          `json:"poll_interval_minutes"`
+	LastAttemptAt       string         `json:"last_attempt_at"`
+	JobID               sql.NullString `json:"job_id"`
+	UpdatedAt           string         `json:"updated_at"`
+}
+
+type MailBlob struct {
+	WorkspaceID     string `json:"workspace_id"`
+	Sha256          string `json:"sha256"`
+	RawBytes        int64  `json:"raw_bytes"`
+	CompressedBytes int64  `json:"compressed_bytes"`
+	Pinned          int64  `json:"pinned"`
+	LastAccessedAt  string `json:"last_accessed_at"`
+	CreatedAt       string `json:"created_at"`
+}
+
+type MailFolder struct {
+	ID            string `json:"id"`
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	ImapName      string `json:"imap_name"`
+	DisplayName   string `json:"display_name"`
+	Delimiter     string `json:"delimiter"`
+	Role          string `json:"role"`
+	Uidvalidity   int64  `json:"uidvalidity"`
+	HighestModseq int64  `json:"highest_modseq"`
+	LastSyncedUid int64  `json:"last_synced_uid"`
+	UnreadCount   int64  `json:"unread_count"`
+	TotalCount    int64  `json:"total_count"`
+	LastSyncedAt  string `json:"last_synced_at"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+type MailMessage struct {
+	ID                string `json:"id"`
+	WorkspaceID       string `json:"workspace_id"`
+	MailAccountID     string `json:"mail_account_id"`
+	FolderID          string `json:"folder_id"`
+	Uidvalidity       int64  `json:"uidvalidity"`
+	Uid               int64  `json:"uid"`
+	ThreadID          string `json:"thread_id"`
+	MessageIDHeader   string `json:"message_id_header"`
+	InReplyTo         string `json:"in_reply_to"`
+	ReferencesJson    string `json:"references_json"`
+	Subject           string `json:"subject"`
+	FromName          string `json:"from_name"`
+	FromAddress       string `json:"from_address"`
+	FromJson          string `json:"from_json"`
+	ToJson            string `json:"to_json"`
+	CcJson            string `json:"cc_json"`
+	BccJson           string `json:"bcc_json"`
+	ReplyToJson       string `json:"reply_to_json"`
+	SentAt            string `json:"sent_at"`
+	ReceivedAt        string `json:"received_at"`
+	SizeBytes         int64  `json:"size_bytes"`
+	FlagsJson         string `json:"flags_json"`
+	IsRead            int64  `json:"is_read"`
+	IsFlagged         int64  `json:"is_flagged"`
+	IsAnswered        int64  `json:"is_answered"`
+	IsDraft           int64  `json:"is_draft"`
+	HasAttachments    int64  `json:"has_attachments"`
+	BodyStructureJson string `json:"body_structure_json"`
+	AttachmentsJson   string `json:"attachments_json"`
+	Snippet           string `json:"snippet"`
+	TextBody          string `json:"text_body"`
+	HasHtml           int64  `json:"has_html"`
+	RawBlobSha256     string `json:"raw_blob_sha256"`
+	BodyFetched       int64  `json:"body_fetched"`
+	Version           int64  `json:"version"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+}
+
 type MfaChallenge struct {
 	ID         string         `json:"id"`
 	UserID     string         `json:"user_id"`
