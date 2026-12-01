@@ -260,7 +260,7 @@ func (s *Service) resyncIfReconnected(ctx context.Context, rc jobs.RunContext, a
 		if err != nil {
 			return err
 		}
-		if fresh.State == accountStatePaused || fresh.CredentialCipher == acct.CredentialCipher {
+		if fresh.State == accountStatePaused || fresh.CredentialGeneration == acct.CredentialGeneration {
 			return nil
 		}
 		resynced = true
@@ -322,7 +322,7 @@ func (s *Service) runSyncAccountIMAP(ctx context.Context, acct sqlcgen.GetMailAc
 	defer stopWatch()
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
-	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
 		classified := s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 		if errors.Is(classified, ErrMailAuthFailed) {
 			return mailboxSyncResult{}, jobs.Permanent(ErrMailAuthFailed)
@@ -368,9 +368,9 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 			pausedMeanwhile = true
 			return nil
 		}
-		if fresh.CredentialCipher != acct.CredentialCipher {
-			// Reconnected (or the password edited) while this run used the
-			// old credentials. Its Reconnect has already said the account is
+		if fresh.CredentialGeneration != acct.CredentialGeneration {
+			// Reconnected while this run used the old credentials. A token
+			// refresh during the run is not a Reconnect and changes nothing. Its Reconnect has already said the account is
 			// syncing, and the enqueue it made found this run still going,
 			// so this run hands over to a fresh one instead of reporting.
 			pausedMeanwhile = true

@@ -86,7 +86,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one
 SELECT
-    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.plain_text_default, m.smtp_max_message_bytes, m.pop3_retention, m.pop3_retention_days, m.pop3_delete_on_empty_trash,
+    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window, m.include_in_all_inboxes, m.plain_text_default, m.smtp_max_message_bytes, m.pop3_retention, m.pop3_retention_days, m.pop3_delete_on_empty_trash, m.oauth_application_id, m.credential_generation,
     u.id AS user_id,
     u.status AS user_status,
     CAST(coalesce(s.poll_interval_minutes, 15) AS INTEGER) AS poll_interval_minutes,
@@ -138,6 +138,8 @@ type GetMailAccountForSyncRow struct {
 	Pop3Retention          string         `json:"pop3_retention"`
 	Pop3RetentionDays      int64          `json:"pop3_retention_days"`
 	Pop3DeleteOnEmptyTrash bool           `json:"pop3_delete_on_empty_trash"`
+	OauthApplicationID     sql.NullString `json:"oauth_application_id"`
+	CredentialGeneration   int64          `json:"credential_generation"`
 	UserID                 string         `json:"user_id"`
 	UserStatus             string         `json:"user_status"`
 	PollIntervalMinutes    int64          `json:"poll_interval_minutes"`
@@ -182,6 +184,8 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 		&i.Pop3Retention,
 		&i.Pop3RetentionDays,
 		&i.Pop3DeleteOnEmptyTrash,
+		&i.OauthApplicationID,
+		&i.CredentialGeneration,
 		&i.UserID,
 		&i.UserStatus,
 		&i.PollIntervalMinutes,
@@ -391,6 +395,7 @@ SELECT
     m.imap_security,
     m.imap_username,
     m.credential_cipher,
+    m.credential_generation,
     m.tls_pinned_cert_sha256,
     u.id AS user_id
 FROM mail_accounts m
@@ -404,15 +409,16 @@ ORDER BY m.workspace_id, m.id
 `
 
 type ListIdleMailAccountsRow struct {
-	ID                  string `json:"id"`
-	WorkspaceID         string `json:"workspace_id"`
-	ImapHost            string `json:"imap_host"`
-	ImapPort            int64  `json:"imap_port"`
-	ImapSecurity        string `json:"imap_security"`
-	ImapUsername        string `json:"imap_username"`
-	CredentialCipher    string `json:"credential_cipher"`
-	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
-	UserID              string `json:"user_id"`
+	ID                   string `json:"id"`
+	WorkspaceID          string `json:"workspace_id"`
+	ImapHost             string `json:"imap_host"`
+	ImapPort             int64  `json:"imap_port"`
+	ImapSecurity         string `json:"imap_security"`
+	ImapUsername         string `json:"imap_username"`
+	CredentialCipher     string `json:"credential_cipher"`
+	CredentialGeneration int64  `json:"credential_generation"`
+	TlsPinnedCertSha256  string `json:"tls_pinned_cert_sha256"`
+	UserID               string `json:"user_id"`
 }
 
 // Mail Accounts that may hold an IDLE connection on INBOX: the same accounts
@@ -434,6 +440,7 @@ func (q *Queries) ListIdleMailAccounts(ctx context.Context) ([]ListIdleMailAccou
 			&i.ImapSecurity,
 			&i.ImapUsername,
 			&i.CredentialCipher,
+			&i.CredentialGeneration,
 			&i.TlsPinnedCertSha256,
 			&i.UserID,
 		); err != nil {

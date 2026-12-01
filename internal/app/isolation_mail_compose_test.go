@@ -10,6 +10,19 @@ import (
 // Cross-Workspace isolation cases for the draft and Outbox endpoints taking an ID.
 func init() {
 	registerIsolationCases(map[isolationOperation]idIsolationCase{
+		{http.MethodPost, mailDraftsPath}: {
+			// The account a new draft sends from: Bob cannot start a draft
+			// on Alice's account.
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				target, accountID := newMailDraftIsolationTarget(t, f)
+				return isolationTarget{
+					id:              accountID,
+					payload:         map[string]any{"account_id": accountID, "subject": "Bob's draft"},
+					assertUnchanged: target.assertUnchanged,
+				}
+			},
+			allowed: http.StatusCreated,
+		},
 		{http.MethodGet, mailDraftsPath + "/{id}"}: {
 			target:  mailDraftIsolationTarget,
 			allowed: http.StatusOK,

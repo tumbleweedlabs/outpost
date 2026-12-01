@@ -1,5 +1,5 @@
 import { ExternalLink, Maximize2, Minimize2, Minus, Trash2, X } from 'lucide-react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../../api/client';
 import { preferencesQuery } from '../../api/queries';
@@ -23,6 +23,9 @@ import { QuotedOriginal } from './quoted-original';
 import { signatureOf, swapSignatureHTML, swapSignatureText } from './signature';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
+import { ScheduleMenu } from '../scheduled/schedule-menu';
+import { scheduledKey } from '../scheduled/scheduled';
+import { userTimeZone } from '../time-presets';
 import {
   announceSent, openCompose, takeUndoRequest, useCompose,
   type ComposeSeed, type ComposeSession, type ReplyKind, type ReplyOrigin,
@@ -111,6 +114,9 @@ export function ComposeSheet({
     queryKey: ['capabilities', userID],
     queryFn: async ({ signal }) => requireData(await apiClient.GET('/api/v1/me/capabilities', { signal })),
   }).data;
+  const queryClient = useQueryClient();
+  const prefs = useQuery(preferencesQuery(userID)).data;
+  const zone = userTimeZone(prefs?.calendar_timezone);
   const maxFileBytes = capabilities?.limits.max_simple_upload_bytes ?? 0;
   // Set while the User is asked to confirm that plain text drops formatting.
   const [plainWarning, setPlainWarning] = useState<{ images: boolean } | null>(null);
@@ -236,7 +242,7 @@ export function ComposeSheet({
     update(patch);
   }, [identities, update]);
 
-  const send = useCallback(async () => {
+  const send = useCallback(async (deliverAt?: Date) => {
     if (sendingNow.current || draft.state.kind === 'conflict') return;
     const message = latest.current;
     const recipients = [...message.to, ...message.cc, ...message.bcc];
@@ -254,43 +260,60 @@ export function ComposeSheet({
     // Docked or inline, the sheet closes at once and the toast takes over; a
     // send the server never takes reopens the message from the toast.
     const docked = mode !== 'window';
+    const scheduled = deliverAt !== undefined;
     const origin: ReplyOrigin | undefined = mode === 'inline' && session.seed.reply?.threadID
       ? { placement: 'inline', threadID: session.seed.reply.threadID }
       : undefined;
     const sendID = crypto.randomUUID();
     const since = Date.now();
     if (docked) {
-      setSending({ kind: 'submitting', sendID, undo: false, origin });
+      setSending({ kind: 'submitting', sendID, undo: false, scheduled, origin });
       done();
     } else {
       setBusy(true);
-      setStatus({ text: 'Sending…' });
+      setStatus({ text: scheduled ? 'Scheduling…' : 'Sending…' });
     }
     let saved: DraftRef | null = draft.currentRef();
     try {
       saved = await draft.save(message, true);
       if (!saved) throw new Error('This draft could not be saved.');
-      const snapshot = JSON.stringify(message);
+      const snapshot = JSON.stringify({ message, deliverAt: deliverAt?.toISOString() ?? '' });
       if (sendKey.current?.snapshot !== snapshot) sendKey.current = { key: crypto.randomUUID(), snapshot };
-      const entry = await sendDraft(saved, sendKey.current.key);
+      const entry = await sendDraft(saved, sendKey.current.key, deliverAt);
+      if (scheduled) {
+        void queryClient.invalidateQueries({ queryKey: scheduledKey(userID) });
+        void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'drafts-view'] });
+      }
       if (!docked) {
-        announceSent(entry.id);
+        announceSent(entry.id, scheduled ? entry.deliver_at : undefined);
         done();
         return;
       }
       const notice = useCompose.getState().sending;
       const ours = notice?.kind === 'submitting' && notice.sendID === sendID;
       if (takeUndoRequest(sendID)) {
-        if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since, origin });
+        const fallback = scheduled
+          ? ({ kind: 'scheduled', outboxID: entry.id, deliverAt: entry.deliver_at, origin } as const)
+          : ({ kind: 'outbox', outboxID: entry.id, since, origin } as const);
+        if (ours) setSending(fallback);
         await undoAndReopen(entry.id, origin).then(
-          () => { if (ours) setSending(null); },
+          () => {
+            if (scheduled) void queryClient.invalidateQueries({ queryKey: scheduledKey(userID) });
+            if (ours) setSending(null);
+          },
           // Too late to take back: show where the message is instead.
-          () => setSending({ kind: 'outbox', outboxID: entry.id, since, origin }),
+          () => setSending(fallback),
         );
         return;
       }
       // A newer send's toast stays up; this one is in the Outbox if it fails.
-      if (ours) setSending({ kind: 'outbox', outboxID: entry.id, since, origin });
+      if (ours) {
+        setSending(
+          scheduled
+            ? { kind: 'scheduled', outboxID: entry.id, deliverAt: entry.deliver_at, origin }
+            : { kind: 'outbox', outboxID: entry.id, since, origin },
+        );
+      }
     } catch (error) {
       takeUndoRequest(sendID);
       if (docked) {
@@ -307,7 +330,11 @@ export function ComposeSheet({
       sendingNow.current = false;
       if (!docked) setBusy(false);
     }
-  }, [account, accountNote, done, draft, mode, session, setSending]);
+  }, [account, accountNote, done, draft, mode, queryClient, session, setSending, userID]);
+
+  const schedule = useCallback((deliverAt: Date) => {
+    void send(deliverAt);
+  }, [send]);
 
   const close = useCallback(async () => {
     // A file still uploading is added to this sheet only, so it waits.
@@ -577,9 +604,17 @@ export function ComposeSheet({
         onDismissUpload={(key) => setUploads((list) => list.filter((upload) => upload.key !== key))} />
       <SizeWarning messageBytes={messageBytes} limitBytes={limitBytes} />
       <footer className="compose-footer">
-        <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
-          Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
-        </button>
+        <div className="compose-send-split">
+          <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
+            Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
+          </button>
+          <ScheduleMenu
+            variant="split"
+            zone={zone}
+            disabled={!account || busy || draft.state.kind === 'conflict'}
+            onSchedule={schedule}
+          />
+        </div>
         <AttachButton onFiles={addFiles} disabled={busy} />
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
@@ -645,7 +680,19 @@ export function ComposeHost({ userID }: { userID: string }) {
   return (
     <>
       {session?.placement === 'docked' && <ComposeSheet key={session.key} userID={userID} session={session} />}
-      {sending && <SendToast key={sending.kind === 'outbox' ? sending.outboxID : sending.kind === 'submitting' ? sending.sendID : 'error'} userID={userID} notice={sending} />}
+      {sending && (
+        <SendToast
+          key={
+            sending.kind === 'outbox' || sending.kind === 'scheduled'
+              ? sending.outboxID
+              : sending.kind === 'submitting'
+                ? sending.sendID
+                : 'error'
+          }
+          userID={userID}
+          notice={sending}
+        />
+      )}
     </>
   );
 }

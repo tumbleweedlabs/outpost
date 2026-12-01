@@ -136,7 +136,7 @@ INSERT INTO mail_outbox (
     subject, envelope_from, recipients_json, raw_message, draft_json,
     remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity,
     remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id,
-    status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state,
+    status, attempts, last_error, deliver_at, scheduled, smtp_accepted_at, sent_copy_state,
     version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id), sqlc.arg(draft_id),
@@ -145,7 +145,7 @@ INSERT INTO mail_outbox (
     sqlc.arg(raw_message), sqlc.arg(draft_json),
     sqlc.arg(remote_draft_account_id), sqlc.arg(remote_draft_folder), sqlc.arg(remote_draft_uidvalidity),
     sqlc.arg(remote_draft_uid), sqlc.arg(remote_draft_message_id), sqlc.arg(remote_draft_pending_message_id),
-    'queued', 0, '', sqlc.arg(deliver_at), '', 'pending',
+    'queued', 0, '', sqlc.arg(deliver_at), sqlc.arg(scheduled), '', 'pending',
     1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
@@ -172,13 +172,16 @@ LIMIT 1;
 -- name: ListMailOutbox :many
 SELECT *
 FROM mail_outbox
-WHERE workspace_id = sqlc.arg(workspace_id) AND status <> 'sent'
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND status <> 'sent'
+  AND NOT (scheduled = 1 AND status = 'queued' AND attempts = 0)
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: MarkMailOutboxSending :one
 UPDATE mail_outbox
 SET status = 'sending',
+    scheduled = FALSE,
     attempts = attempts + 1,
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
@@ -198,6 +201,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND smtp_accep
 -- name: MarkMailOutboxSent :exec
 UPDATE mail_outbox
 SET status = 'sent',
+    scheduled = FALSE,
     sent_copy_state = sqlc.arg(sent_copy_state),
     last_error = sqlc.arg(last_error),
     raw_message = CAST(X'' AS BLOB),
@@ -208,6 +212,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 -- name: MarkMailOutboxRetry :exec
 UPDATE mail_outbox
 SET status = 'queued',
+    scheduled = FALSE,
     last_error = sqlc.arg(last_error),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
@@ -216,6 +221,7 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = '
 -- name: MarkMailOutboxFailed :exec
 UPDATE mail_outbox
 SET status = 'failed',
+    scheduled = FALSE,
     last_error = sqlc.arg(last_error),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
@@ -238,9 +244,13 @@ SELECT EXISTS (
 -- name: SendMailOutboxNow :one
 UPDATE mail_outbox
 SET deliver_at = sqlc.arg(now),
+    scheduled = FALSE,
     version = version + 1,
     updated_at = sqlc.arg(now)
-WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'queued' AND deliver_at > sqlc.arg(now)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+  AND status = 'queued'
+  AND (deliver_at > sqlc.arg(now) OR scheduled = TRUE)
 RETURNING *;
 
 -- name: RequeueFailedMailOutbox :one

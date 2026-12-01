@@ -40,6 +40,10 @@ func isPermanentSignInRejection(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, errOAuthRevoked) {
+		// The provider refused the OAuth refresh token (oauth.go).
+		return true
+	}
 	var smtpErr *smtpAuthError
 	if errors.As(err, &smtpErr) {
 		return smtpErr.code == 534 || smtpErr.code == 535
@@ -72,6 +76,11 @@ func isPermanentSignInRejection(err error) bool {
 func classifyLoginError(err error, localBridge bool) error {
 	if isPermanentSignInRejection(err) {
 		return ErrMailAuthFailed
+	}
+	if errors.Is(err, ErrMailAuthFailed) || errors.Is(err, ErrMailConnectionFailed) || errors.Is(err, ErrAccountNotFound) {
+		// Already classified: an OAuth token refresh that could not reach
+		// the provider, or an account paused or removed meanwhile.
+		return err
 	}
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {

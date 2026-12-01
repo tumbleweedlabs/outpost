@@ -1,17 +1,20 @@
-import { Clock, FileText, Inbox, Mail, Send, Star } from 'lucide-react';
+import { CalendarClock, Clock, FileText, Inbox, Mail, Send, Star } from 'lucide-react';
 import type { MailAccount, MailFolder, MailView } from './api';
 
+export type UnifiedNavID = MailView | 'scheduled';
+
 /** The views that list mail from every Mail Account, in sidebar order. */
-export const unifiedViews: readonly { id: MailView; label: string; icon: typeof Inbox }[] = [
+export const unifiedViews: readonly { id: UnifiedNavID; label: string; icon: typeof Inbox }[] = [
   { id: 'all_inboxes', label: 'All Inboxes', icon: Inbox },
   { id: 'flagged', label: 'Flagged', icon: Star },
   { id: 'snoozed', label: 'Snoozed', icon: Clock },
+  { id: 'scheduled', label: 'Scheduled', icon: CalendarClock },
   { id: 'drafts', label: 'Drafts', icon: FileText },
   { id: 'sent', label: 'Sent', icon: Send },
   { id: 'all_mail', label: 'All Mail', icon: Mail },
 ];
 
-export function unifiedViewLabel(view: MailView): string {
+export function unifiedViewLabel(view: UnifiedNavID): string {
   return unifiedViews.find((v) => v.id === view)?.label ?? 'Mail';
 }
 
@@ -23,8 +26,11 @@ export function allInboxesUnread(accounts: MailAccount[], folders: MailFolder[])
     .reduce((sum, f) => sum + f.unread_count, 0);
 }
 
-/** What the mail list shows: a unified view, or one account's folder. */
-export type MailSelection = { kind: 'unified'; id: MailView } | { kind: 'folder'; id: string };
+/** What the mail list shows: a unified view, Scheduled, or one account's folder. */
+export type MailSelection =
+  | { kind: 'unified'; id: MailView }
+  | { kind: 'scheduled' }
+  | { kind: 'folder'; id: string };
 
 /**
  * Where Mail opens before the User picks anything: All Inboxes when two or
@@ -46,22 +52,34 @@ export function MailUnifiedNav({
   unreadCount,
   draftsCount = 0,
   snoozedCount = 0,
+  scheduledCount = 0,
   onSelect,
 }: {
-  selected: MailView | null;
+  selected: UnifiedNavID | null;
   unreadCount: number;
   // Every unsent draft, Outpost's and the providers'.
   draftsCount?: number;
   // Every snoozed conversation, in every account's Snoozed folder.
   snoozedCount?: number;
-  onSelect: (view: MailView) => void;
+  // Every message scheduled to send later.
+  scheduledCount?: number;
+  onSelect: (view: UnifiedNavID) => void;
 }) {
   return (
     <nav className="mail-nav-section" aria-label="Unified views">
       <h2 className="mail-nav-heading">Unified</h2>
       <ul className="mail-nav-list">
         {unifiedViews.map(({ id, label, icon: Icon }) => {
-          const count = id === 'all_inboxes' ? unreadCount : id === 'drafts' ? draftsCount : id === 'snoozed' ? snoozedCount : 0;
+          const count =
+            id === 'all_inboxes'
+              ? unreadCount
+              : id === 'drafts'
+                ? draftsCount
+                : id === 'snoozed'
+                  ? snoozedCount
+                  : id === 'scheduled'
+                    ? scheduledCount
+                    : 0;
           return (
             <li key={id}>
               <button

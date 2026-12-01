@@ -2229,6 +2229,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/oauth-applications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the OAuth applications Mail Accounts can sign in with */
+        get: operations["listMailOAuthApplications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/oauth/authorizations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a Sign in with Google or Microsoft for a new or existing Mail Account */
+        post: operations["startMailOAuth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/outbox": {
         parameters: {
             query?: never;
@@ -2388,6 +2422,40 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/scheduled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the Workspace's scheduled messages, soonest to send first, with a total count */
+        get: operations["listMailScheduled"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/scheduled/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change when a scheduled message will be sent. 409 once it is already sending or sent */
+        patch: operations["rescheduleMailScheduled"];
         trace?: never;
     };
     "/api/v1/mail/search": {
@@ -4471,7 +4539,8 @@ export interface components {
             /** @description Email address for the Mail Account. */
             email: string;
             imap_host: string;
-            imap_password: string;
+            /** @description Required unless oauth_grant_id is set. */
+            imap_password?: string;
             /** Format: int64 */
             imap_port: number;
             /** @enum {string} */
@@ -4479,6 +4548,8 @@ export interface components {
             imap_username: string;
             /** @description User-chosen display name for the Mail Account. */
             name: string;
+            /** @description A completed Sign in with Google or Microsoft (ogr_...). The account then signs in with OAuth and takes no password. */
+            oauth_grant_id?: string;
             /**
              * @description Provider preset identifier (defaults to generic).
              * @enum {string}
@@ -5690,6 +5761,10 @@ export interface components {
             /** Format: int64 */
             uid: number;
         };
+        MailOAuthApplicationsOutputBody: {
+            /** @description OAuth applications an Admin set up for Gmail and Microsoft 365 sign-in. */
+            items: components["schemas"]["OAuthApplicationChoice"][] | null;
+        };
         MailOutboxListOutputBody: {
             items: components["schemas"]["MailOutboxResource"][] | null;
         };
@@ -5709,6 +5784,8 @@ export interface components {
             message_id: string;
             /** @description Every address the message goes to, Bcc included. */
             recipients: string[] | null;
+            /** @description True while this message is waiting in Scheduled for its deliver_at time. */
+            scheduled?: boolean;
             /**
              * @description Whether the copy in Sent was saved, or skipped because the provider saves it.
              * @enum {string}
@@ -5716,6 +5793,8 @@ export interface components {
             sent_copy: "pending" | "appended" | "skipped" | "failed";
             /** @description When the SMTP server accepted the message. */
             smtp_accepted_at?: string;
+            /** @description Short plain-text preview of the message body. */
+            snippet?: string;
             /** @enum {string} */
             status: "queued" | "sending" | "sent" | "failed";
             subject: string;
@@ -5795,6 +5874,19 @@ export interface components {
             source_message_id: string;
             subject: string;
             to: components["schemas"]["MailAddress"][] | null;
+        };
+        MailScheduledPage: {
+            /** @description True when additional items exist beyond this page. */
+            has_more: boolean;
+            /** @description Items in this page. */
+            items: components["schemas"]["MailOutboxResource"][] | null;
+            /** @description Opaque cursor for fetching the next page, or null when no more items exist. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Total scheduled messages waiting to send.
+             */
+            total_count: number;
         };
         MailSearchHit: {
             account_id: string;
@@ -6120,6 +6212,15 @@ export interface components {
             folder_id?: string;
             /** @enum {string} */
             location: "note_folder" | "same_folder" | "custom";
+        };
+        OAuthApplicationChoice: {
+            id: string;
+            name: string;
+            /**
+             * @description Mail provider this application signs in to.
+             * @enum {string}
+             */
+            provider: "gmail" | "microsoft365";
         };
         OAuthMeta: {
             /** @description OAuth 2.0 PKCE authorization endpoint. */
@@ -6826,6 +6927,13 @@ export interface components {
                 [key: string]: string;
             };
         };
+        RescheduleMailScheduledInputBody: {
+            /**
+             * Format: date-time
+             * @description New future RFC 3339 time when the message should be sent.
+             */
+            deliver_at: string;
+        };
         ResetLink: {
             /** Format: date-time */
             expires_at: string;
@@ -7046,6 +7154,13 @@ export interface components {
             /** @description Optional target resource kind. */
             target_type?: string;
         };
+        SendMailDraftBody: {
+            /**
+             * Format: date-time
+             * @description Optional future RFC 3339 time to schedule the message to send later. Omit to send now with the User's Undo Send delay.
+             */
+            deliver_at?: string;
+        };
         SessionResponse: {
             /**
              * Format: date-time
@@ -7215,6 +7330,23 @@ export interface components {
             new_address_book_name?: string;
             /** @description UTF-8 vCard 3.0 or 4.0 file content up to 25 MiB. */
             vcard: string;
+        };
+        StartMailOAuthInputBody: {
+            /** @description Mail Account to sign in again (Reconnect). Leave it out to sign in for a new account. */
+            account_id?: string;
+            /** @description OAuth application to sign in through. Defaults to the account's own, or the first one set up for the provider. */
+            application_id?: string;
+            /** @description Email address to suggest on the provider's sign-in page. */
+            login_hint?: string;
+            /**
+             * @description Mail provider to sign in to. Required unless account_id is set.
+             * @enum {string}
+             */
+            provider?: "gmail" | "microsoft365";
+        };
+        StartMailOAuthOutputBody: {
+            /** @description Provider sign-in page to send the User to. The provider returns them to Settings → Mail. */
+            authorization_url: string;
         };
         StartSyncOAuthRequest: {
             application_id: string;
@@ -7553,7 +7685,7 @@ export interface components {
             id: string;
             name: string;
             /** @enum {string} */
-            provider: "fastmail" | "generic" | "google";
+            provider: "fastmail" | "generic" | "google" | "microsoft365";
             /** @description Callback URL to register with the provider. */
             redirect_uri: string;
             /** @description Space-separated OAuth scopes. */
@@ -7569,7 +7701,7 @@ export interface components {
             client_secret?: string;
             name: string;
             /** @enum {string} */
-            provider: "fastmail" | "generic" | "google";
+            provider: "fastmail" | "generic" | "google" | "microsoft365";
             scopes: string;
             /** @description Required for generic DAV servers. Optional for Google, where it replaces the Calendar API address. */
             server_url?: string;
@@ -19990,7 +20122,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SendMailDraftBody"];
+            };
+        };
         responses: {
             /** @description Accepted */
             202: {
@@ -23004,6 +23140,232 @@ export interface operations {
             };
         };
     };
+    listMailOAuthApplications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailOAuthApplicationsOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startMailOAuth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartMailOAuthInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartMailOAuthOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailOutbox: {
         parameters: {
             query?: {
@@ -24162,6 +24524,247 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailScheduled: {
+        parameters: {
+            query?: {
+                /** @description Optional Mail Account identifier (mac_...) to filter scheduled messages to one account. */
+                account_id?: string;
+                /** @description Opaque keyset pagination cursor from the previous page. */
+                cursor?: string;
+                /** @description Maximum scheduled messages per page (default 50, max 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailScheduledPage"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rescheduleMailScheduled: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional ETag; when set, the schedule only changes if it still matches. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Scheduled Outbox entry identifier (obx_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RescheduleMailScheduledInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailOutboxResource"];
+                };
             };
             /** @description Bad Request */
             400: {

@@ -219,7 +219,7 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 		_ = client.Logout().Wait()
 		_ = client.Close()
 	}
-	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
+	if err := s.imapLogin(ctx, client, acct.ImapUsername, &creds); err != nil {
 		logout()
 		// A refused password pauses the account; a throttle or outage keeps
 		// the job retrying.

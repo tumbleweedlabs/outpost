@@ -1214,6 +1214,38 @@ func (m *Manager) DelayQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspa
 	return nil
 }
 
+// RescheduleQueuedTx moves a queued job with this dedupe key to runAt (earlier
+// or later). If a matching job is currently running, it returns ErrJobBusy so
+// the caller can roll back cleanly without racing the active attempt. Returns
+// found=false when no active job exists for the key.
+func (m *Manager) RescheduleQueuedTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, dedupeKey string, runAt time.Time) (bool, error) {
+	existing, err := q.GetActiveJobByDedupeKey(ctx, sqlcgen.GetActiveJobByDedupeKeyParams{
+		Column1:   workspaceID,
+		DedupeKey: sql.NullString{String: dedupeKey, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("jobs: check active dedupe_key: %w", err)
+	}
+	if Status(existing.Status) == StatusRunning {
+		return true, ErrJobBusy
+	}
+	now := db.FormatTime(m.clock.Now().UTC())
+	rows, err := q.RescheduleQueuedJobByDedupeKey(ctx, sqlcgen.RescheduleQueuedJobByDedupeKeyParams{
+		RunAt:       db.FormatTime(runAt.UTC()),
+		UpdatedAt:   now,
+		WorkspaceID: nullString(workspaceID),
+		DedupeKey:   nullString(dedupeKey),
+	})
+	if err != nil {
+		return false, fmt.Errorf("jobs: reschedule queued: %w", err)
+	}
+	m.afterCommitNotify(ctx, rows)
+	return len(rows) > 0, nil
+}
+
 func (m *Manager) afterCommitNotify(ctx context.Context, rows []sqlcgen.Job) {
 	jobs := make([]Job, 0, len(rows))
 	for _, row := range rows {

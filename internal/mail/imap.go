@@ -61,6 +61,18 @@ type IMAPConnectConfig struct {
 	// sealed is the stored cipher Password came from, empty for credentials
 	// that are not saved yet.
 	sealed string
+	// oauth holds the credentials of an account that signs in with an OAuth
+	// token instead of Password. A token refresh updates them in place.
+	oauth *AccountCredentials
+}
+
+// sealedCipher is the stored cipher the sign-in used, which a pause after a
+// refused sign-in compares against. A token refresh may have replaced it.
+func (c IMAPConnectConfig) sealedCipher() string {
+	if c.oauth != nil {
+		return c.oauth.sealed
+	}
+	return c.sealed
 }
 
 // IMAPTestResult summarizes a successful live IMAP connection test.
@@ -216,7 +228,7 @@ func (s *Service) IMAPConfigForAccount(ctx context.Context, workspaceID, userID,
 	if err != nil {
 		return IMAPConnectConfig{}, err
 	}
-	return IMAPConnectConfig{
+	cfg := IMAPConnectConfig{
 		WorkspaceID:   workspaceID,
 		AccountID:     accountID,
 		Host:          row.ImapHost,
@@ -226,7 +238,11 @@ func (s *Service) IMAPConfigForAccount(ctx context.Context, workspaceID, userID,
 		Password:      creds.IMAPPassword,
 		PinnedCertPEM: row.TlsPinnedCertPem,
 		sealed:        creds.sealed,
-	}, nil
+	}
+	if creds.OAuth != nil {
+		cfg.oauth = &creds
+	}
+	return cfg, nil
 }
 
 // DialAccountIMAP loads a saved Mail Account's connection settings and pinned
@@ -246,22 +262,24 @@ func (s *Service) DialAccountIMAP(ctx context.Context, workspaceID, userID, acco
 // TestSavedAccountConnection runs a live IMAP connection test using a saved
 // Mail Account's stored settings, credentials, and pinned certificate.
 func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, userID, accountID string) (IMAPTestResult, error) {
-	cfg, err := s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID)
-	if err != nil {
-		return IMAPTestResult{}, err
-	}
 	// Use the account's one command connection slot so testing a saved account
-	// never opens a third IMAP connection beside IDLE and sync.
+	// never opens a third IMAP connection beside IDLE and sync. The
+	// credentials load inside it, so a pause or refresh by the connection
+	// that held the slot is seen.
 	var res IMAPTestResult
-	err = s.withCommandSlot(ctx, accountID, func() error {
-		var testErr error
-		res, testErr = s.testSavedIncomingConnection(ctx, cfg, false)
-		return testErr
+	var cfg IMAPConnectConfig
+	err := s.withCommandSlot(ctx, accountID, func() error {
+		var err error
+		if cfg, err = s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID); err != nil {
+			return err
+		}
+		res, err = s.testSavedIncomingConnection(ctx, cfg, false)
+		return err
 	})
 	if errors.Is(err, ErrMailAuthFailed) {
 		// The saved password was refused: pause the account as a sync would,
 		// so it shows Reconnect instead of retrying.
-		s.pauseAccountForSignIn(ctx, workspaceID, accountID, cfg.sealed, ErrMailAuthFailed.Error())
+		s.pauseAccountForSignIn(ctx, workspaceID, accountID, cfg.sealedCipher(), ErrMailAuthFailed.Error())
 	}
 	if err != nil {
 		return res, err
@@ -277,7 +295,7 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	}
 	smtpRes, err := s.TestSMTPConnection(ctx, smtpCfg)
 	if isPermanentSignInRejection(err) {
-		s.pauseAccountForSignIn(ctx, workspaceID, accountID, smtpCfg.sealed, ErrSMTPAuthFailed.Error())
+		s.pauseAccountForSignIn(ctx, workspaceID, accountID, smtpCfg.sealedCipher(), ErrSMTPAuthFailed.Error())
 	}
 	if err != nil {
 		return IMAPTestResult{}, err
@@ -295,7 +313,7 @@ func (s *Service) TestIMAPConnection(ctx context.Context, cfg IMAPConnectConfig)
 
 func (s *Service) testIMAPConnection(ctx context.Context, cfg IMAPConnectConfig, lookupAccountPin bool) (IMAPTestResult, error) {
 	username := strings.TrimSpace(cfg.Username)
-	if username == "" || cfg.Password == "" {
+	if username == "" || (cfg.Password == "" && cfg.oauth == nil) {
 		return IMAPTestResult{}, fmt.Errorf("%w: enter the IMAP username and password", ErrInvalidAccount)
 	}
 	if _, _, err := validateEndpoint(cfg.Host, cfg.Port, cfg.Security); err != nil {
@@ -325,7 +343,11 @@ func (s *Service) testIMAPConnection(ctx context.Context, cfg IMAPConnectConfig,
 	stopWatch := cancelConnOnDone(testCtx, conn)
 	defer stopWatch()
 
-	if err := client.Login(username, cfg.Password).Wait(); err != nil {
+	creds := cfg.oauth
+	if creds == nil {
+		creds = &AccountCredentials{IMAPPassword: cfg.Password}
+	}
+	if err := s.imapLogin(testCtx, client, username, creds); err != nil {
 		return IMAPTestResult{}, classifyLoginError(err, cfg.Security == SecurityLocalBridge)
 	}
 
