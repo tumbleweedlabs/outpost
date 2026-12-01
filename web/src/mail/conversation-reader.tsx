@@ -7,7 +7,8 @@ import {
   type MailAccount,
   type MailConversationMessage,
 } from './api';
-import { formatAddressDisplay, formatAddressList, formatBytes, formatFullDate, formatShortDate, senderInitial } from './format';
+import { MailAttachments } from './attachments';
+import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import './conversation-reader.css';
@@ -270,7 +271,7 @@ function ConversationMessage({
   );
 }
 
-/** A message's recipients, attachments and body, loaded once the User opens it. */
+/** A message's recipients, body and attachments, loaded once the User opens it. */
 function ConversationMessageBody({ userID, messageID }: { userID: string; messageID: string }) {
   const query = useMailMessage(userID, messageID);
   const message = query.data;
@@ -304,18 +305,6 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
         </time>
       </div>
 
-      {(message.attachments?.length ?? 0) > 0 && (
-        <ul className="mail-attachment-strip" aria-label="Attachments">
-          {(message.attachments ?? []).map((att) => (
-            <li key={att.id} className="mail-attachment-chip">
-              <Paperclip size={14} aria-hidden="true" />
-              <span>{att.filename || att.content_type}</span>
-              <small>{formatBytes(att.size_bytes)}</small>
-            </li>
-          ))}
-        </ul>
-      )}
-
       {message.has_html ? (
         <MailHTMLBody userID={userID} messageID={message.id} subject={message.subject} textBody={message.text_body} />
       ) : message.text_body ? (
@@ -327,6 +316,7 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
           (Empty message body)
         </div>
       )}
+      <MailAttachments userID={userID} messageID={message.id} attachments={message.attachments} />
     </div>
   );
 }

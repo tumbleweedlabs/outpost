@@ -306,6 +306,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerHTMLRoutes(deps)
 	registerRemoteImageRoutes(deps)
 	registerMessagePartRoutes(deps)
+	registerAttachmentRoutes(deps)
 	registerConversationRoutes(deps)
 }
 
