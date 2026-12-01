@@ -43,10 +43,13 @@ export function defaultMailSelection(accounts: MailAccount[], folders: MailFolde
 export function MailUnifiedNav({
   selected,
   unreadCount,
+  draftsCount = 0,
   onSelect,
 }: {
   selected: MailView | null;
   unreadCount: number;
+  // Every unsent draft, Outpost's and the providers'.
+  draftsCount?: number;
   onSelect: (view: MailView) => void;
 }) {
   return (
@@ -54,7 +57,7 @@ export function MailUnifiedNav({
       <h2 className="mail-nav-heading">Unified</h2>
       <ul className="mail-nav-list">
         {unifiedViews.map(({ id, label, icon: Icon }) => {
-          const count = id === 'all_inboxes' ? unreadCount : 0;
+          const count = id === 'all_inboxes' ? unreadCount : id === 'drafts' ? draftsCount : 0;
           return (
             <li key={id}>
               <button
