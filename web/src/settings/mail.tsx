@@ -10,6 +10,7 @@ import { MailAllInboxesSwitch } from './mail-all-inboxes';
 import { MailFolderRoles } from './mail-folder-roles';
 import { MailLocalCopy } from './mail-local-copy';
 import { MailRemoteImageSenders } from './mail-remote-images';
+import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import './settings.css';
 
 type MailAccount = components['schemas']['MailAccountResource'];
@@ -292,6 +293,7 @@ export function MailSettings({ userID }: { userID: string }) {
         }}
       />
       <MailRemoteImageSenders userID={userID} />
+      <UndoSendSetting userID={userID} />
     </section>
   );
 }

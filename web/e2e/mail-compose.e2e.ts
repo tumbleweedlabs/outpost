@@ -3,6 +3,8 @@ import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMail
 
 type Draft = { id: string; subject: string; to: { address: string; name?: string }[]; body_html: string };
 
+// connectSendingAccount sets Alice up with an account that sends through the
+// fake SMTP server. Sends leave at once unless a test sets an Undo delay.
 async function connectSendingAccount(context: BrowserContext, origin: string, fakeMail: FakeMailServer) {
   await post(context, origin, '/auth/setup', admin);
   await connectLocalBridgeMailAccount(context, origin, fakeMail, {
@@ -11,6 +13,11 @@ async function connectSendingAccount(context: BrowserContext, origin: string, fa
     smtp_port: fakeMail.smtpPort,
     smtp_security: 'local_bridge',
   });
+  const prefs = await context.request.get(origin + '/api/v1/me/preferences');
+  await expect(await context.request.patch(origin + '/api/v1/me/preferences', {
+    headers: { Origin: origin, 'If-Match': prefs.headers().etag! },
+    data: { mail_undo_send_seconds: 0 },
+  })).toBeOK();
 }
 
 async function drafts(page: Page): Promise<Draft[]> {
@@ -159,5 +166,53 @@ test('pops a draft out into its own window and sends it from there', async ({ pa
   const sent = await onlySent(fakeMail);
   expect(sent.to).toEqual(['devon@workshop.example']);
   expect(sent.data).toContain('Sent from its own window.');
+  expect(await drafts(page)).toEqual([]);
+});
+
+test('holds a sent message for the Undo delay, and Undo brings it back as the draft', async ({ page, context, origin, fakeMail }) => {
+  await connectSendingAccount(context, origin, fakeMail);
+  // The longest delay, set in Settings, so Undo is always pressed before the
+  // message leaves.
+  await page.goto('/settings/mail');
+  const delay = page.getByRole('combobox', { name: 'Undo Send', exact: true });
+  await expect(delay).toHaveValue('0');
+  const saved = page.waitForResponse((response) => response.url().endsWith('/api/v1/me/preferences')
+    && response.request().method() === 'PATCH' && response.ok());
+  await delay.selectOption('30');
+  await saved;
+  await page.goto('/mail');
+  const sheet = page.getByTestId('compose-sheet');
+  const notice = page.getByTestId('compose-notice');
+
+  await page.getByRole('button', { name: 'Compose', exact: true }).click();
+  await addRecipient(page, 'To', 'devon@workshop.example');
+  await sheet.getByLabel('Subject', { exact: true }).fill('Second thoughts');
+  await sheet.getByTestId('compose-body').click();
+  await page.keyboard.type('Maybe not yet.');
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+
+  // The composer closes at once; the toast counts down with Undo.
+  await expect(sheet).toHaveCount(0);
+  await expect(notice).toContainText(/Sending in \d+s/u);
+  await expect(page.getByTestId('mail-outbox-nav')).toBeVisible();
+  await notice.getByTestId('send-undo').click();
+
+  // Undo reopens the same message, and nothing reached the mail server.
+  await expect(notice).toHaveCount(0);
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Second thoughts');
+  await expect(sheet.getByRole('list', { name: 'To recipients' })).toContainText('devon@workshop.example');
+  await expect(sheet.getByTestId('compose-body')).toContainText('Maybe not yet.');
+  await expect(page.getByTestId('mail-outbox-nav')).toHaveCount(0);
+  expect((await drafts(page)).map(({ subject }) => subject)).toEqual(['Second thoughts']);
+  expect(await fakeMail.smtpMessages()).toEqual([]);
+
+  // Send now skips the rest of the delay.
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  await notice.getByTestId('send-now').click();
+  await expect(notice).toContainText('Message sent');
+  await expect(page.getByTestId('mail-outbox-nav')).toHaveCount(0);
+  const sent = await onlySent(fakeMail);
+  expect(sent.to).toEqual(['devon@workshop.example']);
+  expect(sent.data).toContain('Maybe not yet.');
   expect(await drafts(page)).toEqual([]);
 });

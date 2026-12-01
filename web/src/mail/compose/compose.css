@@ -279,3 +279,13 @@
     @apply w-full gap-2;
   }
 }
+
+@layer components.mail {
+  /* The send toast sits in the top layer, so it clears the composer and dialogs. */
+  .compose-notice[popover] {
+    margin: 0;
+    overflow: visible;
+  }
+
+  .compose-notice .text-button { @apply shrink-0 px-1.5 text-sm font-semibold; }
+}

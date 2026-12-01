@@ -66,7 +66,10 @@ func newComposeFixture(t *testing.T, accountFields map[string]any) composeFixtur
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, payload)
 	// The first sync finds the Sent folder.
 	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
-	return composeFixture{isolationFixture: f, fake: fake, box: box, stream: stream, account: acct}
+	cf := composeFixture{isolationFixture: f, fake: fake, box: box, stream: stream, account: acct}
+	// Sends leave at once unless a test sets an Undo delay.
+	cf.setUndoDelay(t, 0)
+	return cf
 }
 
 func (f composeFixture) headers(extra ...string) map[string]string {
