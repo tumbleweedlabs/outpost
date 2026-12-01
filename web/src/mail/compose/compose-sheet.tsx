@@ -3,7 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { apiClient } from '../../api/client';
 import { preferencesQuery } from '../../api/queries';
-import { requireData } from '../../api/result';
+import { APIError, requireData } from '../../api/result';
+import type { Item } from '../../drive/listing';
+import type { ShareLink } from '../../drive/shares';
 import { formatSize } from '../../drive/views';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
@@ -11,7 +13,8 @@ import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/regi
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
 import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
-import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
+import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeAttachment, type ComposeFields, type DraftRef } from './drafts';
+import { ComposeDriveActions } from './drive-attach';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
 import { chosenIdentity, FromPicker, type FromChoice } from './from-picker';
@@ -476,6 +479,54 @@ export function ComposeSheet({
     (plain ? fields.bodyText.length : fields.bodyHTML.length * 2) + fields.quoteHTML.length * 2;
   const limitBytes = messageLimit(account?.smtp_max_message_bytes, maxFileBytes);
 
+  // Screen-first placeholder until the server-side Drive attach endpoint is wired.
+  const attachDriveItem = useCallback(async (item: Item): Promise<ComposeAttachment> => {
+    if (maxFileBytes > 0 && item.size_bytes > maxFileBytes) {
+      throw new APIError(413, 'payload_too_large', `This file is larger than the ${formatSize(maxFileBytes)} Outpost accepts as an attachment.`);
+    }
+    if (limitBytes > 0 && messageBytes + encodedSize(item.size_bytes) > limitBytes) {
+      throw new APIError(422, 'message_too_large', `This message would be larger than the ${formatSize(limitBytes)} this account's mail server accepts.`);
+    }
+    const placeholder: ComposeAttachment = {
+      id: `att_preview_${crypto.randomUUID()}`,
+      sourcePartID: '',
+      filename: item.name,
+      contentType: 'application/octet-stream',
+      sizeBytes: item.size_bytes,
+    };
+    setFields((value) => ({ ...value, attachments: [...value.attachments, placeholder] }));
+    return placeholder;
+  }, [limitBytes, maxFileBytes, messageBytes]);
+
+  const insertShareLink = useCallback((link: ShareLink) => {
+    if (!link.url) return;
+    const displayName = link.label || link.item_name || link.url;
+    if (plainRef.current) {
+      const entry = displayName === link.url ? link.url : `${displayName} <${link.url}>`;
+      setFields((value) => {
+        const before = value.bodyText;
+        const sep = before === '' || /\s$/u.test(before) ? '' : '\n';
+        return { ...value, bodyText: `${before}${sep}${entry}` };
+      });
+      return;
+    }
+    const editor = editorRef.current;
+    if (editor && !editor.isDestroyed) {
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          { type: 'text', text: displayName, marks: [{ type: 'link', attrs: { href: link.url } }] },
+          { type: 'text', text: ' ' },
+        ])
+        .run();
+      return;
+    }
+    const escapedURL = link.url.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+    const escapedLabel = displayName.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML}<p><a href="${escapedURL}">${escapedLabel}</a></p>` }));
+  }, []);
+
   // In plain text the quote joins the text, its quoted lines marked "> ".
   const quoteInline = useCallback(() => {
     if (plain) {
@@ -615,7 +666,18 @@ export function ComposeSheet({
             onSchedule={schedule}
           />
         </div>
-        <AttachButton onFiles={addFiles} disabled={busy} />
+        <div className="compose-attach-actions">
+          <AttachButton onFiles={addFiles} disabled={busy} />
+          <ComposeDriveActions
+            userID={userID}
+            disabled={busy}
+            maxFileBytes={maxFileBytes}
+            messageBytes={messageBytes}
+            limitBytes={limitBytes}
+            onAttachDriveItem={attachDriveItem}
+            onInsertShareLink={insertShareLink}
+          />
+        </div>
         <PlainTextSwitch checked={plain} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
           {status?.text ?? <SaveStatus state={draft.state} />}
