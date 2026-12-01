@@ -1,0 +1,332 @@
+import { ArrowLeft, ChevronsDownUp, ChevronsUpDown, Code2, MailCheck, MailOpen, Paperclip, Star } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useMailConversation,
+  useMailMessage,
+  useUpdateMailMessagesRead,
+  type MailAccount,
+  type MailConversationMessage,
+} from './api';
+import { formatAddressDisplay, formatAddressList, formatBytes, formatFullDate, formatShortDate, senderInitial } from './format';
+import { MailHTMLBody } from './html-body';
+import { MailSourceDialog } from './source-dialog';
+import './conversation-reader.css';
+
+const SHORT_PAUSE_READ_DELAY_MS = 1500;
+
+export type MarkReadDelay = 'short_pause' | 'immediate' | 'manual';
+
+interface ConversationReaderProps {
+  userID: string;
+  threadID: string;
+  /** Show messages whose only copies are in Trash or Spam (the User is looking at Trash or Spam). */
+  includeTrash: boolean;
+  /** Changes each time the User opens a conversation, so reopening one marks it read again. */
+  selectionSeq: number;
+  markReadDelay: MarkReadDelay;
+  accountsByID: Map<string, MailAccount>;
+  showAccount: boolean;
+  onBack: () => void;
+}
+
+/**
+ * The reading pane for one conversation: newest message on top, the newest and
+ * unread messages open, older read messages collapsed to one line each.
+ */
+export function ConversationReader({
+  userID,
+  threadID,
+  includeTrash,
+  selectionSeq,
+  markReadDelay,
+  accountsByID,
+  showAccount,
+  onBack,
+}: ConversationReaderProps) {
+  const conversationQuery = useMailConversation(userID, threadID, includeTrash);
+  const updateRead = useUpdateMailMessagesRead(userID);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const conversation = conversationQuery.data ?? null;
+  const messages = useMemo(() => conversation?.messages ?? [], [conversation]);
+  const newest = messages[0] ?? null;
+
+  // Which messages are open. A message seen for the first time opens when it
+  // is the newest or unread; after that only the User opens or closes it.
+  const [openIDs, setOpenIDs] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setOpenIDs((prev) => {
+      let next: Record<string, boolean> | null = null;
+      messages.forEach((m, i) => {
+        if (m.id in prev) return;
+        next ??= { ...prev };
+        next[m.id] = i === 0 || !m.is_read;
+      });
+      return next ?? prev;
+    });
+  }, [messages]);
+  const allOpen = messages.length > 0 && messages.every((m) => openIDs[m.id]);
+
+  const unreadCopyIDs = useMemo(
+    () => messages.filter((m) => !m.is_read).flatMap((m) => m.copy_ids ?? [m.id]),
+    [messages],
+  );
+  const anyUnread = unreadCopyIDs.length > 0;
+
+  // Opening a conversation marks it read after the User's delay, unless they
+  // mark it unread first.
+  const manualUnreadKeyRef = useRef<string | null>(null);
+  const autoMarkedKeyRef = useRef<string | null>(null);
+  const markKey = `${threadID}:${selectionSeq}`;
+  const mutateRead = updateRead.mutate;
+  useEffect(() => {
+    if (!anyUnread || markReadDelay === 'manual') return;
+    if (manualUnreadKeyRef.current === markKey || autoMarkedKeyRef.current === markKey) return;
+    const mark = () => {
+      autoMarkedKeyRef.current = markKey;
+      mutateRead({ ids: unreadCopyIDs, isRead: true });
+    };
+    if (markReadDelay === 'immediate') {
+      mark();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (manualUnreadKeyRef.current !== markKey) mark();
+    }, SHORT_PAUSE_READ_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [anyUnread, markKey, markReadDelay, mutateRead, unreadCopyIDs]);
+
+  function handleToggleRead() {
+    if (!newest) return;
+    if (anyUnread) {
+      manualUnreadKeyRef.current = null;
+      autoMarkedKeyRef.current = markKey;
+      updateRead.mutate({ ids: unreadCopyIDs, isRead: true });
+    } else {
+      // Marking a conversation unread marks its newest message unread.
+      manualUnreadKeyRef.current = markKey;
+      updateRead.mutate({ ids: newest.copy_ids ?? [newest.id], isRead: false });
+    }
+  }
+
+  function setAll(open: boolean) {
+    setOpenIDs(Object.fromEntries(messages.map((m) => [m.id, open])));
+  }
+
+  const account = conversation ? accountsByID.get(conversation.account_id) : undefined;
+
+  return (
+    <article className="mail-reader">
+      <header className="mail-reader-toolbar">
+        <button type="button" className="secondary-button mail-back-button" onClick={onBack}>
+          <ArrowLeft size={15} aria-hidden="true" />
+          <span>Back to list</span>
+        </button>
+        <div className="mail-reader-actions" aria-label="Conversation actions">
+          <button
+            type="button"
+            className="secondary-button mail-toolbar-btn"
+            disabled={!newest || updateRead.isPending}
+            onClick={handleToggleRead}
+          >
+            {anyUnread || !newest ? (
+              <>
+                <MailCheck size={15} aria-hidden="true" />
+                <span>Mark read</span>
+              </>
+            ) : (
+              <>
+                <MailOpen size={15} aria-hidden="true" />
+                <span>Mark unread</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            className="secondary-button mail-toolbar-btn"
+            disabled={!newest}
+            onClick={() => setSourceOpen(true)}
+          >
+            <Code2 size={15} aria-hidden="true" />
+            <span>View source</span>
+          </button>
+        </div>
+      </header>
+
+      {conversationQuery.isPending ? (
+        <div className="mail-reader-empty" role="status">
+          <p className="muted">Loading conversation…</p>
+        </div>
+      ) : conversationQuery.isError || !conversation || messages.length === 0 ? (
+        <div className="mail-reader-empty" role="alert">
+          <p className="inline-error">Could not load this conversation.</p>
+        </div>
+      ) : (
+        <div className="mail-reader-body">
+          <header className="mail-conversation-header">
+            <div className="mail-subject-row">
+              <h2 className="mail-message-subject">{conversation.subject || '(No subject)'}</h2>
+              {showAccount && account && (
+                <span className="mail-account-pill">
+                  <span className="mail-account-dot" style={{ background: account.color }} aria-hidden="true" />
+                  <span>{account.name}</span>
+                </span>
+              )}
+            </div>
+            {messages.length > 1 && (
+              <div className="mail-conversation-bar">
+                <span className="mail-conversation-count">{messages.length} messages</span>
+                <button
+                  type="button"
+                  className="secondary-button mail-toolbar-btn"
+                  aria-expanded={allOpen}
+                  onClick={() => setAll(!allOpen)}
+                >
+                  {allOpen ? (
+                    <>
+                      <ChevronsDownUp size={14} aria-hidden="true" />
+                      <span>Collapse all</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsUpDown size={14} aria-hidden="true" />
+                      <span>Expand all</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </header>
+
+          <ol className="mail-conversation" aria-label="Messages, newest first">
+            {messages.map((m) => (
+              <li key={m.id}>
+                <ConversationMessage
+                  userID={userID}
+                  message={m}
+                  open={!!openIDs[m.id]}
+                  onToggle={(open) => setOpenIDs((prev) => (prev[m.id] === open ? prev : { ...prev, [m.id]: open }))}
+                />
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      <MailSourceDialog
+        userID={userID}
+        messageID={newest?.id ?? null}
+        subject={newest?.subject ?? ''}
+        open={sourceOpen}
+        onClose={() => setSourceOpen(false)}
+      />
+    </article>
+  );
+}
+
+function ConversationMessage({
+  userID,
+  message,
+  open,
+  onToggle,
+}: {
+  userID: string;
+  message: MailConversationMessage;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+}) {
+  const when = message.sent_at || message.received_at;
+  return (
+    <details
+      className="mail-conversation-message"
+      data-message-id={message.id}
+      data-unread={message.is_read ? 'false' : 'true'}
+      open={open}
+      onToggle={(event) => onToggle(event.currentTarget.open)}
+    >
+      <summary>
+        <span className="mail-sender-avatar" aria-hidden="true">
+          {senderInitial(message.from)}
+        </span>
+        <span className="mail-conversation-summary">
+          <span className="mail-conversation-from">
+            <span className="mail-unread-dot" aria-hidden="true" />
+            <strong>{formatAddressDisplay(message.from)}</strong>
+            {open && message.from?.address && (
+              <span className="mail-sender-address">&lt;{message.from.address}&gt;</span>
+            )}
+          </span>
+          {!open && message.snippet && <span className="mail-conversation-snippet">{message.snippet}</span>}
+        </span>
+        <span className="mail-row-meta">
+          {message.is_flagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
+          {message.has_attachments && <Paperclip size={13} aria-label="Has attachment" />}
+          <time dateTime={when} title={formatFullDate(when)}>
+            {formatShortDate(when)}
+          </time>
+        </span>
+      </summary>
+      {open && <ConversationMessageBody userID={userID} messageID={message.id} />}
+    </details>
+  );
+}
+
+/** A message's recipients, attachments and body, loaded once the User opens it. */
+function ConversationMessageBody({ userID, messageID }: { userID: string; messageID: string }) {
+  const query = useMailMessage(userID, messageID);
+  const message = query.data;
+  if (query.isPending) {
+    return (
+      <div className="mail-conversation-content" role="status">
+        <p className="muted">Loading message…</p>
+      </div>
+    );
+  }
+  if (query.isError || !message) {
+    return (
+      <div className="mail-conversation-content" role="alert">
+        <p className="inline-error">Could not load this message.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="mail-conversation-content">
+      <div className="mail-recipient-line">
+        {(message.to?.length ?? 0) > 0 && <span>To {formatAddressList(message.to)}</span>}
+        {(message.cc?.length ?? 0) > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span>Cc {formatAddressList(message.cc)}</span>
+          </>
+        )}
+        <span aria-hidden="true">·</span>
+        <time dateTime={message.sent_at || message.received_at}>
+          {formatFullDate(message.sent_at || message.received_at)}
+        </time>
+      </div>
+
+      {(message.attachments?.length ?? 0) > 0 && (
+        <ul className="mail-attachment-strip" aria-label="Attachments">
+          {(message.attachments ?? []).map((att) => (
+            <li key={att.id} className="mail-attachment-chip">
+              <Paperclip size={14} aria-hidden="true" />
+              <span>{att.filename || att.content_type}</span>
+              <small>{formatBytes(att.size_bytes)}</small>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {message.has_html ? (
+        <MailHTMLBody userID={userID} messageID={message.id} subject={message.subject} textBody={message.text_body} />
+      ) : message.text_body ? (
+        <div className="mail-message-prose" data-testid="mail-message-body">
+          {message.text_body}
+        </div>
+      ) : (
+        <div className="mail-message-prose muted" data-testid="mail-message-body">
+          (Empty message body)
+        </div>
+      )}
+    </div>
+  );
+}
