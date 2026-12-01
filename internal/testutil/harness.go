@@ -78,6 +78,7 @@ type configOptions struct {
 	oidcClient       *http.Client
 	s3Client         *http.Client
 	providerNetwork  outbound.Network
+	mailImageTimeout time.Duration
 	authenticator    authctx.Authenticator
 	migrationsFS     fs.FS
 	staticFS         fs.FS
@@ -135,6 +136,11 @@ func WithS3HTTPClient(c *http.Client) Option {
 // WithProviderNetwork supplies DNS and a socket for an in-process provider.
 func WithProviderNetwork(network outbound.Network) Option {
 	return func(o *configOptions) { o.providerNetwork = network }
+}
+
+// WithMailRemoteImageTimeout shortens the mail image proxy's fetch timeout.
+func WithMailRemoteImageTimeout(d time.Duration) Option {
+	return func(o *configOptions) { o.mailImageTimeout = d }
 }
 
 // WithAuthenticator injects an HTTP request Authenticator seam.
@@ -218,24 +224,25 @@ func NewTestInstance(t testing.TB, opts ...Option) *TestInstance {
 	argon2 := app.TestArgon2Params()
 
 	inst, err := app.New(app.Options{
-		Env:              cfg.env,
-		TOMLPath:         cfg.tomlPath,
-		TOMLBytes:        cfg.tomlBytes,
-		Clock:            fc,
-		LogSink:          logs,
-		OIDCHTTPClient:   cfg.oidcClient,
-		S3HTTPClient:     cfg.s3Client,
-		ProviderNetwork:  cfg.providerNetwork,
-		Argon2Params:     &argon2,
-		Authenticator:    cfg.authenticator,
-		MigrationsFS:     cfg.migrationsFS,
-		StaticFS:         cfg.staticFS,
-		RegisterJobs:     cfg.registerJobs,
-		JobLeaseDuration: cfg.jobLeaseDuration,
-		JobBaseBackoff:   cfg.jobBaseBackoff,
-		SSEBufferSize:    cfg.sseBufferSize,
-		SSEMaxReplay:     cfg.sseMaxReplay,
-		ShareRateLimit:   cfg.shareRateLimit,
+		Env:                    cfg.env,
+		TOMLPath:               cfg.tomlPath,
+		TOMLBytes:              cfg.tomlBytes,
+		Clock:                  fc,
+		LogSink:                logs,
+		OIDCHTTPClient:         cfg.oidcClient,
+		S3HTTPClient:           cfg.s3Client,
+		ProviderNetwork:        cfg.providerNetwork,
+		MailRemoteImageTimeout: cfg.mailImageTimeout,
+		Argon2Params:           &argon2,
+		Authenticator:          cfg.authenticator,
+		MigrationsFS:           cfg.migrationsFS,
+		StaticFS:               cfg.staticFS,
+		RegisterJobs:           cfg.registerJobs,
+		JobLeaseDuration:       cfg.jobLeaseDuration,
+		JobBaseBackoff:         cfg.jobBaseBackoff,
+		SSEBufferSize:          cfg.sseBufferSize,
+		SSEMaxReplay:           cfg.sseMaxReplay,
+		ShareRateLimit:         cfg.shareRateLimit,
 	})
 	if err != nil {
 		t.Fatalf("testutil.NewTestInstance: app.New error = %v", err)
