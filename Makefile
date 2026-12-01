@@ -90,7 +90,7 @@ ci-go:
 	go vet -tags=interop $(INTEROP_PACKAGES)
 	go test -race -json -timeout=30m ./...
 
-INTEROP_PACKAGES = ./internal/providersync/ ./internal/app/
+INTEROP_PACKAGES = ./internal/providersync/ ./internal/mail/ ./internal/app/
 
 # Builds the pinned Radicale and vdirsyncer environment from
 # scripts/interop/requirements.txt (cached per lock file) and prints its bin
@@ -98,9 +98,9 @@ INTEROP_PACKAGES = ./internal/providersync/ ./internal/app/
 interop-setup:
 	@scripts/interop/setup
 
-# Runs the DAV interop checks against real Radicale and vdirsyncer
-# (README, "DAV interop"). Kept out of ci-go: the PR suite downloads nothing
-# and runs no outside programs.
+# Runs the protocol interop checks against real servers and clients: Radicale
+# and vdirsyncer for DAV, and Dovecot and Mailpit in Docker for mail. Kept out
+# of ci-go: the PR suite downloads nothing and runs no outside programs.
 test-interop:
 	bin=$$(scripts/interop/setup) && \
 		OUTPOST_INTEROP_BIN=$$bin go test -race -tags=interop -run '^TestInterop' -count=1 -timeout=20m $(INTEROP_PACKAGES)

@@ -1,0 +1,804 @@
+//go:build interop
+
+package app_test
+
+import (
+	"encoding/json"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
+	"github.com/tumbleweedlabs/outpost/internal/testutil"
+	"github.com/tumbleweedlabs/outpost/internal/testutil/mailinterop"
+)
+
+const (
+	interopAliceEmail = "alice@example.test"
+	interopAlicePass  = "interop-alice-secret"
+	interopBobEmail   = "bob@example.test"
+	interopBobPass    = "interop-bob-secret"
+)
+
+func dovecotSubjects(t *testing.T, d *mailinterop.Dovecot, user, mailbox string) []string {
+	t.Helper()
+	msgs := d.Messages(t, user, mailbox)
+	out := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, m.Subject)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func dovecotMessageBySubject(t *testing.T, d *mailinterop.Dovecot, user, mailbox, subject string) (mailinterop.StoredMessage, bool) {
+	t.Helper()
+	for _, m := range d.Messages(t, user, mailbox) {
+		if m.Subject == subject {
+			return m, true
+		}
+	}
+	return mailinterop.StoredMessage{}, false
+}
+
+func assertDovecotNotSeen(t *testing.T, d *mailinterop.Dovecot, user, mailbox string, uid imap.UID) {
+	t.Helper()
+	for _, m := range d.Messages(t, user, mailbox) {
+		if m.UID == uid {
+			if slices.Contains(m.Flags, imap.FlagSeen) {
+				t.Fatalf("dovecot %s uid=%d has \\Seen (%v), want unread", mailbox, uid, m.Flags)
+			}
+			return
+		}
+	}
+	t.Fatalf("dovecot %s uid=%d not found", mailbox, uid)
+}
+
+// stripMailpitTraceHeaders removes Mailpit's prepended synthetic Bcc,
+// Return-Path, and Received trace block so assertions check only the headers
+// and body Outpost sent in SMTP DATA.
+func stripMailpitTraceHeaders(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	i := 0
+	for i < len(lines) {
+		line := lines[i]
+		if line == "" {
+			break
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "bcc:") || strings.HasPrefix(lower, "return-path:") || strings.HasPrefix(lower, "received:") {
+			i++
+			for i < len(lines) && (strings.HasPrefix(lines[i], " ") || strings.HasPrefix(lines[i], "\t")) {
+				i++
+			}
+			continue
+		}
+		break
+	}
+	return strings.Join(lines[i:], "\n")
+}
+
+func createInteropIMAPAccount(t *testing.T, f isolationFixture, withSMTP bool) mail.MailAccountResource {
+	t.Helper()
+	payload := map[string]any{
+		"name":          "Dovecot Interop",
+		"email":         interopAliceEmail,
+		"imap_host":     mailinterop.DefaultIMAPHost,
+		"imap_port":     993,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopAliceEmail,
+		"imap_password": interopAlicePass,
+	}
+	if withSMTP {
+		payload["smtp_host"] = mailinterop.DefaultSMTPHost
+		payload["smtp_port"] = 587
+		payload["smtp_security"] = mail.SecurityStartTLS
+		payload["smtp_username"] = interopAliceEmail
+		payload["smtp_password"] = interopAlicePass
+	}
+	return createMailAccountHTTP(t, f, f.aliceCookie, payload)
+}
+
+// TestInteropMailSyncIdleAndTriage exercises first sync, special-use folder
+// detection, incremental sync (QRESYNC/CONDSTORE), live IDLE delivery, flag
+// write-back, UID MOVE write-back, and permanent delete against real Dovecot.
+func TestInteropMailSyncIdleAndTriage(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+
+	// Seed initial messages before Outpost connects.
+	uidKeep := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Keep me", "First inbox message.", localCopyRecent, ""),
+		localCopyRecent)
+	uidInboxExpunge := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Vanish via IDLE", "Will be expunged while IDLE watches INBOX.", localCopyRecent, ""),
+		localCopyRecent)
+	uidArchKeep := d.AppendMessage(t, interopAliceEmail, "Archive",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Already archived", "Archived before Outpost synced.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagSeen)
+	uidArchExpunge := d.AppendMessage(t, interopAliceEmail, "Archive",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Remove remotely", "Will be expunged by another device.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagSeen)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+
+	// 1. First sync discovers RFC 6154 SPECIAL-USE folders and imports seeded mail.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	wantRoles := map[string]string{
+		"INBOX":   mail.RoleInbox,
+		"Sent":    mail.RoleSent,
+		"Drafts":  mail.RoleDrafts,
+		"Archive": mail.RoleArchive,
+		"Trash":   mail.RoleTrash,
+		"Junk":    mail.RoleSpam,
+	}
+	for name, role := range wantRoles {
+		got, ok := folders[name]
+		if !ok {
+			t.Fatalf("missing Dovecot folder %q in %v", name, folderIDs(folders))
+		}
+		if got.Role != role {
+			t.Fatalf("folder %q role = %q, want %q", name, got.Role, role)
+		}
+	}
+	inbox := subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
+	if len(inbox) != 2 || inbox["Keep me"].ID == "" || inbox["Vanish via IDLE"].ID == "" {
+		t.Fatalf("first sync INBOX = %v, want Keep me and Vanish via IDLE", inbox)
+	}
+	archive := subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
+	if len(archive) != 2 || archive["Already archived"].ID == "" || archive["Remove remotely"].ID == "" {
+		t.Fatalf("first sync Archive = %v, want Already archived and Remove remotely", archive)
+	}
+	folderModSeq := func(folderID string) int64 {
+		t.Helper()
+		var ms int64
+		if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT highest_modseq FROM mail_folders WHERE id = ?`, folderID).Scan(&ms); err != nil {
+			t.Fatalf("query highest_modseq for %s: %v", folderID, err)
+		}
+		return ms
+	}
+	beforeArchiveModSeq := folderModSeq(folders["Archive"].ID)
+	if beforeArchiveModSeq <= 0 {
+		t.Fatalf("Archive highest_modseq after first sync = %d, want > 0 (CONDSTORE/QRESYNC)", beforeArchiveModSeq)
+	}
+
+	// 2. Incremental sync (QRESYNC/CONDSTORE): another device adds a message,
+	// stars Already archived, and expunges Remove remotely in Archive (outside
+	// INBOX so IDLE cannot race the manual sync).
+	d.AppendMessage(t, interopAliceEmail, "Archive",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Incremental note", "Arrived for incremental sync.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagSeen)
+	d.SetFlags(t, interopAliceEmail, "Archive", uidArchKeep, imap.StoreFlagsAdd, imap.FlagFlagged)
+	d.Expunge(t, interopAliceEmail, "Archive", uidArchExpunge)
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if afterArchiveModSeq := folderModSeq(folders["Archive"].ID); afterArchiveModSeq <= beforeArchiveModSeq {
+		t.Fatalf("Archive highest_modseq did not advance on incremental sync: before=%d after=%d", beforeArchiveModSeq, afterArchiveModSeq)
+	}
+	archive = subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
+	if len(archive) != 2 || archive["Already archived"].ID == "" || archive["Incremental note"].ID == "" {
+		t.Fatalf("after incremental sync Archive = %v, want Already archived and Incremental note", archive)
+	}
+	if !archive["Already archived"].IsFlagged {
+		t.Fatalf("Already archived should be flagged after remote \\Flagged: %+v", archive["Already archived"])
+	}
+	if _, ok := archive["Remove remotely"]; ok {
+		t.Fatal("expunged message still present in Outpost Archive")
+	}
+
+	// Repeat sync with no changes keeps exact IDs and creates no duplicates.
+	archKeepID := archive["Already archived"].ID
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	archive = subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
+	if len(archive) != 2 || archive["Already archived"].ID != archKeepID {
+		t.Fatalf("repeat sync changed Archive = %v", archive)
+	}
+
+	// 3. Live IDLE delivery on INBOX (EXISTS, flag change, and EXPUNGE) without
+	// any manual sync trigger or clock advance.
+	d.WaitIMAPSession(t, interopAliceEmail)
+	uidLive := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Alerts <alerts@studio.example>", interopAliceEmail, "Live IDLE arrival", "Pushed by Dovecot IDLE.", localCopyRecent, ""),
+		localCopyRecent)
+	waitInboxCounts := func(total, unread int64) {
+		t.Helper()
+		stream.waitMailCounts(t, func(ev sse.MailCountsUpdatedEvent) bool {
+			if ev.AccountID != acct.ID {
+				return false
+			}
+			for _, fc := range ev.Folders {
+				if fc.FolderID == folders["INBOX"].ID && fc.TotalCount == total && fc.UnreadCount == unread {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	waitInboxCounts(3, 3)
+	inbox = subjectsInFolder(t, f, f.aliceCookie, folders["INBOX"].ID)
+	liveMsg, ok := inbox["Live IDLE arrival"]
+	if !ok || liveMsg.UID != int64(uidLive) {
+		t.Fatalf("IDLE message uid=%d not synced into INBOX: %v", uidLive, inbox)
+	}
+
+	// Remote \Seen flag change and remote expunge arrive live via IDLE too.
+	d.SetFlags(t, interopAliceEmail, "INBOX", uidKeep, imap.StoreFlagsAdd, imap.FlagSeen)
+	waitInboxCounts(3, 2)
+	d.Expunge(t, interopAliceEmail, "INBOX", uidInboxExpunge)
+	waitInboxCounts(2, 1)
+
+	// 4. Flag write-back: mark Live IDLE arrival read and star it, then verify
+	// directly on Dovecot.
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "mark_read",
+		"message_ids": []string{liveMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	})
+	stream.waitJob(t, "", mail.KindStoreFlags, "succeeded")
+
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "flag",
+		"message_ids": []string{liveMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	})
+	stream.waitJob(t, "", mail.KindStoreFlags, "succeeded")
+
+	storedLive, ok := dovecotMessageBySubject(t, d, interopAliceEmail, "INBOX", "Live IDLE arrival")
+	if !ok {
+		t.Fatal("Live IDLE arrival missing on Dovecot after flag write-back")
+	}
+	if !slices.Contains(storedLive.Flags, imap.FlagSeen) || !slices.Contains(storedLive.Flags, imap.FlagFlagged) {
+		t.Fatalf("Dovecot flags for Live IDLE arrival = %v, want \\Seen and \\Flagged", storedLive.Flags)
+	}
+
+	// 5. Move write-back: archive Keep me (UID MOVE to Archive), move Live IDLE
+	// arrival to Trash, then permanently delete it from Trash.
+	keepMsg := inbox["Keep me"]
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "archive",
+		"message_ids": []string{keepMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	})
+	stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Archive"); !slices.Equal(got, []string{"Already archived", "Incremental note", "Keep me"}) {
+		t.Fatalf("Dovecot Archive = %v, want [Already archived, Incremental note, Keep me]", got)
+	}
+	if got := dovecotSubjects(t, d, interopAliceEmail, "INBOX"); !slices.Equal(got, []string{"Live IDLE arrival"}) {
+		t.Fatalf("Dovecot INBOX after archive = %v, want [Live IDLE arrival]", got)
+	}
+
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "trash",
+		"message_ids": []string{liveMsg.ID},
+		"folder_id":   folders["INBOX"].ID,
+	})
+	stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); !slices.Equal(got, []string{"Live IDLE arrival"}) {
+		t.Fatalf("Dovecot Trash = %v, want [Live IDLE arrival]", got)
+	}
+
+	actOnMailHTTP(t, f, f.aliceCookie, map[string]any{
+		"action":      "delete",
+		"message_ids": []string{liveMsg.ID},
+		"folder_id":   folders["Trash"].ID,
+	})
+	stream.waitJob(t, "", mail.KindDeleteMessages, "succeeded")
+	if got := dovecotSubjects(t, d, interopAliceEmail, "Trash"); len(got) != 0 {
+		t.Fatalf("Dovecot Trash after delete = %v, want empty", got)
+	}
+
+	// Follow-up sync confirms Archived message keeps its Outpost ID without duplication.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	archive = subjectsInFolder(t, f, f.aliceCookie, folders["Archive"].ID)
+	if len(archive) != 3 || archive["Keep me"].ID != keepMsg.ID {
+		t.Fatalf("Archive after follow-up sync = %v, want Keep me under %s", archive, keepMsg.ID)
+	}
+}
+
+// TestInteropMailFoldersManage exercises creating, renaming (with messages and
+// nested children), refusing non-empty deletes, and deleting empty folders
+// against real Dovecot.
+func TestInteropMailFoldersManage(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+	d.CreateMailbox(t, interopAliceEmail, "R&D")
+	d.AppendMessage(t, interopAliceEmail, "R&D",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Ampersand folder note", "Inside R&D.", localCopyRecent, ""),
+		localCopyRecent)
+	d.CreateMailbox(t, interopAliceEmail, "Projects")
+	d.CreateMailbox(t, interopAliceEmail, "Projects/Outpost")
+	d.AppendMessage(t, interopAliceEmail, "Projects",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Kickoff notes", "Project kickoff.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopAliceEmail, "Projects/Outpost",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Roadmap", "Phase 3 roadmap.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["R&D"]; !ok {
+		t.Fatalf("existing R&D folder missing after sync: %v", folderIDs(folders))
+	}
+	if got := subjectsInFolder(t, f, f.aliceCookie, folders["R&D"].ID); len(got) != 1 || got["Ampersand folder note"].ID == "" {
+		t.Fatalf("R&D messages = %v, want Ampersand folder note", got)
+	}
+
+	req := func(method, path string, body any, wantStatus int, wantCode string) []byte {
+		t.Helper()
+		resp, raw := doJSONReq(t, f.ti, method, path, body, f.aliceCookie, sameOriginHeaders(f.ti))
+		assertAccountStatus(t, resp, raw, wantStatus, wantCode)
+		return raw
+	}
+
+	// 1. Create top-level folder (with both non-ASCII and '&') and nested child.
+	const topName = "Reçus & Café 2026"
+	var top mail.MailFolderResource
+	if err := json.Unmarshal(req(http.MethodPost, mailFoldersManagePath, map[string]any{
+		"account_id": acct.ID,
+		"name":       topName,
+	}, http.StatusCreated, ""), &top); err != nil {
+		t.Fatal(err)
+	}
+	var child mail.MailFolderResource
+	if err := json.Unmarshal(req(http.MethodPost, mailFoldersManagePath, map[string]any{
+		"account_id":       acct.ID,
+		"name":             "Q4",
+		"parent_folder_id": folders["Projects"].ID,
+	}, http.StatusCreated, ""), &child); err != nil {
+		t.Fatal(err)
+	}
+	if child.IMAPName != "Projects/Q4" || child.ParentID != folders["Projects"].ID {
+		t.Fatalf("created child = %+v, want Projects/Q4", child)
+	}
+	boxes := d.Mailboxes(t, interopAliceEmail)
+	if !slices.Contains(boxes, topName) || !slices.Contains(boxes, "Projects/Q4") {
+		t.Fatalf("Dovecot mailboxes = %v, want %q and Projects/Q4", boxes, topName)
+	}
+
+	// Follow-up sync preserves created folder IDs.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders[topName].ID != top.ID || folders["Projects/Q4"].ID != child.ID {
+		t.Fatalf("after sync folder IDs changed: %v", folderIDs(folders))
+	}
+
+	// 2. Rename Projects -> Clients; messages and children stay intact.
+	projectsID := folders["Projects"].ID
+	outpostID := folders["Projects/Outpost"].ID
+	kickoffID := subjectsInFolder(t, f, f.aliceCookie, projectsID)["Kickoff notes"].ID
+	roadmapID := subjectsInFolder(t, f, f.aliceCookie, outpostID)["Roadmap"].ID
+
+	req(http.MethodPatch, mailFoldersManagePath+"/"+projectsID, map[string]any{"name": "Clients"}, http.StatusOK, "")
+	boxes = d.Mailboxes(t, interopAliceEmail)
+	for _, want := range []string{"Clients", "Clients/Outpost", "Clients/Q4"} {
+		if !slices.Contains(boxes, want) {
+			t.Fatalf("Dovecot mailboxes after rename = %v, missing %q", boxes, want)
+		}
+	}
+	if slices.Contains(boxes, "Projects") || slices.Contains(boxes, "Projects/Outpost") {
+		t.Fatalf("Dovecot still has old Projects mailboxes: %v", boxes)
+	}
+
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if folders["Clients"].ID != projectsID || folders["Clients/Outpost"].ID != outpostID || folders["Clients/Q4"].ID != child.ID {
+		t.Fatalf("after rename + sync folder IDs = %v", folderIDs(folders))
+	}
+	if got := subjectsInFolder(t, f, f.aliceCookie, projectsID); len(got) != 1 || got["Kickoff notes"].ID != kickoffID {
+		t.Fatalf("Clients messages after rename + sync = %v, want Kickoff notes (%s)", got, kickoffID)
+	}
+	if got := subjectsInFolder(t, f, f.aliceCookie, outpostID); len(got) != 1 || got["Roadmap"].ID != roadmapID {
+		t.Fatalf("Clients/Outpost messages after rename + sync = %v, want Roadmap (%s)", got, roadmapID)
+	}
+
+	// 3. Delete refuses folders with children or messages, and removes empty ones.
+	req(http.MethodDelete, mailFoldersManagePath+"/"+projectsID, nil, http.StatusConflict, "folder_has_children")
+	req(http.MethodDelete, mailFoldersManagePath+"/"+outpostID, nil, http.StatusConflict, "folder_not_empty")
+	req(http.MethodDelete, mailFoldersManagePath+"/"+child.ID, nil, http.StatusNoContent, "")
+	req(http.MethodDelete, mailFoldersManagePath+"/"+top.ID, nil, http.StatusNoContent, "")
+
+	boxes = d.Mailboxes(t, interopAliceEmail)
+	if slices.Contains(boxes, "Clients/Q4") || slices.Contains(boxes, topName) {
+		t.Fatalf("deleted folders still present on Dovecot: %v", boxes)
+	}
+
+	// 4. Remote folder create, rename, and delete made by another client on
+	// Dovecot are reflected by account sync.
+	d.CreateMailbox(t, interopAliceEmail, "PhoneFolder")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["PhoneFolder"]; !ok {
+		t.Fatalf("remotely created PhoneFolder missing after sync: %v", folderIDs(folders))
+	}
+
+	d.RenameMailbox(t, interopAliceEmail, "PhoneFolder", "PhoneRenamed")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["PhoneRenamed"]; !ok {
+		t.Fatalf("remotely renamed PhoneRenamed missing after sync: %v", folderIDs(folders))
+	}
+	if _, ok := folders["PhoneFolder"]; ok {
+		t.Fatalf("old PhoneFolder still listed after remote rename: %v", folderIDs(folders))
+	}
+
+	d.DeleteMailbox(t, interopAliceEmail, "PhoneRenamed")
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	folders = listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	if _, ok := folders["PhoneRenamed"]; ok {
+		t.Fatalf("remotely deleted PhoneRenamed still listed after sync: %v", folderIDs(folders))
+	}
+}
+
+// TestInteropMailDraftsAndSend exercises drafts sync (create, update, discard,
+// remote draft import) and SMTP submission with Sent append and remote draft
+// cleanup against real Dovecot + Mailpit.
+func TestInteropMailDraftsAndSend(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, true)
+	d := stack.Dovecot
+	mp := stack.Mailpit
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, true)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+
+	// Set Undo Send delay to 0 so sends submit right away.
+	setUndo := func(seconds int) {
+		t.Helper()
+		resp, raw := doJSONReq(t, f.ti, http.MethodGet, "/api/v1/me/preferences", nil, f.aliceCookie, nil)
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		prefs := decodeIsolation[struct {
+			ETag string `json:"etag"`
+		}](t, raw)
+		h := sameOriginHeaders(f.ti)
+		h["If-Match"] = prefs.ETag
+		resp, raw = doJSONReq(t, f.ti, http.MethodPatch, "/api/v1/me/preferences",
+			map[string]any{"mail_undo_send_seconds": seconds}, f.aliceCookie, h)
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	}
+	setUndo(0)
+
+	headers := func(extra ...string) map[string]string {
+		h := sameOriginHeaders(f.ti)
+		for i := 0; i+1 < len(extra); i += 2 {
+			h[extra[i]] = extra[i+1]
+		}
+		return h
+	}
+	createDraft := func(body map[string]any) mail.MailDraftResource {
+		t.Helper()
+		payload := map[string]any{"account_id": acct.ID}
+		maps.Copy(payload, body)
+		resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath, payload, f.aliceCookie, headers())
+		assertAccountStatus(t, resp, raw, http.StatusCreated, "")
+		return decodeIsolation[mail.MailDraftResource](t, raw)
+	}
+	saveDraft := func(dr mail.MailDraftResource, body map[string]any) mail.MailDraftResource {
+		t.Helper()
+		payload := map[string]any{"account_id": dr.AccountID}
+		maps.Copy(payload, body)
+		resp, raw := doJSONReq(t, f.ti, http.MethodPut, mailDraftsPath+"/"+dr.ID, payload, f.aliceCookie, headers("If-Match", dr.ETag))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		return decodeIsolation[mail.MailDraftResource](t, raw)
+	}
+	syncDrafts := func() {
+		t.Helper()
+		f.ti.Clock.Advance(mail.DraftSyncDebounce)
+		stream.waitJob(t, "", mail.KindSyncDraft, "succeeded")
+	}
+
+	// 1. Draft create & update sync to Dovecot Drafts (replacing previous copy).
+	dr := createDraft(map[string]any{
+		"to":        []map[string]string{{"name": "Bob", "address": interopBobEmail}},
+		"bcc":       []map[string]string{{"address": "carol@example.test"}},
+		"subject":   "Harbour plan v1",
+		"body_html": "<p>Bring the compass.</p>",
+	})
+	syncDrafts()
+	remoteDrafts := d.Messages(t, interopAliceEmail, "Drafts")
+	if len(remoteDrafts) != 1 {
+		t.Fatalf("Dovecot Drafts count = %d, want 1", len(remoteDrafts))
+	}
+	if !slices.Contains(remoteDrafts[0].Flags, imap.FlagDraft) {
+		t.Fatalf("Dovecot draft flags = %v, want \\Draft", remoteDrafts[0].Flags)
+	}
+	firstUID := remoteDrafts[0].UID
+	if !strings.Contains(string(remoteDrafts[0].Raw), "Harbour plan v1") || !strings.Contains(string(remoteDrafts[0].Raw), "carol@example.test") {
+		t.Fatalf("Dovecot draft missing expected subject/Bcc:\n%s", remoteDrafts[0].Raw)
+	}
+
+	dr = saveDraft(dr, map[string]any{
+		"to":        []map[string]string{{"name": "Bob", "address": interopBobEmail}},
+		"bcc":       []map[string]string{{"address": "carol@example.test"}},
+		"subject":   "Harbour plan final",
+		"body_html": "<p>Bring the compass and charts.</p>",
+	})
+	syncDrafts()
+	remoteDrafts = d.Messages(t, interopAliceEmail, "Drafts")
+	if len(remoteDrafts) != 1 || remoteDrafts[0].UID == firstUID {
+		t.Fatalf("Dovecot Drafts after update = %+v (firstUID=%d), want 1 replaced draft", remoteDrafts, firstUID)
+	}
+	if !strings.Contains(string(remoteDrafts[0].Raw), "Harbour plan final") || !strings.Contains(string(remoteDrafts[0].Raw), "compass and charts") {
+		t.Fatalf("Dovecot updated draft body mismatch:\n%s", remoteDrafts[0].Raw)
+	}
+
+	// Account sync recognises Outpost's own draft and does not duplicate it.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	assertDraftsView(t, f, f.aliceCookie, "draft", dr.ID)
+
+	// 2. Send the draft via Mailpit SMTP (STARTTLS + AUTH) with Sent append to
+	// Dovecot and remote draft removal.
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/"+dr.ID+"/send", nil, f.aliceCookie, headers())
+	assertAccountStatus(t, resp, raw, http.StatusAccepted, "")
+	outbox := decodeIsolation[mail.MailOutboxResource](t, raw)
+	stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, mailOutboxPath+"/"+outbox.ID, nil, f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	gotOutbox := decodeIsolation[mail.MailOutboxResource](t, raw)
+	if gotOutbox.Status != mail.OutboxSent || gotOutbox.SentCopy != mail.SentCopyAppended {
+		t.Fatalf("outbox after send = %+v, want status=sent sent_copy=appended", gotOutbox)
+	}
+
+	// Verify Mailpit received the submitted message with To + Bcc envelope,
+	// authenticated username, and no Bcc header leaked into raw RFC 5322 bytes.
+	submitted := mp.Messages(t)
+	if len(submitted) != 1 {
+		t.Fatalf("Mailpit captured %d messages, want 1", len(submitted))
+	}
+	if submitted[0].From.Address != interopAliceEmail || submitted[0].Subject != "Harbour plan final" || submitted[0].Username != interopAliceEmail {
+		t.Fatalf("Mailpit message = %+v", submitted[0])
+	}
+	if len(submitted[0].To) != 1 || submitted[0].To[0].Address != interopBobEmail {
+		t.Fatalf("Mailpit To = %+v, want [%s]", submitted[0].To, interopBobEmail)
+	}
+	if len(submitted[0].Bcc) != 1 || submitted[0].Bcc[0].Address != "carol@example.test" {
+		t.Fatalf("Mailpit Bcc = %+v, want [carol@example.test]", submitted[0].Bcc)
+	}
+	rawSubmitted := mp.RawMessage(t, submitted[0].ID)
+	if !strings.Contains(rawSubmitted, "compass and charts") {
+		t.Fatalf("Mailpit raw message missing body:\n%s", rawSubmitted)
+	}
+	// Mailpit prepends a synthetic Bcc header above its own Return-Path/Received
+	// trace headers from the SMTP RCPT TO envelope; strip those leading trace
+	// headers so we inspect the exact RFC 5322 message Outpost submitted.
+	afterTrace := stripMailpitTraceHeaders(rawSubmitted)
+	if strings.Contains(strings.ToLower(afterTrace), "bcc:") || strings.Contains(afterTrace, "carol@example.test") {
+		t.Fatalf("submitted RFC 5322 message leaked Bcc header:\n%s", afterTrace)
+	}
+
+	// Verify Dovecot Sent has the appended copy with \Seen and no Bcc header.
+	sentMsgs := d.Messages(t, interopAliceEmail, "Sent")
+	if len(sentMsgs) != 1 {
+		t.Fatalf("Dovecot Sent has %d messages, want 1", len(sentMsgs))
+	}
+	if !slices.Contains(sentMsgs[0].Flags, imap.FlagSeen) {
+		t.Fatalf("Dovecot Sent flags = %v, want \\Seen", sentMsgs[0].Flags)
+	}
+	if sentMsgs[0].Subject != "Harbour plan final" || !strings.Contains(string(sentMsgs[0].Raw), "compass and charts") {
+		t.Fatalf("Dovecot Sent copy = %+v", sentMsgs[0])
+	}
+	if strings.Contains(string(sentMsgs[0].Raw), "carol@example.test") {
+		t.Fatalf("Dovecot Sent copy leaked Bcc:\n%s", sentMsgs[0].Raw)
+	}
+
+	// Verify Dovecot Drafts is now empty (remote draft cleaned up on send).
+	if remaining := d.Messages(t, interopAliceEmail, "Drafts"); len(remaining) != 0 {
+		t.Fatalf("Dovecot Drafts still holds %d message(s) after send", len(remaining))
+	}
+
+	// Follow-up sync keeps exactly 1 copy of the sent message in Outpost.
+	wsID, _ := lookupWorkspaceForMailAccount(t, f, acct.ID)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if n := countMessagesWithSubject(t, f, wsID, "Harbour plan final"); n != 1 {
+		t.Fatalf("Sent message stored %d times after sync, want 1", n)
+	}
+
+	// 3. Discard removes a synced draft from Dovecot Drafts.
+	dr2 := createDraft(map[string]any{
+		"subject":   "Discard me",
+		"body_html": "<p>Never mind.</p>",
+	})
+	syncDrafts()
+	if n := len(d.Messages(t, interopAliceEmail, "Drafts")); n != 1 {
+		t.Fatalf("Dovecot Drafts before discard = %d, want 1", n)
+	}
+	resp, raw = doJSONReq(t, f.ti, http.MethodDelete, mailDraftsPath+"/"+dr2.ID, nil, f.aliceCookie, headers("If-Match", dr2.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+	if n := len(d.Messages(t, interopAliceEmail, "Drafts")); n != 0 {
+		t.Fatalf("Dovecot Drafts after discard = %d, want 0", n)
+	}
+
+	// 4. A remote draft created on Dovecot by another client syncs into Drafts view.
+	d.AppendMessage(t, interopAliceEmail, "Drafts",
+		mailinterop.SeedMessage(interopAliceEmail, interopBobEmail, "Phone draft", "Started on phone.", localCopyRecent, ""),
+		localCopyRecent, imap.FlagDraft, imap.FlagSeen)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	item := assertDraftsView(t, f, f.aliceCookie, "message", "")
+	if item.Subject != "Phone draft" {
+		t.Fatalf("remote draft item = %+v, want Phone draft", item)
+	}
+}
+
+// TestInteropMailPOP3Retention exercises POP3 download into local folders and
+// keep, days, and immediate server retention against real Dovecot POP3S.
+func TestInteropMailPOP3Retention(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopBobEmail: interopBobPass}, false)
+	d := stack.Dovecot
+
+	// Seed two messages into Bob's Dovecot INBOX (which Dovecot serves over POP3).
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "Harbour schedule", "The quokka ferry leaves at noon.", localCopyRecent, ""),
+		localCopyRecent)
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "Lighthouse rota", "The quokka ferry returns at dusk.", localCopyRecent, ""),
+		localCopyRecent)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
+		"provider":      "pop3",
+		"name":          "Dovecot POP3",
+		"email":         interopBobEmail,
+		"imap_host":     mailinterop.DefaultPOP3Host,
+		"imap_port":     995,
+		"imap_security": mail.SecurityTLS,
+		"imap_username": interopBobEmail,
+		"imap_password": interopBobPass,
+	})
+	if acct.Protocol != "pop3" || acct.POP3 == nil || acct.POP3.Retention != "keep" {
+		t.Fatalf("new POP3 account = %+v, want protocol=pop3 retention=keep", acct)
+	}
+
+	// 1. Default keep retention downloads mail and leaves it on Dovecot.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	assertSearchSubjects(t, f, f.aliceCookie, "quokka", "Harbour schedule", "Lighthouse rota")
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 2 {
+		t.Fatalf("Dovecot POP3 UIDLs after keep sync = %v, want 2 left on server", uidls)
+	}
+
+	patchPOP3 := func(etag string, retention string, days int) mail.MailAccountResource {
+		t.Helper()
+		h := sameOriginHeaders(f.ti)
+		h["If-Match"] = etag
+		resp, raw := doJSONReq(t, f.ti, http.MethodPatch, mailAccountsPath+"/"+acct.ID+"/pop3", map[string]any{
+			"retention":             retention,
+			"retention_days":        days,
+			"delete_on_empty_trash": false,
+		}, f.aliceCookie, h)
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		return decodeIsolation[mail.MailAccountResource](t, raw)
+	}
+
+	// 2. Days retention keeps mail before the cutoff and deletes it after.
+	acct = patchPOP3(acct.ETag, "days", 7)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 2 {
+		t.Fatalf("Dovecot POP3 UIDLs before 7-day cutoff = %v, want 2", uidls)
+	}
+
+	f.ti.Clock.Advance(8 * 24 * time.Hour)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 0 {
+		t.Fatalf("Dovecot POP3 UIDLs after 8 days = %v, want 0", uidls)
+	}
+	// Local copies remain searchable in Outpost.
+	assertSearchSubjects(t, f, f.aliceCookie, "quokka", "Harbour schedule", "Lighthouse rota")
+
+	// 3. Immediate retention downloads a new message and deletes it in the same session.
+	d.AppendMessage(t, interopBobEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopBobEmail, "Tide chart", "The quokka pier is clear.", localCopyRecent, ""),
+		localCopyRecent)
+	acct = patchPOP3(acct.ETag, "immediate", 30)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	if uidls := d.POP3UIDLs(t, interopBobEmail); len(uidls) != 0 {
+		t.Fatalf("Dovecot POP3 UIDLs after immediate sync = %v, want 0", uidls)
+	}
+	assertSearchSubjects(t, f, f.aliceCookie, "quokka", "Harbour schedule", "Lighthouse rota", "Tide chart")
+}
+
+// TestInteropMailRemoteSearch exercises IMAP SEARCH against real Dovecot:
+// hydrating unprefetched old mail and newly arrived mail without setting \Seen,
+// scoping Trash with in:trash, and avoiding duplicates on subsequent syncs.
+func TestInteropMailRemoteSearch(t *testing.T) {
+	t.Parallel()
+
+	stack := mailinterop.StartStack(t, map[string]string{interopAliceEmail: interopAlicePass}, false)
+	d := stack.Dovecot
+
+	uidOld := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Spring trip", "We meet at basecamp before dawn.", localCopyOld, ""),
+		localCopyOld)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Recent plan", "Basecamp again this week.", localCopyRecent, ""),
+		localCopyRecent)
+	uidTrash := d.AppendMessage(t, interopAliceEmail, "Trash",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Discarded trip", "The old basecamp idea.", localCopyOld, ""),
+		localCopyOld)
+	d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Unrelated note", "Nothing to see here.", localCopyOld, ""),
+		localCopyOld)
+	uidUTF8 := d.AppendMessage(t, interopAliceEmail, "INBOX",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Paris itinerary", "Meet at the harbour café at nine.", localCopyOld, ""),
+		localCopyOld)
+
+	f := newIsolationFixture(t, testutil.WithProviderNetwork(stack.ProviderNetwork(true)))
+	stream := openMailSSE(t, f, f.aliceCookie)
+	acct := createInteropIMAPAccount(t, f, false)
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	wsID, _ := lookupWorkspaceForMailAccount(t, f, acct.ID)
+
+	// Arrives in Archive after the sync, so Outpost has no local row yet.
+	uidLate := d.AppendMessage(t, interopAliceEmail, "Archive",
+		mailinterop.SeedMessage("Samira <samira@studio.example>", interopAliceEmail, "Late arrival", "Filed straight to basecamp archive.", localCopyOld, ""),
+		localCopyOld)
+
+	// Local search only sees the prefetched recent message.
+	assertSearchSubjects(t, f, f.aliceCookie, "basecamp", "Recent plan")
+
+	// Remote IMAP SEARCH finds all 3 non-Trash matches and hydrates the 2 missing bodies.
+	got := searchMailRemoteHTTP(t, f, f.aliceCookie, "basecamp")
+	assertRemoteSearch(t, got, 3, 2, 1, false)
+	assertSearchSubjects(t, f, f.aliceCookie, "basecamp", "Recent plan", "Spring trip", "Late arrival")
+
+	// Remote search must never mark matched messages \Seen on Dovecot.
+	assertDovecotNotSeen(t, d, interopAliceEmail, "INBOX", uidOld)
+	assertDovecotNotSeen(t, d, interopAliceEmail, "Archive", uidLate)
+	assertDovecotNotSeen(t, d, interopAliceEmail, "Trash", uidTrash)
+
+	folders := listMailFoldersHTTP(t, f, f.aliceCookie, acct.ID)
+	for subject, box := range map[string]string{"Spring trip": "INBOX", "Late arrival": "Archive"} {
+		msg := subjectsInFolder(t, f, f.aliceCookie, folders[box].ID)[subject]
+		if msg.ID == "" {
+			t.Fatalf("%q missing from %s after remote search", subject, box)
+		}
+		if row := localCopyMessageRow(t, f, msg.ID); !row.bodyFetched || row.sha == "" {
+			t.Fatalf("%q = %+v, want hydrated body", subject, row)
+		}
+	}
+
+	// Repeating the search hydrates nothing more.
+	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "basecamp"), 3, 0, 3, false)
+
+	// Trash is searched only when the query asks for in:trash.
+	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "basecamp in:trash"), 1, 1, 0, false)
+	assertSearchSubjects(t, f, f.aliceCookie, "basecamp in:trash", "Discarded trip")
+
+	// Non-ASCII IMAP SEARCH (CHARSET UTF-8) hydrates matching old mail without
+	// marking it \Seen on Dovecot.
+	assertSearchSubjects(t, f, f.aliceCookie, "café")
+	assertRemoteSearch(t, searchMailRemoteHTTP(t, f, f.aliceCookie, "café"), 1, 1, 0, false)
+	assertSearchSubjects(t, f, f.aliceCookie, "café", "Paris itinerary")
+	assertDovecotNotSeen(t, d, interopAliceEmail, "INBOX", uidUTF8)
+
+	// Follow-up sync keeps every hydrated message stored exactly once.
+	triggerMailSyncAndWaitSSE(t, f, stream, f.aliceCookie, acct.ID, "succeeded")
+	for _, subject := range []string{"Spring trip", "Late arrival", "Discarded trip", "Recent plan", "Paris itinerary"} {
+		if n := countMessagesWithSubject(t, f, wsID, subject); n != 1 {
+			t.Fatalf("%q stored %d times after sync, want 1", subject, n)
+		}
+	}
+}

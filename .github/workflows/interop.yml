@@ -1,14 +1,15 @@
-name: DAV interop
+name: Protocol interop
 
-# Runs Outpost's CalDAV and CardDAV code against real implementations (README,
-# "DAV interop"): the sync client against a pinned Radicale server, and the
-# embedded DAV server against the vdirsyncer client. The required go and
-# contract checks never run this; it is not a required check and
-# blocks no merge. It runs on release tags, by hand, and on a pull request
-# labeled "interop": when the label is added, and on every push while it
-# stays. Nothing runs it on a schedule. A spec that touches sync or DAV server
-# code runs make test-interop locally before its PR opens, or labels the PR
-# (AGENTS.md, "Testing").
+# Runs Outpost's protocol code against real implementations (README, "Protocol
+# interop (DAV and mail)"): the sync client against a pinned Radicale server,
+# the embedded DAV server against the vdirsyncer client, and the mail client
+# against pinned Dovecot (IMAP/POP3) and Mailpit (sandboxed SMTP) Docker
+# containers. The required go and contract checks never run this; it is not a
+# required check and blocks no merge. It runs on release tags, by hand, and on
+# a pull request labeled "interop": when the label is added, and on every push
+# while it stays. Nothing runs it on a schedule. A spec that touches sync, DAV
+# server or mail code runs make test-interop locally before its PR opens, or
+# labels the PR (AGENTS.md, "Testing").
 on:
   push:
     tags: ["v*"]

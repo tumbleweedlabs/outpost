@@ -551,10 +551,10 @@ The required `go` and `contract` jobs run these same `make` targets on
 GitHub-hosted runners for every pull request to `master`
 (`.github/workflows/ci.yml`).
 
-## DAV interop
+## Protocol interop (DAV and mail)
 
-The required checks test CalDAV and CardDAV against in-process fixtures only.
-`make test-interop` also tests them against real programs:
+The required checks test CalDAV, CardDAV, IMAP, SMTP and POP3 against in-process
+fixtures only. `make test-interop` also tests them against real programs:
 
 - Outpost's sync client against a [Radicale](https://radicale.org) server:
   discovery, calendar and address book properties, conditional writes,
@@ -566,26 +566,35 @@ The required checks test CalDAV and CardDAV against in-process fixtures only.
   nothing. vdirsyncer does not use incremental sync (`sync-collection`) or
   send stale `If-Match` writes, so the in-process fixtures and the release
   checklist cover those parts of the server.
+- Outpost's mail client against pinned [Dovecot](https://www.dovecot.org)
+  (IMAP and POP3) and [Mailpit](https://mailpit.axllent.org) (sandboxed SMTP)
+  Docker containers: TLS/STARTTLS/STLS and certificate pinning, first and
+  incremental sync (`QRESYNC`/`CONDSTORE`), `IDLE`, flag and `MOVE` write-back,
+  folder create/rename/delete (including non-ASCII and `&` names), drafts sync,
+  SMTP submission with `Sent` append, POP3 retention (`keep`, `days`,
+  `immediate`), and remote `SEARCH` (ASCII and UTF-8).
 
-It needs `python3` with `venv`. The first run installs the versions pinned in
-`scripts/interop/requirements.txt`, checked against their hashes, into
-`~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`). Later runs reuse
-them, and the tests run in a few minutes. Radicale listens on a loopback port
-and keeps its data in a temporary folder. The tests use the `interop` build
-tag, so plain `go test ./...` never builds them. `make ci-go` type-checks
-them. To change a pinned version, edit `scripts/interop/requirements.in` and
-run `scripts/interop/lock`. The lock leaves out releases from the last seven
-days.
+It needs `python3` with `venv` (for Radicale and vdirsyncer) and a running
+Docker daemon (for Dovecot and Mailpit). The first run installs the Python
+versions pinned in `scripts/interop/requirements.txt`, checked against their
+hashes, into `~/.cache/outpost/interop` (or `$OUTPOST_INTEROP_CACHE`) and pulls
+the digest-pinned Dovecot and Mailpit images. Later runs reuse them, and the
+suite runs in under a minute. Everything binds loopback ports only, uses
+throwaway test accounts, and never sends mail outside the container. The tests
+use the `interop` build tag, so plain `go test ./...` never builds them.
+`make ci-go` type-checks them. To change a pinned DAV version, edit
+`scripts/interop/requirements.in` and run `scripts/interop/lock`. The lock
+leaves out releases from the last seven days.
 
-The `DAV interop` workflow (`.github/workflows/interop.yml`) runs
+The `Protocol interop` workflow (`.github/workflows/interop.yml`) runs
 `make test-interop` on `v*` tags, and on a pull request from this repository
 when someone adds the `interop` label, and again on each push while the label
-stays. Nothing runs it on a schedule. A spec that touches sync or DAV server
-code runs `make test-interop` locally before its PR opens, or adds the label
-(`AGENTS.md`, "Testing"). It is not a required check. To run it by hand on a
-branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
+stays. Nothing runs it on a schedule. A spec that touches sync, DAV server or
+mail code runs `make test-interop` locally before its PR opens, or adds the
+label (`AGENTS.md`, "Testing"). It is not a required check. To run it by hand on
+a branch, use `gh workflow run interop.yml -R tumbleweedlabs/outpost --ref <branch>`.
 
-Real calendar and contacts apps are checked by hand before a release with
+Real calendar, contacts and mail apps are checked by hand before a release with
 [the release checklist](docs/release-checklist.md).
 
 ## Direct TLS
