@@ -1832,6 +1832,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/attachments/save-to-drive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save every attachment of a mail message to Drive
+         * @description The decoded bytes are copied from the mail cache into the Workspace's Drive, through the same staging, indexing and change feed as an upload. A name already in the folder is kept, and the saved file gets a numbered name such as "report (1).pdf". File names lose any folder and characters Drive refuses. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Returns 404 when the folder is not a folder of this Workspace. With an Idempotency-Key, a retry within 24 hours answers with the files the first request saved instead of saving them again. Names that would collide within the message are numbered the same way as Download all. A retry after a failure part way through saves only the attachments the first request did not.
+         */
+        post: operations["saveMailMessageAttachmentsToDrive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/html": {
         parameters: {
             query?: never;
@@ -1906,6 +1926,26 @@ export interface paths {
         get: operations["getMailMessagePartMetadata"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/messages/{id}/parts/{part_id}/save-to-drive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save one attachment of a mail message to Drive
+         * @description The decoded bytes are copied from the mail cache into the Workspace's Drive, through the same staging, indexing and change feed as an upload. A name already in the folder is kept, and the saved file gets a numbered name such as "report (1).pdf". File names lose any folder and characters Drive refuses. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Returns 404 when the folder is not a folder of this Workspace. With an Idempotency-Key, a retry within 24 hours answers with the files the first request saved instead of saving them again.
+         */
+        post: operations["saveMailMessagePartToDrive"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6126,6 +6166,14 @@ export interface components {
         SaveNoteInputBody: {
             /** @description Complete UTF-8 Markdown content to write verbatim. */
             content: string;
+        };
+        SaveToDriveBody: {
+            /** @description Drive folder to save into. Omit for the top of Drive. */
+            folder_id?: string;
+        };
+        SaveToDriveResult: {
+            /** @description The saved files, in the order of the message's attachments list. */
+            items: components["schemas"]["Item"][];
         };
         SearchHit: {
             /** @description Plain-text excerpt and code point highlights when the file body matches. */
@@ -19154,6 +19202,127 @@ export interface operations {
             };
         };
     };
+    saveMailMessageAttachmentsToDrive: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key kept for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveToDriveBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveToDriveResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getMailMessageHTML: {
         parameters: {
             query?: {
@@ -19603,6 +19772,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PreviewDetails"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    saveMailMessagePartToDrive: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key kept for 24 hours. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Mail Message identifier (msg_...). */
+                id: string;
+                /** @description The part_id from the message's attachments list. */
+                part_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveToDriveBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SaveToDriveResult"];
                 };
             };
             /** @description Bad Request */
