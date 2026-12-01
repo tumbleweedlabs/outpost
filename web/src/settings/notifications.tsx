@@ -17,13 +17,16 @@ function usePreferencePatch(userID: string) {
   const { data: prefs } = useQuery(preferencesQuery(userID));
   return useMutation({
     mutationFn: async (body: PreferencesPatch) => {
-      if (!prefs) return;
+      const current = client.getQueryData(preferencesQuery(userID).queryKey) ?? prefs;
+      if (!current) return;
       await savePreferences(client, userID, await apiClient.PATCH('/api/v1/me/preferences', {
-        body, params: { header: { 'If-Match': prefs.etag } },
+        body, params: { header: { 'If-Match': current.etag } },
       }), 'Preferences changed in another session. Try again.');
     },
   });
 }
+
+type NotificationPermissionState = ReturnType<typeof useNotificationPermission>;
 
 /**
  * The browser's permission for desktop notifications. It asks only when the
@@ -60,17 +63,18 @@ function useNotificationPermission() {
 
 export function NotificationSettings({ userID }: { userID: string }) {
   const { data: capabilities } = useDriveCapabilities(userID);
+  const notifPermission = useNotificationPermission();
   return (
     <>
-      <CalendarNotificationSettings userID={userID} />
-      {capabilities?.features.mail && <MailNotificationSettings userID={userID} />}
+      <CalendarNotificationSettings userID={userID} notifPermission={notifPermission} />
+      {capabilities?.features.mail && <MailNotificationSettings userID={userID} notifPermission={notifPermission} />}
     </>
   );
 }
 
-function CalendarNotificationSettings({ userID }: { userID: string }) {
+function CalendarNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs, isError } = useQuery(preferencesQuery(userID));
-  const { supported, permission, requesting, failed, request } = useNotificationPermission();
+  const { supported, permission, requesting, failed, request } = notifPermission;
   const change = usePreferencePatch(userID);
 
   const enabled = prefs?.calendar_desktop_notifications === true;
@@ -104,9 +108,9 @@ const badgeChoices: { value: MailBadgeMode; label: string }[] = [
   { value: 'off', label: 'Off' },
 ];
 
-function MailNotificationSettings({ userID }: { userID: string }) {
+function MailNotificationSettings({ userID, notifPermission }: { userID: string; notifPermission: NotificationPermissionState }) {
   const { data: prefs } = useQuery(preferencesQuery(userID));
-  const { supported, permission, requesting, failed, request } = useNotificationPermission();
+  const { supported, permission, requesting, failed, request } = notifPermission;
   const change = usePreferencePatch(userID);
   const badgeHelp = useId();
   const titleHelp = useId();

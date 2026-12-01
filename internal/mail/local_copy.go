@@ -321,8 +321,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 		}
 		return err
 	})
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	_ = client.Logout().Wait()
+	logoutAndCloseIMAP(client, conn, 5*time.Second)
 	if err != nil {
 		finish()
 		s.logger.Warn("mail body download failed", "message_id", row.ID, "error", err)

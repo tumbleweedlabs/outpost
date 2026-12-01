@@ -41,7 +41,13 @@ export function MailLiveHost({ userID }: { userID: string }) {
     });
   }, [unread, badgeMode, hasAuthWarning, prefs?.mail_tab_title_count]);
 
-  useNewMailNotifications(userID, unread, prefs?.mail_desktop_notifications === true);
+  useNewMailNotifications({
+    userID,
+    ready: unread !== undefined,
+    revision: foldersQuery.dataUpdatedAt,
+    enabled: prefs?.mail_desktop_notifications === true,
+    grouping: prefs?.mail_conversation_grouping ?? true,
+  });
   return null;
 }
 
@@ -54,30 +60,53 @@ export function mailTabTitle(title: string, unread: number): string {
 // How many separate notifications one batch of new mail may show. More than
 // this becomes a single "N new messages" notification.
 const maxSeparateNotifications = 3;
-// How far back to look for new mail each time the unread count changes.
+// How far back to look for new mail each time folder counts update.
 const newestWindow = 20;
 
 /**
  * Shows a desktop notification for each new unread message in All Inboxes
  * while the tab is open. It never asks for permission: the User grants it
- * from Settings → Notifications. Each time the All Inboxes unread count
- * changes it reads the newest messages and notifies for unread ones it has
- * not seen before. The first read only remembers what is already there.
+ * from Settings → Notifications. Each time folder counts update it reads the
+ * newest messages and notifies for unread ones it has not seen before. The
+ * first read only remembers what is already there.
  */
-function useNewMailNotifications(userID: string, unread: number | undefined, enabled: boolean) {
+function useNewMailNotifications({
+  userID,
+  ready,
+  revision,
+  enabled,
+  grouping,
+}: {
+  userID: string;
+  ready: boolean;
+  revision: number;
+  enabled: boolean;
+  grouping: boolean;
+}) {
   const navigate = useNavigate();
   // Messages this tab already knows about, and the newest arrival time among
   // them. Null until the first read after notifications turn on.
-  const known = useRef<{ ids: Set<string>; floor: string } | null>(null);
+  const known = useRef<{ userID: string; ids: Set<string>; floor: string; truncated: boolean } | null>(null);
+  const active = useRef({ enabled: false, userID: '', grouping: true });
+  active.current = { enabled, userID, grouping };
   const queue = useRef(Promise.resolve());
+
+  useEffect(() => () => {
+    active.current = { enabled: false, userID: '', grouping: true };
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
       known.current = null;
       return;
     }
-    if (unread === undefined) return;
+    if (known.current && known.current.userID !== userID) {
+      known.current = null;
+    }
+    if (!ready) return;
+    const runUserID = userID;
     queue.current = queue.current.then(async () => {
+      if (!active.current.enabled || active.current.userID !== runUserID) return;
       let items: MailMessageSummary[];
       try {
         const page = requireData(
@@ -89,33 +118,39 @@ function useNewMailNotifications(userID: string, unread: number | undefined, ena
       } catch {
         return;
       }
-      const seen = known.current;
+      if (!active.current.enabled || active.current.userID !== runUserID) return;
+      const seen = known.current?.userID === runUserID ? known.current : null;
       const newest = items.reduce((max, m) => (m.received_at > max ? m.received_at : max), seen?.floor ?? '');
+      const truncated = items.length >= newestWindow;
       if (!seen) {
-        known.current = { ids: new Set(items.map((m) => m.id)), floor: newest };
+        known.current = { userID: runUserID, ids: new Set(items.map((m) => m.id)), floor: newest, truncated };
         return;
       }
-      // Only mail that arrived after what this tab already saw counts as new,
-      // so an old unread message that moves into the newest window after a
-      // delete never shows as new.
-      const fresh = items.filter((m) => !m.is_read && !seen.ids.has(m.id) && m.received_at >= seen.floor);
+      // When the inbox holds more than newestWindow messages, only mail that
+      // arrived after what this tab already saw counts as new, so an old unread
+      // message that slides into the window after a delete never shows as new.
+      const fresh = items.filter((m) =>
+        !m.is_read && !seen.ids.has(m.id) && (!seen.truncated || m.received_at >= seen.floor),
+      );
       for (const m of items) seen.ids.add(m.id);
       seen.floor = newest;
+      seen.truncated = seen.truncated || truncated;
       if (fresh.length === 0) return;
       if (!window.isSecureContext || window.Notification?.permission !== 'granted') return;
-      const open = (messageID?: string) => {
+      const open = (targetID?: string) => {
         window.focus();
-        void navigate({ to: '/mail', search: messageID ? { message: messageID } : {} });
+        void navigate({ to: '/mail', search: targetID ? { message: targetID } : {} });
       };
       if (fresh.length > maxSeparateNotifications) {
-        showNotification(`${fresh.length} new messages`, 'New mail in All Inboxes', `outpost-mail-${userID}-batch`, () => open());
+        showNotification(`${fresh.length} new messages`, 'New mail in All Inboxes', `outpost-mail-${runUserID}-batch`, () => open());
         return;
       }
       for (const m of fresh.reverse()) {
-        showNotification(senderName(m), m.subject || '(no subject)', `outpost-mail-${m.id}`, () => open(m.id));
+        const targetID = active.current.grouping && m.thread_id ? m.thread_id : m.id;
+        showNotification(senderName(m), m.subject || '(no subject)', `outpost-mail-${m.id}`, () => open(targetID));
       }
     });
-  }, [enabled, unread, userID, navigate]);
+  }, [enabled, ready, revision, userID, navigate]);
 }
 
 function senderName(m: MailMessageSummary): string {

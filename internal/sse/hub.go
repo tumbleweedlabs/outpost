@@ -153,11 +153,12 @@ type Hub struct {
 	maxReplay          int
 	sessionStillActive func(context.Context, *authctx.Principal) bool
 
-	mu          sync.RWMutex
-	closed      bool
-	byWorkspace map[string]map[*subscriber]struct{}
-	byToken     map[string]map[*subscriber]struct{}
-	totalConns  int
+	mu               sync.RWMutex
+	closed           bool
+	byWorkspace      map[string]map[*subscriber]struct{}
+	byToken          map[string]map[*subscriber]struct{}
+	lastDisconnected map[string]time.Time
+	totalConns       int
 
 	presenceMu        sync.RWMutex
 	presenceListeners []func(workspaceID string)
@@ -197,6 +198,7 @@ func NewHub(opts HubOptions) *Hub {
 		sessionStillActive: opts.SessionStillActive,
 		byWorkspace:        make(map[string]map[*subscriber]struct{}),
 		byToken:            make(map[string]map[*subscriber]struct{}),
+		lastDisconnected:   make(map[string]time.Time),
 	}
 }
 
@@ -448,6 +450,8 @@ func (h *Hub) DisconnectWorkspace(workspaceID string) {
 			emptied = append(emptied, sub.workspaceID)
 		}
 	}
+	// A revoked workspace leaves no active-session tail behind.
+	delete(h.lastDisconnected, workspaceID)
 	h.mu.Unlock()
 
 	for _, sub := range toDisconnect {
@@ -499,6 +503,7 @@ func (h *Hub) Shutdown() {
 			emptied = append(emptied, sub.workspaceID)
 		}
 	}
+	clear(h.lastDisconnected)
 	h.mu.Unlock()
 
 	for _, sub := range toDisconnect {
@@ -547,6 +552,23 @@ func (h *Hub) WorkspaceConnections(workspaceID string) int {
 	return len(h.byWorkspace[workspaceID])
 }
 
+// WorkspaceDisconnectedAt returns the clock time when workspaceID's last open
+// SSE stream closed, captured atomically when the stream was removed.
+func (h *Hub) WorkspaceDisconnectedAt(workspaceID string) (time.Time, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	t, ok := h.lastDisconnected[workspaceID]
+	return t, ok
+}
+
+// ClearWorkspaceDisconnectedAt removes a stored disconnect timestamp for
+// workspaceID once its active-session tail has expired or been revoked.
+func (h *Hub) ClearWorkspaceDisconnectedAt(workspaceID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.lastDisconnected, workspaceID)
+}
+
 func (h *Hub) register(sub *subscriber) bool {
 	first, ok := h.registerLocked(sub)
 	if first {
@@ -569,6 +591,7 @@ func (h *Hub) registerLocked(sub *subscriber) (first, ok bool) {
 		h.byWorkspace[sub.workspaceID] = wsSet
 		first = true
 	}
+	delete(h.lastDisconnected, sub.workspaceID)
 	wsSet[sub] = struct{}{}
 
 	if sub.tokenID != "" {
@@ -606,6 +629,7 @@ func (h *Hub) removeLocked(sub *subscriber) (emptied bool) {
 			h.totalConns--
 			if len(wsSet) == 0 {
 				delete(h.byWorkspace, sub.workspaceID)
+				h.lastDisconnected[sub.workspaceID] = h.clock.Now()
 				emptied = true
 			}
 		}

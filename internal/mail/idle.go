@@ -153,6 +153,9 @@ func (c *idleCoordinator) revokeWorkspace(workspaceID string) {
 	c.mu.Lock()
 	delete(c.lastSeen, workspaceID)
 	c.mu.Unlock()
+	if c.s.sse != nil {
+		c.s.sse.ClearWorkspaceDisconnectedAt(workspaceID)
+	}
 	c.poke()
 }
 
@@ -160,9 +163,11 @@ func (c *idleCoordinator) revokeWorkspace(workspaceID string) {
 // last one closes.
 func (c *idleCoordinator) presenceChanged(workspaceID string) {
 	if c.s.sse != nil && !c.s.sse.WorkspaceConnected(workspaceID) {
-		c.mu.Lock()
-		c.lastSeen[workspaceID] = c.s.clock.Now()
-		c.mu.Unlock()
+		if ts, ok := c.s.sse.WorkspaceDisconnectedAt(workspaceID); ok {
+			c.mu.Lock()
+			c.lastSeen[workspaceID] = ts
+			c.mu.Unlock()
+		}
 	}
 	c.poke()
 }
@@ -179,13 +184,24 @@ func (c *idleCoordinator) workspaceActive(workspaceID string, now time.Time) boo
 		c.mu.Unlock()
 		return true
 	}
+	if c.s.sse != nil {
+		if ts, ok := c.s.sse.WorkspaceDisconnectedAt(workspaceID); ok {
+			c.mu.Lock()
+			c.lastSeen[workspaceID] = ts
+			c.mu.Unlock()
+		}
+	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	seen, ok := c.lastSeen[workspaceID]
 	if ok && now.Sub(seen) >= idleActiveTail {
 		delete(c.lastSeen, workspaceID)
+		c.mu.Unlock()
+		if c.s.sse != nil {
+			c.s.sse.ClearWorkspaceDisconnectedAt(workspaceID)
+		}
 		return false
 	}
+	c.mu.Unlock()
 	return ok
 }
 
@@ -207,12 +223,21 @@ func (c *idleCoordinator) pruneExpiredTails(now time.Time) {
 		if c.s.sse != nil && c.s.sse.WorkspaceConnected(e.wsID) {
 			continue
 		}
-		if now.Sub(e.seen) >= idleActiveTail {
+		seen := e.seen
+		if c.s.sse != nil {
+			if ts, ok := c.s.sse.WorkspaceDisconnectedAt(e.wsID); ok {
+				seen = ts
+			}
+		}
+		if now.Sub(seen) >= idleActiveTail {
 			c.mu.Lock()
-			if cur, ok := c.lastSeen[e.wsID]; ok && cur.Equal(e.seen) {
+			if cur, ok := c.lastSeen[e.wsID]; ok && (cur.Equal(e.seen) || cur.Equal(seen)) {
 				delete(c.lastSeen, e.wsID)
 			}
 			c.mu.Unlock()
+			if c.s.sse != nil {
+				c.s.sse.ClearWorkspaceDisconnectedAt(e.wsID)
+			}
 		}
 	}
 }
@@ -469,7 +494,7 @@ func (s *Service) idleSession(ctx context.Context, w *idleWorker, userID string)
 		return time.Time{}, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	if !client.Caps().Has(imap.CapIdle) {
-		_ = client.Logout().Wait()
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
 		return time.Time{}, errIdleUnsupported
 	}
 	selected, err := client.Select("INBOX", &imap.SelectOptions{

@@ -333,7 +333,7 @@ func (s *Service) testIMAPConnection(ctx context.Context, cfg IMAPConnectConfig,
 	}
 	slices.Sort(caps)
 
-	_ = client.Logout().Wait()
+	logoutAndCloseIMAP(client, conn, 5*time.Second)
 
 	return IMAPTestResult{
 		OK:           true,
