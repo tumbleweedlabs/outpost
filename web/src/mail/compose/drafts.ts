@@ -1,6 +1,7 @@
 import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
+import type { MailIdentity } from '../identities';
 import { addressOf } from './recipient-field';
 import { withoutSignatureHTML, withoutSignatureText } from './signature';
 
@@ -130,12 +131,12 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
 }
 
 // An editor with nothing typed still holds an empty paragraph, and a new
-// message holds its signature.
-export function isBlank(fields: ComposeFields): boolean {
+// message holds its identity's signature (signature, while untouched).
+export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolean {
   const text = fields.plainText
-    ? withoutSignatureText(fields.bodyText).trim()
-    : withoutSignatureHTML(fields.bodyHTML).replace(/<[^>]*>/gu, '').trim() ||
-      (fields.plainText === null ? withoutSignatureText(fields.bodyText).trim() : '');
+    ? withoutSignatureText(fields.bodyText, signature).trim()
+    : withoutSignatureHTML(fields.bodyHTML, signature).replace(/<[^>]*>/gu, '').trim() ||
+      (fields.plainText === null ? withoutSignatureText(fields.bodyText, signature).trim() : '');
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
     !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
 }

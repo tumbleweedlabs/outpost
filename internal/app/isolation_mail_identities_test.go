@@ -3,6 +3,8 @@ package app_test
 import (
 	"net/http"
 	"testing"
+
+	"github.com/tumbleweedlabs/outpost/internal/mail"
 )
 
 // Cross-Workspace isolation cases for the Sending Identity endpoints that
@@ -51,7 +53,15 @@ func mailIdentityIsolationTarget(t *testing.T, f isolationFixture) isolationTarg
 		headers: map[string]string{"If-Match": identity.ETag},
 		assertUnchanged: func(t *testing.T) {
 			t.Helper()
-			got := identityByEmail(t, listIdentitiesHTTP(t, f, f.aliceCookie), "hello@example.test")
+			// The cases share one fixture, so look the address up by its
+			// own ID: another case may have added and changed one with the
+			// same email first.
+			var got mail.MailIdentityResource
+			for _, i := range listIdentitiesHTTP(t, f, f.aliceCookie) {
+				if i.ID == identity.ID {
+					got = i
+				}
+			}
 			if got.ID != identity.ID || got.DisplayName != "Hello Team" || got.ReplyTo != "" || got.ETag != identity.ETag {
 				t.Fatalf("cross-Workspace call changed Alice's identity: %+v", got)
 			}

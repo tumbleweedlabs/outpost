@@ -246,13 +246,19 @@ func TestMailIdentitySendHTTP(t *testing.T) {
 		t.Fatalf("primary send: envelope %q From %+v Reply-To %+v", got[len(got)-1].From, parsed.From, parsed.ReplyTo)
 	}
 
-	// An identity removed after the draft named it falls back to the account's address.
+	// An identity removed after the draft named it is refused, never swapped
+	// for the account's own address behind the User's back.
 	d = f.createDraft(t, map[string]any{"identity_id": alias.ID, "to": []map[string]string{{"address": "bob@example.test"}}, "subject": "Late", "body_html": "<p>x</p>"})
 	resp, body := doJSONReq(t, f.ti, http.MethodDelete, mailIdentitiesPath+"/"+alias.ID, nil, f.aliceCookie, f.headers())
 	assertAccountStatus(t, resp, body, http.StatusNoContent, "")
-	raw = f.sendAndWait(t, d.ID)
-	if parsed, err = mail.ParseMIME(raw); err != nil || parsed.From[0].Address != "alice@example.test" || len(parsed.ReplyTo) != 0 {
-		t.Fatalf("after removing the identity: From %+v Reply-To %+v (%v)", parsed.From, parsed.ReplyTo, err)
+	before := len(f.fake.SMTPMessages())
+	resp, body = doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/"+d.ID+"/send", nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+	if !strings.Contains(string(body), "was removed") {
+		t.Fatalf("refusal = %s, want it to say the address was removed", body)
+	}
+	if got := len(f.fake.SMTPMessages()); got != before {
+		t.Fatalf("SMTP received %d messages after the refused send, want %d", got, before)
 	}
 }
 
@@ -286,7 +292,7 @@ func TestMailIdentityRefusesAnotherAccountsIdentityHTTP(t *testing.T) {
 		t.Fatal("expected two accounts")
 	}
 
-	// Bob's draft naming Alice's identity sends as Bob's own account address.
+	// Bob's draft may name Alice's identity, but it never sends as it.
 	bobBox, err := f.fake.AddAccount("bob@example.test", "bob-pw")
 	if err != nil {
 		t.Fatal(err)
@@ -305,8 +311,12 @@ func TestMailIdentityRefusesAnotherAccountsIdentityHTTP(t *testing.T) {
 		"to": []map[string]string{{"address": "carol@example.test"}}, "body_html": "<p>x</p>",
 	}, f.bobCookie, f.headers())
 	assertAccountStatus(t, resp, raw, http.StatusCreated, "")
-	if d := decodeIsolation[mail.MailDraftResource](t, raw); d.IdentityID != "" {
-		t.Fatalf("Bob's draft kept Alice's identity: %+v", d)
+	// Bob can't send as it: to his Workspace it is an address that isn't there.
+	bobDraft := decodeIsolation[mail.MailDraftResource](t, raw)
+	resp, raw = doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/"+bobDraft.ID+"/send", nil, f.bobCookie, f.headers())
+	assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "validation_failed")
+	if strings.Contains(string(raw), "work@example.test") {
+		t.Fatalf("refusal names Alice's address: %s", raw)
 	}
 }
 
@@ -482,6 +492,14 @@ func TestMailIdentityReplyDefaultsHTTP(t *testing.T) {
 	}
 	deliver("To the team", "team@example.test")
 	deliver("Undisclosed", "undisclosed-recipients:;")
+	// A message Alice sent from this account to her own work alias: replying
+	// to it is writing to team@ again, from the address she sent it from.
+	own := "From: Alice <alice@example.test>\r\nTo: team@example.test\r\nSubject: Note to the team\r\n" +
+		"Date: Mon, 30 Nov 2026 09:00:00 +0000\r\nMessage-ID: <note-to-team@example.test>\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHi\r\n"
+	if _, err := f.box.Deliver("INBOX", []byte(own)); err != nil {
+		t.Fatal(err)
+	}
 	inbox := f.inboxBySubject(t)
 
 	seed := f.replySeed(t, inbox["To the team"].ID, mail.ReplyKindReply)
@@ -494,6 +512,10 @@ func TestMailIdentityReplyDefaultsHTTP(t *testing.T) {
 	}
 	if !slices.Equal(addressList(seed.To), []string{"bob@example.test"}) {
 		t.Fatalf("reply to = %v", addressList(seed.To))
+	}
+	seed = f.replySeed(t, inbox["Note to the team"].ID, mail.ReplyKindReply)
+	if seed.IdentityID != alicePrimary.ID || seed.AccountID != f.account.ID || !slices.Equal(addressList(seed.To), []string{"team@example.test"}) {
+		t.Fatalf("reply to own message starts from %s on %s to %v, want alice@ to team@", seed.IdentityID, seed.AccountID, addressList(seed.To))
 	}
 }
 

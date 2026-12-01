@@ -145,7 +145,7 @@ export function ComposeSheet({
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
   latest.current = current;
-  const draft = useDraft(session.key, session.seed.draft, fields);
+  const draft = useDraft(session.key, session.seed.draft, fields, signatureOf(chosenIdentity(identities, current), current.source !== null));
   useAutosave(current, draft.autosave);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of

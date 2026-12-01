@@ -671,6 +671,9 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		if err != nil {
 			return err
 		}
+		if draft.IdentityID != "" && identity.ID != draft.IdentityID {
+			return ErrIdentityRemoved
+		}
 		from, replyTo := senderFor(identity, user.DisplayName)
 		built, err := BuildMessage(OutgoingMessage{
 			From:        from,

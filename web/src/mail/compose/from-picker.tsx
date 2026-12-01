@@ -9,13 +9,16 @@ export interface FromChoice {
 
 const accountOnly = 'account:';
 
-// The identity a message sends as: the one it names, or else its account's
-// primary identity.
+// The identity a message sends as: the one it names, or its account's
+// primary identity when it names none. One it names that was removed is
+// undefined: the server refuses to send from it, never sends as another.
 export function chosenIdentity(identities: readonly MailIdentity[] | undefined, choice: FromChoice) {
   const list = identities ?? [];
-  return list.find(({ id, account_id }) => id === choice.identityID && account_id === choice.accountID)
-    ?? list.find(({ account_id, is_primary }) => account_id === choice.accountID && is_primary);
+  if (choice.identityID) return list.find(({ id, account_id }) => id === choice.identityID && account_id === choice.accountID);
+  return list.find(({ account_id, is_primary }) => account_id === choice.accountID && is_primary);
 }
+
+const removedValue = 'removed:';
 
 // The From picker: every identity of every account that sends mail, grouped
 // by account. A paused account's identities are listed but cannot be picked,
@@ -42,9 +45,10 @@ export function FromPicker({
   const usable = groups.filter(({ paused }) => !paused)
     .reduce((sum, { own }) => sum + Math.max(own.length, 1), 0);
   const current = chosenIdentity(identities, choice);
-  const value = current?.id ?? `${accountOnly}${choice.accountID}`;
+  const removed = identities !== undefined && choice.identityID !== '' && current === undefined;
+  const value = removed ? removedValue : current?.id ?? `${accountOnly}${choice.accountID}`;
 
-  if (usable <= 1 && !cannotSend && !missingAccount && groups.every(({ paused }) => !paused)) {
+  if (usable <= 1 && !cannotSend && !missingAccount && !removed && groups.every(({ paused }) => !paused)) {
     const account = senders[0];
     return (
       <output id={id} className="compose-from" data-testid="compose-from">
@@ -70,6 +74,7 @@ export function FromPicker({
         </option>
       )}
       {missingAccount && <option value={value} disabled>Original account (unavailable)</option>}
+      {removed && !missingAccount && <option value={removedValue} disabled>Removed address: choose another</option>}
       {groups.map(({ account, paused, own }) => (
         <optgroup key={account.id} label={paused ? `${account.name} (paused: reconnect it in Settings → Mail)` : account.name}>
           {own.length === 0 ? (
