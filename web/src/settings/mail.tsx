@@ -9,28 +9,15 @@ import { newIdempotencyKey } from '../notes/api';
 import './settings.css';
 
 type MailAccount = components['schemas']['MailAccountResource'];
+type ProviderPreset = components['schemas']['ProviderPreset'];
 type SecurityMode = MailAccount['imap_security'];
-type ProviderID = 'gmail' | 'microsoft365' | 'fastmail' | 'icloud' | 'generic' | 'pop3';
+type ProviderID = ProviderPreset['id'];
 
-interface ProviderPresetItem {
-  id: ProviderID;
-  name: string;
-  protocol: 'imap' | 'pop3';
-  enabled: boolean;
-  disabled_reason?: string;
-  incoming_host?: string;
-  incoming_port?: number;
-  incoming_security?: SecurityMode;
-  smtp_host?: string;
-  smtp_port?: number;
-  smtp_security?: SecurityMode;
-  recommended_auth: 'oauth' | 'app_password' | 'password';
-  app_password_required: boolean;
-  auth_guidance: string;
-  saves_sent_mail: boolean;
-}
+const mailAccountsPath = '/api/v1/mail/accounts' as const;
+const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
+const mailProvidersPath = '/api/v1/mail/providers' as const;
 
-const defaultProviderPresets: ProviderPresetItem[] = [
+const defaultProviderPresets: ProviderPreset[] = [
   {
     id: 'gmail',
     name: 'Gmail',
@@ -45,7 +32,7 @@ const defaultProviderPresets: ProviderPresetItem[] = [
     recommended_auth: 'oauth',
     app_password_required: true,
     auth_guidance:
-      'Gmail uses OAuth sign-in (coming soon). Until OAuth is enabled, turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.',
+      'Gmail works best with OAuth sign-in (coming soon). Until OAuth is enabled, turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.',
     saves_sent_mail: true,
   },
   {
@@ -135,7 +122,7 @@ const defaultProviderPresets: ProviderPresetItem[] = [
   },
 ];
 
-function providerSummary(preset: ProviderPresetItem): string {
+function providerSummary(preset: ProviderPreset): string {
   if (!preset.enabled) {
     return preset.disabled_reason ?? 'Coming soon';
   }
@@ -149,8 +136,27 @@ function providerSummary(preset: ProviderPresetItem): string {
   }
 }
 
-const mailAccountsPath = '/api/v1/mail/accounts' as const;
-const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
+function providerLabel(id: ProviderID, presets: ProviderPreset[]): string {
+  return presets.find((p) => p.id === id)?.name ?? id;
+}
+
+function formatFingerprint(sha256Hex: string): string {
+  const clean = sha256Hex.trim().toUpperCase();
+  if (clean.length <= 16) return clean;
+  return clean.match(/.{1,2}/g)?.join(':') ?? clean;
+}
+
+export function useMailProviders() {
+  return useQuery({
+    queryKey: ['mail', 'providers'],
+    queryFn: async ({ signal }) => {
+      const res = requireData(await apiClient.GET(mailProvidersPath, { signal }));
+      return res.items && res.items.length > 0 ? res.items : defaultProviderPresets;
+    },
+    placeholderData: defaultProviderPresets,
+    staleTime: 5 * 60 * 1000,
+  });
+}
 
 export const mailAccountsKey = (userID: string) => ['mail', userID, 'accounts'];
 
@@ -224,10 +230,12 @@ export function useMailAccounts(userID: string) {
 
 export function MailSettings({ userID }: { userID: string }) {
   const accountsQuery = useMailAccounts(userID);
+  const providersQuery = useMailProviders();
   const [editingID, setEditingID] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
 
   const accounts = accountsQuery.data ?? [];
+  const presets = providersQuery.data ?? defaultProviderPresets;
 
   return (
     <section className="settings-group mail-settings-section" aria-labelledby="mail-settings-title" data-testid="mail-settings">
@@ -254,6 +262,7 @@ export function MailSettings({ userID }: { userID: string }) {
                 <MailAccountCard
                   userID={userID}
                   account={account}
+                  presets={presets}
                   editing={editingID === account.id}
                   onEdit={() => {
                     setNotice('');
@@ -273,6 +282,7 @@ export function MailSettings({ userID }: { userID: string }) {
 
       <AddMailAccountForm
         userID={userID}
+        presets={presets}
         onCreated={(created) => {
           setNotice(`Added ${created.name} (${created.email}).`);
         }}
@@ -284,6 +294,7 @@ export function MailSettings({ userID }: { userID: string }) {
 function MailAccountCard({
   userID,
   account,
+  presets,
   editing,
   onEdit,
   onCancel,
@@ -291,6 +302,7 @@ function MailAccountCard({
 }: {
   userID: string;
   account: MailAccount;
+  presets: ProviderPreset[];
   editing: boolean;
   onEdit: () => void;
   onCancel: () => void;
@@ -300,8 +312,12 @@ function MailAccountCard({
   const action = useAction();
   const [draftName, setDraftName] = useState(account.name);
   const [draftColor, setDraftColor] = useState(account.color);
+  const [draftSavesSentMail, setDraftSavesSentMail] = useState(account.saves_sent_mail);
+  const [draftPinnedCertAction, setDraftPinnedCertAction] = useState<'keep' | 'replace' | 'clear'>('keep');
+  const [draftPinnedCertPEM, setDraftPinnedCertPEM] = useState('');
   const formHeadingID = useId();
   const colorID = useId();
+  const editCertID = useId();
 
   return (
     <article aria-label={account.name} className="mail-account-article">
@@ -320,6 +336,9 @@ function MailAccountCard({
             onClick={() => {
               setDraftName(account.name);
               setDraftColor(account.color);
+              setDraftSavesSentMail(account.saves_sent_mail);
+              setDraftPinnedCertAction('keep');
+              setDraftPinnedCertPEM('');
               action.clearError();
               onEdit();
             }}
@@ -330,6 +349,13 @@ function MailAccountCard({
       </div>
 
       <dl className="mail-account-details">
+        <div>
+          <dt>Provider</dt>
+          <dd>
+            {providerLabel(account.provider, presets)} ·{' '}
+            {account.saves_sent_mail ? 'Provider saves sent mail' : 'Outpost saves to Sent'}
+          </dd>
+        </div>
         <div>
           <dt>Incoming (IMAP)</dt>
           <dd>
@@ -348,6 +374,26 @@ function MailAccountCard({
             )}
           </dd>
         </div>
+        {account.has_pinned_cert && (
+          <div>
+            <dt>Pinned certificate</dt>
+            <dd>
+              {account.tls_pinned_cert_subject && <span>{account.tls_pinned_cert_subject} · </span>}
+              {account.tls_pinned_cert_sha256 && (
+                <code className="mail-cert-fingerprint">SHA-256 {formatFingerprint(account.tls_pinned_cert_sha256)}</code>
+              )}
+              {account.tls_pinned_cert_not_after && (
+                <span className="muted">
+                  {' '}
+                  · Expires{' '}
+                  <time dateTime={account.tls_pinned_cert_not_after}>
+                    {new Date(account.tls_pinned_cert_not_after).toLocaleDateString()}
+                  </time>
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Last synced</dt>
           <dd>
@@ -376,6 +422,25 @@ function MailAccountCard({
             if (!trimmed) return;
             void action.run(async () => {
               let updated: MailAccount;
+              const patchBody: {
+                name: string;
+                color: string;
+                saves_sent_mail: boolean;
+                tls_pinned_cert_pem?: string;
+              } = {
+                name: trimmed,
+                color: draftColor,
+                saves_sent_mail: draftSavesSentMail,
+              };
+              if (draftPinnedCertAction === 'clear') {
+                patchBody.tls_pinned_cert_pem = '';
+              } else if (draftPinnedCertAction === 'replace') {
+                const trimmedPEM = draftPinnedCertPEM.trim();
+                if (!trimmedPEM) {
+                  throw new Error('Paste a PEM certificate before saving, or choose Keep current.');
+                }
+                patchBody.tls_pinned_cert_pem = trimmedPEM;
+              }
               try {
                 updated = requireData(
                   await apiClient.PATCH('/api/v1/mail/accounts/{id}', {
@@ -383,7 +448,7 @@ function MailAccountCard({
                       path: { id: account.id },
                       header: { 'If-Match': account.etag },
                     },
-                    body: { name: trimmed, color: draftColor },
+                    body: patchBody,
                   }),
                 );
               } catch (error) {
@@ -434,6 +499,69 @@ function MailAccountCard({
                 </div>
               </div>
             </div>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                name="saves_sent_mail"
+                checked={draftSavesSentMail}
+                onChange={(e) => setDraftSavesSentMail(e.currentTarget.checked)}
+              />
+              <span>Provider saves sent mail automatically</span>
+            </label>
+            {account.imap_security !== 'local_bridge' && (
+              <details className="mail-advanced-disclosure">
+                <summary>Advanced TLS certificate</summary>
+                <div className="mail-advanced-body">
+                  <label className="check-field">
+                    <input
+                      type="radio"
+                      name={`cert_action_${account.id}`}
+                      checked={draftPinnedCertAction === 'keep'}
+                      onChange={() => setDraftPinnedCertAction('keep')}
+                    />
+                    <span>{account.has_pinned_cert ? 'Keep current pinned certificate' : 'Use standard verified TLS'}</span>
+                  </label>
+                  <label className="check-field">
+                    <input
+                      type="radio"
+                      name={`cert_action_${account.id}`}
+                      checked={draftPinnedCertAction === 'replace'}
+                      onChange={() => setDraftPinnedCertAction('replace')}
+                    />
+                    <span>{account.has_pinned_cert ? 'Replace pinned certificate' : 'Pin a custom certificate'}</span>
+                  </label>
+                  {account.has_pinned_cert && (
+                    <label className="check-field">
+                      <input
+                        type="radio"
+                        name={`cert_action_${account.id}`}
+                        checked={draftPinnedCertAction === 'clear'}
+                        onChange={() => setDraftPinnedCertAction('clear')}
+                      />
+                      <span>Remove pinned certificate (return to standard verified TLS)</span>
+                    </label>
+                  )}
+                  {draftPinnedCertAction === 'replace' && (
+                    <div className="mail-cert-field">
+                      <label htmlFor={editCertID}>Custom TLS certificate (PEM)</label>
+                      <textarea
+                        id={editCertID}
+                        name="tls_pinned_cert_pem"
+                        className="mail-cert-textarea"
+                        rows={4}
+                        maxLength={16384}
+                        placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"
+                        value={draftPinnedCertPEM}
+                        onChange={(e) => setDraftPinnedCertPEM(e.currentTarget.value)}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                      />
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
             <ActionError error={action.error} />
             <div className="account-actions">
               <button type="submit" className="primary-button" disabled={action.pending}>
@@ -452,9 +580,11 @@ function MailAccountCard({
 
 function AddMailAccountForm({
   userID,
+  presets,
   onCreated,
 }: {
   userID: string;
+  presets: ProviderPreset[];
   onCreated: (account: MailAccount) => void;
 }) {
   const client = useQueryClient();
@@ -462,7 +592,6 @@ function AddMailAccountForm({
   const formRef = useRef<HTMLFormElement>(null);
   const retryKey = useRef<string | undefined>(undefined);
 
-  const presets = defaultProviderPresets;
   const [provider, setProvider] = useState<ProviderID>('generic');
   const [imapHost, setIMAPHost] = useState('');
   const [imapSecurity, setIMAPSecurity] = useState<SecurityMode>('tls');
@@ -576,10 +705,18 @@ function AddMailAccountForm({
           const imapUsername = value(data, 'imap_username').trim();
           const imapPassword = value(data, 'imap_password');
 
+          const trimmedPinnedPEM = usePinnedCert && imapSecurity !== 'local_bridge' ? pinnedCertPEM.trim() : '';
+
           if (testing) {
             if (!trimmedIMAPHost || !Number.isInteger(parsedIMAPPort) || parsedIMAPPort < 1 || parsedIMAPPort > 65535 || !imapUsername || !imapPassword) {
               void action.run(async () => {
                 throw new Error('Enter the IMAP host, port, username, and password before testing.');
+              });
+              return;
+            }
+            if (usePinnedCert && imapSecurity !== 'local_bridge' && !trimmedPinnedPEM) {
+              void action.run(async () => {
+                throw new Error('Paste a PEM certificate or uncheck the pinned custom certificate option.');
               });
               return;
             }
@@ -594,6 +731,7 @@ function AddMailAccountForm({
                       imap_security: imapSecurity,
                       imap_username: imapUsername,
                       imap_password: imapPassword,
+                      ...(trimmedPinnedPEM ? { tls_pinned_cert_pem: trimmedPinnedPEM } : {}),
                     },
                   }),
                 );
@@ -615,6 +753,9 @@ function AddMailAccountForm({
           const smtpPassword = value(data, 'smtp_password');
 
           void action.run(async () => {
+            if (usePinnedCert && imapSecurity !== 'local_bridge' && !trimmedPinnedPEM) {
+              throw new Error('Paste a PEM certificate or uncheck the pinned custom certificate option.');
+            }
             const created = requireData(
               await apiClient.POST(mailAccountsPath, {
                 params: {
@@ -624,12 +765,14 @@ function AddMailAccountForm({
                   name,
                   email,
                   color,
-                  provider: 'generic',
+                  provider,
                   imap_host: trimmedIMAPHost,
                   imap_port: parsedIMAPPort,
                   imap_security: imapSecurity,
                   imap_username: imapUsername,
                   imap_password: imapPassword,
+                  saves_sent_mail: savesSentMail,
+                  ...(trimmedPinnedPEM ? { tls_pinned_cert_pem: trimmedPinnedPEM } : {}),
                   ...(trimmedSMTPHost
                     ? {
                         smtp_host: trimmedSMTPHost,
