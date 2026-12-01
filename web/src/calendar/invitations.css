@@ -1,0 +1,9 @@
+@reference "../styles.css";
+
+@layer components.calendar-invitations {
+  .calendar-invitation-step { @apply grid gap-2; }
+  .calendar-invitation-recipients { @apply grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm; }
+  .calendar-invitation-recipients dt { @apply font-medium; }
+  .calendar-invitation-recipients dd { @apply min-w-0 break-words; }
+  .calendar-invitation-notice { @apply block; }
+}

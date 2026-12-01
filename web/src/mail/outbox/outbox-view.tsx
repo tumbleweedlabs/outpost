@@ -72,9 +72,11 @@ function OutboxRow({ userID, entry }: { userID: string; entry: OutboxEntry }) {
               Send now
             </button>
           )}
-          <button type="button" className="secondary-button" disabled={busy} onClick={editAsDraft}>
-            Edit as draft
-          </button>
+          {!entry.calendar && (
+            <button type="button" className="secondary-button" disabled={busy} onClick={editAsDraft}>
+              Edit as draft
+            </button>
+          )}
           <button type="button" className="secondary-button" disabled={busy} onClick={() => run(() => discardOutboxEntry(entry.id))}>
             Discard
           </button>
