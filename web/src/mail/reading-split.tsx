@@ -204,10 +204,12 @@ export function MailReadingSplit({
     const step = event.shiftKey ? KEY_BIG_STEP_PX : KEY_STEP_PX;
     const grow = vertical ? (rtl ? 'ArrowLeft' : 'ArrowRight') : 'ArrowDown';
     const shrink = vertical ? (rtl ? 'ArrowRight' : 'ArrowLeft') : 'ArrowUp';
+    // Step from the size just set, even before the resize observer reports it.
+    const current = size === null ? metrics.list : clamp(size);
     let next: number | null;
     switch (event.key) {
-      case grow: next = metrics.list + step; break;
-      case shrink: next = metrics.list - step; break;
+      case grow: next = current + step; break;
+      case shrink: next = current - step; break;
       case 'Home': next = 0; break;
       case 'End': next = Number.MAX_SAFE_INTEGER; break;
       case 'Enter': next = null; break;
