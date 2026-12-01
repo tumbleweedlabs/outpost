@@ -243,7 +243,7 @@ func TestThreadingBackfillGroupsMailSyncedBeforeConversations(t *testing.T) {
 		seedMsg{messageID: "<b@x>", inReplyTo: "<a@x>", references: []string{"<a@x>"}},
 		seedMsg{messageID: "<c@x>"},
 	)
-	// What migration 00053 does to mail that is already stored.
+	// What the mail_conversations migration does to mail already stored.
 	f.exec(`UPDATE mail_messages SET thread_id = 'thr_' || substr(id, 5) WHERE thread_id = ''`)
 	f.exec(`INSERT INTO mail_thread_backfill (mail_account_id, workspace_id) VALUES (?, ?)`, acct, f.ws)
 	provisionalA, provisionalC := f.thread(ids[0]), f.thread(ids[2])

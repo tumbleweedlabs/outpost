@@ -94,9 +94,9 @@ func (w *inlineImageResponse) WriteHeader(status int) {
 		h.Set("Content-Range", "bytes */"+strconv.Itoa(w.size))
 		problem = newProblem(ctx, status, "range_not_satisfiable", "The requested byte range is unavailable")
 	case http.StatusPreconditionFailed:
-		problem = newProblem(ctx, status, "version_conflict", "The image has changed")
+		problem = newProblem(ctx, status, "version_conflict", "The content has changed")
 	default:
-		problem = newProblem(ctx, status, "internal_error", "Could not send the image")
+		problem = newProblem(ctx, status, "internal_error", "Could not send the content")
 	}
 	writeProblemHeader(w.ResponseWriter, problem)
 }
