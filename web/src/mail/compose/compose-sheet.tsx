@@ -417,6 +417,7 @@ export function ComposeSheet({
         </p>
       )}
       <RecipientField
+        userID={userID}
         label="To"
         values={fields.to}
         onChange={(to) => update({ to })}
@@ -428,8 +429,8 @@ export function ComposeSheet({
           </span>
         )}
       />
-      {showCc && <RecipientField label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
-      {showBcc && <RecipientField label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
+      {showCc && <RecipientField userID={userID} label="Cc" values={fields.cc} onChange={(cc) => update({ cc })} autoFocus={fields.cc.length === 0} />}
+      {showBcc && <RecipientField userID={userID} label="Bcc" values={fields.bcc} onChange={(bcc) => update({ bcc })} autoFocus={fields.bcc.length === 0} />}
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-subject`}>Subject</label>
         <input id={`${titleID}-subject`} className="compose-subject" type="text" value={fields.subject}

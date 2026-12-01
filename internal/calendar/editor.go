@@ -42,6 +42,7 @@ type Details struct {
 	URL          string        `json:"url,omitempty"`
 	Description  string        `json:"description,omitempty"`
 	Availability string        `json:"availability" enum:"busy,free"`
+	Organizer    string        `json:"organizer,omitempty" doc:"Organizer email address, empty when the event names none."`
 	Attendees    []string      `json:"attendees"`
 	AlarmOffsets []AlarmOffset `json:"alarm_offsets"`
 	OtherAlarms  int           `json:"other_alarms" doc:"Number of native alarms whose offsets the editor does not change."`
@@ -78,6 +79,11 @@ func eventDetails(event ical.Event) Details {
 	}
 	if prop := event.Props.Get(ical.PropTransparency); prop != nil && strings.EqualFold(prop.Value, "TRANSPARENT") {
 		d.Availability = "free"
+	}
+	if prop := event.Props.Get(ical.PropOrganizer); prop != nil {
+		if address, ok := attendeeEmail(prop.Value); ok {
+			d.Organizer = address
+		}
 	}
 	for _, prop := range event.Props.Values(ical.PropAttendee) {
 		if address, ok := attendeeEmail(prop.Value); ok {

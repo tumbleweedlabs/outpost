@@ -2126,6 +2126,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/recipient-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Suggest recipients from saved Contacts and recent correspondents of the authenticated Workspace */
+        get: operations["suggestMailRecipients"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/remote-image": {
         parameters: {
             query?: never;
@@ -3835,6 +3852,8 @@ export interface components {
             id: string;
             location?: string;
             occurrence_details?: components["schemas"]["Details"];
+            /** @description Organizer email address, empty when the event names none. */
+            organizer?: string;
             /**
              * Format: int64
              * @description Number of native alarms whose offsets the editor does not change.
@@ -4351,6 +4370,8 @@ export interface components {
             description?: string;
             end_timezone?: string;
             location?: string;
+            /** @description Organizer email address, empty when the event names none. */
+            organizer?: string;
             /**
              * Format: int64
              * @description Number of native alarms whose offsets the editor does not change.
@@ -6203,6 +6224,23 @@ export interface components {
             password: string;
             username: string;
         };
+        RecipientSuggestion: {
+            /** @description Email address. */
+            address: string;
+            /** @description Address Book name when source is contact. */
+            address_book?: string;
+            /** @description Address Book identifier when source is contact. */
+            address_book_id?: string;
+            /** @description Contact identifier when source is contact. */
+            contact_id?: string;
+            /** @description Display name, empty when none is known. */
+            name: string;
+            /**
+             * @description contact for a saved Contact, correspondent for someone the User wrote to or heard from.
+             * @enum {string}
+             */
+            source: "contact" | "correspondent";
+        };
         RecoveryCodesResponseBody: {
             /** @description Newly generated single-use recovery codes shown once. */
             recovery_codes: string[] | null;
@@ -6765,6 +6803,10 @@ export interface components {
             threshold_bytes: number;
             /** Format: int64 */
             total_bytes: number;
+        };
+        SuggestMailRecipientsBody: {
+            /** @description Saved Contacts first, then recent correspondents. Each address appears once. */
+            items: components["schemas"]["RecipientSuggestion"][];
         };
         SuggestNotePropertiesOutputBody: {
             /** @description Up to 20 matching names with their existing spelling. */
@@ -21376,6 +21418,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderPresetsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    suggestMailRecipients: {
+        parameters: {
+            query?: {
+                /** @description What the User has typed so far. An empty query suggests nobody. */
+                q?: string;
+                /** @description Maximum suggestions (default 8, max 20). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuggestMailRecipientsBody"];
                 };
             };
             /** @description Bad Request */
