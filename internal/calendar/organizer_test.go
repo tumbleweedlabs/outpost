@@ -93,6 +93,9 @@ func TestOrganizeChangeThatMattersBumpsSequenceAndUpdatesEveryone(t *testing.T) 
 	if inv.Sequence != 1 || !inv.Stamp.Equal(organizerNow.Add(time.Hour)) {
 		t.Fatalf("got sequence %d stamp %v", inv.Sequence, inv.Stamp)
 	}
+	if !strings.Contains(string(request), "\r\nSEQUENCE:1\r\n") {
+		t.Fatalf("SEQUENCE is not a plain integer:\n%s", request)
+	}
 	if CompareInvitation(first.Raw, inv) != InvitationNewer {
 		t.Fatal("an attendee holding the first version would not take the update")
 	}

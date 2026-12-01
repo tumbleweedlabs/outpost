@@ -10,6 +10,10 @@ import (
 )
 
 func createCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, workspaceID, calendarID, id, davName string, payload calendar.Payload) (sqlcgen.CalendarEvent, error) {
+	messages, payload, err := organizeWriteTx(ctx, q, calendarID, "", "", payload)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
 	row, err := q.CreateCalendarEvent(ctx, sqlcgen.CreateCalendarEventParams{
 		ID: id, WorkspaceID: workspaceID, CalendarID: calendarID, DavName: sql.NullString{String: davName, Valid: davName != ""},
 		Uid: payload.UID, Ical: payload.Raw, Summary: payload.Summary, StartsAt: payload.Start,
@@ -20,6 +24,9 @@ func createCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Qu
 		return row, err
 	}
 	if err := noteDAVPut(ctx, deps, q, row); err != nil {
+		return row, err
+	}
+	if err := messages.queueTx(ctx, q, row.ID, eventVersionKey(row), row.Summary); err != nil {
 		return row, err
 	}
 	return row, recordCalendarEventUpsert(ctx, deps, q, row)
@@ -48,6 +55,10 @@ func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 			return sqlcgen.CalendarEvent{}, err
 		}
 	}
+	messages, payload, err := organizeWriteTx(ctx, q, calendarID, current.ID, current.Ical, payload)
+	if err != nil {
+		return sqlcgen.CalendarEvent{}, err
+	}
 	row, err := q.EditCalendarEvent(ctx, sqlcgen.EditCalendarEventParams{
 		WorkspaceID: current.WorkspaceID, ID: current.ID, CalendarID: calendarID, Ical: payload.Raw, Summary: payload.Summary,
 		StartsAt: payload.Start, UnresolvedStartZone: payload.StartZone, EndsAt: payload.End, UnresolvedEndZone: payload.EndZone,
@@ -59,6 +70,9 @@ func replaceCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Q
 	if err := noteDAVPut(ctx, deps, q, row); err != nil {
 		return row, err
 	}
+	if err := messages.queueTx(ctx, q, row.ID, eventVersionKey(row), row.Summary); err != nil {
+		return row, err
+	}
 	return row, recordCalendarEventUpsert(ctx, deps, q, row)
 }
 
@@ -67,6 +81,9 @@ func recordCalendarEventUpsert(ctx context.Context, deps Dependencies, q *sqlcge
 }
 
 func deleteCalendarEventTx(ctx context.Context, deps Dependencies, q *sqlcgen.Queries, row sqlcgen.CalendarEvent) error {
+	if err := organizeDeleteTx(ctx, q, row); err != nil {
+		return err
+	}
 	if err := noteDAVDelete(ctx, deps, q, row); err != nil {
 		return err
 	}
