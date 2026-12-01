@@ -344,9 +344,10 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 				MessageID: updated.ID,
 				Items: []storeFlagsItem{{
 					MessageID:  updated.ID,
-					FolderID:   existing.FolderID,
-					BaseModSeq: base,
-					PriorFlags: storedFlags(existing.FlagsJson),
+					FolderID:        existing.FolderID,
+					BaseUIDValidity: existing.Uidvalidity,
+					BaseModSeq:      base,
+					PriorFlags:      storedFlags(existing.FlagsJson),
 				}},
 			})
 			if err != nil {
@@ -358,7 +359,7 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 				Kind:        KindStoreFlags,
 				DedupeKey:   fmt.Sprintf("%s:%s:%d", KindStoreFlags, updated.ID, updated.Version),
 				Payload:     payload,
-				MaxAttempts: 20,
+				MaxAttempts: flagJobMaxAttempts + triageSpareAttempts,
 			}); err != nil {
 				return err
 			}

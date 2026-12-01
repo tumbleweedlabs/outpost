@@ -10,8 +10,10 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
+	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/mail"
 	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+	"github.com/tumbleweedlabs/outpost/internal/sse"
 	"github.com/tumbleweedlabs/outpost/internal/testutil"
 )
 
@@ -69,13 +71,13 @@ type triageAccount struct {
 	folders map[string]mail.MailFolderResource
 }
 
-func newTriageAccount(t *testing.T, opts fakemail.Options, seed func(*fakemail.Account)) triageAccount {
+func newTriageAccount(t *testing.T, opts fakemail.Options, seed func(*fakemail.Account), extra ...testutil.Option) triageAccount {
 	t.Helper()
 	fake, server := seedFolderAccount(t, opts)
 	if seed != nil {
 		seed(server)
 	}
-	f := newIsolationFixture(t, testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test")))
+	f := newIsolationFixture(t, append([]testutil.Option{testutil.WithProviderNetwork(fake.ProviderNetwork(true, "imap.example.test"))}, extra...)...)
 	stream := openMailSSE(t, f, f.aliceCookie)
 	acct := createMailAccountHTTP(t, f, f.aliceCookie, map[string]any{
 		"name":          "Triage",
@@ -377,6 +379,85 @@ func TestMailTriageMoveFallbackHTTP(t *testing.T) {
 				t.Fatal("archived message came back to the local Inbox")
 			}
 		})
+	}
+}
+
+// waitJobRetry waits until a job of kind failed an attempt and is queued to
+// run again, and returns its ID.
+func (s *mailSSEStream) waitJobRetry(t *testing.T, kind string) string {
+	t.Helper()
+	for {
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("test context ended waiting for a %s retry: %v", kind, t.Context().Err())
+		case err := <-s.errCh:
+			t.Fatalf("SSE stream error waiting for a %s retry: %v", kind, err)
+		case frame, ok := <-s.events:
+			if !ok {
+				t.Fatalf("SSE stream closed before a %s retry", kind)
+			}
+			if frame.Event != sse.EventJobUpdated {
+				continue
+			}
+			var ev sse.JobUpdatedEvent
+			if err := json.Unmarshal([]byte(frame.Data), &ev); err != nil || ev.Kind != kind {
+				continue
+			}
+			switch {
+			case ev.Status == "queued" && ev.LastError != nil:
+				return ev.JobID
+			case ev.Status == "succeeded" || ev.Status == "failed" || ev.Status == "cancelled":
+				t.Fatalf("job %s finished %s before it retried", ev.JobID, ev.Status)
+			}
+		}
+	}
+}
+
+// TestMailTriageMoveRetryKeepsOriginal retries a move on a server without
+// MOVE after the destination gained a different message with the same
+// Message-ID. The retry must copy the original, not take that message for
+// its own earlier copy and expunge the only one.
+func TestMailTriageMoveRetryKeepsOriginal(t *testing.T) {
+	t.Parallel()
+	a := newTriageAccount(t, fakemail.Options{DisableMove: true}, func(s *fakemail.Account) {
+		deliverSubject(t, s, "INBOX", "Keep safe")
+	}, testutil.WithJobBaseBackoff(time.Hour))
+	msg := a.local(t, "INBOX")["Keep safe"]
+
+	// The destination is gone on the server, so the first attempt fails.
+	if err := a.server.DeleteMailbox("Archive"); err != nil {
+		t.Fatal(err)
+	}
+	a.act(t, map[string]any{"action": "archive", "message_ids": []string{msg.ID}})
+	jobID := a.stream.waitJobRetry(t, mail.KindMoveMessages)
+
+	// It comes back holding other mail that shares the Message-ID.
+	if err := a.server.CreateMailbox("Archive", imap.MailboxAttrArchive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.server.DeliverMessage("Archive", fakemail.SeedMessage{
+		From:    "Mallory <mallory@elsewhere.example>",
+		To:      []string{"alice@example.test"},
+		Subject: "Impostor",
+		Body:    "Not the original",
+		Date:    time.Date(2026, 11, 30, 11, 0, 0, 0, time.UTC),
+		Headers: map[string]string{"Message-ID": "<keep-safe@studio.example>"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.f.ti.DB.Writer().ExecContext(t.Context(),
+		`UPDATE jobs SET run_at = ? WHERE id = ? AND status = 'queued'`,
+		db.FormatTime(a.f.ti.Clock.Now().UTC()), jobID); err != nil {
+		t.Fatal(err)
+	}
+	a.f.ti.Jobs.Wake()
+	a.stream.waitJob(t, jobID, mail.KindMoveMessages, "succeeded")
+
+	if got := serverSubjects(t, a.server, "Archive"); !slices.Equal(got, []string{"Impostor", "Keep safe"}) {
+		t.Fatalf("server Archive = %v, want [Impostor Keep safe]", got)
+	}
+	if got := serverSubjects(t, a.server, "INBOX"); len(got) != 0 {
+		t.Fatalf("server INBOX = %v, want it empty", got)
 	}
 }
 

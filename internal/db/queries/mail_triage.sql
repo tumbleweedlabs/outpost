@@ -72,10 +72,10 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 
 -- name: ResetMailFolderSyncState :exec
 -- Clears a folder's sync checkpoint so the next sync reconciles every message
--- and flag against the server.
+-- and flag against the server. UIDVALIDITY stays, so a later change of UID
+-- generation is still seen and the old generation's rows dropped.
 UPDATE mail_folders
-SET uidvalidity = 0,
-    highest_modseq = 0,
+SET highest_modseq = 0,
     last_synced_uid = 0,
     status_fingerprint = ''
 WHERE workspace_id = sqlc.arg(workspace_id)
