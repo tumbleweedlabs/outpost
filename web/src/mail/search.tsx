@@ -5,6 +5,7 @@ import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components, operations } from '../api/schema';
 import { HighlightedTextView } from '../drive/search';
+import { MailRemoteSearch } from './remote-search';
 import './search.css';
 
 export type MailSearchHit = components['schemas']['MailSearchHit'];
@@ -78,6 +79,7 @@ export function useMailSearch(userID: string, query: string) {
   return {
     active: q !== '',
     ready,
+    query: settled,
     hits,
     total: ready ? results.data?.pages[0]?.total_count : undefined,
     results,
@@ -168,8 +170,15 @@ export function MailSearchResults({ search, selectedID, onSelect }: {
   if (results.isError) {
     return <div className="mail-list-empty" role="alert"><p>Could not search Email.</p></div>;
   }
+  // Keyed by the query, so a new search starts with a fresh server button.
+  const remote = <MailRemoteSearch key={search.query} query={search.query} onFound={() => void results.refetch()} />;
   if (hits.length === 0) {
-    return <div className="mail-list-empty" role="status"><p>No messages match this search.</p></div>;
+    return (
+      <div className="mail-message-list-scroll" data-testid="mail-search-results">
+        <div className="mail-list-empty" role="status"><p>No messages match this search.</p></div>
+        {remote}
+      </div>
+    );
   }
   return (
     <div className="mail-message-list-scroll" data-testid="mail-search-results">
@@ -223,6 +232,7 @@ export function MailSearchResults({ search, selectedID, onSelect }: {
           </button>
         </div>
       )}
+      {!results.hasNextPage && remote}
     </div>
   );
 }
