@@ -48,13 +48,15 @@ WHERE m.workspace_id = sqlc.arg(workspace_id)
 
 -- name: ListMailSnoozesWokenByMessages :many
 -- Snoozed conversations that the given newly stored messages joined, where
--- the message arrived after the conversation was snoozed.
+-- the message arrived after the conversation was snoozed. Servers give
+-- arrival times to the second, so a reply in the same second as the snooze
+-- counts.
 SELECT DISTINCT s.*
 FROM mail_snoozes s
 JOIN mail_messages m ON m.workspace_id = s.workspace_id AND m.thread_id = s.thread_id
 WHERE s.workspace_id = sqlc.arg(workspace_id)
   AND m.id IN (sqlc.slice(message_ids))
-  AND m.received_at > s.created_at;
+  AND m.received_at >= substr(s.created_at, 1, 19) || '.000000Z';
 
 -- name: RepointMailSnoozes :exec
 -- A snoozed conversation that merged into another follows it. When both

@@ -64,6 +64,16 @@ describe('custom time', () => {
     expect(customWakeAt('2026-03-08T02:30', NY)?.toISOString()).toBe('2026-03-08T07:30:00.000Z');
   });
 
+  // Auckland is UTC+12, so a ±12 hour look either side of the wall clock
+  // lands on the same side of its clock change.
+  it('takes the earlier of a repeated hour in a zone far ahead of UTC', () => {
+    expect(customWakeAt('2026-04-05T02:30', 'Pacific/Auckland')?.toISOString()).toBe('2026-04-04T13:30:00.000Z');
+  });
+
+  it('moves a skipped hour forward in a zone far ahead of UTC', () => {
+    expect(customWakeAt('2026-09-27T02:30', 'Pacific/Auckland')?.toISOString()).toBe('2026-09-26T14:30:00.000Z');
+  });
+
   it('rejects a value that is not a date and time', () => {
     expect(customWakeAt('', NY)).toBeNull();
     expect(customWakeAt('tomorrow', NY)).toBeNull();

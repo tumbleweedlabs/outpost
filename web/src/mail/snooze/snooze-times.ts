@@ -82,12 +82,14 @@ function offsetAt(instant: number, zone: string): number {
 /**
  * The instant a wall-clock time in zone names. A repeated time gives the
  * earlier instant and a skipped time moves forward by the gap, as
- * Temporal's "compatible" disambiguation does.
+ * Temporal's "compatible" disambiguation does. The offsets are read 36
+ * hours either side, so zones up to 14 hours from UTC see both sides of a
+ * clock change.
  */
 export function zonedInstant(year: number, month: number, day: number, hour: number, minute: number, zone: string): Date {
   const wall = Date.UTC(year, month - 1, day, hour, minute);
-  const before = offsetAt(wall - 12 * HOUR, zone);
-  const after = offsetAt(wall + 12 * HOUR, zone);
+  const before = offsetAt(wall - 36 * HOUR, zone);
+  const after = offsetAt(wall + 36 * HOUR, zone);
   const fits = [before, after]
     .map((offset) => wall - offset)
     .filter((t) => wall - offsetAt(t, zone) === t)

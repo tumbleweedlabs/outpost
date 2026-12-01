@@ -233,7 +233,7 @@ FROM mail_snoozes s
 JOIN mail_messages m ON m.workspace_id = s.workspace_id AND m.thread_id = s.thread_id
 WHERE s.workspace_id = ?1
   AND m.id IN (/*SLICE:message_ids*/?)
-  AND m.received_at > s.created_at
+  AND m.received_at >= substr(s.created_at, 1, 19) || '.000000Z'
 `
 
 type ListMailSnoozesWokenByMessagesParams struct {
@@ -242,7 +242,9 @@ type ListMailSnoozesWokenByMessagesParams struct {
 }
 
 // Snoozed conversations that the given newly stored messages joined, where
-// the message arrived after the conversation was snoozed.
+// the message arrived after the conversation was snoozed. Servers give
+// arrival times to the second, so a reply in the same second as the snooze
+// counts.
 func (q *Queries) ListMailSnoozesWokenByMessages(ctx context.Context, arg ListMailSnoozesWokenByMessagesParams) ([]MailSnooze, error) {
 	query := listMailSnoozesWokenByMessages
 	var queryParams []interface{}
