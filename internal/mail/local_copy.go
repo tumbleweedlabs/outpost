@@ -295,6 +295,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 		s.logger.Warn("mail body download could not sign in", "account_id", acct.ID, "error", classified)
 		return nil, ErrMessageBodyUnavailable
 	}
+	enableIMAPUTF8(client)
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
 	sel, err := client.Select(folder.ImapName, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
