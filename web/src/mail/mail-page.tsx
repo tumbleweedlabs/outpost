@@ -713,6 +713,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             className="mail-row-item"
                             data-row-id={row.id}
                             data-selected={checked.has(row.id) ? 'true' : undefined}
+                            draggable
+                            onDragStart={(e) => {
+                              // The row item is what drags: Chromium starts no drag from a
+                              // button. Dragging a checked row moves every checked row.
+                              const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
+                              e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
+                              setDragRows(rows);
+                            }}
+                            onDragEnd={() => setDragRows(null)}
                           >
                             <RowCheckbox
                               checked={checked.has(row.id)}
@@ -727,16 +738,6 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                               data-unread={row.isRead ? 'false' : 'true'}
                               aria-current={isSelected ? 'true' : undefined}
                               onClick={() => handleSelectMessage(row.id)}
-                              draggable
-                              onDragStart={(e) => {
-                                // Dragging a checked row moves every checked row.
-                                const rows = checked.has(row.id) ? visibleRows.filter((r) => checked.has(r.id)) : [row];
-                                e.dataTransfer.effectAllowed = 'move';
-                                e.dataTransfer.setData(MAIL_ROWS_DRAG_TYPE, rows.map((r) => r.id).join(','));
-                                e.dataTransfer.setData('text/plain', rows.length === 1 ? row.subject || '(No subject)' : `${rows.length} messages`);
-                                setDragRows(rows);
-                              }}
-                              onDragEnd={() => setDragRows(null)}
                             >
                               <span className="mail-row-top">
                                 <span className="mail-row-sender">
