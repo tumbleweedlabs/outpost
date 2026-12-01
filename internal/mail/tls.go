@@ -134,6 +134,8 @@ func PinnedTLSConfig(serverName string, pinned ParsedPinnedCert) *tls.Config {
 // TLSConfigWithPinnedCert parses pinnedCertPEM (when non-empty) and returns a
 // strict pinned *tls.Config for serverName. When pinnedCertPEM is empty it
 // returns (nil, nil), signalling callers to use normal verified TLS.
+// Outgoing SMTP delivery and POP3 sync should pass mail_accounts.tls_pinned_cert_pem
+// through this helper so one account's pinned certificate applies across all its connections.
 func TLSConfigWithPinnedCert(serverName, pinnedCertPEM string) (*tls.Config, error) {
 	if strings.TrimSpace(pinnedCertPEM) == "" {
 		return nil, nil

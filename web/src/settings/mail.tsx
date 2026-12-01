@@ -151,7 +151,7 @@ export function useMailProviders() {
     queryKey: ['mail', 'providers'],
     queryFn: async ({ signal }) => {
       const res = requireData(await apiClient.GET(mailProvidersPath, { signal }));
-      return res.items && res.items.length > 0 ? res.items : defaultProviderPresets;
+      return res.items ?? [];
     },
     placeholderData: defaultProviderPresets,
     staleTime: 5 * 60 * 1000,
@@ -619,7 +619,8 @@ function AddMailAccountForm({
   const pinnedCertHintID = useId();
   const pinnedCertFileID = useId();
 
-  const selectedPreset = presets.find((p) => p.id === provider) ?? defaultProviderPresets[4]!;
+  const genericFallback = defaultProviderPresets.find((p) => p.id === 'generic')!;
+  const selectedPreset = presets.find((p) => p.id === provider) ?? presets.find((p) => p.id === 'generic') ?? genericFallback;
 
   function selectProvider(nextID: ProviderID) {
     const preset = presets.find((p) => p.id === nextID);
@@ -985,7 +986,8 @@ function AddMailAccountForm({
                   <p>
                     <strong>Warning:</strong> Pinning a custom certificate bypasses standard certificate authority
                     verification for this account only. Only trust a certificate you obtained directly from your mail
-                    server. Outpost refuses any different certificate until you update the pin.
+                    server. Outpost refuses any certificate that does not match this pin (or, if you pin a custom CA
+                    certificate, is not signed by it for your mail server&apos;s host) until you update the pin.
                   </p>
                 </div>
                 {usePinnedCert && imapSecurity !== 'local_bridge' && (
