@@ -60,6 +60,9 @@ type moveJobItem struct {
 	UID             int64  `json:"uid"`
 	MessageIDHeader string `json:"message_id_header,omitempty"`
 	PlaceholderUID  int64  `json:"placeholder_uid"`
+	// Unseen clears the message's read flag once it is in the destination,
+	// for mail that comes back from Snooze unread.
+	Unseen bool `json:"unseen,omitempty"`
 }
 
 // moveJobPayload moves messages from one folder to another in one account.
@@ -562,7 +565,39 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 			return err
 		}
 	}
+	if err := clearSeenInDest(c, dest.ImapName, p.Items, mapped); err != nil {
+		return err
+	}
 	return s.settleMove(ctx, ws, p, mapped, false, rc.CompleteTx)
+}
+
+// clearSeenInDest clears the read flag of the moved messages marked Unseen,
+// at their new UIDs in the destination.
+func clearSeenInDest(c *imapclient.Client, destName string, items []moveJobItem, mapped map[string]destLoc) error {
+	var set imap.UIDSet
+	var validity uint32
+	for _, it := range items {
+		loc, ok := mapped[it.MessageID]
+		if !it.Unseen || !ok {
+			continue
+		}
+		set.AddNum(loc.uid)
+		validity = loc.uidValidity
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	sel, err := c.Select(destName, nil).Wait()
+	if err != nil {
+		return fmt.Errorf("select %s: %w", destName, err)
+	}
+	if sel.UIDValidity != validity {
+		return nil
+	}
+	if err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsDel, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close(); err != nil {
+		return fmt.Errorf("imap store -flags \\Seen in %s: %w", destName, err)
+	}
+	return nil
 }
 
 // settleMove records where a move job's messages ended up. A mapped message

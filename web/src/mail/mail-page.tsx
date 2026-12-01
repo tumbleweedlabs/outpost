@@ -63,6 +63,7 @@ import {
 import { SnoozeMenu, type SnoozeMenuHandle } from './snooze/snooze-menu';
 import { snoozeAllowed, useMailSnooze, useMailUnsnooze, useSnoozedCount } from './snooze/snooze-api';
 import { snoozeZone } from './snooze/snooze-times';
+import { SnoozedUntil } from './snooze/snoozed-until';
 import './mail.css';
 
 const mailPillar = pillars.find(({ path }) => path === '/mail')!;
@@ -105,6 +106,7 @@ function conversationRow(c: MailConversationSummary): ListRow {
     isFlagged: c.is_flagged,
     hasAttachments: c.has_attachments,
     count: c.message_count,
+    snoozedUntil: c.snoozed_until || undefined,
   };
 }
 
@@ -122,6 +124,7 @@ function messageRow(m: MailMessageSummary): ListRow {
     isFlagged: m.is_flagged,
     hasAttachments: m.has_attachments,
     count: 1,
+    snoozedUntil: m.snoozed_until || undefined,
   };
 }
 
@@ -775,6 +778,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                                 <span className="mail-row-meta">
                                   {row.isFlagged && <Star size={13} className="mail-flag-icon" aria-label="Flagged" />}
                                   {row.hasAttachments && <Paperclip size={13} aria-label="Has attachment" />}
+                                  {row.snoozedUntil && <SnoozedUntil at={row.snoozedUntil} zone={zone} />}
                                   <time dateTime={row.receivedAt}>{formatShortDate(row.receivedAt)}</time>
                                 </span>
                               </span>

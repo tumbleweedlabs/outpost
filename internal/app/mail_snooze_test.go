@@ -1,0 +1,331 @@
+package app_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/tumbleweedlabs/outpost/internal/db"
+	"github.com/tumbleweedlabs/outpost/internal/mail"
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
+)
+
+const (
+	mailSnoozesPath      = "/api/v1/mail/snoozes"
+	mailSnoozeWakePath   = "/api/v1/mail/snoozes/wake"
+	mailSnoozeCountsPath = "/api/v1/mail/snoozes/counts"
+)
+
+// waitForDueSnoozeJobs waits until no wake or move job that is due on the
+// test clock is still queued or running.
+func waitForDueSnoozeJobs(t *testing.T, f isolationFixture) {
+	t.Helper()
+	for {
+		var n int
+		if err := f.ti.DB.Reader().QueryRowContext(t.Context(),
+			`SELECT count(*) FROM jobs WHERE kind IN (?, ?) AND status IN ('queued', 'running') AND run_at <= ?`,
+			mail.KindWakeSnooze, mail.KindMoveMessages, db.FormatTime(f.ti.Clock.Now()),
+		).Scan(&n); err != nil {
+			t.Fatalf("count due snooze jobs: %v", err)
+		}
+		if n == 0 {
+			return
+		}
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("timed out waiting for due snooze jobs (remaining=%d): %v", n, err)
+		}
+		runtime.Gosched()
+	}
+}
+
+// deliverAt delivers a message received at a set time, threaded by subject
+// like deliverSubject.
+func deliverAt(t *testing.T, acct *fakemail.Account, mailbox, subject string, at time.Time, flags ...imap.Flag) {
+	t.Helper()
+	if _, err := acct.DeliverMessage(mailbox, fakemail.SeedMessage{
+		From:    "Samira <samira@studio.example>",
+		To:      []string{"alice@example.test"},
+		Subject: subject,
+		Body:    "Body of " + subject,
+		Date:    at,
+		Flags:   flags,
+		Headers: map[string]string{"Message-ID": "<" + strings.ReplaceAll(strings.ToLower(subject), " ", "-") + "@studio.example>"},
+	}); err != nil {
+		t.Fatalf("deliver %q to %s: %v", subject, mailbox, err)
+	}
+}
+
+// snoozeHTTP snoozes mail until wakeAt and returns the result.
+func (a triageAccount) snooze(t *testing.T, body map[string]any, wakeAt time.Time) mail.MailSnoozeResult {
+	t.Helper()
+	body["wake_at"] = wakeAt.UTC().Format(time.RFC3339)
+	resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailSnoozesPath, body, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var out mail.MailSnoozeResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func (a triageAccount) snoozeCounts(t *testing.T) mail.MailSnoozeCounts {
+	t.Helper()
+	resp, raw := doJSONReq(t, a.f.ti, http.MethodGet, mailSnoozeCountsPath, nil, a.f.aliceCookie, nil)
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	var out mail.MailSnoozeCounts
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// snoozedView lists the Snoozed view as conversations.
+func (a triageAccount) snoozedView(t *testing.T) []mail.MailConversationSummary {
+	t.Helper()
+	return listMailConversationsHTTP(t, a.f, a.f.aliceCookie, "view=snoozed&limit=50").Items
+}
+
+// wakeJobs lists the status of every wake job, oldest first.
+func (a triageAccount) wakeJobs(t *testing.T) []string {
+	t.Helper()
+	rows, err := a.f.ti.DB.Writer().QueryContext(t.Context(),
+		`SELECT status FROM jobs WHERE kind = ? ORDER BY created_at, id`, mail.KindWakeSnooze)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// TestMailSnoozeHTTP snoozes conversations through the API and wakes them
+// on the test clock, from a reply, and by hand.
+func TestMailSnoozeHTTP(t *testing.T) {
+	t.Parallel()
+	// Received the day before the test clock starts, so a wake on the clock
+	// is newer than any of them.
+	before := func(h int) time.Time { return time.Date(2026, 11, 25, h, 0, 0, 0, time.UTC) }
+
+	t.Run("snooze creates the Snoozed folder and wakes on time", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9), imap.FlagSeen)
+			deliverAt(t, s, "INBOX", "Newer mail", before(10))
+		})
+		if _, ok := a.folders["Snoozed"]; ok {
+			t.Fatal("the account starts with a Snoozed folder; this test needs it missing")
+		}
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		wakeAt := a.f.ti.Clock.Now().Add(time.Hour).Truncate(time.Second)
+
+		got := a.snooze(t, map[string]any{"conversation_ids": []string{lunch.ThreadID}, "folder_id": a.folders["INBOX"].ID}, wakeAt)
+		if !slices.Equal(got.MessageIDs, []string{lunch.ID}) {
+			t.Fatalf("snoozed = %v, want [%s]", got.MessageIDs, lunch.ID)
+		}
+		// Outpost made the folder and gave it the Snoozed role.
+		folders := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)
+		snoozed, ok := folders["Snoozed"]
+		if !ok || snoozed.Role != mail.RoleSnoozed {
+			t.Fatalf("folders = %v, want a Snoozed folder with the snoozed role", folders)
+		}
+		if _, ok := a.local(t, "INBOX")["Lunch plans"]; ok {
+			t.Fatal("snoozed mail still in the local Inbox")
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		if got := serverSubjects(t, a.server, "Snoozed"); !slices.Equal(got, []string{"Lunch plans"}) {
+			t.Fatalf("server Snoozed = %v, want [Lunch plans]", got)
+		}
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Newer mail"}) {
+			t.Fatalf("server INBOX = %v, want [Newer mail]", got)
+		}
+
+		// The Snoozed view lists it with its wake time, and the count agrees.
+		view := a.snoozedView(t)
+		if len(view) != 1 || view[0].Subject != "Lunch plans" {
+			t.Fatalf("Snoozed view = %v, want Lunch plans", view)
+		}
+		if until, _ := time.Parse(time.RFC3339, view[0].SnoozedUntil); !until.Equal(wakeAt) {
+			t.Fatalf("snoozed_until = %q, want %s", view[0].SnoozedUntil, wakeAt)
+		}
+		if c := a.snoozeCounts(t); c.ConversationCount != 1 || c.MessageCount != 1 {
+			t.Fatalf("counts = %+v, want 1 conversation and 1 message", c)
+		}
+
+		// The Instance clock reaches the wake time with no tab open.
+		a.f.ti.Clock.Advance(time.Hour + time.Minute)
+		a.stream.waitJob(t, "", mail.KindWakeSnooze, "succeeded")
+		inbox := a.local(t, "INBOX")
+		woke, ok := inbox["Lunch plans"]
+		if !ok || woke.ID != lunch.ID {
+			t.Fatalf("local INBOX = %v, want Lunch plans back under ID %s", inbox, lunch.ID)
+		}
+		if woke.IsRead || woke.ResurfacedAt == "" {
+			t.Fatalf("woken mail read=%v resurfaced_at=%q, want unread and stamped", woke.IsRead, woke.ResurfacedAt)
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Lunch plans", "Newer mail"}) {
+			t.Fatalf("server INBOX = %v, want both", got)
+		}
+		if stored, _ := serverMessage(t, a.server, "INBOX", "Lunch plans"); slices.Contains(stored.Flags, imap.FlagSeen) {
+			t.Fatalf("server flags = %v, want it unread", stored.Flags)
+		}
+		// It sorts above mail that arrived after it.
+		page := listMailMessagesHTTP(t, a.f, a.f.aliceCookie, "folder_id="+a.folders["INBOX"].ID)
+		if len(page.Items) != 2 || page.Items[0].Subject != "Lunch plans" {
+			t.Fatalf("INBOX order = %v, want Lunch plans first", page.Items)
+		}
+		convs := listMailConversationsHTTP(t, a.f, a.f.aliceCookie, "folder_id="+a.folders["INBOX"].ID).Items
+		if len(convs) != 2 || convs[0].Subject != "Lunch plans" {
+			t.Fatalf("INBOX conversations = %v, want Lunch plans first", convs)
+		}
+		if c := a.snoozeCounts(t); c.ConversationCount != 0 || c.MessageCount != 0 {
+			t.Fatalf("counts after wake = %+v, want none", c)
+		}
+		// A sync afterwards keeps it unread and at the top.
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		page = listMailMessagesHTTP(t, a.f, a.f.aliceCookie, "folder_id="+a.folders["INBOX"].ID)
+		if len(page.Items) != 2 || page.Items[0].ID != lunch.ID || page.Items[0].IsRead {
+			t.Fatalf("INBOX after sync = %v, want Lunch plans first and unread", page.Items)
+		}
+	})
+
+	t.Run("a reply wakes the conversation early", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		a.snooze(t, map[string]any{"conversation_ids": []string{lunch.ThreadID}, "view": "all_inboxes"}, a.f.ti.Clock.Now().Add(72*time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		deliverReply(t, a.server, "INBOX", "Re: Lunch plans", "Lunch plans")
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		// The sync queues the wake, which may finish before the sync's own
+		// event arrives, so wait on the jobs table rather than the stream.
+		waitForDueSnoozeJobs(t, a.f)
+
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Lunch plans", "Re: Lunch plans"}) {
+			t.Fatalf("server INBOX = %v, want the conversation back", got)
+		}
+		if got := serverSubjects(t, a.server, "Snoozed"); len(got) != 0 {
+			t.Fatalf("server Snoozed = %v, want empty", got)
+		}
+		if c := a.snoozeCounts(t); c.ConversationCount != 0 {
+			t.Fatalf("counts = %+v, want none", c)
+		}
+		if got := a.wakeJobs(t); !slices.Equal(got, []string{"cancelled", "succeeded"}) {
+			t.Fatalf("wake jobs = %v, want the scheduled one cancelled and the early one done", got)
+		}
+	})
+
+	t.Run("change the time, then unsnooze now", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9), imap.FlagSeen)
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		a.snooze(t, map[string]any{"message_ids": []string{lunch.ID}}, a.f.ti.Clock.Now().Add(2*time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		later := a.f.ti.Clock.Now().Add(5 * time.Hour).Truncate(time.Second)
+		a.snooze(t, map[string]any{"conversation_ids": []string{lunch.ThreadID}, "view": "snoozed"}, later)
+		view := a.snoozedView(t)
+		if until, _ := time.Parse(time.RFC3339, view[0].SnoozedUntil); len(view) != 1 || !until.Equal(later) {
+			t.Fatalf("Snoozed view = %v, want one conversation until %s", view, later)
+		}
+		if got := a.wakeJobs(t); !slices.Equal(got, []string{"cancelled", "queued"}) {
+			t.Fatalf("wake jobs = %v, want the first cancelled and the new one queued", got)
+		}
+
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailSnoozeWakePath, map[string]any{
+			"conversation_ids": []string{lunch.ThreadID},
+		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusOK, "")
+		back, ok := a.local(t, "INBOX")["Lunch plans"]
+		if !ok || back.ID != lunch.ID || !back.IsRead || back.ResurfacedAt == "" {
+			t.Fatalf("local INBOX = %v, want Lunch plans back, still read, and stamped", a.local(t, "INBOX"))
+		}
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+		if got := serverSubjects(t, a.server, "INBOX"); !slices.Equal(got, []string{"Lunch plans"}) {
+			t.Fatalf("server INBOX = %v, want Lunch plans", got)
+		}
+		if got := a.wakeJobs(t); !slices.Equal(got, []string{"cancelled", "cancelled"}) {
+			t.Fatalf("wake jobs = %v, want both cancelled", got)
+		}
+		if c := a.snoozeCounts(t); c.ConversationCount != 0 {
+			t.Fatalf("counts = %+v, want none", c)
+		}
+	})
+
+	t.Run("mail moved out of Snoozed elsewhere stays where it is", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		a.snooze(t, map[string]any{"message_ids": []string{lunch.ID}}, a.f.ti.Clock.Now().Add(time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// Another client files it in Projects before it wakes.
+		stored, _ := serverMessage(t, a.server, "Snoozed", "Lunch plans")
+		if _, err := a.server.Move("Snoozed", "Projects", stored.UID); err != nil {
+			t.Fatal(err)
+		}
+		triggerMailSyncAndWaitSSE(t, a.f, a.stream, a.f.aliceCookie, a.acct.ID, "succeeded")
+		a.f.ti.Clock.Advance(2 * time.Hour)
+		a.stream.waitJob(t, "", mail.KindWakeSnooze, "succeeded")
+
+		if got := serverSubjects(t, a.server, "Projects"); !slices.Equal(got, []string{"Lunch plans"}) {
+			t.Fatalf("server Projects = %v, want Lunch plans left there", got)
+		}
+		if got := serverSubjects(t, a.server, "INBOX"); len(got) != 0 {
+			t.Fatalf("server INBOX = %v, want empty", got)
+		}
+		if _, ok := a.local(t, "Projects")["Lunch plans"]; !ok {
+			t.Fatalf("local Projects = %v, want Lunch plans", a.local(t, "Projects"))
+		}
+	})
+
+	t.Run("a wake time in the past is refused", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+		})
+		lunch := a.local(t, "INBOX")["Lunch plans"]
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailSnoozesPath, map[string]any{
+			"message_ids": []string{lunch.ID},
+			"wake_at":     a.f.ti.Clock.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
+		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "mail_snooze_time_passed")
+	})
+}
+
+// snoozeSchemaForOlderSync gives a database from before the mail_snoozes
+// migration what today's sync reads, for upgrade tests that sync on the older
+// schema first. The returned func takes it away again before the upgrade adds
+// it for real.
+func snoozeSchemaForOlderSync(exec func(stmt string)) (undo func()) {
+	exec(`CREATE TABLE mail_snoozes (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
+		mail_account_id TEXT NOT NULL, thread_id TEXT NOT NULL, wake_at TEXT NOT NULL,
+		created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`)
+	exec(`ALTER TABLE mail_messages ADD COLUMN resurfaced_at TEXT NOT NULL DEFAULT ''`)
+	exec(`ALTER TABLE mail_messages ADD COLUMN sort_at TEXT NOT NULL DEFAULT ''`)
+	return func() {
+		exec(`ALTER TABLE mail_messages DROP COLUMN sort_at`)
+		exec(`ALTER TABLE mail_messages DROP COLUMN resurfaced_at`)
+		exec(`DROP TABLE mail_snoozes`)
+	}
+}

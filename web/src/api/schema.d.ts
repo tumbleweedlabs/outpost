@@ -2286,6 +2286,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/snoozes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Snooze mail conversations until a set time, or change when snoozed ones come back */
+        post: operations["snoozeMail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/snoozes/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Count the snoozed mail the Snoozed view lists */
+        get: operations["getMailSnoozeCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/snoozes/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bring snoozed mail conversations back to the Inbox now */
+        post: operations["wakeSnoozedMail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -5019,10 +5070,16 @@ export interface components {
             is_flagged: boolean;
             is_read: boolean;
             received_at: string;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
             thread_id: string;
@@ -5050,8 +5107,14 @@ export interface components {
             message_count: number;
             /** @description Distinct senders, oldest first, at most four. */
             participants: components["schemas"]["MailAddress"][] | null;
+            /** @description When the conversation last came back from Snooze. */
+            resurfaced_at?: string;
             /** @description Preview of the newest message in the folder or view. */
             snippet: string;
+            /** @description When the conversation comes back to the Inbox, while it is snoozed. */
+            snoozed_until?: string;
+            /** @description Where the conversation sorts, newest first: latest_at, or when it came back from Snooze if that is later. */
+            sort_at: string;
             /** @description Subject of the conversation's first message. */
             subject: string;
             /** Format: int64 */
@@ -5298,10 +5361,16 @@ export interface components {
             received_at: string;
             references: string[] | null;
             reply_to: components["schemas"]["MailAddress"][] | null;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             text_body: string;
             /** @description Conversation (thr_...) the message belongs to. */
@@ -5359,10 +5428,16 @@ export interface components {
             is_flagged: boolean;
             is_read: boolean;
             received_at: string;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             /** @description Conversation (thr_...) the message belongs to. */
             thread_id: string;
@@ -5487,10 +5562,16 @@ export interface components {
             is_flagged: boolean;
             is_read: boolean;
             received_at: string;
+            /** @description When the message last came back from Snooze. */
+            resurfaced_at?: string;
             sent_at?: string;
             /** Format: int64 */
             size_bytes: number;
             snippet: string;
+            /** @description When its snoozed conversation comes back to the Inbox. Set on messages in a Snoozed folder. */
+            snoozed_until?: string;
+            /** @description Where the message sorts in lists, newest first: received_at, or resurfaced_at when that is later. */
+            sort_at: string;
             subject: string;
             subject_highlight: components["schemas"]["HighlightedText"];
             /** @description Conversation (thr_...) the message belongs to. */
@@ -5511,6 +5592,48 @@ export interface components {
              * @description Total matching messages in the authenticated Workspace.
              */
             total_count: number;
+        };
+        MailSnoozeCounts: {
+            /**
+             * Format: int64
+             * @description Snoozed conversations, as the Snoozed view lists them with conversations on.
+             */
+            conversation_count: number;
+            /**
+             * Format: int64
+             * @description Snoozed messages, as the Snoozed view lists them with conversations off.
+             */
+            message_count: number;
+        };
+        MailSnoozeRequest: {
+            /** @description Conversations to snooze (thr_...). Only their messages in folder_id or view move. */
+            conversation_ids?: string[] | null;
+            /** @description The folder the User is looking at (mfl_...), which scopes conversation_ids. */
+            folder_id?: string;
+            /** @description Messages to snooze (msg_...). Each one's whole conversation wakes together. */
+            message_ids?: string[] | null;
+            /**
+             * @description The unified view the User is looking at when folder_id is empty, which scopes conversation_ids.
+             * @enum {string}
+             */
+            view?: "all_inboxes" | "flagged" | "drafts" | "sent" | "all_mail" | "snoozed";
+            /**
+             * Format: date-time
+             * @description When the conversations come back to the Inbox. Must be in the future. Snoozed mail takes the new time.
+             */
+            wake_at: string;
+        };
+        MailSnoozeResult: {
+            /** @description Every stored message (msg_...) now snoozed, moved or with a changed wake time. */
+            message_ids: string[] | null;
+            /** @description When the conversations come back to the Inbox. */
+            wake_at?: string;
+        };
+        MailUnsnoozeRequest: {
+            /** @description Snoozed conversations (thr_...). */
+            conversation_ids?: string[] | null;
+            /** @description Snoozed messages (msg_...); each one's conversation comes back. */
+            message_ids?: string[] | null;
         };
         MasterKeyBackupOutputBody: {
             auto_generated: boolean;
@@ -22671,6 +22794,347 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailRemoteSearchResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    snoozeMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailSnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSnoozeResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailSnoozeCounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSnoozeCounts"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    wakeSnoozedMail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailUnsnoozeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailMessageActionResult"];
                 };
             };
             /** @description Bad Request */

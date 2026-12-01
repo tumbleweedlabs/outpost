@@ -839,9 +839,16 @@ func (s *Service) commitMessageBatch(
 			return err
 		}
 		isDrafts := folder.Role == RoleDrafts
+		moving, err := pendingMoveSourcesTx(ctx, q, workspaceID)
+		if err != nil {
+			return err
+		}
 
 		stored := make([]string, 0, len(batch))
 		for _, m := range batch {
+			if moving[pendingMoveSource{folderID, int64(m.uidValidity), int64(m.uid)}] {
+				continue // On its way out; the job settles where it lands.
+			}
 			// One sent message, two copies in Sent (the provider's and ours): keep the first.
 			dupID := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID)
 			if dupID != "" && !uidValidityChanged {
@@ -1030,6 +1037,9 @@ func (s *Service) commitMessageBatch(
 			stored = append(stored, row.ID)
 		}
 		if err := s.threadMessagesTx(ctx, q, workspaceID, accountID, stored); err != nil {
+			return err
+		}
+		if err := s.wakeEarlyTx(ctx, q, workspaceID, folder.Role, stored, nowStr); err != nil {
 			return err
 		}
 
