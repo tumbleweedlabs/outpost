@@ -7,9 +7,8 @@ import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
-import {
-  deleteDraft, isBlank, saveDraft, sendDraft, type ComposeFields, type DraftRef,
-} from './drafts';
+import { sendDraft, type ComposeFields, type DraftRef } from './drafts';
+import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
 import { QuotedOriginal } from './quoted-original';
 import { isValidRecipient, RecipientField } from './recipient-field';
@@ -47,68 +46,6 @@ const replyTitles: Record<ReplyKind, string> = { reply: 'Reply', reply_all: 'Rep
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
-}
-
-// The stored draft behind one open message. It lives outside the sheet so an
-// inline reply that moves to the docked sheet keeps writing the same draft.
-interface DraftKeeper {
-  ref: DraftRef | null;
-  savedFields: string;
-  // The fields the message opened with. A reply nobody touched is never
-  // stored, just like an empty new message.
-  openedWith: string;
-  queue: Promise<unknown>;
-}
-
-const keepers = new Map<number, DraftKeeper>();
-
-// useDraft keeps one stored draft in step with the sheet. Saves run one at a
-// time, a save with nothing new is skipped, and an untouched message is never
-// stored. The draft is saved at set moments (closing, minimizing, popping
-// out, opening another message, leaving the tab, sending); saving every few
-// seconds as the user types comes with drafts sync (#320).
-function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields) {
-  const [keeper] = useState(() => {
-    const existing = keepers.get(sessionKey);
-    if (existing) return existing;
-    const opened = JSON.stringify(initialFields);
-    const created: DraftKeeper = {
-      ref: initial ?? null,
-      savedFields: initial ? opened : '',
-      openedWith: opened,
-      queue: Promise.resolve(),
-    };
-    // Only the newest message needs its keeper; older ones are closed.
-    keepers.clear();
-    keepers.set(sessionKey, created);
-    return created;
-  });
-
-  const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
-    const run = async () => {
-      const snapshot = JSON.stringify(fields);
-      if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
-      const untouched = isBlank(fields) || snapshot === keeper.openedWith;
-      if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
-      const draft = await saveDraft(keeper.ref, fields);
-      keeper.ref = { id: draft.id, etag: draft.etag };
-      keeper.savedFields = snapshot;
-      return keeper.ref;
-    };
-    const next = keeper.queue.then(run, run);
-    keeper.queue = next.catch(() => undefined);
-    return next;
-  }, [keeper]);
-
-  const discard = useCallback(async () => {
-    await keeper.queue;
-    if (keeper.ref) await deleteDraft(keeper.ref);
-    keeper.ref = null;
-  }, [keeper]);
-
-  const currentRef = useCallback(() => keeper.ref, [keeper]);
-
-  return useMemo(() => ({ save, discard, currentRef }), [save, discard, currentRef]);
 }
 
 type Status = { text: string; error?: boolean } | null;
@@ -171,6 +108,7 @@ export function ComposeSheet({
   const latest = useRef(current);
   latest.current = current;
   const draft = useDraft(session.key, session.seed.draft, fields);
+  useAutosave(current, draft.autosave);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
   // sending again.
@@ -225,7 +163,7 @@ export function ComposeSheet({
   }, []);
 
   const send = useCallback(async () => {
-    if (sendingNow.current) return;
+    if (sendingNow.current || draft.state.kind === 'conflict') return;
     const message = latest.current;
     const recipients = [...message.to, ...message.cc, ...message.bcc];
     const invalid = recipients.find((entry) => !isValidRecipient(entry));
@@ -437,6 +375,22 @@ export function ComposeSheet({
           onChange={(event) => update({ subject: event.target.value })} />
       </div>
       <span id={bodyLabelID} className="sr-only">Message</span>
+      {draft.state.kind === 'conflict' && (
+        <SaveConflict gone={draft.state.gone}
+          onKeepMine={() => void draft.keepMine(latest.current).then(() => {
+            closeFailed.current = false;
+            setStatus(null);
+          }, (error) => setStatus({ text: errorText(error), error: true }))}
+          onLoadTheirs={() => void draft.loadTheirs().then((theirs) => {
+            if (!theirs) return;
+            setFields(theirs);
+            setShowCc(theirs.cc.length > 0);
+            setShowBcc(theirs.bcc.length > 0);
+            setEditorKey((k) => k + 1);
+            closeFailed.current = false;
+            setStatus(null);
+          }, (error) => setStatus({ text: errorText(error), error: true }))} />
+      )}
       <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
         autoFocus={replyKind !== undefined && fields.to.length > 0}
         onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
@@ -445,10 +399,12 @@ export function ComposeSheet({
           onRemove={() => update({ quoteHTML: '' })} />
       )}
       <footer className="compose-footer">
-        <button type="button" className="primary-button" disabled={!account || busy} onClick={() => void send()}>
+        <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
         </button>
-        <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>{status?.text}</span>
+        <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
+          {status?.text ?? <SaveStatus state={draft.state} />}
+        </span>
         <button type="button" className="icon-button" aria-label="Discard draft" title="Discard draft"
           disabled={busy} onClick={() => void discard()}>
           <Trash2 size={15} aria-hidden="true" />

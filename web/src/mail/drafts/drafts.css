@@ -1,0 +1,57 @@
+@reference "../../styles.css";
+
+@layer components.mail {
+  /* The Drafts view fills the work surface in place of the list and reader. */
+  .drafts-pane {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  .drafts-scroll {
+    @apply flex-1 overflow-y-auto;
+    overscroll-behavior: contain;
+  }
+
+  .drafts-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .drafts-row { border-block-end: 1px solid var(--border-hairline); }
+
+  .drafts-row-button {
+    @apply grid w-full gap-0.5 px-3.5 py-2.5 text-start;
+    background: none;
+    border: 0;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .drafts-row-button:hover { background: var(--bg-hover); }
+
+  .drafts-row-top { @apply flex min-w-0 items-center gap-2; }
+
+  .drafts-row-to {
+    @apply min-w-0 flex-1 truncate text-sm;
+    color: var(--text-secondary);
+  }
+
+  .drafts-row-date {
+    @apply shrink-0 text-xs;
+    color: var(--text-muted);
+  }
+
+  .drafts-row-subject {
+    @apply truncate text-sm font-semibold;
+    color: var(--text-primary);
+  }
+
+  .drafts-row-snippet {
+    @apply flex items-center gap-1.5 truncate text-xs;
+    color: var(--text-secondary);
+  }
+
+  .drafts-row-snippet[data-error] { color: var(--status-err); }
+
+  .drafts-more { @apply m-3; }
+}
