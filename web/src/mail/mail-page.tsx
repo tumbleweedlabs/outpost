@@ -739,13 +739,15 @@ export function MailPage({ userID }: { userID: string }) {
         )}
       </div>
 
-      <MailSourceDialog
-        userID={userID}
-        messageID={activeMessage?.id ?? null}
-        subject={activeMessage?.subject ?? ''}
-        open={sourceOpen && !grouping}
-        onClose={() => setSourceOpen(false)}
-      />
+      {!grouping && (
+        <MailSourceDialog
+          userID={userID}
+          messageID={activeMessage?.id ?? null}
+          subject={activeMessage?.subject ?? ''}
+          open={sourceOpen}
+          onClose={() => setSourceOpen(false)}
+        />
+      )}
     </PillarLayout>
   );
 }
