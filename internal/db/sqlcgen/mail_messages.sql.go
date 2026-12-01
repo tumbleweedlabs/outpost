@@ -85,7 +85,7 @@ func (q *Queries) FindMailMessageIDByMatch(ctx context.Context, arg FindMailMess
 
 const getMailAccountForSync = `-- name: GetMailAccountForSync :one
 SELECT
-    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256,
+    m.id, m.workspace_id, m.name, m.email, m.color, m.provider, m.protocol, m.auth_kind, m.imap_host, m.imap_port, m.imap_security, m.imap_username, m.smtp_host, m.smtp_port, m.smtp_security, m.smtp_username, m.credential_cipher, m.state, m.last_error, m.last_synced_at, m.version, m.created_at, m.updated_at, m.saves_sent_mail, m.tls_pinned_cert_pem, m.tls_pinned_cert_sha256, m.local_copy_window,
     u.id AS user_id,
     u.status AS user_status,
     CAST(coalesce(s.poll_interval_minutes, 15) AS INTEGER) AS poll_interval_minutes,
@@ -130,6 +130,7 @@ type GetMailAccountForSyncRow struct {
 	SavesSentMail       bool           `json:"saves_sent_mail"`
 	TlsPinnedCertPem    string         `json:"tls_pinned_cert_pem"`
 	TlsPinnedCertSha256 string         `json:"tls_pinned_cert_sha256"`
+	LocalCopyWindow     string         `json:"local_copy_window"`
 	UserID              string         `json:"user_id"`
 	UserStatus          string         `json:"user_status"`
 	PollIntervalMinutes int64          `json:"poll_interval_minutes"`
@@ -167,6 +168,7 @@ func (q *Queries) GetMailAccountForSync(ctx context.Context, arg GetMailAccountF
 		&i.SavesSentMail,
 		&i.TlsPinnedCertPem,
 		&i.TlsPinnedCertSha256,
+		&i.LocalCopyWindow,
 		&i.UserID,
 		&i.UserStatus,
 		&i.PollIntervalMinutes,
@@ -873,6 +875,8 @@ INSERT INTO mail_blobs (
     ?5, ?6, ?7
 )
 ON CONFLICT(workspace_id, sha256) DO UPDATE SET
+    -- A pinned blob stays pinned when an IMAP copy of the same bytes arrives.
+    pinned = max(mail_blobs.pinned, excluded.pinned),
     last_accessed_at = excluded.last_accessed_at
 `
 
@@ -1019,14 +1023,15 @@ ON CONFLICT(folder_id, uidvalidity, uid) DO UPDATE SET
     is_flagged = excluded.is_flagged,
     is_answered = excluded.is_answered,
     is_draft = excluded.is_draft,
-    has_attachments = excluded.has_attachments,
+    -- A copy that carries headers only keeps the body already stored.
+    has_attachments = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.has_attachments ELSE mail_messages.has_attachments END,
     body_structure_json = excluded.body_structure_json,
-    attachments_json = excluded.attachments_json,
-    snippet = excluded.snippet,
-    text_body = excluded.text_body,
-    has_html = excluded.has_html,
-    raw_blob_sha256 = excluded.raw_blob_sha256,
-    body_fetched = excluded.body_fetched,
+    attachments_json = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.attachments_json ELSE mail_messages.attachments_json END,
+    snippet = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.snippet ELSE mail_messages.snippet END,
+    text_body = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.text_body ELSE mail_messages.text_body END,
+    has_html = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.has_html ELSE mail_messages.has_html END,
+    raw_blob_sha256 = CASE WHEN excluded.body_fetched = 1 OR mail_messages.body_fetched = 0 THEN excluded.raw_blob_sha256 ELSE mail_messages.raw_blob_sha256 END,
+    body_fetched = max(excluded.body_fetched, mail_messages.body_fetched),
     version = version + 1,
     updated_at = excluded.updated_at
 RETURNING id, workspace_id, mail_account_id, folder_id, uidvalidity, uid, thread_id, message_id_header, in_reply_to, references_json, subject, from_name, from_address, from_json, to_json, cc_json, bcc_json, reply_to_json, sent_at, received_at, size_bytes, flags_json, is_read, is_flagged, is_answered, is_draft, has_attachments, body_structure_json, attachments_json, snippet, text_body, has_html, raw_blob_sha256, body_fetched, version, created_at, updated_at

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -245,4 +246,73 @@ func isLowerHexSHA256(s string) bool {
 		}
 	}
 	return true
+}
+
+// blobDigest is the lowercase hex SHA-256 a blob of raw is stored under.
+func blobDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// Open streams a cached blob's decompressed bytes without holding the whole
+// message in memory. The reader returns ErrBlobCorrupt at EOF when the bytes
+// do not hash to sha256Hex, and stops with ErrBlobCorrupt past the size cap.
+func (b *BlobStore) Open(workspaceID, sha256Hex string) (io.ReadCloser, error) {
+	target, err := b.Path(workspaceID, sha256Hex)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrBlobNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("mail: open blob: %w", err)
+	}
+	dec, err := zstd.NewReader(f, zstd.WithDecoderMaxMemory(maxBlobDecompressedBytes), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("%w: %v", ErrBlobCorrupt, err)
+	}
+	return &verifiedBlobReader{file: f, dec: dec, hash: sha256.New(), want: sha256Hex}, nil
+}
+
+type verifiedBlobReader struct {
+	file *os.File
+	dec  *zstd.Decoder
+	hash hash.Hash
+	want string
+	read int64
+	err  error
+}
+
+func (r *verifiedBlobReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.dec.Read(p)
+	r.read += int64(n)
+	r.hash.Write(p[:n])
+	if r.read > maxBlobDecompressedBytes {
+		r.err = fmt.Errorf("%w: decompressed blob exceeds size limit", ErrBlobCorrupt)
+		return n, r.err
+	}
+	if errors.Is(err, io.EOF) {
+		if hex.EncodeToString(r.hash.Sum(nil)) != r.want {
+			r.err = fmt.Errorf("%w: sha256 mismatch", ErrBlobCorrupt)
+			return n, r.err
+		}
+		r.err = io.EOF
+		return n, io.EOF
+	}
+	if err != nil {
+		r.err = fmt.Errorf("%w: %v", ErrBlobCorrupt, err)
+		return n, r.err
+	}
+	return n, nil
+}
+
+func (r *verifiedBlobReader) Close() error {
+	r.dec.Close()
+	return r.file.Close()
 }

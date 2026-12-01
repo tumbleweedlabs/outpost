@@ -3,7 +3,6 @@ package mail
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail/imageproxy"
 	"github.com/tumbleweedlabs/outpost/internal/mail/mailhtml"
 )
@@ -195,31 +193,30 @@ func (s *Service) messageRaw(ctx context.Context, workspaceID, messageID string)
 // messageRow loads a message and its stored raw source, scoped to the
 // Workspace.
 func (s *Service) messageRow(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, []byte, error) {
-	if !id.IsValid(id.PrefixMessage, messageID) {
-		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
-	}
-	row, err := s.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
-		WorkspaceID: workspaceID,
-		ID:          messageID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
-	}
+	// EnsureMessageBody downloads the body when it is older than the
+	// local-copy window or was evicted from the cache.
+	row, err := s.EnsureMessageBody(ctx, workspaceID, messageID)
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
-	}
-	if row.RawBlobSha256 == "" {
-		return sqlcgen.MailMessage{}, nil, ErrBlobNotFound
 	}
 	bs, err := s.BlobStore()
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}
+	release := s.holdBlob(workspaceID, row.RawBlobSha256)
+	defer release()
 	raw, err := bs.Get(workspaceID, row.RawBlobSha256)
+	if errors.Is(err, ErrBlobNotFound) {
+		// Evicted between the check and the hold; download it again.
+		if row, err = s.EnsureMessageBody(ctx, workspaceID, messageID); err != nil {
+			return sqlcgen.MailMessage{}, nil, err
+		}
+		raw, err = bs.Get(workspaceID, row.RawBlobSha256)
+	}
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}
-	// Best-effort LRU touch, as GetMessageSource does.
+	// Best-effort LRU touch, so eviction keeps recently read messages.
 	_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
 		LastAccessedAt: db.FormatTime(s.clock.Now().UTC()),
 		WorkspaceID:    workspaceID,

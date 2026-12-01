@@ -351,6 +351,7 @@ type stagedMessage struct {
 	uidValidity     int64
 	blob            BlobMeta
 	bodyFetched     bool
+	release         func() // lets eviction see the blob once committed
 	parsed          ParsedMIME
 	flags           []string
 	isRead          bool
@@ -452,7 +453,8 @@ func (s *Service) syncAccountMailbox(
 		batchUIDs := uidsToFetch[start:end]
 
 		_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))
-		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs)
+		cutoff := localCopyCutoff(acct.LocalCopyWindow, s.clock.Now().UTC())
+		staged, err := s.fetchMessageBatch(client, bs, acct.WorkspaceID, uidValidity, batchUIDs, cutoff)
 		if err != nil {
 			return res, err
 		}
@@ -535,19 +537,35 @@ func (s *Service) syncAccountMailbox(
 	return res, nil
 }
 
+// fetchMessageBatch downloads a batch of new messages in two passes. The
+// first fetches flags, envelope, structure and headers for every message.
+// The second fetches the full body (BODY.PEEK[], so \Seen is unchanged) only
+// for messages received on or after cutoff, the account's local-copy window;
+// a zero cutoff means every message. Older messages are stored with their
+// headers and download their body when opened. Bodies stay held against
+// eviction until commitMessageBatch has registered them.
 func (s *Service) fetchMessageBatch(
 	client *imapclient.Client,
 	bs *BlobStore,
 	workspaceID string,
 	uidValidity int64,
 	uids []imap.UID,
+	cutoff time.Time,
 ) ([]stagedMessage, error) {
 	var uidSet imap.UIDSet
 	for _, u := range uids {
 		uidSet.AddNum(u)
 	}
 
-	bodySection := &imap.FetchItemBodySection{Peek: true}
+	type fetchedMeta struct {
+		uid          imap.UID
+		flags        []imap.Flag
+		env          *imap.Envelope
+		internalDate time.Time
+		rfc822Size   int64
+		bodyStruct   imap.BodyStructure
+		header       []byte
+	}
 	fetchCmd := client.Fetch(uidSet, &imap.FetchOptions{
 		UID:           true,
 		Flags:         true,
@@ -555,25 +573,15 @@ func (s *Service) fetchMessageBatch(
 		InternalDate:  true,
 		RFC822Size:    true,
 		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-		BodySection:   []*imap.FetchItemBodySection{bodySection},
+		BodySection:   []*imap.FetchItemBodySection{{Specifier: imap.PartSpecifierHeader, Peek: true}},
 	})
-
-	staged := make([]stagedMessage, 0, len(uids))
+	metas := make([]fetchedMeta, 0, len(uids))
 	for {
 		msg := fetchCmd.Next()
 		if msg == nil {
 			break
 		}
-		var (
-			uid          imap.UID
-			flags        []imap.Flag
-			env          *imap.Envelope
-			internalDate time.Time
-			rfc822Size   int64
-			bodyStruct   imap.BodyStructure
-			rawBytes     []byte
-			oversized    bool
-		)
+		var m fetchedMeta
 		for {
 			item := msg.Next()
 			if item == nil {
@@ -581,85 +589,125 @@ func (s *Service) fetchMessageBatch(
 			}
 			switch data := item.(type) {
 			case imapclient.FetchItemDataUID:
-				uid = data.UID
+				m.uid = data.UID
 			case imapclient.FetchItemDataFlags:
-				flags = data.Flags
+				m.flags = data.Flags
 			case imapclient.FetchItemDataEnvelope:
-				env = data.Envelope
+				m.env = data.Envelope
 			case imapclient.FetchItemDataInternalDate:
-				internalDate = data.Time
+				m.internalDate = data.Time
 			case imapclient.FetchItemDataRFC822Size:
-				rfc822Size = data.Size
+				m.rfc822Size = data.Size
 			case imapclient.FetchItemDataBodyStructure:
-				bodyStruct = data.BodyStructure
+				m.bodyStruct = data.BodyStructure
 			case imapclient.FetchItemDataBodySection:
 				if data.Literal != nil {
-					b, err := io.ReadAll(io.LimitReader(data.Literal, maxBlobDecompressedBytes+1))
+					b, err := io.ReadAll(io.LimitReader(data.Literal, maxMIMEPartBytes+1))
 					if err != nil {
 						_ = fetchCmd.Close()
-						return nil, fmt.Errorf("read fetched message body uid %d: %w", uid, err)
+						return nil, fmt.Errorf("read fetched message header uid %d: %w", m.uid, err)
 					}
-					if len(b) > maxBlobDecompressedBytes {
-						oversized = true
-						// Drain the rest of the literal so the IMAP stream stays framed.
-						_, _ = io.Copy(io.Discard, data.Literal)
-					} else {
-						rawBytes = b
+					// Drain anything past the cap so the IMAP stream stays framed.
+					_, _ = io.Copy(io.Discard, data.Literal)
+					if len(b) <= maxMIMEPartBytes {
+						m.header = b
 					}
 				}
 			}
 		}
-		if uid == 0 {
-			continue
+		if m.uid != 0 {
+			metas = append(metas, m)
 		}
+	}
+	if err := fetchCmd.Close(); err != nil {
+		return nil, fmt.Errorf("imap fetch close: %w", err)
+	}
 
+	// Second pass: bodies inside the window.
+	type fetchedBlob struct {
+		meta    BlobMeta
+		parsed  ParsedMIME
+		release func()
+	}
+	bodies := map[imap.UID]fetchedBlob{}
+	releaseAll := func() {
+		for _, b := range bodies {
+			b.release()
+		}
+	}
+	var wantBody []imap.UID
+	for _, m := range metas {
+		if insideLocalCopyWindow(m.internalDate, cutoff) && m.rfc822Size <= maxBlobDecompressedBytes {
+			wantBody = append(wantBody, m.uid)
+		}
+	}
+	if len(wantBody) > 0 {
+		_, err := s.fetchBodies(client, wantBody, func(uid imap.UID, raw []byte) error {
+			meta, release, err := s.putHeldBlob(bs, workspaceID, raw)
+			if err != nil {
+				return err
+			}
+			if prev, ok := bodies[uid]; ok {
+				prev.release()
+			}
+			parsed, _ := ParseMIME(raw)
+			bodies[uid] = fetchedBlob{meta: meta, parsed: parsed, release: release}
+			return nil
+		})
+		if err != nil {
+			releaseAll()
+			return nil, err
+		}
+	}
+
+	staged := make([]stagedMessage, 0, len(metas))
+	for _, m := range metas {
 		var (
 			blobMeta    BlobMeta
 			parsed      ParsedMIME
 			bodyFetched bool
+			release     func()
 		)
-		if !oversized {
-			var err error
-			blobMeta, err = bs.Put(workspaceID, rawBytes)
-			if err != nil {
-				_ = fetchCmd.Close()
-				return nil, err
-			}
-			parsed, _ = ParseMIME(rawBytes)
-			bodyFetched = true
+		if b, ok := bodies[m.uid]; ok {
+			blobMeta, parsed, bodyFetched, release = b.meta, b.parsed, true, b.release
+		} else {
+			parsed, _ = ParseMIME(m.header)
+			parsed.TextBody, parsed.Snippet = "", ""
+			parsed.Attachments, parsed.HasHTML = headersOnlyParts(m.bodyStruct)
 		}
 
-		flagStrs, isRead, isFlagged, isAnswered, isDraft := flagFields(flags)
+		flagStrs, isRead, isFlagged, isAnswered, isDraft := flagFields(m.flags)
 
-		receivedTime := internalDate.UTC()
+		receivedTime := m.internalDate.UTC()
 		if receivedTime.IsZero() && !parsed.Date.IsZero() {
 			receivedTime = parsed.Date.UTC()
 		}
-		if receivedTime.IsZero() && env != nil && !env.Date.IsZero() {
-			receivedTime = env.Date.UTC()
+		if receivedTime.IsZero() && m.env != nil && !m.env.Date.IsZero() {
+			receivedTime = m.env.Date.UTC()
 		}
 		if receivedTime.IsZero() {
 			receivedTime = s.clock.Now().UTC()
 		}
 
 		sentTime := parsed.Date.UTC()
-		if sentTime.IsZero() && env != nil && !env.Date.IsZero() {
-			sentTime = env.Date.UTC()
+		if sentTime.IsZero() && m.env != nil && !m.env.Date.IsZero() {
+			sentTime = m.env.Date.UTC()
 		}
 		if sentTime.IsZero() {
 			sentTime = receivedTime
 		}
 
-		sizeBytes := rfc822Size
+		sizeBytes := m.rfc822Size
 		if sizeBytes <= 0 {
-			sizeBytes = int64(len(rawBytes))
+			sizeBytes = blobMeta.RawBytes
 		}
 
 		sm := stagedMessage{
-			uid:            int64(uid),
+			uid:            int64(m.uid),
 			uidValidity:    uidValidity,
 			blob:           blobMeta,
 			bodyFetched:    bodyFetched,
+			release:        release,
 			parsed:         parsed,
 			flags:          flagStrs,
 			isRead:         isRead,
@@ -669,9 +717,9 @@ func (s *Service) fetchMessageBatch(
 			receivedAt:     db.FormatTime(receivedTime),
 			sentAt:         sentTime.Format(time.RFC3339),
 			sizeBytes:      sizeBytes,
-			bodyStructJSON: encodeBodyStructure(bodyStruct),
+			bodyStructJSON: encodeBodyStructure(m.bodyStruct),
 		}
-		if env != nil {
+		if env := m.env; env != nil {
 			sm.envelopeFrom = convertIMAPAddresses(env.From)
 			sm.envelopeTo = convertIMAPAddresses(env.To)
 			sm.envelopeCc = convertIMAPAddresses(env.Cc)
@@ -685,10 +733,16 @@ func (s *Service) fetchMessageBatch(
 		}
 		staged = append(staged, sm)
 	}
-	if err := fetchCmd.Close(); err != nil {
-		return nil, fmt.Errorf("imap fetch close: %w", err)
-	}
 	return staged, nil
+}
+
+// releaseStaged lets eviction see the bodies a batch held.
+func releaseStaged(batch []stagedMessage) {
+	for _, m := range batch {
+		if m.release != nil {
+			m.release()
+		}
+	}
 }
 
 func (s *Service) commitMessageBatch(
@@ -700,6 +754,7 @@ func (s *Service) commitMessageBatch(
 	if len(batch) == 0 {
 		return nil
 	}
+	defer releaseStaged(batch)
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var batchChange wsync.Change
 	var changed bool
@@ -734,15 +789,30 @@ func (s *Service) commitMessageBatch(
 			inReplyTo := firstNonEmpty(m.parsed.InReplyTo, m.envelopeInReply)
 
 			var stableID string
-			if uidValidityChanged && msgIDHeader != "" && m.blob.SHA256 != "" {
-				foundID, findErr := q.FindMailMessageIDByMatch(ctx, sqlcgen.FindMailMessageIDByMatchParams{
-					WorkspaceID:     workspaceID,
-					MailAccountID:   accountID,
-					FolderID:        folderID,
-					MessageIDHeader: msgIDHeader,
-					RawBlobSha256:   m.blob.SHA256,
-					Uidvalidity:     m.uidValidity,
-				})
+			if uidValidityChanged && msgIDHeader != "" {
+				var foundID string
+				var findErr error
+				if m.blob.SHA256 != "" {
+					foundID, findErr = q.FindMailMessageIDByMatch(ctx, sqlcgen.FindMailMessageIDByMatchParams{
+						WorkspaceID:     workspaceID,
+						MailAccountID:   accountID,
+						FolderID:        folderID,
+						MessageIDHeader: msgIDHeader,
+						RawBlobSha256:   m.blob.SHA256,
+						Uidvalidity:     m.uidValidity,
+					})
+				} else {
+					// Headers only (outside the local-copy window): match on
+					// Message-ID and size instead of the body.
+					foundID, findErr = q.FindMailMessageIDByHeaderMatch(ctx, sqlcgen.FindMailMessageIDByHeaderMatchParams{
+						WorkspaceID:     workspaceID,
+						MailAccountID:   accountID,
+						FolderID:        folderID,
+						MessageIDHeader: msgIDHeader,
+						SizeBytes:       m.sizeBytes,
+						Uidvalidity:     m.uidValidity,
+					})
+				}
 				if findErr == nil && foundID != "" {
 					// Remove the old-UIDVALIDITY row in this transaction so the
 					// new (folder_id, uidvalidity, uid) row reuses the stable msg_ ID
@@ -790,7 +860,7 @@ func (s *Service) commitMessageBatch(
 				flags = []string{}
 			}
 
-			if _, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
+			stored, err := q.UpsertMailMessage(ctx, sqlcgen.UpsertMailMessageParams{
 				ID:                stableID,
 				WorkspaceID:       workspaceID,
 				MailAccountID:     accountID,
@@ -827,8 +897,14 @@ func (s *Service) commitMessageBatch(
 				BodyFetched:       boolToInt64(m.bodyFetched),
 				CreatedAt:         nowStr,
 				UpdatedAt:         nowStr,
-			}); err != nil {
+			})
+			if err != nil {
 				return err
+			}
+			if m.bodyFetched {
+				if err := s.onMessageBodyStoredTx(ctx, q, workspaceID, stored.ID, m.parsed); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -860,6 +936,8 @@ func (s *Service) commitMessageBatch(
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(batchChange)
 	}
+	releaseStaged(batch)
+	s.enforceCacheLimitLogged(ctx, workspaceID)
 	return nil
 }
 
