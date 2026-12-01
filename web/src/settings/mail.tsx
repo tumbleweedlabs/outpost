@@ -1,10 +1,755 @@
-export function MailSettings({ userID: _userID }: { userID: string }) {
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, CheckCircle2, Mail, Plus } from 'lucide-react';
+import { type CSSProperties, useId, useRef, useState } from 'react';
+import { ActionError, Field, submit, useAction, value } from '../account/controls';
+import { apiClient } from '../api/client';
+import { APIError, requireData } from '../api/result';
+import type { components } from '../api/schema';
+import { newIdempotencyKey } from '../notes/api';
+import './settings.css';
+
+type MailAccount = components['schemas']['MailAccountResource'];
+type SecurityMode = MailAccount['imap_security'];
+
+const mailAccountsPath = '/api/v1/mail/accounts' as const;
+const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
+
+export const mailAccountsKey = (userID: string) => ['mail', userID, 'accounts'];
+
+const accountColorPresets = [
+  { label: 'Blue', value: '#3b82f6' },
+  { label: 'Emerald', value: '#10b981' },
+  { label: 'Amber', value: '#f59e0b' },
+  { label: 'Rose', value: '#f43f5e' },
+  { label: 'Violet', value: '#8b5cf6' },
+  { label: 'Cyan', value: '#06b6d4' },
+];
+
+function securityLabel(mode: SecurityMode) {
+  switch (mode) {
+    case 'tls':
+      return 'TLS';
+    case 'starttls':
+      return 'STARTTLS';
+    case 'local_bridge':
+      return 'Local bridge (plain, loopback only)';
+  }
+}
+
+function defaultIMAPPort(mode: SecurityMode) {
+  switch (mode) {
+    case 'tls':
+      return '993';
+    case 'starttls':
+      return '143';
+    case 'local_bridge':
+      return '1143';
+  }
+}
+
+function defaultSMTPPort(mode: SecurityMode) {
+  switch (mode) {
+    case 'tls':
+      return '465';
+    case 'starttls':
+      return '587';
+    case 'local_bridge':
+      return '1025';
+  }
+}
+
+function swatchStyle(color: string): CSSProperties {
+  return { '--mail-account-color': color } as CSSProperties;
+}
+
+function plural(n: number, singular: string, many = singular + 's') {
+  return `${n} ${n === 1 ? singular : many}`;
+}
+
+export function useMailAccounts(userID: string) {
+  return useQuery({
+    queryKey: mailAccountsKey(userID),
+    queryFn: async ({ signal }) => {
+      let after: string | undefined;
+      const items: MailAccount[] = [];
+      do {
+        const page = requireData(
+          await apiClient.GET(mailAccountsPath, { signal, params: { query: { after } } }),
+        );
+        items.push(...(page.items ?? []));
+        after = page.next_cursor ?? undefined;
+      } while (after);
+      return items;
+    },
+  });
+}
+
+export function MailSettings({ userID }: { userID: string }) {
+  const accountsQuery = useMailAccounts(userID);
+  const [editingID, setEditingID] = useState<string | null>(null);
+  const [notice, setNotice] = useState('');
+
+  const accounts = accountsQuery.data ?? [];
+
   return (
-    <section className="settings-group" aria-labelledby="mail-settings-title" data-testid="mail-settings">
-      <h2 id="mail-settings-title">Mail</h2>
-      <p className="muted">
-        No Mail Accounts connected yet. Account setup, Sending Identities, and mail preferences will appear here.
-      </p>
+    <section className="settings-group mail-settings-section" aria-labelledby="mail-settings-title" data-testid="mail-settings">
+      <div className="mail-settings-header">
+        <h2 id="mail-settings-title">Mail</h2>
+        <p className="muted">
+          Connect IMAP and SMTP Mail Accounts to read and send mail in Outpost.
+        </p>
+      </div>
+
+      <p role="status" className="mail-settings-status">{notice}</p>
+
+      <div className="mail-accounts-block" aria-labelledby="mail-connected-heading">
+        <h3 id="mail-connected-heading">Connected accounts</h3>
+        {accountsQuery.isPending && <p role="status">Loading Mail Accounts…</p>}
+        {accountsQuery.isError && <p role="alert" className="inline-error">Could not load Mail Accounts.</p>}
+        {accountsQuery.isSuccess && accounts.length === 0 && (
+          <p className="muted">No Mail Accounts connected yet. Add one below to get started.</p>
+        )}
+        {accounts.length > 0 && (
+          <ul className="account-list mail-account-list" aria-label="Connected Mail Accounts">
+            {accounts.map((account) => (
+              <li key={account.id} className="account-list-item mail-account-card" data-testid={`mail-account-${account.id}`}>
+                <MailAccountCard
+                  userID={userID}
+                  account={account}
+                  editing={editingID === account.id}
+                  onEdit={() => {
+                    setNotice('');
+                    setEditingID(account.id);
+                  }}
+                  onCancel={() => setEditingID(null)}
+                  onSaved={(updated) => {
+                    setEditingID(null);
+                    setNotice(`Saved changes to ${updated.name}.`);
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <AddMailAccountForm
+        userID={userID}
+        onCreated={(created) => {
+          setNotice(`Added ${created.name} (${created.email}).`);
+        }}
+      />
     </section>
+  );
+}
+
+function MailAccountCard({
+  userID,
+  account,
+  editing,
+  onEdit,
+  onCancel,
+  onSaved,
+}: {
+  userID: string;
+  account: MailAccount;
+  editing: boolean;
+  onEdit: () => void;
+  onCancel: () => void;
+  onSaved: (updated: MailAccount) => void;
+}) {
+  const client = useQueryClient();
+  const action = useAction();
+  const [draftName, setDraftName] = useState(account.name);
+  const [draftColor, setDraftColor] = useState(account.color);
+  const formHeadingID = useId();
+  const colorID = useId();
+
+  return (
+    <article aria-label={account.name} className="mail-account-article">
+      <div className="account-row">
+        <div className="mail-account-identity">
+          <span className="mail-account-swatch" style={swatchStyle(account.color)} aria-hidden="true" />
+          <div className="mail-account-meta">
+            <strong>{account.name}</strong>
+            <span className="muted">{account.email}</span>
+          </div>
+        </div>
+        {!editing && (
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => {
+              setDraftName(account.name);
+              setDraftColor(account.color);
+              action.clearError();
+              onEdit();
+            }}
+          >
+            Rename &amp; color
+          </button>
+        )}
+      </div>
+
+      <dl className="mail-account-details">
+        <div>
+          <dt>Incoming (IMAP)</dt>
+          <dd>
+            <code>{account.imap_host}:{account.imap_port}</code> · {securityLabel(account.imap_security)}
+          </dd>
+        </div>
+        <div>
+          <dt>Outgoing (SMTP)</dt>
+          <dd>
+            {account.has_smtp && account.smtp_host ? (
+              <>
+                <code>{account.smtp_host}:{account.smtp_port}</code> · {securityLabel(account.smtp_security ?? 'tls')}
+              </>
+            ) : (
+              <span className="muted">Not configured (receive only)</span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Last synced</dt>
+          <dd>
+            {account.last_synced_at ? (
+              <time dateTime={account.last_synced_at}>{new Date(account.last_synced_at).toLocaleString()}</time>
+            ) : (
+              <span className="muted">Not synced yet</span>
+            )}
+          </dd>
+        </div>
+      </dl>
+
+      {account.last_error && (
+        <p className="mail-account-error">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{account.last_error}</span>
+        </p>
+      )}
+
+      {editing && (
+        <form
+          className="account-form mail-account-edit-form"
+          aria-labelledby={formHeadingID}
+          onSubmit={submit(() => {
+            const trimmed = draftName.trim();
+            if (!trimmed) return;
+            void action.run(async () => {
+              let updated: MailAccount;
+              try {
+                updated = requireData(
+                  await apiClient.PATCH('/api/v1/mail/accounts/{id}', {
+                    params: {
+                      path: { id: account.id },
+                      header: { 'If-Match': account.etag },
+                    },
+                    body: { name: trimmed, color: draftColor },
+                  }),
+                );
+              } catch (error) {
+                if (error instanceof APIError && error.status === 412) {
+                  await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+                }
+                throw error;
+              }
+              await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+              onSaved(updated);
+            });
+          })}
+        >
+          <h4 id={formHeadingID} className="sr-only">Edit {account.name}</h4>
+          <fieldset className="account-form" disabled={action.pending}>
+            <legend className="sr-only">Account display settings</legend>
+            <Field
+              label="Account name"
+              name="name"
+              required
+              maxLength={128}
+              value={draftName}
+              onChange={(e) => setDraftName(e.currentTarget.value)}
+            />
+            <div className="account-field">
+              <label htmlFor={colorID}>Account color</label>
+              <div className="mail-color-controls">
+                <input
+                  id={colorID}
+                  name="color"
+                  type="color"
+                  className="mail-color-input"
+                  value={draftColor}
+                  onChange={(e) => setDraftColor(e.currentTarget.value)}
+                />
+                <div className="mail-color-presets" role="group" aria-label="Preset colors">
+                  {accountColorPresets.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      className="mail-color-preset"
+                      style={swatchStyle(preset.value)}
+                      aria-label={preset.label}
+                      aria-pressed={draftColor.toLowerCase() === preset.value}
+                      onClick={() => setDraftColor(preset.value)}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+            <ActionError error={action.error} />
+            <div className="account-actions">
+              <button type="submit" className="primary-button" disabled={action.pending}>
+                {action.pending ? 'Saving…' : 'Save changes'}
+              </button>
+              <button type="button" className="secondary-button" disabled={action.pending} onClick={onCancel}>
+                Cancel
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      )}
+    </article>
+  );
+}
+
+function AddMailAccountForm({
+  userID,
+  onCreated,
+}: {
+  userID: string;
+  onCreated: (account: MailAccount) => void;
+}) {
+  const client = useQueryClient();
+  const action = useAction();
+  const formRef = useRef<HTMLFormElement>(null);
+  const retryKey = useRef<string | undefined>(undefined);
+
+  const [imapSecurity, setIMAPSecurity] = useState<SecurityMode>('tls');
+  const [imapPort, setIMAPPort] = useState('993');
+  const [imapPortTouched, setIMAPPortTouched] = useState(false);
+  const [smtpSecurity, setSMTPSecurity] = useState<SecurityMode>('tls');
+  const [smtpPort, setSMTPPort] = useState('465');
+  const [smtpPortTouched, setSMTPPortTouched] = useState(false);
+  const [color, setColor] = useState('#3b82f6');
+  const [showIMAPPassword, setShowIMAPPassword] = useState(false);
+  const [showSMTPPassword, setShowSMTPPassword] = useState(false);
+  const [testResult, setTestResult] = useState('');
+  const [testingNow, setTestingNow] = useState(false);
+
+  const colorID = useId();
+  const imapPassID = useId();
+  const smtpPassID = useId();
+
+  function selectIMAPSecurity(next: SecurityMode) {
+    setIMAPSecurity(next);
+    if (!imapPortTouched) {
+      setIMAPPort(defaultIMAPPort(next));
+    }
+    retryKey.current = undefined;
+    setTestResult('');
+    action.clearError();
+  }
+
+  function selectSMTPSecurity(next: SecurityMode) {
+    setSMTPSecurity(next);
+    if (!smtpPortTouched) {
+      setSMTPPort(defaultSMTPPort(next));
+    }
+    retryKey.current = undefined;
+    action.clearError();
+  }
+
+  return (
+    <form
+      ref={formRef}
+      className="account-form mail-add-form"
+      method="post"
+      action={mailAccountsPath}
+      aria-labelledby="mail-add-heading"
+      onChange={() => {
+        retryKey.current = undefined;
+        setTestResult('');
+        action.clearError();
+      }}
+      onSubmit={(event) => {
+        const testing = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test';
+        submit((data, form) => {
+          setTestResult('');
+          const imapHost = value(data, 'imap_host').trim();
+          const parsedIMAPPort = Number(value(data, 'imap_port'));
+          const imapUsername = value(data, 'imap_username').trim();
+          const imapPassword = value(data, 'imap_password');
+
+          if (testing) {
+            if (!imapHost || !Number.isInteger(parsedIMAPPort) || parsedIMAPPort < 1 || parsedIMAPPort > 65535 || !imapUsername || !imapPassword) {
+              void action.run(async () => {
+                throw new Error('Enter the IMAP host, port, username, and password before testing.');
+              });
+              return;
+            }
+            setTestingNow(true);
+            void action.run(async () => {
+              try {
+                const res = requireData(
+                  await apiClient.POST(mailAccountsTestPath, {
+                    body: {
+                      imap_host: imapHost,
+                      imap_port: parsedIMAPPort,
+                      imap_security: imapSecurity,
+                      imap_username: imapUsername,
+                      imap_password: imapPassword,
+                    },
+                  }),
+                );
+                setTestResult(
+                  `Connected to ${imapHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`,
+                );
+              } finally {
+                setTestingNow(false);
+              }
+            });
+            return;
+          }
+
+          const name = value(data, 'name').trim();
+          const email = value(data, 'email').trim();
+          const smtpHost = value(data, 'smtp_host').trim();
+          const parsedSMTPPort = Number(value(data, 'smtp_port'));
+          const smtpUsername = value(data, 'smtp_username').trim();
+          const smtpPassword = value(data, 'smtp_password');
+
+          void action.run(async () => {
+            const created = requireData(
+              await apiClient.POST(mailAccountsPath, {
+                params: {
+                  header: { 'Idempotency-Key': (retryKey.current ??= newIdempotencyKey()) },
+                },
+                body: {
+                  name,
+                  email,
+                  color,
+                  provider: 'generic',
+                  imap_host: imapHost,
+                  imap_port: parsedIMAPPort,
+                  imap_security: imapSecurity,
+                  imap_username: imapUsername,
+                  imap_password: imapPassword,
+                  ...(smtpHost
+                    ? {
+                        smtp_host: smtpHost,
+                        smtp_port: parsedSMTPPort || Number(defaultSMTPPort(smtpSecurity)),
+                        smtp_security: smtpSecurity,
+                        ...(smtpUsername ? { smtp_username: smtpUsername } : {}),
+                        ...(smtpPassword ? { smtp_password: smtpPassword } : {}),
+                      }
+                    : {}),
+                },
+              }),
+            );
+            retryKey.current = undefined;
+            form.reset();
+            setIMAPSecurity('tls');
+            setIMAPPort('993');
+            setIMAPPortTouched(false);
+            setSMTPSecurity('tls');
+            setSMTPPort('465');
+            setSMTPPortTouched(false);
+            setColor('#3b82f6');
+            setShowIMAPPassword(false);
+            setShowSMTPPassword(false);
+            setTestResult('');
+            await client.invalidateQueries({ queryKey: mailAccountsKey(userID) });
+            onCreated(created);
+          });
+        })(event);
+      }}
+    >
+      <h3 id="mail-add-heading" className="mail-add-heading">
+        <Plus size={16} aria-hidden="true" />
+        <span>Add a Generic IMAP/SMTP account</span>
+      </h3>
+
+      <fieldset className="mail-fieldset" disabled={action.pending}>
+        <legend>Account</legend>
+        <Field label="Account name" name="name" required maxLength={128} placeholder="Personal" autoComplete="off" />
+        <Field
+          label="Email address"
+          name="email"
+          type="email"
+          inputMode="email"
+          required
+          maxLength={320}
+          placeholder="alex@example.com"
+          autoComplete="email"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        <div className="account-field">
+          <label htmlFor={colorID}>Account color</label>
+          <div className="mail-color-controls">
+            <input
+              id={colorID}
+              name="color"
+              type="color"
+              className="mail-color-input"
+              value={color}
+              onChange={(e) => setColor(e.currentTarget.value)}
+            />
+            <div className="mail-color-presets" role="group" aria-label="Preset account colors">
+              {accountColorPresets.map((preset) => (
+                <button
+                  key={preset.value}
+                  type="button"
+                  className="mail-color-preset"
+                  style={swatchStyle(preset.value)}
+                  aria-label={preset.label}
+                  aria-pressed={color.toLowerCase() === preset.value}
+                  onClick={() => {
+                    retryKey.current = undefined;
+                    action.clearError();
+                    setColor(preset.value);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset className="mail-fieldset" disabled={action.pending}>
+        <legend>Incoming mail (IMAP)</legend>
+        <div className="mail-host-port">
+          <Field
+            label="IMAP host"
+            name="imap_host"
+            required
+            maxLength={253}
+            placeholder="imap.example.com"
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+          />
+          <Field
+            label="IMAP port"
+            name="imap_port"
+            type="number"
+            min={1}
+            max={65535}
+            required
+            value={imapPort}
+            onChange={(e) => {
+              setIMAPPort(e.currentTarget.value);
+              setIMAPPortTouched(true);
+            }}
+          />
+        </div>
+
+        <fieldset className="mail-security-group">
+          <legend>IMAP security</legend>
+          <label className="check-field">
+            <input
+              type="radio"
+              name="imap_security"
+              value="tls"
+              checked={imapSecurity === 'tls'}
+              onChange={() => selectIMAPSecurity('tls')}
+            />
+            <span>TLS (implicit, verified certificate)</span>
+          </label>
+          <label className="check-field">
+            <input
+              type="radio"
+              name="imap_security"
+              value="starttls"
+              checked={imapSecurity === 'starttls'}
+              onChange={() => selectIMAPSecurity('starttls')}
+            />
+            <span>STARTTLS (upgrade to verified TLS)</span>
+          </label>
+
+          <details className="mail-advanced-disclosure" data-testid="imap-advanced-disclosure">
+            <summary>Advanced</summary>
+            <div className="mail-advanced-body">
+              <label className="check-field">
+                <input
+                  type="radio"
+                  name="imap_security"
+                  value="local_bridge"
+                  checked={imapSecurity === 'local_bridge'}
+                  onChange={() => selectIMAPSecurity('local_bridge')}
+                />
+                <span>Local bridge (plain connection, loopback only)</span>
+              </label>
+              <div className="mail-security-warning" role="note">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <p>
+                  <strong>Warning:</strong> Local bridge connects without TLS encryption. Use it only for a local mail
+                  bridge running on this same machine (such as Proton Mail Bridge on <code>127.0.0.1</code> or{' '}
+                  <code>localhost</code>). Outpost refuses any non-loopback address in this mode.
+                </p>
+              </div>
+            </div>
+          </details>
+        </fieldset>
+
+        <Field
+          label="IMAP username"
+          name="imap_username"
+          required
+          maxLength={320}
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+
+        <div className="password-field">
+          <Field
+            id={imapPassID}
+            label="IMAP password or app password"
+            name="imap_password"
+            type={showIMAPPassword ? 'text' : 'password'}
+            required
+            maxLength={1024}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className="text-button"
+            aria-pressed={showIMAPPassword}
+            onClick={() => setShowIMAPPassword((prev) => !prev)}
+          >
+            {showIMAPPassword ? 'Hide password' : 'Show password'}
+          </button>
+        </div>
+      </fieldset>
+
+      <fieldset className="mail-fieldset" disabled={action.pending}>
+        <legend>Outgoing mail (SMTP, optional)</legend>
+        <p className="muted">Leave blank to receive mail only. Add SMTP settings to send mail from this account.</p>
+        <div className="mail-host-port">
+          <Field
+            label="SMTP host"
+            name="smtp_host"
+            maxLength={253}
+            placeholder="smtp.example.com"
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+          />
+          <Field
+            label="SMTP port"
+            name="smtp_port"
+            type="number"
+            min={1}
+            max={65535}
+            value={smtpPort}
+            onChange={(e) => {
+              setSMTPPort(e.currentTarget.value);
+              setSMTPPortTouched(true);
+            }}
+          />
+        </div>
+
+        <fieldset className="mail-security-group">
+          <legend>SMTP security</legend>
+          <label className="check-field">
+            <input
+              type="radio"
+              name="smtp_security"
+              value="tls"
+              checked={smtpSecurity === 'tls'}
+              onChange={() => selectSMTPSecurity('tls')}
+            />
+            <span>TLS (implicit, verified certificate)</span>
+          </label>
+          <label className="check-field">
+            <input
+              type="radio"
+              name="smtp_security"
+              value="starttls"
+              checked={smtpSecurity === 'starttls'}
+              onChange={() => selectSMTPSecurity('starttls')}
+            />
+            <span>STARTTLS (upgrade to verified TLS)</span>
+          </label>
+          <details className="mail-advanced-disclosure" data-testid="smtp-advanced-disclosure">
+            <summary>Advanced</summary>
+            <div className="mail-advanced-body">
+              <label className="check-field">
+                <input
+                  type="radio"
+                  name="smtp_security"
+                  value="local_bridge"
+                  checked={smtpSecurity === 'local_bridge'}
+                  onChange={() => selectSMTPSecurity('local_bridge')}
+                />
+                <span>Local bridge (plain connection, loopback only)</span>
+              </label>
+              <div className="mail-security-warning" role="note">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <p>
+                  <strong>Warning:</strong> Sends outgoing mail without TLS to a bridge on this machine only
+                  (<code>127.0.0.1</code>, <code>::1</code>, or <code>localhost</code>). Any remote address is refused.
+                </p>
+              </div>
+            </div>
+          </details>
+        </fieldset>
+
+        <Field
+          label="SMTP username (optional)"
+          name="smtp_username"
+          hint="Uses your IMAP username if left blank."
+          maxLength={320}
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+
+        <div className="password-field">
+          <Field
+            id={smtpPassID}
+            label="SMTP password (optional)"
+            name="smtp_password"
+            hint="Uses your IMAP password if left blank."
+            type={showSMTPPassword ? 'text' : 'password'}
+            maxLength={1024}
+            autoComplete="off"
+          />
+          <button
+            type="button"
+            className="text-button"
+            aria-pressed={showSMTPPassword}
+            onClick={() => setShowSMTPPassword((prev) => !prev)}
+          >
+            {showSMTPPassword ? 'Hide password' : 'Show password'}
+          </button>
+        </div>
+      </fieldset>
+
+      <ActionError error={action.error} />
+      {action.pending && <p role="status">{testingNow ? 'Testing IMAP connection…' : 'Adding Mail Account…'}</p>}
+      {testResult && (
+        <p role="status" className="mail-test-success">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <span>{testResult}</span>
+        </p>
+      )}
+
+      <div className="account-actions">
+        <button type="submit" className="secondary-button" value="test" formNoValidate disabled={action.pending}>
+          <Mail size={15} aria-hidden="true" />
+          <span>Test connection</span>
+        </button>
+        <button type="submit" className="primary-button" disabled={action.pending}>
+          Add account
+        </button>
+      </div>
+    </form>
   );
 }
