@@ -58,6 +58,12 @@ type Options struct {
 	DisableListStatus bool
 	DisableCondStore  bool
 	DisableQResync    bool
+	// DisableMove makes the server an IMAP4rev1 one without MOVE (RFC 6851),
+	// so a client has to copy, mark \Deleted and expunge.
+	DisableMove bool
+	// DisableUIDPlus turns off UIDPLUS (RFC 4315): no COPYUID or APPENDUID
+	// codes and no UID EXPUNGE.
+	DisableUIDPlus bool
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -595,6 +601,50 @@ func (a *Account) SpecialUse(name string) []imap.MailboxAttr {
 	out := make([]imap.MailboxAttr, len(attrs))
 	copy(out, attrs)
 	return out
+}
+
+// StoredMessage is one message as the server holds it.
+type StoredMessage struct {
+	UID       imap.UID
+	Subject   string
+	MessageID string
+	Flags     []imap.Flag
+}
+
+// Messages lists every message in a mailbox in UID order, as a test checks
+// what Outpost left on the server.
+func (a *Account) Messages(mailbox string) ([]StoredMessage, error) {
+	client, err := a.innerClient()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	sel, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return nil, err
+	}
+	out := []StoredMessage{}
+	if sel.NumMessages == 0 {
+		_ = client.Logout().Wait()
+		return out, nil
+	}
+	var all imap.UIDSet
+	all.AddRange(1, 0)
+	msgs, err := client.Fetch(all, &imap.FetchOptions{UID: true, Flags: true, Envelope: true}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	_ = client.Logout().Wait()
+	for _, m := range msgs {
+		sm := StoredMessage{UID: m.UID, Flags: append([]imap.Flag(nil), m.Flags...)}
+		if m.Envelope != nil {
+			sm.Subject = m.Envelope.Subject
+			sm.MessageID = m.Envelope.MessageID
+		}
+		out = append(out, sm)
+	}
+	slices.SortFunc(out, func(x, y StoredMessage) int { return int(x.UID) - int(y.UID) })
+	return out, nil
 }
 
 // MessageFlags returns the current IMAP flags stored on the server for uid in

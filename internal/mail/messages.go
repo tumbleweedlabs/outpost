@@ -338,7 +338,25 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 		change = ch
 
 		if s.jobs != nil {
-			payload, err := json.Marshal(storeFlagsPayload{MessageID: updated.ID})
+			// The write-back stores only if the message is unchanged on the
+			// server since the mod-sequence this change was based on.
+			var base int64
+			if existing.Uidvalidity != 0 {
+				f, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: workspaceID, ID: existing.FolderID})
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				base = f.HighestModseq
+			}
+			payload, err := json.Marshal(storeFlagsPayload{
+				MessageID: updated.ID,
+				Items: []storeFlagsItem{{
+					MessageID:  updated.ID,
+					FolderID:   existing.FolderID,
+					BaseModSeq: base,
+					PriorFlags: storedFlags(existing.FlagsJson),
+				}},
+			})
 			if err != nil {
 				return err
 			}

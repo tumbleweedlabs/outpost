@@ -65,6 +65,8 @@ func mapTriageError(ctx context.Context, deps RouteDeps, err error) error {
 		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_folder_role_missing", missing.Error())
 	case errors.Is(err, ErrActionNotAllowed):
 		return newProblem(ctx, http.StatusUnprocessableEntity, "mail_action_not_allowed", err.Error())
+	case errors.Is(err, ErrMessageMoving):
+		return newProblem(ctx, http.StatusConflict, "mail_message_moving", err.Error())
 	case errors.Is(err, ErrConversationNotFound):
 		return newProblem(ctx, http.StatusNotFound, "not_found", err.Error())
 	default:
