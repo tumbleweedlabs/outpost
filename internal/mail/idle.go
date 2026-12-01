@@ -493,13 +493,19 @@ func (s *Service) idleSession(ctx context.Context, w *idleWorker, userID string)
 		}
 		return time.Time{}, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 	}
-	if !client.Caps().Has(imap.CapIdle) {
+	caps := client.Caps()
+	if len(caps) == 0 {
+		// Every IMAP server lists at least IMAP4rev1, so an empty set means
+		// the CAPABILITY request failed. Retry instead of giving up on IDLE.
+		return time.Time{}, errIdleDropped
+	}
+	if !caps.Has(imap.CapIdle) {
 		logoutAndCloseIMAP(client, conn, 5*time.Second)
 		return time.Time{}, errIdleUnsupported
 	}
 	selected, err := client.Select("INBOX", &imap.SelectOptions{
 		ReadOnly:  true,
-		CondStore: client.Caps().Has(imap.CapCondStore),
+		CondStore: caps.Has(imap.CapCondStore),
 	}).Wait()
 	if err != nil {
 		return time.Time{}, err
@@ -513,12 +519,16 @@ func (s *Service) idleSession(ctx context.Context, w *idleWorker, userID string)
 		// The refresh timer exists before IDLE starts, so whoever sees
 		// the connection idling can move the clock past it.
 		refresh := s.clock.NewTimer(idleRefreshAfter)
-		_ = conn.SetDeadline(time.Time{})
+		// Starting IDLE waits for the server's go-ahead, so bound it: a
+		// server that never answers drops the connection and the worker
+		// reconnects. Once idling, the connection may stay quiet for minutes.
+		_ = conn.SetDeadline(time.Now().Add(idleStopTimeout))
 		idle, err := client.Idle()
 		if err != nil {
 			refresh.Stop()
 			return idleSince, err
 		}
+		_ = conn.SetDeadline(time.Time{})
 		if idleSince.IsZero() {
 			idleSince = s.clock.Now()
 		}

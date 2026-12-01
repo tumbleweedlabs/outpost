@@ -27,6 +27,12 @@ export function MailLiveHost({ userID }: { userID: string }) {
     [accounts, folders],
   );
   const badgeMode = prefs?.mail_badge_mode ?? 'count';
+  // Which accounts feed All Inboxes. When this changes, mail already in an
+  // account that joins is not new, so notifications start over from it.
+  const allInboxesAccounts = useMemo(
+    () => (accounts ?? []).filter((a) => a.include_in_all_inboxes).map((a) => a.id).sort().join(','),
+    [accounts],
+  );
   const hasAuthWarning = useMemo(
     () => (accounts ?? []).some((a) => a.state === 'reauthorization_required'),
     [accounts],
@@ -45,6 +51,7 @@ export function MailLiveHost({ userID }: { userID: string }) {
     userID,
     ready: unread !== undefined,
     revision: foldersQuery.dataUpdatedAt,
+    scope: allInboxesAccounts,
     enabled: prefs?.mail_desktop_notifications === true,
     grouping: prefs?.mail_conversation_grouping ?? true,
   });
@@ -74,19 +81,21 @@ function useNewMailNotifications({
   userID,
   ready,
   revision,
+  scope,
   enabled,
   grouping,
 }: {
   userID: string;
   ready: boolean;
   revision: number;
+  scope: string;
   enabled: boolean;
   grouping: boolean;
 }) {
   const navigate = useNavigate();
   // Messages this tab already knows about, and the newest arrival time among
   // them. Null until the first read after notifications turn on.
-  const known = useRef<{ userID: string; ids: Set<string>; floor: string; truncated: boolean } | null>(null);
+  const known = useRef<{ userID: string; scope: string; ids: Set<string>; floor: string; truncated: boolean } | null>(null);
   const active = useRef({ enabled: false, userID: '', grouping: true });
   active.current = { enabled, userID, grouping };
   const queue = useRef(Promise.resolve());
@@ -100,11 +109,12 @@ function useNewMailNotifications({
       known.current = null;
       return;
     }
-    if (known.current && known.current.userID !== userID) {
+    if (known.current && (known.current.userID !== userID || known.current.scope !== scope)) {
       known.current = null;
     }
     if (!ready) return;
     const runUserID = userID;
+    const runScope = scope;
     queue.current = queue.current.then(async () => {
       if (!active.current.enabled || active.current.userID !== runUserID) return;
       let items: MailMessageSummary[];
@@ -119,11 +129,11 @@ function useNewMailNotifications({
         return;
       }
       if (!active.current.enabled || active.current.userID !== runUserID) return;
-      const seen = known.current?.userID === runUserID ? known.current : null;
+      const seen = known.current?.userID === runUserID && known.current.scope === runScope ? known.current : null;
       const newest = items.reduce((max, m) => (m.received_at > max ? m.received_at : max), seen?.floor ?? '');
       const truncated = items.length >= newestWindow;
       if (!seen) {
-        known.current = { userID: runUserID, ids: new Set(items.map((m) => m.id)), floor: newest, truncated };
+        known.current = { userID: runUserID, scope: runScope, ids: new Set(items.map((m) => m.id)), floor: newest, truncated };
         return;
       }
       // When the inbox holds more than newestWindow messages, only mail that
@@ -141,16 +151,22 @@ function useNewMailNotifications({
         window.focus();
         void navigate({ to: '/mail', search: targetID ? { message: targetID } : {} });
       };
+      const target = (m: MailMessageSummary) => (active.current.grouping && m.thread_id ? m.thread_id : m.id);
       if (fresh.length > maxSeparateNotifications) {
-        showNotification(`${fresh.length} new messages`, 'New mail in All Inboxes', `outpost-mail-${runUserID}-batch`, () => open());
+        // A full window of new mail may hide more behind it, so say so.
+        const count = fresh.length >= newestWindow ? `${newestWindow}+` : String(fresh.length);
+        // When every message is in one conversation, the click opens it.
+        const targets = new Set(fresh.map(target));
+        const only = targets.size === 1 ? [...targets][0] : undefined;
+        showNotification(`${count} new messages`, 'New mail in All Inboxes', `outpost-mail-${runUserID}-batch`, () => open(only));
         return;
       }
       for (const m of fresh.reverse()) {
-        const targetID = active.current.grouping && m.thread_id ? m.thread_id : m.id;
+        const targetID = target(m);
         showNotification(senderName(m), m.subject || '(no subject)', `outpost-mail-${m.id}`, () => open(targetID));
       }
     });
-  }, [enabled, ready, revision, userID, navigate]);
+  }, [enabled, ready, revision, scope, userID, navigate]);
 }
 
 function senderName(m: MailMessageSummary): string {
