@@ -34,6 +34,18 @@ var pop3LocalFolders = []struct{ name, role string }{
 // so nothing is dialled to move, flag, delete or file its mail.
 func isLocalAccount(protocol string) bool { return protocol == protocolPOP3 }
 
+// localAccountTx reports whether accountID is a local (POP3) account.
+func localAccountTx(ctx context.Context, q *sqlcgen.Queries, workspaceID, accountID string) (bool, error) {
+	acct, err := q.GetMailAccount(ctx, sqlcgen.GetMailAccountParams{WorkspaceID: workspaceID, ID: accountID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return isLocalAccount(acct.Protocol), nil
+}
+
 // presetProtocol is the incoming protocol of a provider preset.
 func presetProtocol(provider string) string {
 	if p, ok := LookupProviderPreset(provider); ok && p.Protocol != "" {

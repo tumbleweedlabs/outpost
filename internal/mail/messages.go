@@ -341,7 +341,12 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 		}
 		change = ch
 
-		if s.jobs != nil {
+		// A local (POP3) account's read state lives only in Outpost.
+		local, err := localAccountTx(ctx, q, workspaceID, existing.MailAccountID)
+		if err != nil {
+			return err
+		}
+		if s.jobs != nil && !local {
 			// The write-back stores only if the message is unchanged on the
 			// server since the mod-sequence this change was based on.
 			var base int64

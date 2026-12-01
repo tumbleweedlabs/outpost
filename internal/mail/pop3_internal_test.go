@@ -598,6 +598,31 @@ func TestPOP3TriageStaysLocal(t *testing.T) {
 	}
 }
 
+// A flag or move job left for a POP3 account finishes without dialling:
+// an IMAP session against the POP3 server would fail and mark the account
+// as unreachable.
+func TestPOP3QueuedTriageJobNeverDials(t *testing.T) {
+	t.Parallel()
+	h := newPOP3Harness(t, pop3HarnessOptions{})
+	h.deliver("Read me")
+	h.mustSync()
+	sessions := logCount(h.fake.POP3Log(), "USER")
+	sess, _, closeFn, err := h.svc.openTriageSession(t.Context(), h.ws, h.acctID)
+	if err != nil || sess != nil || closeFn != nil {
+		t.Fatalf("openTriageSession = %v, %v, want nothing to do for a POP3 account", sess, err)
+	}
+	if got := logCount(h.fake.POP3Log(), "USER"); got != sessions {
+		t.Fatalf("a triage session reached the POP3 server (%d logins, want %d)", got, sessions)
+	}
+	acct, err := h.store.Queries().GetMailAccount(t.Context(), sqlcgen.GetMailAccountParams{WorkspaceID: h.ws, ID: h.acctID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acct.LastError != "" || acct.State == accountStatePaused {
+		t.Fatalf("account state %q error %q after a triage session, want untouched", acct.State, acct.LastError)
+	}
+}
+
 func TestPOP3SentMailStaysInLocalSent(t *testing.T) {
 	t.Parallel()
 	h := newPOP3Harness(t, pop3HarnessOptions{})
