@@ -163,12 +163,15 @@ export function MailBulkBar({
   pending,
   onAction,
   onClear,
+  children,
 }: {
   count: number;
   available: ReadonlySet<MailMessageAction>;
   pending: boolean;
   onAction: (action: MailMessageAction) => void;
   onClear: () => void;
+  /** More move controls, such as Snooze, after the move buttons. */
+  children?: ReactNode;
 }) {
   return (
     <div className="mail-bulk-bar" role="toolbar" aria-label="Selected messages" data-testid="mail-bulk-bar">
@@ -192,6 +195,7 @@ export function MailBulkBar({
               {b.icon}
             </button>
           ))}
+        {children}
       </div>
       <span className="mail-bulk-sep" role="separator" aria-orientation="vertical" />
       <div className="mail-bulk-actions" role="group" aria-label="Mark">
