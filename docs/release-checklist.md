@@ -212,6 +212,9 @@ while it is open, so be quick, or turn off instant Google updates first.
 | | | | CalDAV and CardDAV | | | |
 | | | | Sync Conflicts | | | |
 | | | | Native apps and Disconnect | | | |
+| 2026-11-30 | v0.2.0-alpha (`fixes/v0.2` at `7e9ac00`) | iCloud, app-specific password | CalDAV and CardDAV | Andrew | PASS | Connecting failed until [#300](https://github.com/tumbleweedlabs/outpost/issues/300). Connected, and events and Contacts created, edited and deleted on each side reached the other. Group membership and the read-only switch not checked. |
+| 2026-11-30 | v0.2.0-alpha (`fixes/v0.2` at `7e9ac00`) | iCloud, app-specific password | Sync Conflicts | Andrew | PASS | Keep remote, Overwrite remote and Duplicate. The automatic remote-wins and local-wins settings not checked. |
+| 2026-11-30 | v0.2.0-alpha (`fixes/v0.2` at `7e9ac00`) | iCloud, app-specific password | Native apps and Disconnect | Andrew | Disconnect PASS | Disconnect counted the affected items and kept local copies. DAV access to a followed collection from a native app not checked. |
 
 Write a failure up as a GitHub issue labeled `needs-triage` and link it in
 **Notes**.
