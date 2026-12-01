@@ -41,6 +41,8 @@ import { MailHTMLBody } from './html-body';
 import { MailSourceDialog } from './source-dialog';
 import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
+import { OutboxNavItem } from './outbox/outbox-nav';
+import { OutboxView } from './outbox/outbox-view';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
 import {
   allInboxesUnread as countAllInboxesUnread,
@@ -118,6 +120,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const [selectionSeq, setSelectionSeq] = useState(0);
   const [collapsedAccounts, setCollapsedAccounts] = useState<Record<string, boolean>>({});
   const [sourceOpen, setSourceOpen] = useState(false);
+  const [outboxOpen, setOutboxOpen] = useState(false);
 
   const accountsQuery = useMailAccounts(userID);
   const foldersQuery = useMailFolders(userID);
@@ -287,6 +290,7 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const includeTrash = selectedFolderRole === 'trash' || selectedFolderRole === 'spam';
 
   function selectView(next: MailSelection) {
+    setOutboxOpen(false);
     setSelection(next);
     setSelectedMessageID(null);
     setSelectionSeq((n) => n + 1);
@@ -403,6 +407,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
             </nav>
           )}
 
+          <OutboxNavItem userID={userID} active={outboxOpen} onSelect={() => setOutboxOpen(true)} />
+
           <div className="mail-sidebar-footer">
             <Link to="/settings/mail" className="mail-settings-link" data-testid="mail-settings-link">
               <Settings size={15} aria-hidden="true" />
@@ -426,6 +432,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
               </Link>
             </div>
           </div>
+        ) : outboxOpen ? (
+          <OutboxView userID={userID} />
         ) : (
           <MailReadingSplit
             layout={readingLayout.layout}
