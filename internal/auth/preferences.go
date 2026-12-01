@@ -40,6 +40,14 @@ type Preferences struct {
 	CalendarTimezone             string                     `json:"calendar_timezone" doc:"IANA time zone name. An empty string uses the browser time zone."`
 	CalendarBirthdaysHidden      bool                       `json:"calendar_birthdays_hidden" doc:"Hide the local read-only Birthdays Calendar."`
 	CalendarDesktopNotifications bool                       `json:"calendar_desktop_notifications" doc:"Allow desktop Calendar reminders while an Outpost tab is open and browser permission is granted."`
+	MailLayout                   string                     `json:"mail_layout" enum:"right_split,bottom_split,list" doc:"Desktop Email reading-pane layout."`
+	MailConversationGrouping     bool                       `json:"mail_conversation_grouping" doc:"Group replies into conversations in Email."`
+	MailMarkReadDelay            string                     `json:"mail_mark_read_delay" enum:"short_pause,immediate,manual" doc:"When opening an unread email marks it read."`
+	MailUndoSendSeconds          int                        `json:"mail_undo_send_seconds" enum:"0,5,10,30" doc:"Undo Send hold duration in seconds (0, 5, 10, or 30)."`
+	MailBadgeMode                string                     `json:"mail_badge_mode" enum:"count,dot,off" doc:"Email rail unread badge style."`
+	MailTabTitleCount            bool                       `json:"mail_tab_title_count" doc:"Show the Unified Inbox unread count in the browser tab title."`
+	MailDesktopNotifications     bool                       `json:"mail_desktop_notifications" doc:"Allow desktop Email notifications while an Outpost tab is open and browser permission is granted."`
+	MailInviteCalendarID         string                     `json:"mail_invite_calendar_id,omitempty" doc:"Last Calendar chosen when answering an email invitation."`
 	ShowHiddenFiles              bool                       `json:"show_hidden_files"`
 	Shortcuts                    map[string]string          `json:"shortcuts"`
 	ETag                         string                     `json:"etag"`
@@ -65,6 +73,14 @@ type PreferencePatch struct {
 	CalendarTimezone             *string                     `json:"calendar_timezone,omitempty" maxLength:"128" doc:"IANA time zone name. An empty string restores the browser time zone."`
 	CalendarBirthdaysHidden      *bool                       `json:"calendar_birthdays_hidden,omitempty"`
 	CalendarDesktopNotifications *bool                       `json:"calendar_desktop_notifications,omitempty"`
+	MailLayout                   *string                     `json:"mail_layout,omitempty" enum:"right_split,bottom_split,list"`
+	MailConversationGrouping     *bool                       `json:"mail_conversation_grouping,omitempty"`
+	MailMarkReadDelay            *string                     `json:"mail_mark_read_delay,omitempty" enum:"short_pause,immediate,manual"`
+	MailUndoSendSeconds          *int                        `json:"mail_undo_send_seconds,omitempty" enum:"0,5,10,30"`
+	MailBadgeMode                *string                     `json:"mail_badge_mode,omitempty" enum:"count,dot,off"`
+	MailTabTitleCount            *bool                       `json:"mail_tab_title_count,omitempty"`
+	MailDesktopNotifications     *bool                       `json:"mail_desktop_notifications,omitempty"`
+	MailInviteCalendarID         *string                     `json:"mail_invite_calendar_id,omitempty" maxLength:"64" doc:"Calendar ID for email invitations. An empty string clears the saved choice."`
 	ShowHiddenFiles              *bool                       `json:"show_hidden_files,omitempty"`
 }
 
@@ -86,6 +102,11 @@ func readPreferences(ctx context.Context, q *sqlcgen.Queries, workspaceID string
 		NotesAutoUpdateLinks:       true,
 		CalendarWeekStart:          "sunday",
 		CalendarTimeFormat:         "12h",
+		MailLayout:                 "right_split",
+		MailConversationGrouping:   true,
+		MailMarkReadDelay:          "short_pause",
+		MailUndoSendSeconds:        5,
+		MailBadgeMode:              "count",
 		Shortcuts:                  map[string]string{}, ETag: preferenceETag(0),
 	}
 	row, err := q.GetPreferences(ctx, workspaceID)
@@ -219,6 +240,62 @@ func (s *Service) UpdatePreferences(ctx context.Context, p *authctx.Principal, i
 		}
 		if patch.CalendarDesktopNotifications != nil {
 			prefs.CalendarDesktopNotifications = *patch.CalendarDesktopNotifications
+		}
+		if patch.MailLayout != nil {
+			switch *patch.MailLayout {
+			case "right_split", "bottom_split", "list":
+				prefs.MailLayout = *patch.MailLayout
+			default:
+				return fmt.Errorf("%w: invalid Mail layout", ErrValidation)
+			}
+		}
+		if patch.MailConversationGrouping != nil {
+			prefs.MailConversationGrouping = *patch.MailConversationGrouping
+		}
+		if patch.MailMarkReadDelay != nil {
+			switch *patch.MailMarkReadDelay {
+			case "short_pause", "immediate", "manual":
+				prefs.MailMarkReadDelay = *patch.MailMarkReadDelay
+			default:
+				return fmt.Errorf("%w: invalid Mail mark-as-read delay", ErrValidation)
+			}
+		}
+		if patch.MailUndoSendSeconds != nil {
+			switch *patch.MailUndoSendSeconds {
+			case 0, 5, 10, 30:
+				prefs.MailUndoSendSeconds = *patch.MailUndoSendSeconds
+			default:
+				return fmt.Errorf("%w: undo send delay must be 0, 5, 10, or 30 seconds", ErrValidation)
+			}
+		}
+		if patch.MailBadgeMode != nil {
+			switch *patch.MailBadgeMode {
+			case "count", "dot", "off":
+				prefs.MailBadgeMode = *patch.MailBadgeMode
+			default:
+				return fmt.Errorf("%w: invalid Mail badge mode", ErrValidation)
+			}
+		}
+		if patch.MailTabTitleCount != nil {
+			prefs.MailTabTitleCount = *patch.MailTabTitleCount
+		}
+		if patch.MailDesktopNotifications != nil {
+			prefs.MailDesktopNotifications = *patch.MailDesktopNotifications
+		}
+		if calID := patch.MailInviteCalendarID; calID != nil {
+			if *calID != "" {
+				cal, err := q.GetCalendar(ctx, sqlcgen.GetCalendarParams{WorkspaceID: p.WorkspaceID, ID: *calID})
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrNotFound
+				}
+				if err != nil {
+					return err
+				}
+				if cal.ReadOnly {
+					return fmt.Errorf("%w: invitation Calendar must be writable", ErrValidation)
+				}
+			}
+			prefs.MailInviteCalendarID = *calID
 		}
 		if patch.ShowHiddenFiles != nil {
 			prefs.ShowHiddenFiles = *patch.ShowHiddenFiles

@@ -1,4 +1,5 @@
-// Package outbound applies the Instance destination policy to provider HTTP.
+// Package outbound applies the Instance destination policy to provider HTTP,
+// TCP, TLS, and Local bridge connections.
 package outbound
 
 import (
@@ -12,11 +13,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 var ErrDestination = errors.New("The provider destination is blocked by the Instance outbound policy.")
 var ErrURL = errors.New("Enter an absolute HTTP or HTTPS URL without credentials or a fragment.")
+var ErrAddress = errors.New("Enter a valid host name or IP address and port.")
 
 var dnsName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -101,6 +104,20 @@ func PrivateOrigin(raw string) (string, error) {
 	return Origin(u), nil
 }
 
+// PrivateHostPort accepts an exact named TCP/TLS host:port approval (for
+// example "mail.lan.example:993") for non-HTTP protocols such as IMAP, SMTP,
+// and POP3. IP literals and reserved local/metadata names are rejected.
+func PrivateHostPort(raw string) (string, error) {
+	host, port, err := parseHostPort(raw)
+	if err != nil {
+		return "", errors.New("Approved private hosts must use a DNS name and explicit port.")
+	}
+	if _, err := netip.ParseAddr(host); err == nil || !isAllowedHostname(host) {
+		return "", errors.New("Approved private hosts must use a DNS name and explicit port.")
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
 // Special-use address blocks that can otherwise pass IsGlobalUnicast.
 // https://www.iana.org/assignments/iana-ipv4-special-registry/
 // https://www.iana.org/assignments/iana-ipv6-special-registry/
@@ -149,9 +166,257 @@ func allowedIP(ip netip.Addr, allowPrivate bool) bool {
 	return ip.Is4() || globalIPv6.Contains(ip)
 }
 
+func isLoopbackIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && ip.Zone() == "" && ip.IsLoopback()
+}
+
+func ipNetworkForTCP(network string) (string, error) {
+	switch network {
+	case "tcp":
+		return "ip", nil
+	case "tcp4":
+		return "ip4", nil
+	case "tcp6":
+		return "ip6", nil
+	default:
+		return "", ErrAddress
+	}
+}
+
+func parseHostPort(address string) (host, port string, err error) {
+	rawHost, rawPort, err := net.SplitHostPort(strings.TrimSpace(address))
+	if err != nil || rawHost == "" || rawPort == "" {
+		return "", "", ErrAddress
+	}
+	n, err := strconv.ParseUint(rawPort, 10, 16)
+	if err != nil || n == 0 {
+		return "", "", ErrAddress
+	}
+	host = strings.ToLower(strings.TrimSuffix(rawHost, "."))
+	if host == "" {
+		return "", "", ErrAddress
+	}
+	return host, strconv.FormatUint(n, 10), nil
+}
+
+func isAllowedHostname(host string) bool {
+	if len(host) > 253 || !dnsName.MatchString(host) {
+		return false
+	}
+	if strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".localdomain") ||
+		host == "metadata.google.internal" || host == "instance-data.ec2.internal" {
+		return false
+	}
+	return true
+}
+
+func isLocalBridgeHostname(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	return len(host) <= 253 && dnsName.MatchString(host)
+}
+
+func dialerControl(check func(netip.Addr) bool) func(string, string, syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return ErrDestination
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !check(ip) {
+			return ErrDestination
+		}
+		return nil
+	}
+}
+
+const (
+	defaultDialTimeout         = 5 * time.Second
+	defaultTLSHandshakeTimeout = 5 * time.Second
+)
+
 type Policy struct {
+	// PrivateOrigins holds Admin-approved HTTP/HTTPS origins (e.g.
+	// "https://nas.lan.example:5232"). For TCP/TLS dials, only https:// entries
+	// with an explicit port match the same host:port; plain http:// origins and
+	// default-port web origins never grant raw TCP/TLS access.
 	PrivateOrigins []string
-	Network        Network
+	// PrivateHosts holds explicit host:port approvals (e.g. "mail.lan.example:993")
+	// for private TCP/TLS destinations.
+	PrivateHosts []string
+	Network      Network
+}
+
+func (p Policy) allowsPrivateOrigin(u *url.URL) bool {
+	target := Origin(u)
+	for _, origin := range p.PrivateOrigins {
+		if origin == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Policy) allowsPrivateHostPort(host, port string) bool {
+	target := net.JoinHostPort(host, port)
+	for _, raw := range p.PrivateHosts {
+		if normalized, err := PrivateHostPort(raw); err == nil && normalized == target {
+			return true
+		}
+	}
+	for _, raw := range p.PrivateOrigins {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Port() == "" {
+			continue
+		}
+		if strings.EqualFold(u.Hostname(), host) && u.Port() == port {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Policy) lookupIP(ctx context.Context, ipNet, name string) ([]netip.Addr, error) {
+	lookup := p.Network.LookupIP
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	return lookup(ctx, ipNet, name)
+}
+
+func (p Policy) dialAddresses(ctx context.Context, network string, ips []netip.Addr, port string, check func(netip.Addr) bool) (net.Conn, error) {
+	dial := p.Network.Dial
+	if dial == nil {
+		dial = (&net.Dialer{
+			Timeout: defaultDialTimeout,
+			Control: dialerControl(check),
+		}).DialContext
+	}
+	var lastErr error
+	for _, ip := range ips {
+		if !check(ip) {
+			return nil, ErrDestination
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return nil, ErrDestination
+	}
+	return nil, lastErr
+}
+
+// DialContext opens a TCP connection through the Instance outbound policy and
+// ProviderNetwork hook, resolving and vetting every IP address at dial time.
+func (p Policy) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	ipNet, err := ipNetworkForTCP(network)
+	if err != nil {
+		return nil, err
+	}
+	host, port, err := parseHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
+		if !allowedIP(ip, false) {
+			return nil, ErrDestination
+		}
+		return p.dialAddresses(ctx, network, []netip.Addr{ip}, port, func(addr netip.Addr) bool {
+			return allowedIP(addr, false)
+		})
+	}
+	if !isAllowedHostname(host) {
+		return nil, ErrDestination
+	}
+	allowPrivate := p.allowsPrivateHostPort(host, port)
+	ips, err := p.lookupIP(ctx, ipNet, host+".")
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("Could not resolve the provider host.")
+	}
+	for _, ip := range ips {
+		if !allowedIP(ip, allowPrivate) {
+			return nil, ErrDestination
+		}
+	}
+	return p.dialAddresses(ctx, network, ips, port, func(addr netip.Addr) bool {
+		return allowedIP(addr, allowPrivate)
+	})
+}
+
+// DialTLSContext opens a TLS-over-TCP connection through the Instance outbound
+// policy and ProviderNetwork hook. Every resolved IP is vetted at dial time
+// while TLS verification keeps the original hostname as ServerName.
+func (p Policy) DialTLSContext(ctx context.Context, network, address string, tlsConfig *tls.Config) (net.Conn, error) {
+	host, _, err := parseHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := p.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	var cfg *tls.Config
+	if tlsConfig != nil {
+		cfg = tlsConfig.Clone()
+	} else {
+		cfg = &tls.Config{}
+	}
+	if cfg.MinVersion == 0 {
+		cfg.MinVersion = tls.VersionTLS12
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = host
+	}
+	tlsConn := tls.Client(conn, cfg)
+	handshakeCtx, cancel := context.WithTimeout(ctx, defaultTLSHandshakeTimeout)
+	defer cancel()
+	if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return tlsConn, nil
+}
+
+// DialLocalBridge opens a plain TCP connection strictly to loopback addresses
+// (127.0.0.0/8 or ::1) for local mail bridges such as Proton Mail Bridge.
+// Any non-loopback address is refused at dial time.
+func (p Policy) DialLocalBridge(ctx context.Context, network, address string) (net.Conn, error) {
+	ipNet, err := ipNetworkForTCP(network)
+	if err != nil {
+		return nil, err
+	}
+	host, port, err := parseHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
+		if !isLoopbackIP(ip) {
+			return nil, ErrDestination
+		}
+		return p.dialAddresses(ctx, network, []netip.Addr{ip}, port, isLoopbackIP)
+	}
+	if !isLocalBridgeHostname(host) {
+		return nil, ErrDestination
+	}
+	lookupName := host
+	if strings.Contains(host, ".") {
+		lookupName = host + "."
+	}
+	ips, err := p.lookupIP(ctx, ipNet, lookupName)
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("Could not resolve the local bridge host.")
+	}
+	for _, ip := range ips {
+		if !isLoopbackIP(ip) {
+			return nil, ErrDestination
+		}
+	}
+	return p.dialAddresses(ctx, network, ips, port, isLoopbackIP)
 }
 
 func (p Policy) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error) {
@@ -162,15 +427,8 @@ func (p Policy) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error)
 		}
 		return []netip.Addr{ip}, nil
 	}
-	allowPrivate := false
-	for _, origin := range p.PrivateOrigins {
-		allowPrivate = allowPrivate || origin == Origin(u)
-	}
-	lookup := p.Network.LookupIP
-	if lookup == nil {
-		lookup = net.DefaultResolver.LookupNetIP
-	}
-	ips, err := lookup(ctx, "ip", host+".")
+	allowPrivate := p.allowsPrivateOrigin(u)
+	ips, err := p.lookupIP(ctx, "ip", host+".")
 	if err != nil || len(ips) == 0 {
 		return nil, errors.New("Could not resolve the provider host.")
 	}
@@ -242,29 +500,20 @@ func (t policyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	ips, err := t.policy.addresses(req.Context(), u)
-	if err != nil {
-		return nil, err
-	}
-	dial := t.policy.Network.Dial
-	if dial == nil {
-		dial = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
-	}
+	allowPrivate := t.policy.allowsPrivateOrigin(u)
 	transport := t.transport.Clone()
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		_, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
-		var lastErr error
-		for _, ip := range ips {
-			conn, err := dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
-			if err == nil {
-				return conn, nil
-			}
-			lastErr = err
+		ips, err := t.policy.addresses(ctx, u)
+		if err != nil {
+			return nil, err
 		}
-		return nil, lastErr
+		return t.policy.dialAddresses(ctx, network, ips, port, func(ip netip.Addr) bool {
+			return allowedIP(ip, allowPrivate)
+		})
 	}
 	cloned := req.Clone(req.Context())
 	cloned.URL = u
