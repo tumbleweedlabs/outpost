@@ -1,11 +1,13 @@
+import { Link } from '@tanstack/react-router';
 import {
-  Download, Eye, File, FileArchive, FileImage, FileMusic, FileSpreadsheet, FileText, FileType, FileVideoCamera,
+  Download, Eye, File, FileArchive, FileImage, FileMusic, FileSpreadsheet, FileText, FileType, FileVideoCamera, FolderInput,
 } from 'lucide-react';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { apiClient } from '../api/client';
 import { requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { useDriveDownload } from '../drive/download';
+import { DriveFolderDialog } from '../drive/folder-picker';
 import { DriveLightbox, type LightboxItem, type LightboxSource } from '../drive/lightbox';
 import { formatSize } from '../drive/views';
 import './attachments.css';
@@ -57,6 +59,16 @@ export function canPreviewAttachment(att: MailAttachment) {
     type.startsWith('video/') || type === 'application/pdf' || previewExtensions.has(extension(att.filename));
 }
 
+/** What a Save to Drive dialog is saving: one attachment or all of them. */
+type SaveTarget = { kind: 'one'; partID: string; name: string } | { kind: 'all' };
+
+type SavedNotice = { text: string; folder?: string };
+
+async function saveToDrive(_messageID: string, _target: SaveTarget, _folder: string | undefined, _key: string): Promise<SavedNotice> {
+  await Promise.resolve();
+  throw new Error('Saving to Drive is not built yet.');
+}
+
 function AttachmentIcon({ att }: { att: MailAttachment }) {
   const type = att.content_type.toLowerCase();
   const ext = extension(att.filename);
@@ -80,10 +92,9 @@ function attachmentName(att: MailAttachment) {
 }
 
 /**
- * The attachments of one message: each with its type, size, Preview and
- * Download, plus Download all as a .zip. The reader mounts it once per
- * message. A later action, such as Save to Drive, goes beside Download in
- * the row's actions.
+ * The attachments of one message: each with its type, size, Preview,
+ * Download and Save to Drive, plus Download all as a .zip and Save all to
+ * Drive. The reader mounts it once per message.
  */
 export function MailAttachments({ userID, messageID, attachments }: {
   userID: string;
@@ -93,6 +104,11 @@ export function MailAttachments({ userID, messageID, attachments }: {
   const listID = useId();
   const [notice, setNotice] = useState('');
   const [previewPartID, setPreviewPartID] = useState<string>();
+  const [saveTarget, setSaveTarget] = useState<SaveTarget>();
+  const [saved, setSaved] = useState<SavedNotice>();
+  // One retry key per destination while a dialog is open, so trying again
+  // after an error never saves a second copy.
+  const saveKeys = useRef(new Map<string, string>());
   const { start, checking } = useDriveDownload(setNotice);
   const items = attachments ?? [];
   const source = useMemo(() => mailLightboxSource(userID, messageID), [userID, messageID]);
@@ -105,6 +121,23 @@ export function MailAttachments({ userID, messageID, attachments }: {
 
   if (items.length === 0) return null;
 
+  function openSave(target: SaveTarget) {
+    saveKeys.current.clear();
+    setSaved(undefined);
+    setSaveTarget(target);
+  }
+
+  async function submitSave(folder?: string) {
+    if (!saveTarget) return;
+    const slot = folder ?? '';
+    let key = saveKeys.current.get(slot);
+    if (!key) {
+      key = crypto.randomUUID();
+      saveKeys.current.set(slot, key);
+    }
+    setSaved(await saveToDrive(messageID, saveTarget, folder, key));
+  }
+
   return (
     <section className="mail-attachments" aria-labelledby={listID} data-testid="mail-attachments">
       <header className="mail-attachments-header">
@@ -112,13 +145,21 @@ export function MailAttachments({ userID, messageID, attachments }: {
           {items.length === 1 ? '1 attachment' : `${items.length} attachments`}
         </h3>
         {items.length > 1 && (
-          <button type="button" className="secondary-button" aria-disabled={checking}
-            onClick={() => void start(mailAttachmentsZipURL(messageID))}>
-            <Download size={15} aria-hidden="true" />Download all
-          </button>
+          <span className="mail-attachments-bulk">
+            <button type="button" className="secondary-button" aria-disabled={checking}
+              onClick={() => void start(mailAttachmentsZipURL(messageID))}>
+              <Download size={15} aria-hidden="true" />Download all
+            </button>
+            <button type="button" className="secondary-button" onClick={() => openSave({ kind: 'all' })}>
+              <FolderInput size={15} aria-hidden="true" />Save all to Drive
+            </button>
+          </span>
         )}
       </header>
       {notice && <p className="inline-error" role="alert">{notice}</p>}
+      <p role="status" className="mail-attachments-saved" data-testid="mail-attachments-saved">
+        {saved && <>{saved.text} <Link to="/drive" search={{ folder: saved.folder }}>Open in Drive</Link></>}
+      </p>
       <ul className="mail-attachment-list">
         {items.map((att) => {
           const name = attachmentName(att);
@@ -138,11 +179,20 @@ export function MailAttachments({ userID, messageID, attachments }: {
                   aria-disabled={checking} onClick={() => void start(mailPartURL(messageID, att.part_id))}>
                   <Download size={16} aria-hidden="true" />
                 </button>
+                <button type="button" className="icon-button" aria-label={`Save ${name} to Drive`} title="Save to Drive"
+                  onClick={() => openSave({ kind: 'one', partID: att.part_id, name })}>
+                  <FolderInput size={16} aria-hidden="true" />
+                </button>
               </span>
             </li>
           );
         })}
       </ul>
+      {saveTarget && (
+        <DriveFolderDialog userID={userID} testID="mail-save-to-drive"
+          title={saveTarget.kind === 'all' ? 'Save all attachments to Drive' : `Save ${saveTarget.name} to Drive`}
+          confirmLabel="Save here" close={() => setSaveTarget(undefined)} submit={submitSave} />
+      )}
       {active && (
         <DriveLightbox userID={userID} items={previewable} active={active} source={source}
           onSelect={setPreviewPartID} close={() => setPreviewPartID(undefined)} />
