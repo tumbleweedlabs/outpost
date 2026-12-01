@@ -183,7 +183,7 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	if err != nil {
 		return nil, ctx, nil, err
 	}
-	if acct.UserStatus != "active" {
+	if acct.UserStatus != "active" || isLocalAccount(acct.Protocol) {
 		return nil, ctx, nil, nil
 	}
 	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
