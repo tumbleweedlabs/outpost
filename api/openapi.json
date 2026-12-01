@@ -3790,6 +3790,16 @@
             "description": "Last successful sync timestamp (UTC RFC 3339), if synced.",
             "type": "string"
           },
+          "local_copy_window": {
+            "description": "How far back Outpost keeps full messages from this account: mail received in the last 30 days, 90 days, year, or all mail. Older messages download when opened.",
+            "enum": [
+              "30d",
+              "90d",
+              "1y",
+              "all"
+            ],
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -3873,6 +3883,7 @@
           "imap_username",
           "has_smtp",
           "saves_sent_mail",
+          "local_copy_window",
           "has_pinned_cert",
           "state",
           "created_at",
@@ -9757,6 +9768,16 @@
           "color": {
             "description": "Updated display color as #rrggbb.",
             "pattern": "^#[0-9a-fA-F]{6}$",
+            "type": "string"
+          },
+          "local_copy_window": {
+            "description": "How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages.",
+            "enum": [
+              "30d",
+              "90d",
+              "1y",
+              "all"
+            ],
             "type": "string"
           },
           "name": {
@@ -26971,6 +26992,289 @@
           }
         ],
         "summary": "Get an inline image a mail message references by Content-ID",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/parts/{part_id}": {
+      "get": {
+        "description": "Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for and its bytes are a PNG, JPEG, GIF or WebP image or plain text. Types a browser could run, such as HTML and SVG, are served as application/octet-stream. Supports Range, If-Range and If-None-Match.",
+        "operationId": "getMailMessagePart",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The part_id from the message's attachments list.",
+            "in": "path",
+            "name": "part_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,4}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "inline to show the part in the browser when its type allows it. Defaults to attachment.",
+            "in": "query",
+            "name": "disposition",
+            "schema": {
+              "enum": [
+                "inline",
+                "attachment"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "A byte range of the part.",
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send the range only if this strong ETag still matches. Otherwise send the whole part.",
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return 304 if the part's ETag matches.",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The part's bytes.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment with the part's filename, or inline when disposition=inline was asked for and allowed.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the part's bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Part of the part's bytes.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment with the part's filename, or inline when disposition=inline was asked for and allowed.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Range": {
+                "description": "Returned byte interval for a single range.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the part's bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The part is unchanged."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "description": "An If-Match or If-Unmodified-Since precondition failed."
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable",
+            "headers": {
+              "Content-Range": {
+                "description": "Total size in the form bytes */\u003csize\u003e.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Download an attachment or inline part of a mail message",
         "tags": [
           "Mail"
         ]

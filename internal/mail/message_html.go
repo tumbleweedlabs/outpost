@@ -3,7 +3,6 @@ package mail
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
-	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/mail/imageproxy"
 	"github.com/tumbleweedlabs/outpost/internal/mail/mailhtml"
 )
@@ -195,22 +193,13 @@ func (s *Service) messageRaw(ctx context.Context, workspaceID, messageID string)
 // messageRow loads a message and its stored raw source, scoped to the
 // Workspace.
 func (s *Service) messageRow(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, []byte, error) {
-	if !id.IsValid(id.PrefixMessage, messageID) {
-		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
-	}
-	row, err := s.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
-		WorkspaceID: workspaceID,
-		ID:          messageID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
-	}
+	// The body downloads when it is older than the local-copy window or
+	// was evicted from the cache, and stays held while it is read.
+	row, release, err := s.ensureMessageBodyHeld(ctx, workspaceID, messageID)
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}
-	if row.RawBlobSha256 == "" {
-		return sqlcgen.MailMessage{}, nil, ErrBlobNotFound
-	}
+	defer release()
 	bs, err := s.BlobStore()
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
@@ -219,7 +208,7 @@ func (s *Service) messageRow(ctx context.Context, workspaceID, messageID string)
 	if err != nil {
 		return sqlcgen.MailMessage{}, nil, err
 	}
-	// Best-effort LRU touch, as GetMessageSource does.
+	// Best-effort LRU touch, so eviction keeps recently read messages.
 	_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
 		LastAccessedAt: db.FormatTime(s.clock.Now().UTC()),
 		WorkspaceID:    workspaceID,

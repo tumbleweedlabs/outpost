@@ -37,6 +37,7 @@ SET name = sqlc.arg(name),
     saves_sent_mail = sqlc.arg(saves_sent_mail),
     tls_pinned_cert_pem = sqlc.arg(tls_pinned_cert_pem),
     tls_pinned_cert_sha256 = sqlc.arg(tls_pinned_cert_sha256),
+    local_copy_window = sqlc.arg(local_copy_window),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)

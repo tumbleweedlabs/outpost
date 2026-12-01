@@ -413,6 +413,21 @@ least-recently-used entries first. Set `OUTPOST_DRIVE_PREVIEW_CACHE_BYTES` or
 workers by default. Set `OUTPOST_DRIVE_PREVIEW_WORKERS` or `preview_workers`
 in `[drive]` to use a specific worker count from 1 to 8.
 
+## Mail storage
+
+Outpost keeps a full copy of recent mail from each IMAP Mail Account so it
+opens at once. Each User picks how far back in Settings → Mail: the last 30
+days, 90 days (the default), a year, or all mail. Older messages keep their
+sender and subject and download the rest from the mail server when opened.
+Neither marks a message read.
+
+Full messages are stored once per Workspace, compressed, under `cache/mail/`
+in the Instance data directory. Each Workspace's copies stay under a cache
+limit of 1 GiB by default, and the least recently opened are removed first;
+they download again when opened. Set `OUTPOST_MAIL_CACHE_LIMIT_BYTES` or
+`cache_limit_bytes` in `[mail]` to change the limit. POP3 mail is never
+removed, because the server may no longer have it.
+
 ## S3-compatible Drive storage
 
 Set the Instance default in **Admin → Storage** and restart Outpost. An S3
