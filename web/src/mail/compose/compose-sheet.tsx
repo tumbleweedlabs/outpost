@@ -14,12 +14,13 @@ import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, 
 import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
-import { FromPicker } from './from-picker';
+import { chosenIdentity, FromPicker, type FromChoice } from './from-picker';
 import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
 import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
 import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
+import { signatureOf, swapSignatureHTML, swapSignatureText } from './signature';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
 import {
@@ -198,6 +199,42 @@ export function ComposeSheet({
     setFields((value) => ({ ...value, ...patch }));
     setStatus((value) => (value?.error ? null : value));
   }, []);
+
+  // A new message starts with its identity's signature, once the identities
+  // are known. A reply's comes from the server, and a reopened draft keeps
+  // what it holds.
+  const signed = useRef(session.seed.draft !== undefined || session.seed.reply !== undefined);
+  useEffect(() => {
+    if (signed.current || identities === undefined || accounts === undefined) return;
+    signed.current = true;
+    const value = latest.current;
+    const signature = signatureOf(chosenIdentity(identities, value), false);
+    if (!signature) return;
+    setFields((current) => ({
+      ...current,
+      bodyHTML: swapSignatureHTML(current.bodyHTML, undefined, signature),
+      bodyText: swapSignatureText(current.bodyText, undefined, signature),
+    }));
+    setEditorKey((key) => key + 1);
+  }, [identities, accounts]);
+
+  // Changing From keeps everything typed and the plain/HTML mode, and swaps
+  // the old identity's signature for the new one's while the User has not
+  // edited it (signature.ts).
+  const changeFrom = useCallback((next: FromChoice) => {
+    const value = latest.current;
+    const reply = value.source !== null;
+    const before = signatureOf(chosenIdentity(identities, value), reply);
+    const after = signatureOf(chosenIdentity(identities, next), reply);
+    const patch: Partial<ComposeFields> = { accountID: next.accountID, identityID: next.identityID, plainText: plainRef.current };
+    if (plainRef.current) {
+      patch.bodyText = swapSignatureText(value.bodyText, before, after);
+    } else {
+      patch.bodyHTML = swapSignatureHTML(value.bodyHTML, before, after);
+      if (patch.bodyHTML !== value.bodyHTML) setEditorKey((key) => key + 1);
+    }
+    update(patch);
+  }, [identities, update]);
 
   const send = useCallback(async () => {
     if (sendingNow.current || draft.state.kind === 'conflict') return;
@@ -472,7 +509,7 @@ export function ComposeSheet({
         <FromPicker id={`${titleID}-from`} accounts={accounts ?? []} identities={identities} ownName={ownName}
           choice={{ accountID, identityID: fields.identityID }} cannotSend={cannotSend} missingAccount={missingAccount}
           describedBy={needsAccountChoice ? `${titleID}-from-note` : undefined}
-          onChange={(next) => update({ accountID: next.accountID, identityID: next.identityID, plainText: plain })} />
+          onChange={changeFrom} />
       </div>
       {needsAccountChoice && (
         <p id={`${titleID}-from-note`} className="compose-from-note">

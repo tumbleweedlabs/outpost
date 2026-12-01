@@ -19,7 +19,8 @@ import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { AccountReconnectHint } from './account-reconnect-hint';
 import { ComposeButton } from './compose/compose-button';
-import { openDraft } from './compose/store';
+import { openDraft, setComposeAccount } from './compose/store';
+import { cannotSendReason } from './identities';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
@@ -493,6 +494,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
       }
     }
   }
+
+  // A new message starts from the account the User is looking at: the open
+  // folder's, or in a view across accounts, the open message's.
+  const viewedAccount = accountsByID.get(
+    (selection.kind === 'folder' ? folders.find(({ id }) => id === selection.id)?.account_id : undefined)
+      ?? visibleRows.find(({ id }) => id === selectedMessageID)?.accountID ?? '');
+  const composeAccountID = viewedAccount && cannotSendReason(viewedAccount) === '' ? viewedAccount.id : '';
+  useEffect(() => {
+    setComposeAccount(composeAccountID);
+    return () => setComposeAccount('');
+  }, [composeAccountID]);
 
   const showMultipleAccounts = accounts.length > 1;
   const activeAccount = activeMessage ? accountsByID.get(activeMessage.account_id) : undefined;

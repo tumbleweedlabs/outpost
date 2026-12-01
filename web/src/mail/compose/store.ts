@@ -177,8 +177,17 @@ export const useCompose = create<ComposeState>((set, get) => ({
 
 // openCompose is the one entry point other screens use: Mail's Compose
 // button, the C shortcut, and reply and forward (inline).
+// The account a new message starts from when its caller names none: the one
+// the User is looking at in Mail, or '' for the first that can send.
+let composeAccountID = '';
+
+export function setComposeAccount(accountID: string) {
+  composeAccountID = accountID;
+}
+
 export function openCompose(seed?: ComposeSeed, placement?: ComposePlacement) {
-  return useCompose.getState().open(seed, placement);
+  const start = seed?.accountID === undefined && composeAccountID ? { ...seed, accountID: composeAccountID } : seed;
+  return useCompose.getState().open(start, placement);
 }
 
 // seedFromDraft reopens a stored draft with everything it holds, including
