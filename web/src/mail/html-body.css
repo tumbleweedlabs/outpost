@@ -1,0 +1,28 @@
+@layer components.mail {
+  .mail-html-body {
+    @apply grid min-w-0 gap-3;
+  }
+
+  .mail-remote-notice {
+    @apply flex items-center gap-2 rounded-md px-3 py-2 text-xs;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+
+  /* The frame can't report its content height (it runs no script and has no
+     origin of its own), so it fills the reading pane and scrolls inside. */
+  .mail-html-frame {
+    display: block;
+    inline-size: 100%;
+    block-size: max(24rem, calc(100dvh - 15rem));
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md, 0.5rem);
+    background: #fff;
+    color-scheme: light;
+  }
+
+  .mail-html-status {
+    @apply text-sm;
+  }
+}
