@@ -429,7 +429,7 @@ func (s *Service) idleSession(ctx context.Context, w *idleWorker, userID string)
 	creds, err := s.AccountCredentials(ctx, w.workspaceID, userID, w.accountID)
 	if err != nil {
 		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, w.workspaceID, w.accountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
+			// Paused: reconcile stops this worker.
 			return time.Time{}, errIdleAuth
 		}
 		return time.Time{}, err
@@ -486,12 +486,11 @@ func (s *Service) idleSession(ctx context.Context, w *idleWorker, userID string)
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, w.workspaceID, w.accountID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
+		classified := s.loginFailed(ctx, w.workspaceID, w.accountID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
+		if errors.Is(classified, ErrMailAuthFailed) {
 			return time.Time{}, errIdleAuth
 		}
-		return time.Time{}, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		return time.Time{}, classified
 	}
 	caps := client.Caps()
 	if len(caps) == 0 {

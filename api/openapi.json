@@ -1908,6 +1908,33 @@
         ],
         "type": "object"
       },
+      "CreateMailFolderInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "description": "Mail Account (mac_...) to create the folder in.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "description": "Folder name. It can't contain the server's folder separator, % or *.",
+            "maxLength": 800,
+            "minLength": 1,
+            "type": "string"
+          },
+          "parent_folder_id": {
+            "description": "Folder (mfl_...) to create it inside. Omit for the top of the account.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateNoteInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2370,6 +2397,22 @@
           "href",
           "name"
         ],
+        "type": "object"
+      },
+      "DraftAttachmentRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "An uploaded file on this draft (att_...).",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "source_part_id": {
+            "description": "Forwarding: a file of the forwarded message, by the part_id the reply seed lists.",
+            "maxLength": 8,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "DriveAcceptedJob": {
@@ -3863,6 +3906,10 @@
           "name": {
             "type": "string"
           },
+          "plain_text_default": {
+            "description": "True when new messages from this account start in plain text.",
+            "type": "boolean"
+          },
           "protocol": {
             "enum": [
               "imap",
@@ -3888,6 +3935,11 @@
           },
           "smtp_host": {
             "type": "string"
+          },
+          "smtp_max_message_bytes": {
+            "description": "The largest message the account's SMTP server accepts, as it last reported it, or 0 when not known yet.",
+            "format": "int64",
+            "type": "integer"
           },
           "smtp_port": {
             "format": "int64",
@@ -3945,6 +3997,8 @@
           "saves_sent_mail",
           "local_copy_window",
           "include_in_all_inboxes",
+          "plain_text_default",
+          "smtp_max_message_bytes",
           "has_pinned_cert",
           "state",
           "created_at",
@@ -4237,6 +4291,46 @@
         ],
         "type": "object"
       },
+      "MailDraftAttachment": {
+        "additionalProperties": false,
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "content_url": {
+            "description": "Where the composer loads the bytes. An inline image's \u003cimg src\u003e in body_html.",
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Attachment identifier (att_...).",
+            "type": "string"
+          },
+          "inline": {
+            "description": "An image shown in the body. It is sent when body_html shows content_url, and never in plain text.",
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_part_id": {
+            "description": "A forwarded file: its part_id in the message being forwarded.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "filename",
+          "content_type",
+          "size_bytes",
+          "inline",
+          "content_url"
+        ],
+        "type": "object"
+      },
       "MailDraftBody": {
         "additionalProperties": false,
         "properties": {
@@ -4245,6 +4339,17 @@
             "maxLength": 64,
             "minLength": 1,
             "type": "string"
+          },
+          "attachments": {
+            "description": "The files to send, in order: uploads by id, and a forward's original files by source_part_id. Leave it out to keep the draft's files; an empty list removes them. Inline images are sent when body_html shows them.",
+            "items": {
+              "$ref": "#/components/schemas/DraftAttachmentRef"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "bcc": {
             "items": {
@@ -4260,6 +4365,10 @@
             "description": "The composer's HTML. The server cleans it when the message is sent.",
             "type": "string"
           },
+          "body_text": {
+            "description": "The body in plain-text mode.",
+            "type": "string"
+          },
           "cc": {
             "items": {
               "$ref": "#/components/schemas/MailAddress"
@@ -4269,6 +4378,10 @@
               "array",
               "null"
             ]
+          },
+          "plain_text": {
+            "description": "Send body_text as text/plain only. Left out, a new draft takes the account's plain_text_default and a saved one keeps its mode.",
+            "type": "boolean"
           },
           "quote_html": {
             "description": "The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it.",
@@ -4333,6 +4446,13 @@
             "description": "Mail Account the draft sends from (mac_...).",
             "type": "string"
           },
+          "attachments": {
+            "description": "Files sent with the message, and the inline images body_html shows, in order.",
+            "items": {
+              "$ref": "#/components/schemas/MailDraftAttachment"
+            },
+            "type": "array"
+          },
           "bcc": {
             "items": {
               "$ref": "#/components/schemas/MailAddress"
@@ -4344,6 +4464,10 @@
           },
           "body_html": {
             "description": "The composer's HTML. It is cleaned when the message is sent.",
+            "type": "string"
+          },
+          "body_text": {
+            "description": "The plain-text body. Set only when plain_text is true.",
             "type": "string"
           },
           "cc": {
@@ -4364,6 +4488,10 @@
           "id": {
             "description": "Draft identifier (drf_...).",
             "type": "string"
+          },
+          "plain_text": {
+            "description": "The message is plain text: body_text is sent as text/plain only, and body_html is not used.",
+            "type": "boolean"
           },
           "quote_html": {
             "description": "The quoted original of a reply or forward, sent below body_html. Empty when there is none.",
@@ -4410,6 +4538,8 @@
           "quote_html",
           "source_message_id",
           "source_kind",
+          "attachments",
+          "plain_text",
           "etag",
           "created_at",
           "updated_at"
@@ -5584,6 +5714,13 @@
             "description": "The Mail Account that received the message (mac_...). The reply starts from it.",
             "type": "string"
           },
+          "attachments": {
+            "description": "Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply.",
+            "items": {
+              "$ref": "#/components/schemas/MailAttachmentMeta"
+            },
+            "type": "array"
+          },
           "cc": {
             "items": {
               "$ref": "#/components/schemas/MailAddress"
@@ -5629,7 +5766,8 @@
           "subject",
           "quote_html",
           "source_message_id",
-          "source_kind"
+          "source_kind",
+          "attachments"
         ],
         "type": "object"
       },
@@ -8497,6 +8635,28 @@
         ],
         "type": "object"
       },
+      "ReconnectMailAccountInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "imap_password": {
+            "description": "New IMAP password or app password. It is checked against the server before it is saved, and it is never returned.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string",
+            "writeOnly": true
+          },
+          "smtp_password": {
+            "description": "New SMTP password, when the outgoing server uses a different one. Leave it out to keep the saved SMTP password, or to use the IMAP password when there is none. It is checked against the server before it is saved.",
+            "maxLength": 1024,
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "imap_password"
+        ],
+        "type": "object"
+      },
       "RecoveryCodesResponseBody": {
         "additionalProperties": false,
         "properties": {
@@ -8720,6 +8880,21 @@
         "additionalProperties": false,
         "properties": {
           "name": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "RenameMailFolderInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "New folder name. The folder stays where it is in the tree.",
+            "maxLength": 800,
             "minLength": 1,
             "type": "string"
           }
@@ -11418,6 +11593,10 @@
             "maxLength": 128,
             "minLength": 1,
             "type": "string"
+          },
+          "plain_text_default": {
+            "description": "Whether new messages from this account start in plain text.",
+            "type": "boolean"
           },
           "saves_sent_mail": {
             "description": "Updated provider auto-saves-sent-mail setting.",
@@ -27168,6 +27347,178 @@
         ]
       }
     },
+    "/api/v1/mail/accounts/{id}/reconnect": {
+      "post": {
+        "operationId": "reconnectMailAccount",
+        "parameters": [
+          {
+            "description": "Mail Account identifier (mac_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Account identifier (mac_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional optimistic concurrency ETag.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "Optional optimistic concurrency ETag.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconnectMailAccountInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailAccountResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Sign a Mail Account in again with new credentials and resume sync",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/accounts/{id}/sync": {
       "post": {
         "operationId": "syncMailAccount",
@@ -28793,6 +29144,426 @@
         ]
       }
     },
+    "/api/v1/mail/drafts/{id}/attachments": {
+      "post": {
+        "description": "Stores the request body as a file of the draft, named by name. It is sent once a draft save lists it in attachments; with inline=true it is an image for the body, sent when body_html shows its content_url. Inline images must be PNG, JPEG, GIF or WebP, judged from the bytes. One file may be up to the upload limit /me/capabilities reports (413 above it), and every file on the draft together, as sent in base64, up to what the account's mail server accepts (422 message_too_large above it). Storing a file does not change the draft's ETag.",
+        "operationId": "uploadMailDraftAttachment",
+        "parameters": [
+          {
+            "description": "Draft identifier (drf_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The file's name.",
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "description": "true for an image shown in the message body.",
+            "in": "query",
+            "name": "inline",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "The file's type.",
+            "in": "header",
+            "name": "Content-Type",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "*/*": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraftAttachment"
+                }
+              }
+            },
+            "description": "The stored file.",
+            "headers": {
+              "Location": {
+                "description": "The file's content_url.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Store a file on a draft",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/drafts/{id}/attachments/{attachment_id}": {
+      "get": {
+        "description": "Streams a draft's file. PNG, JPEG, GIF and WebP images are served inline as themselves, so the composer can show them; anything else is an application/octet-stream attachment. Supports Range, If-Range, If-Match and If-None-Match.",
+        "operationId": "getMailDraftAttachment",
+        "parameters": [
+          {
+            "description": "Draft identifier (drf_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Attachment identifier (att_...).",
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send the file only if this strong ETag still matches.",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A byte range of the file.",
+            "in": "header",
+            "name": "Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send the range only if this strong ETag still matches.",
+            "in": "header",
+            "name": "If-Range",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return 304 if the file's ETag matches.",
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file's bytes.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "inline for an image, otherwise attachment with the filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the file's bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Part of the file's bytes.",
+            "headers": {
+              "Accept-Ranges": {
+                "description": "bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "Private, no-store.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "description": "inline for an image, otherwise attachment with the filename.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "description": "Size of the response in bytes.",
+                "schema": {
+                  "format": "int64",
+                  "type": "integer"
+                }
+              },
+              "Content-Security-Policy": {
+                "description": "default-src 'none'; sandbox.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cross-Origin-Resource-Policy": {
+                "description": "same-origin.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Strong validator for the file's bytes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "nosniff.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The file is unchanged."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "description": "An If-Match precondition failed."
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Download a file stored on a draft",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/drafts/{id}/send": {
       "post": {
         "operationId": "sendMailDraft",
@@ -29113,6 +29884,459 @@
           }
         ],
         "summary": "List synced mail folders in the authenticated Workspace",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "post": {
+        "description": "Creates the folder on the server, subscribes to it, and records it. Returns 409 folder_exists when the account already has a folder by that name, and 409 mail_account_reconnect_required when the account must be reconnected first. With an Idempotency-Key, a retry within 24 hours answers with the folder the first request created.",
+        "operationId": "createMailFolder",
+        "parameters": [
+          {
+            "description": "Optional UUID retry key kept for 24 hours. A retry answers with the folder the first request created.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key kept for 24 hours. A retry answers with the folder the first request created.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMailFolderInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailFolderResource"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Create a folder on the mail server",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/folders/{id}": {
+      "delete": {
+        "description": "Deletes only an empty folder with no folders inside it, so no mail is ever deleted with it. A folder that still holds mail answers 409 folder_not_empty with the message count; one with folders inside answers 409 folder_has_children. Inbox and the folders holding a role answer 409 folder_protected.",
+        "operationId": "deleteMailFolder",
+        "parameters": [
+          {
+            "description": "Mail folder identifier (mfl_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail folder identifier (mfl_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Delete an empty folder from the mail server",
+        "tags": [
+          "Mail"
+        ]
+      },
+      "patch": {
+        "description": "Renames the folder in place on the server; folders inside it move with it. Its messages, and their IDs, stay. Inbox and the folders holding a role (Sent, Drafts, Archive, Trash, Spam, Snoozed) answer 409 folder_protected.",
+        "operationId": "renameMailFolder",
+        "parameters": [
+          {
+            "description": "Mail folder identifier (mfl_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail folder identifier (mfl_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameMailFolderInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailFolderResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Rename a folder on the mail server",
         "tags": [
           "Mail"
         ]

@@ -242,7 +242,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	if acct.UserStatus != "active" || acct.Protocol != protocolIMAP {
 		return nil, ErrMessageBodyUnavailable
 	}
-	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
+	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
 		return nil, ErrMailAuthFailed
 	}
 	folder, err := s.store.Queries().GetMailFolder(ctx, sqlcgen.GetMailFolderParams{
@@ -261,7 +261,7 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 	}
 	// Wait behind sync and flag write-back for the account's one command
 	// connection.
-	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	releaseSlot, err := s.acquireDialSlot(ctx, acct.WorkspaceID, acct.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -288,12 +288,11 @@ func (s *Service) downloadMessageBody(ctx context.Context, row sqlcgen.MailMessa
 
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPConnectTimeout))
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
+		classified := s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
+		if errors.Is(classified, ErrMailAuthFailed) {
 			return nil, ErrMailAuthFailed
 		}
-		s.logger.Warn("mail body download could not sign in", "account_id", acct.ID, "error", err)
+		s.logger.Warn("mail body download could not sign in", "account_id", acct.ID, "error", classified)
 		return nil, ErrMessageBodyUnavailable
 	}
 	_ = conn.SetDeadline(time.Now().Add(defaultIMAPBatchTimeout))

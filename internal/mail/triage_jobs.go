@@ -189,15 +189,12 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	if acct.UserStatus != "active" {
 		return nil, ctx, nil, nil
 	}
-	if acct.CredentialCipher == "" || acct.State == "reauthorization_required" {
+	if acct.CredentialCipher == "" || acct.State == accountStatePaused {
 		// Keep the job queued while the User reconnects the Mail Account.
-		return nil, ctx, nil, errors.New("mail account requires reconnection before changing mail on the server")
+		return nil, ctx, nil, ErrMailAccountNeedsReconnect
 	}
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
-		if errors.Is(err, ErrMailAuthFailed) {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-		}
 		return nil, ctx, nil, err
 	}
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
@@ -224,12 +221,9 @@ func (s *Service) openTriageSession(ctx context.Context, workspaceID, accountID 
 	}
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
 		logout()
-		var imapErr *imap.Error
-		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
-			s.recordAccountSyncFailure(ctx, acct.WorkspaceID, acct.ID, "reauthorization_required", "auth_error", ErrMailAuthFailed.Error())
-			return nil, ctx, nil, ErrMailAuthFailed
-		}
-		return nil, ctx, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
+		// A refused password pauses the account; a throttle or outage keeps
+		// the job retrying.
+		return nil, ctx, nil, s.loginFailed(ctx, acct.WorkspaceID, acct.ID, creds.sealed, err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	return &triageSession{client: client, conn: conn, acct: acct}, ctx, func() {
 		logout()
@@ -379,16 +373,24 @@ func (s *Service) runMoveMessagesJob(ctx context.Context, rc jobs.RunContext) er
 func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJobPayload) error {
 	ws := rc.Job.WorkspaceID
 	q := s.store.Queries()
-	src, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
-	srcErr := err
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	// The folders are read again once the connection is held: a folder can
+	// be renamed or deleted while the job waits for it.
+	folders := func(ctx context.Context) (src, dest sqlcgen.MailFolder, gone bool, err error) {
+		src, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.SourceFolderID})
+		srcErr := err
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return src, dest, false, err
+		}
+		dest, err = q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return src, dest, false, err
+		}
+		return src, dest, srcErr != nil || err != nil, nil
 	}
-	dest, err := q.GetMailFolder(ctx, sqlcgen.GetMailFolderParams{WorkspaceID: ws, ID: p.DestFolderID})
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if srcErr != nil || err != nil {
+	if _, _, gone, err := folders(ctx); err != nil || gone {
+		if err != nil {
+			return err
+		}
 		// A folder was removed: drop the placeholders and let sync find the mail.
 		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
 	}
@@ -399,6 +401,13 @@ func (s *Service) moveMessages(ctx context.Context, rc jobs.RunContext, p moveJo
 	}
 	defer closeFn()
 	c := sess.client
+	src, dest, removed, err := folders(ctx)
+	if err != nil {
+		return err
+	}
+	if removed {
+		return s.settleMove(ctx, ws, p, nil, false, rc.CompleteTx)
+	}
 
 	sel, err := c.Select(src.ImapName, nil).Wait()
 	if err != nil {

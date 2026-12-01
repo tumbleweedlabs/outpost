@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
-import { deleteDraft, fieldsFromDraft, getDraft, isBlank, saveDraft, type ComposeFields, type DraftRef } from './drafts';
+import { deleteDraft, fieldsFromDraft, getDraft, isBlank, keptFiles, saveDraft, type ComposeFields, type DraftRef, type MailDraft } from './drafts';
 
 // How often the draft saves by itself while it is being changed.
 export const autosaveDelayMs = 2000;
@@ -118,23 +118,27 @@ export function useDraft(sessionKey: number, initial: DraftRef | undefined, init
   }, [keeper]);
 
   // keepMine saves the sheet's copy over the newer one, after the User chose
-  // to. A draft deleted elsewhere is stored again as a new draft.
-  const keepMine = useCallback(async (fields: ComposeFields) => {
+  // to, and returns what it saved. A draft deleted elsewhere is stored again
+  // as a new draft. Files removed elsewhere stay removed (keptFiles).
+  const keepMine = useCallback(async (fields: ComposeFields): Promise<ComposeFields> => {
     await keeper.queue;
+    let theirs: MailDraft | null = null;
     if (keeper.state.kind === 'conflict' && keeper.state.gone) {
       keeper.ref = null;
     } else if (keeper.ref) {
       try {
-        const theirs = await getDraft(keeper.ref.id);
+        theirs = await getDraft(keeper.ref.id);
         keeper.ref = { id: theirs.id, etag: theirs.etag };
       } catch (error) {
         if (error instanceof APIError && error.status === 404) keeper.ref = null;
         else throw error;
       }
     }
+    const kept = keptFiles(fields, theirs);
     keeper.savedFields = '';
     setState({ kind: 'idle' });
-    return save(fields, true);
+    await save(kept, true);
+    return kept;
   }, [keeper, save, setState]);
 
   // loadTheirs drops the sheet's copy and returns the stored one.

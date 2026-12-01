@@ -71,6 +71,9 @@ func (e *VersionConflictError) Unwrap() error { return ErrVersionConflict }
 type AccountCredentials struct {
 	IMAPPassword string `json:"imap_password,omitempty"`
 	SMTPPassword string `json:"smtp_password,omitempty"`
+	// sealed is the stored cipher these were decrypted from. A refused
+	// sign-in pauses the account only while it still holds this cipher.
+	sealed string
 }
 
 // EffectiveSMTPPassword returns SMTPPassword when set, falling back to IMAPPassword.
@@ -103,6 +106,8 @@ type MailAccountResource struct {
 	SavesSentMail         bool   `json:"saves_sent_mail" doc:"True when the provider automatically saves sent mail so Outpost skips appending to Sent."`
 	LocalCopyWindow       string `json:"local_copy_window" enum:"30d,90d,1y,all" doc:"How far back Outpost keeps full messages from this account: mail received in the last 30 days, 90 days, year, or all mail. Older messages download when opened."`
 	IncludeInAllInboxes   bool   `json:"include_in_all_inboxes" doc:"True when this account's Inbox shows in the All Inboxes view. Other unified views always include every account."`
+	PlainTextDefault      bool   `json:"plain_text_default" doc:"True when new messages from this account start in plain text."`
+	SMTPMaxMessageBytes   int64  `json:"smtp_max_message_bytes" doc:"The largest message the account's SMTP server accepts, as it last reported it, or 0 when not known yet."`
 	HasPinnedCert         bool   `json:"has_pinned_cert" doc:"True when a custom TLS certificate is pinned for this Mail Account."`
 	TLSPinnedCertSHA256   string `json:"tls_pinned_cert_sha256,omitempty" doc:"Lowercase hex SHA-256 fingerprint of the pinned custom TLS certificate, if set."`
 	TLSPinnedCertSubject  string `json:"tls_pinned_cert_subject,omitempty" doc:"Subject common name of the pinned custom TLS certificate, if set."`
@@ -143,6 +148,7 @@ type UpdateAccountParams struct {
 	TLSPinnedCertPEM *string
 	LocalCopyWindow  *string
 	IncludeInAll     *bool
+	PlainTextDefault *bool
 	IfMatch          string
 }
 
@@ -176,10 +182,16 @@ func (s *Service) AccountCredentials(ctx context.Context, workspaceID, userID, a
 	if err != nil {
 		return AccountCredentials{}, err
 	}
-	if row.CredentialCipher == "" {
+	// A paused account dials nothing until Reconnect saves new credentials.
+	if row.CredentialCipher == "" || row.State == accountStatePaused {
 		return AccountCredentials{}, ErrMailAuthFailed
 	}
-	raw, err := s.crypto.DecryptForUser(ctx, userID, row.ID, CredentialPurpose, row.CredentialCipher)
+	return s.openCredentials(ctx, userID, row.ID, row.CredentialCipher)
+}
+
+// openCredentials decrypts a stored credential cipher.
+func (s *Service) openCredentials(ctx context.Context, userID, accountID, cipher string) (AccountCredentials, error) {
+	raw, err := s.crypto.DecryptForUser(ctx, userID, accountID, CredentialPurpose, cipher)
 	if err != nil {
 		return AccountCredentials{}, err
 	}
@@ -188,6 +200,7 @@ func (s *Service) AccountCredentials(ctx context.Context, workspaceID, userID, a
 	if err := json.Unmarshal(raw, &creds); err != nil {
 		return AccountCredentials{}, err
 	}
+	creds.sealed = cipher
 	return creds, nil
 }
 
@@ -441,7 +454,7 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 	if !id.IsValid(id.PrefixMailAccount, accountID) {
 		return MailAccountResource{}, ErrAccountNotFound
 	}
-	if in.Name == nil && in.Color == nil && in.SavesSentMail == nil && in.TLSPinnedCertPEM == nil && in.LocalCopyWindow == nil && in.IncludeInAll == nil {
+	if in.Name == nil && in.Color == nil && in.SavesSentMail == nil && in.TLSPinnedCertPEM == nil && in.LocalCopyWindow == nil && in.IncludeInAll == nil && in.PlainTextDefault == nil {
 		return MailAccountResource{}, fmt.Errorf("%w: provide at least one field to update", ErrInvalidAccount)
 	}
 	if in.Name != nil {
@@ -522,6 +535,10 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 		if in.IncludeInAll != nil {
 			includeInAll = *in.IncludeInAll
 		}
+		plainTextDefault := existing.PlainTextDefault
+		if in.PlainTextDefault != nil {
+			plainTextDefault = *in.PlainTextDefault
+		}
 		pinnedPEM := existing.TlsPinnedCertPem
 		pinnedSHA := existing.TlsPinnedCertSha256
 		if updatePinnedCert {
@@ -540,6 +557,7 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 			TlsPinnedCertSha256: pinnedSHA,
 			LocalCopyWindow:     window,
 			IncludeInAllInboxes: includeInAll,
+			PlainTextDefault:    plainTextDefault,
 			UpdatedAt:           nowStr,
 			WorkspaceID:         workspaceID,
 			ID:                  accountID,
@@ -601,6 +619,8 @@ func accountFromRow(r sqlcgen.MailAccount) MailAccountResource {
 		SavesSentMail:       r.SavesSentMail,
 		LocalCopyWindow:     r.LocalCopyWindow,
 		IncludeInAllInboxes: r.IncludeInAllInboxes,
+		PlainTextDefault:    r.PlainTextDefault,
+		SMTPMaxMessageBytes: r.SmtpMaxMessageBytes,
 		HasPinnedCert:       r.TlsPinnedCertPem != "",
 		TLSPinnedCertSHA256: r.TlsPinnedCertSha256,
 		State:               r.State,

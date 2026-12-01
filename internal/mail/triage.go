@@ -356,7 +356,8 @@ func (r *triageRun) destination(ctx context.Context, p MessageActionParams, acco
 		if err != nil {
 			return sqlcgen.MailFolder{}, err
 		}
-		if f.MailAccountID != accountID || !f.Selectable {
+		// Mail goes into Snoozed only by snoozing it, which sets its wake time.
+		if f.MailAccountID != accountID || !f.Selectable || f.Role == RoleSnoozed {
 			return sqlcgen.MailFolder{}, ErrActionNotAllowed
 		}
 		dest = f

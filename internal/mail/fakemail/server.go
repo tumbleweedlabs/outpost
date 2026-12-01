@@ -77,6 +77,9 @@ type Options struct {
 	// SMTPListenAddr is where the plain SMTP listener binds. It defaults to
 	// ListenAddr's host on a free port.
 	SMTPListenAddr string
+	// SMTPMaxMessageBytes is the SIZE the SMTP listeners advertise and
+	// enforce. It defaults to 50 MB.
+	SMTPMaxMessageBytes int64
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -118,7 +121,7 @@ type Server struct {
 type Account struct {
 	server   *Server
 	username string
-	password string
+	auth     authState
 	user     *imapmemserver.User
 
 	mu         sync.RWMutex
@@ -454,7 +457,7 @@ func (s *Server) AddAccount(username, password string) (*Account, error) {
 	acct := &Account{
 		server:     s,
 		username:   username,
-		password:   password,
+		auth:       authState{password: password, memPassword: password},
 		user:       user,
 		specialUse: make(map[string][]imap.MailboxAttr),
 	}
@@ -471,9 +474,6 @@ func (s *Server) Account(username string) *Account {
 
 // Username returns the account's login username.
 func (a *Account) Username() string { return a.username }
-
-// Password returns the account's password.
-func (a *Account) Password() string { return a.password }
 
 // User returns the underlying imapmemserver.User for low-level protocol tests.
 func (a *Account) User() *imapmemserver.User { return a.user }
@@ -515,6 +515,25 @@ func (a *Account) RenameMailbox(oldName, newName string) error {
 	}
 	a.mu.Unlock()
 	return nil
+}
+
+// MailboxNames lists every mailbox on the account, sorted.
+func (a *Account) MailboxNames() ([]string, error) {
+	client, err := a.innerClient()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	boxes, err := client.List("", "*", nil).Collect()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(boxes))
+	for _, b := range boxes {
+		names = append(names, b.Mailbox)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // Deliver appends a raw RFC 5322 message to mailbox (defaulting to "INBOX")
@@ -811,6 +830,15 @@ type serverSession struct {
 }
 
 func (s *serverSession) Login(username, password string) error {
+	// fakemail's own in-process pipe connections (no client proxy) sign in
+	// with the backend password and are not counted.
+	if acct := s.server.Account(username); acct != nil && s.proxy != nil {
+		memPassword, err := acct.checkLogin(password)
+		if err != nil {
+			return err
+		}
+		password = memPassword
+	}
 	if err := s.inner.Login(username, password); err != nil {
 		return err
 	}
@@ -838,9 +866,55 @@ func (s *serverSession) Create(mailbox string, options *imap.CreateOptions) erro
 	return nil
 }
 
-func (s *serverSession) Delete(mailbox string) error { return s.inner.Delete(mailbox) }
+func (s *serverSession) Delete(mailbox string) error {
+	if err := s.inner.Delete(mailbox); err != nil {
+		return err
+	}
+	if s.acct != nil {
+		s.acct.mu.Lock()
+		delete(s.acct.specialUse, mailbox)
+		s.acct.mu.Unlock()
+	}
+	return nil
+}
+
+// Rename renames the mailbox and, as RFC 3501 6.3.5 requires, the
+// mailboxes under it, keeping their SPECIAL-USE tags.
 func (s *serverSession) Rename(mailbox, newName string, options *imap.RenameOptions) error {
-	return s.inner.Rename(mailbox, newName, options)
+	var children []string
+	if s.acct != nil {
+		names, err := s.acct.MailboxNames()
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			if strings.HasPrefix(n, mailbox+"/") {
+				children = append(children, n)
+			}
+		}
+	}
+	if err := s.inner.Rename(mailbox, newName, options); err != nil {
+		return err
+	}
+	renamed := map[string]string{mailbox: newName}
+	for _, c := range children {
+		to := newName + c[len(mailbox):]
+		if err := s.inner.Rename(c, to, nil); err != nil {
+			return err
+		}
+		renamed[c] = to
+	}
+	if s.acct != nil {
+		s.acct.mu.Lock()
+		for from, to := range renamed {
+			if attrs, ok := s.acct.specialUse[from]; ok {
+				delete(s.acct.specialUse, from)
+				s.acct.specialUse[to] = attrs
+			}
+		}
+		s.acct.mu.Unlock()
+	}
+	return nil
 }
 func (s *serverSession) Subscribe(mailbox string) error   { return s.inner.Subscribe(mailbox) }
 func (s *serverSession) Unsubscribe(mailbox string) error { return s.inner.Unsubscribe(mailbox) }

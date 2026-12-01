@@ -422,6 +422,27 @@ func TestMailSnoozeHTTP(t *testing.T) {
 		}
 	})
 
+	t.Run("moving mail into Snoozed by hand is refused", func(t *testing.T) {
+		t.Parallel()
+		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {
+			deliverAt(t, s, "INBOX", "Lunch plans", before(9))
+			deliverAt(t, s, "INBOX", "Quarterly report", before(10))
+		})
+		inbox := a.local(t, "INBOX")
+		a.snooze(t, map[string]any{"message_ids": []string{inbox["Lunch plans"].ID}}, a.f.ti.Clock.Now().Add(time.Hour))
+		a.stream.waitJob(t, "", mail.KindMoveMessages, "succeeded")
+
+		// Mail filed there with V would have no wake time, so it would stay.
+		snoozed := listMailFoldersHTTP(t, a.f, a.f.aliceCookie, a.acct.ID)["Snoozed"]
+		resp, raw := doJSONReq(t, a.f.ti, http.MethodPost, mailActionsPath, map[string]any{
+			"action": "move", "message_ids": []string{inbox["Quarterly report"].ID}, "destination_folder_id": snoozed.ID,
+		}, a.f.aliceCookie, sameOriginHeaders(a.f.ti))
+		assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "mail_action_not_allowed")
+		if _, ok := a.local(t, "INBOX")["Quarterly report"]; !ok {
+			t.Fatal("Quarterly report left the Inbox")
+		}
+	})
+
 	t.Run("a wake time in the past is refused", func(t *testing.T) {
 		t.Parallel()
 		a := newTriageAccount(t, fakemail.Options{}, func(s *fakemail.Account) {

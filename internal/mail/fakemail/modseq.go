@@ -186,7 +186,7 @@ func (a *Account) innerClient() (*imapclient.Client, error) {
 		return nil, err
 	}
 	client := imapclient.New(conn, nil)
-	if err := client.Login(a.username, a.password).Wait(); err != nil {
+	if err := client.Login(a.username, a.auth.memPassword).Wait(); err != nil {
 		_ = client.Close()
 		return nil, err
 	}

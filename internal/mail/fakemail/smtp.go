@@ -123,6 +123,9 @@ func (s *Server) startSMTP() error {
 		}))
 		srv.Domain = "mail.example.test"
 		srv.MaxMessageBytes = 50 << 20
+		if s.opts.SMTPMaxMessageBytes > 0 {
+			srv.MaxMessageBytes = s.opts.SMTPMaxMessageBytes
+		}
 		srv.MaxRecipients = 500
 		srv.ReadTimeout = time.Minute
 		srv.WriteTimeout = time.Minute
@@ -206,7 +209,7 @@ func (s *smtpSession) Auth(mech string) (sasl.Server, error) {
 	}
 	return sasl.NewPlainServer(func(_, username, password string) error {
 		acct := s.server.Account(username)
-		if acct == nil || acct.Password() != password {
+		if acct == nil || !acct.checkSMTPAuth(password) {
 			return smtp.ErrAuthFailed
 		}
 		s.username = username

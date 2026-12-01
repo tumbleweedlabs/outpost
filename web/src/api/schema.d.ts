@@ -1638,6 +1638,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/accounts/{id}/reconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign a Mail Account in again with new credentials and resume sync */
+        post: operations["reconnectMailAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/accounts/{id}/sync": {
         parameters: {
             query?: never;
@@ -1760,6 +1777,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/drafts/{id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Store a file on a draft
+         * @description Stores the request body as a file of the draft, named by name. It is sent once a draft save lists it in attachments; with inline=true it is an image for the body, sent when body_html shows its content_url. Inline images must be PNG, JPEG, GIF or WebP, judged from the bytes. One file may be up to the upload limit /me/capabilities reports (413 above it), and every file on the draft together, as sent in base64, up to what the account's mail server accepts (422 message_too_large above it). Storing a file does not change the draft's ETag.
+         */
+        post: operations["uploadMailDraftAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/drafts/{id}/attachments/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download a file stored on a draft
+         * @description Streams a draft's file. PNG, JPEG, GIF and WebP images are served inline as themselves, so the composer can show them; anything else is an application/octet-stream attachment. Supports Range, If-Range, If-Match and If-None-Match.
+         */
+        get: operations["getMailDraftAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/drafts/{id}/send": {
         parameters: {
             query?: never;
@@ -1787,11 +1844,39 @@ export interface paths {
         /** List synced mail folders in the authenticated Workspace */
         get: operations["listMailFolders"];
         put?: never;
-        post?: never;
+        /**
+         * Create a folder on the mail server
+         * @description Creates the folder on the server, subscribes to it, and records it. Returns 409 folder_exists when the account already has a folder by that name, and 409 mail_account_reconnect_required when the account must be reconnected first. With an Idempotency-Key, a retry within 24 hours answers with the folder the first request created.
+         */
+        post: operations["createMailFolder"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/folders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an empty folder from the mail server
+         * @description Deletes only an empty folder with no folders inside it, so no mail is ever deleted with it. A folder that still holds mail answers 409 folder_not_empty with the message count; one with folders inside answers 409 folder_has_children. Inbox and the folders holding a role answer 409 folder_protected.
+         */
+        delete: operations["deleteMailFolder"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename a folder on the mail server
+         * @description Renames the folder in place on the server; folders inside it move with it. Its messages, and their IDs, stay. Inbox and the folders holding a role (Sent, Drafts, Archive, Trash, Spam, Snoozed) answer 409 folder_protected.
+         */
+        patch: operations["renameMailFolder"];
         trace?: never;
     };
     "/api/v1/mail/messages": {
@@ -4358,6 +4443,14 @@ export interface components {
             /** @description Optional PEM-encoded X.509 certificate pinned exclusively to this Mail Account. */
             tls_pinned_cert_pem?: string;
         };
+        CreateMailFolderInputBody: {
+            /** @description Mail Account (mac_...) to create the folder in. */
+            account_id: string;
+            /** @description Folder name. It can't contain the server's folder separator, % or *. */
+            name: string;
+            /** @description Folder (mfl_...) to create it inside. Omit for the top of the account. */
+            parent_folder_id?: string;
+        };
         CreateNoteInputBody: {
             /** @description Number the filename when a collision exists. */
             auto_number?: boolean;
@@ -4513,6 +4606,12 @@ export interface components {
             href: string;
             name: string;
             writable?: boolean;
+        };
+        DraftAttachmentRef: {
+            /** @description An uploaded file on this draft (att_...). */
+            id?: string;
+            /** @description Forwarding: a file of the forwarded message, by the part_id the reply seed lists. */
+            source_part_id?: string;
         };
         DriveAcceptedJob: {
             /** @description Workspace job ID. Poll the Location URL for progress. */
@@ -5010,6 +5109,8 @@ export interface components {
              */
             local_copy_window: "30d" | "90d" | "1y" | "all";
             name: string;
+            /** @description True when new messages from this account start in plain text. */
+            plain_text_default: boolean;
             /** @enum {string} */
             protocol: "imap" | "pop3";
             /**
@@ -5020,6 +5121,11 @@ export interface components {
             /** @description True when the provider automatically saves sent mail so Outpost skips appending to Sent. */
             saves_sent_mail: boolean;
             smtp_host?: string;
+            /**
+             * Format: int64
+             * @description The largest message the account's SMTP server accepts, as it last reported it, or 0 when not known yet.
+             */
+            smtp_max_message_bytes: number;
             /** Format: int64 */
             smtp_port?: number;
             /** @enum {string} */
@@ -5120,13 +5226,33 @@ export interface components {
             /** Format: int64 */
             unread_count: number;
         };
+        MailDraftAttachment: {
+            content_type: string;
+            /** @description Where the composer loads the bytes. An inline image's <img src> in body_html. */
+            content_url: string;
+            filename: string;
+            /** @description Attachment identifier (att_...). */
+            id: string;
+            /** @description An image shown in the body. It is sent when body_html shows content_url, and never in plain text. */
+            inline: boolean;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description A forwarded file: its part_id in the message being forwarded. */
+            source_part_id?: string;
+        };
         MailDraftBody: {
             /** @description Mail Account the draft sends from (mac_...). */
             account_id: string;
+            /** @description The files to send, in order: uploads by id, and a forward's original files by source_part_id. Leave it out to keep the draft's files; an empty list removes them. Inline images are sent when body_html shows them. */
+            attachments?: components["schemas"]["DraftAttachmentRef"][] | null;
             bcc?: components["schemas"]["MailAddress"][] | null;
             /** @description The composer's HTML. The server cleans it when the message is sent. */
             body_html?: string;
+            /** @description The body in plain-text mode. */
+            body_text?: string;
             cc?: components["schemas"]["MailAddress"][] | null;
+            /** @description Send body_text as text/plain only. Left out, a new draft takes the account's plain_text_default and a saved one keeps its mode. */
+            plain_text?: boolean;
             /** @description The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it. */
             quote_html?: string;
             /**
@@ -5145,14 +5271,20 @@ export interface components {
         MailDraftResource: {
             /** @description Mail Account the draft sends from (mac_...). */
             account_id: string;
+            /** @description Files sent with the message, and the inline images body_html shows, in order. */
+            attachments: components["schemas"]["MailDraftAttachment"][];
             bcc: components["schemas"]["MailAddress"][] | null;
             /** @description The composer's HTML. It is cleaned when the message is sent. */
             body_html: string;
+            /** @description The plain-text body. Set only when plain_text is true. */
+            body_text?: string;
             cc: components["schemas"]["MailAddress"][] | null;
             created_at: string;
             etag: string;
             /** @description Draft identifier (drf_...). */
             id: string;
+            /** @description The message is plain text: body_text is sent as text/plain only, and body_html is not used. */
+            plain_text: boolean;
             /** @description The quoted original of a reply or forward, sent below body_html. Empty when there is none. */
             quote_html: string;
             /**
@@ -5533,6 +5665,8 @@ export interface components {
         MailReplySeed: {
             /** @description The Mail Account that received the message (mac_...). The reply starts from it. */
             account_id: string;
+            /** @description Forward: the original's files, to list by part_id as source_part_id in the draft's attachments. Empty for a reply. */
+            attachments: components["schemas"]["MailAttachmentMeta"][];
             cc: components["schemas"]["MailAddress"][] | null;
             /** @description The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts. */
             quote_html: string;
@@ -6466,6 +6600,12 @@ export interface components {
              */
             source: "contact" | "correspondent";
         };
+        ReconnectMailAccountInputBody: {
+            /** @description New IMAP password or app password. It is checked against the server before it is saved, and it is never returned. */
+            imap_password: string;
+            /** @description New SMTP password, when the outgoing server uses a different one. Leave it out to keep the saved SMTP password, or to use the IMAP password when there is none. It is checked against the server before it is saved. */
+            smtp_password?: string;
+        };
         RecoveryCodesResponseBody: {
             /** @description Newly generated single-use recovery codes shown once. */
             recovery_codes: string[] | null;
@@ -6533,6 +6673,10 @@ export interface components {
             label: string;
         };
         RenameDriveItemInputBody: {
+            name: string;
+        };
+        RenameMailFolderInputBody: {
+            /** @description New folder name. The folder stays where it is in the tree. */
             name: string;
         };
         RenameNoteInputBody: {
@@ -7497,6 +7641,8 @@ export interface components {
             local_copy_window?: "30d" | "90d" | "1y" | "all";
             /** @description Updated display name. */
             name?: string;
+            /** @description Whether new messages from this account start in plain text. */
+            plain_text_default?: boolean;
             /** @description Updated provider auto-saves-sent-mail setting. */
             saves_sent_mail?: boolean;
             /** @description Replacement PEM certificate to pin, or empty string to clear the pin. */
@@ -18008,6 +18154,128 @@ export interface operations {
             };
         };
     };
+    reconnectMailAccount: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional optimistic concurrency ETag. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description Mail Account identifier (mac_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReconnectMailAccountInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailAccountResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     syncMailAccount: {
         parameters: {
             query?: never;
@@ -19194,6 +19462,249 @@ export interface operations {
             };
         };
     };
+    uploadMailDraftAttachment: {
+        parameters: {
+            query?: {
+                /** @description The file's name. */
+                name?: string;
+                /** @description true for an image shown in the message body. */
+                inline?: boolean;
+            };
+            header?: {
+                /** @description The file's type. */
+                "Content-Type"?: string;
+            };
+            path: {
+                /** @description Draft identifier (drf_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "*/*": string;
+            };
+        };
+        responses: {
+            /** @description The stored file. */
+            201: {
+                headers: {
+                    /** @description The file's content_url. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailDraftAttachment"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailDraftAttachment: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Send the file only if this strong ETag still matches. */
+                "If-Match"?: string;
+                /** @description A byte range of the file. */
+                Range?: string;
+                /** @description Send the range only if this strong ETag still matches. */
+                "If-Range"?: string;
+                /** @description Return 304 if the file's ETag matches. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                /** @description Draft identifier (drf_...). */
+                id: string;
+                /** @description Attachment identifier (att_...). */
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file's bytes. */
+            200: {
+                headers: {
+                    /** @description bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description inline for an image, otherwise attachment with the filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the file's bytes. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Part of the file's bytes. */
+            206: {
+                headers: {
+                    /** @description bytes. */
+                    "Accept-Ranges"?: string;
+                    /** @description Private, no-store. */
+                    "Cache-Control"?: string;
+                    /** @description inline for an image, otherwise attachment with the filename. */
+                    "Content-Disposition"?: string;
+                    /** @description Size of the response in bytes. */
+                    "Content-Length"?: number;
+                    /** @description default-src 'none'; sandbox. */
+                    "Content-Security-Policy"?: string;
+                    /** @description same-origin. */
+                    "Cross-Origin-Resource-Policy"?: string;
+                    /** @description Strong validator for the file's bytes. */
+                    ETag?: string;
+                    /** @description nosniff. */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description The file is unchanged. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An If-Match precondition failed. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requested Range Not Satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     sendMailDraft: {
         parameters: {
             query?: never;
@@ -19335,6 +19846,354 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListMailFoldersOutputBody"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createMailFolder: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional UUID retry key kept for 24 hours. A retry answers with the folder the first request created. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMailFolderInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailFolderResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMailFolder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail folder identifier (mfl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    renameMailFolder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail folder identifier (mfl_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameMailFolderInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailFolderResource"];
                 };
             };
             /** @description Bad Request */

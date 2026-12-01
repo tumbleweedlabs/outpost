@@ -1,0 +1,22 @@
+@reference "../styles.css";
+
+@layer components.mail {
+  .mail-account-reconnect-hint {
+    @apply m-0 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs;
+    margin-inline-start: 1.25rem;
+    background: color-mix(in oklab, var(--status-warn) 12%, transparent);
+    color: var(--text-primary);
+  }
+  .mail-account-reconnect-hint > svg {
+    @apply shrink-0;
+    color: var(--status-warn);
+  }
+  .mail-account-reconnect-hint > span {
+    @apply min-w-0 flex-1 truncate;
+  }
+  .mail-account-reconnect-hint > a {
+    @apply shrink-0 font-medium;
+    color: var(--accent-text);
+    text-decoration: underline;
+  }
+}
