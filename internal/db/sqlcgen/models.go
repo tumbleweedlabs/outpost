@@ -602,11 +602,23 @@ type MailMessage struct {
 	UpdatedAt         string `json:"updated_at"`
 }
 
+type MailMessageRef struct {
+	MessageID     string `json:"message_id"`
+	WorkspaceID   string `json:"workspace_id"`
+	MailAccountID string `json:"mail_account_id"`
+	Ref           string `json:"ref"`
+}
+
 type MailRemoteImageSender struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
 	Address     string `json:"address"`
 	CreatedAt   string `json:"created_at"`
+}
+
+type MailThreadBackfill struct {
+	MailAccountID string `json:"mail_account_id"`
+	WorkspaceID   string `json:"workspace_id"`
 }
 
 type MfaChallenge struct {
