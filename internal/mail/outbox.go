@@ -165,7 +165,7 @@ func (s *Service) runSendMessageJob(ctx context.Context, rc jobs.RunContext) err
 
 	var failedCleanups []string
 	for acctID := range cleanupAccts {
-		if err := s.cleanupRemoteDraftsForAccount(attemptCtx, workspaceID, acctID); err != nil {
+		if err := s.cleanupRemoteDraftsForAccount(attemptCtx, workspaceID, acctID, nil); err != nil {
 			failedCleanups = append(failedCleanups, acctID)
 		}
 	}

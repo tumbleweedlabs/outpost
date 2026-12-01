@@ -356,6 +356,21 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 			if _, err := requireAccountTx(ctx, q, workspaceID, in.AccountID); err != nil {
 				return err
 			}
+			// A copy may have been uploaded to the old account's Drafts without
+			// being recorded. The sync job now works on the new account and
+			// would never look for it there, so queue its removal here.
+			if stale := current.PendingSyncMessageID; stale != "" && stale != current.RemoteMessageID {
+				if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, current.MailAccountID); err != nil {
+					return err
+				} else if ok {
+					if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.MailAccountID, df.ImapName, 0, 0, stale); err != nil {
+						return err
+					}
+					if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.MailAccountID); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		bodyText, snippet := draftTextAndSnippet(in.BodyHTML)
 		row, err := q.UpdateMailDraft(ctx, sqlcgen.UpdateMailDraftParams{

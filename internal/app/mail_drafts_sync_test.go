@@ -167,6 +167,8 @@ func TestMailDraftsSyncToProviderHTTP(t *testing.T) {
 	})
 	// Search finds it as soon as it is saved, before anything reaches the provider.
 	assertSearchSubjects(t, f.isolationFixture, f.aliceCookie, "lanterns", "Lighthouse trip")
+	assertSearchSubjects(t, f.isolationFixture, f.aliceCookie, "lanterns account:alice@example.test", "Lighthouse trip")
+	assertSearchSubjects(t, f.isolationFixture, f.aliceCookie, "lanterns -account:alice@example.test")
 	if n := len(f.remoteDrafts(t)); n != 0 {
 		t.Fatalf("provider Drafts holds %d messages before the autosave pause ran out", n)
 	}
@@ -360,4 +362,71 @@ func TestMailDraftsSyncRetryLeavesOneCopyHTTP(t *testing.T) {
 
 	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
 	assertDraftsView(t, f.isolationFixture, f.aliceCookie, "draft", d.ID)
+}
+
+// TestMailDraftsOpenRemoteDraftWithAttachmentHTTP refuses to open a draft
+// whose attachments Outpost cannot keep, and leaves the provider's copy alone.
+func TestMailDraftsOpenRemoteDraftWithAttachmentHTTP(t *testing.T) {
+	t.Parallel()
+	f := newDraftsSyncFixture(t, fakemail.Options{})
+
+	raw := "From: Alice <alice@example.test>\r\nTo: Dan <dan@example.test>\r\nSubject: Route map\r\n" +
+		"Date: Mon, 30 Nov 2026 09:00:00 +0000\r\nMessage-ID: <phone-draft-2@example.test>\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b1\r\n\r\n" +
+		"--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nMap attached\r\n" +
+		"--b1\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=map.pdf\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b1--\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(raw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, f.account.ID, "succeeded")
+	item := assertDraftsView(t, f.isolationFixture, f.aliceCookie, "message", "")
+
+	resp, body := doJSONReq(t, f.ti, http.MethodPost, mailMessagesPath+"/"+item.ID+"/draft", nil, f.aliceCookie, f.headers())
+	assertAccountStatus(t, resp, body, http.StatusUnprocessableEntity, "validation_failed")
+	if !strings.Contains(string(body), "attachments") {
+		t.Fatalf("refusal does not mention attachments: %s", body)
+	}
+	assertDraftsView(t, f.isolationFixture, f.aliceCookie, "message", item.ID)
+	f.assertOneRemoteDraft(t, "phone-draft-2@example.test", "map.pdf")
+}
+
+// TestMailDraftsCleanupKeepsOtherDeletedMailHTTP removes a discarded draft on
+// a server without UIDPLUS, where EXPUNGE would also remove every message
+// another mail app had marked deleted. With such a message present, the copy
+// is only marked deleted and the other message stays. (With none present the
+// copy is removed: TestMailDraftsSyncRetryLeavesOneCopyHTTP.)
+func TestMailDraftsCleanupKeepsOtherDeletedMailHTTP(t *testing.T) {
+	t.Parallel()
+	f := newDraftsSyncFixture(t, fakemail.Options{DisableUIDPlus: true})
+
+	otherRaw := "From: Alice <alice@example.test>\r\nSubject: Old idea\r\nMessage-ID: <old-idea@example.test>\r\n\r\nMaybe later\r\n"
+	if _, err := f.box.Deliver("Drafts", []byte(otherRaw), fakemail.WithFlags(imap.FlagDraft, imap.FlagSeen, imap.FlagDeleted)); err != nil {
+		t.Fatal(err)
+	}
+
+	d := f.createDraft(t, map[string]any{"subject": "Camp menu", "body_html": "<p>Beans</p>"})
+	f.syncDrafts(t)
+	var ours fakemail.StoredMessage
+	for _, m := range f.remoteDrafts(t) {
+		if strings.Contains(string(m.Raw), "Camp menu") {
+			ours = m
+		}
+	}
+	if ours.UID == 0 {
+		t.Fatal("provider Drafts has no copy of the draft")
+	}
+
+	resp, raw := doJSONReq(t, f.ti, http.MethodDelete, mailDraftsPath+"/"+d.ID, nil, f.aliceCookie, f.headers("If-Match", d.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusNoContent, "")
+	f.stream.waitJob(t, "", mail.KindCleanupDraft, "succeeded")
+	msgs := f.remoteDrafts(t)
+	if len(msgs) != 2 {
+		t.Fatalf("provider Drafts holds %d messages, want the other app's and ours (marked deleted)", len(msgs))
+	}
+	for _, m := range msgs {
+		if !slices.Contains(m.Flags, imap.FlagDeleted) {
+			t.Fatalf("message %d flags = %v, want \\Deleted", m.UID, m.Flags)
+		}
+	}
 }

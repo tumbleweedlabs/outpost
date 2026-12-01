@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIError } from '../../api/result';
 import { deleteDraft, fieldsFromDraft, getDraft, isBlank, saveDraft, type ComposeFields, type DraftRef } from './drafts';
 
-// How long typing has to pause before the draft saves by itself.
+// How often the draft saves by itself while it is being changed.
 export const autosaveDelayMs = 2000;
 
 // What the footer shows about the stored copy. A conflict stops autosave
@@ -21,7 +21,7 @@ function isConflict(error: unknown): error is APIError {
 // time, a save with nothing new is skipped, and an untouched new message is
 // never stored. Besides the set moments (closing, minimizing, popping out,
 // opening another message, leaving the tab, sending), the draft saves itself
-// once typing pauses for autosaveDelayMs.
+// every autosaveDelayMs while it is being changed.
 //
 // Every save carries the version it last saw. When another tab or device
 // saved in between, the save fails instead of overwriting, and the sheet asks
@@ -33,9 +33,13 @@ export function useDraft(initial: DraftRef | undefined, initialFields: ComposeFi
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const [state, setState] = useState<SaveState>({ kind: 'idle' });
   const conflicted = useRef(false);
+  // Set once the User discards, so a save already waiting in the queue or on
+  // the autosave timer never stores the draft again.
+  const discarded = useRef(false);
 
   const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
     const run = async () => {
+      if (discarded.current) return null;
       const snapshot = JSON.stringify(fields);
       if (ref.current && snapshot === savedFields.current) return ref.current;
       if (!fields.accountID || (!ref.current && !force && isBlank(fields))) return ref.current;
@@ -63,16 +67,22 @@ export function useDraft(initial: DraftRef | undefined, initialFields: ComposeFi
     return next;
   }, []);
 
-  // autosave saves once the fields stop changing. It never runs while a
-  // conflict waits for the User.
+  // autosave is the timed save. It never runs while a conflict waits for the
+  // User.
   const autosave = useCallback((fields: ComposeFields) => {
     if (conflicted.current) return;
     void save(fields).catch(() => undefined);
   }, [save]);
 
   const discard = useCallback(async () => {
-    await queue.current;
-    if (ref.current) await deleteDraft(ref.current);
+    discarded.current = true;
+    try {
+      await queue.current;
+      if (ref.current) await deleteDraft(ref.current);
+    } catch (error) {
+      discarded.current = false; // the sheet stays open, so saving resumes
+      throw error;
+    }
     ref.current = null;
   }, []);
 
@@ -112,17 +122,31 @@ export function useDraft(initial: DraftRef | undefined, initialFields: ComposeFi
   return useMemo(() => ({ save, autosave, discard, keepMine, loadTheirs, state }), [save, autosave, discard, keepMine, loadTheirs, state]);
 }
 
-// useAutosave saves `fields` once they have not changed for autosaveDelayMs.
+// useAutosave saves `fields` autosaveDelayMs after the first change, and
+// again every autosaveDelayMs while changes keep coming, so steady typing is
+// saved too. Each timer saves the newest fields.
 export function useAutosave(fields: ComposeFields, autosave: (fields: ComposeFields) => void) {
   const first = useRef(true);
+  const latest = useRef(fields);
+  const latestAutosave = useRef(autosave);
+  const timer = useRef<number | null>(null);
+  latest.current = fields;
+  latestAutosave.current = autosave;
   useEffect(() => {
     if (first.current) {
       first.current = false;
-      return undefined;
+      return;
     }
-    const timer = window.setTimeout(() => autosave(fields), autosaveDelayMs);
-    return () => window.clearTimeout(timer);
-  }, [fields, autosave]);
+    if (timer.current !== null) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      latestAutosave.current(latest.current);
+    }, autosaveDelayMs);
+  }, [fields]);
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
 }
 
 // SaveStatus is the footer's quiet note about the stored copy. "Saving…" is

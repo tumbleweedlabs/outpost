@@ -19,7 +19,7 @@ SET remote_draft_account_id = ?1,
     remote_draft_pending_message_id = ''
 WHERE workspace_id = ?6
   AND draft_id = ?7
-  AND status IN ('queued', 'failed')
+  AND status IN ('queued', 'sending', 'failed')
   AND smtp_accepted_at = ''
 RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at, remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity, remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id
 `

@@ -18,6 +18,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { preferencesQuery } from '../api/queries';
 import { useMailAccounts } from '../settings/mail';
 import { ComposeButton } from './compose/compose-button';
+import { openDraft } from './compose/store';
 import { PillarLayout } from '../shell/pillar-frame';
 import { pillars } from '../shell/pillars';
 import {
@@ -492,6 +493,12 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                     search={search}
                     selectedID={selectedSummary?.id ?? null}
                     onSelect={(id) => {
+                      // A hit on an Outpost draft opens it in the composer:
+                      // the reader only shows synced messages.
+                      if (id.startsWith('drf_')) {
+                        void openDraft(id).catch(() => undefined);
+                        return;
+                      }
                       handleSelectMessage(id);
                       setPinnedMessageID(id);
                     }}
