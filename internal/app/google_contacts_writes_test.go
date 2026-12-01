@@ -337,6 +337,47 @@ func TestGoogleContactsCreateDeleteHTTP(t *testing.T) {
 	}
 }
 
+// A deletion with no stored Google copy to compare, such as after the
+// sync-token reset and before the next full sync stores it again, still
+// reaches Google when Google's copy is the card the User deleted, and is kept
+// for review when Google changed it.
+func TestGoogleContactsDeleteWithoutStoredCopyHTTP(t *testing.T) {
+	t.Parallel()
+	f := newGoogleContactsWriteFixture(t)
+	w := f.twoWay
+	forget := func(resource string) {
+		t.Helper()
+		if _, err := f.ti.DB.Writer().ExecContext(t.Context(), `DELETE FROM google_contacts WHERE resource_name = ?`, resource); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed := f.contacts(t)
+
+	bob := listed["Bob Byron"]
+	forget("people/c1002")
+	w.change(t, http.MethodDelete, contactsPath+"/"+bob.ID, bob.ETag, nil, 204, "")
+	w.awaitIdle(t)
+	f.lastPeopleWrite(t, "people/c1002:deleteContact")
+	if f.google.person("people/c1002") != nil {
+		t.Fatal("Google still has the deleted contact")
+	}
+	if conflicts := w.conflicts(t); len(conflicts) != 0 {
+		t.Fatalf("an unchanged contact's deletion became a conflict: %+v", conflicts)
+	}
+
+	bakery := listed["Corner Bakery"]
+	forget("people/c1003")
+	f.google.editPerson("people/c1003", map[string]any{"urls": []map[string]any{{"value": "https://bakery.example.test"}}})
+	w.change(t, http.MethodDelete, contactsPath+"/"+bakery.ID, bakery.ETag, nil, 204, "")
+	w.awaitIdle(t)
+	if len(f.peopleWrites("people/c1003:deleteContact")) != 0 || f.google.person("people/c1003") == nil {
+		t.Fatal("Outpost deleted a contact Google changed")
+	}
+	if conflicts := w.conflicts(t); len(conflicts) != 1 || conflicts[0].LocalOp != "delete" {
+		t.Fatalf("expected the deletion kept for review: %+v", conflicts)
+	}
+}
+
 // TestGoogleContactsBulkImportAndLimitsHTTP sends imports, moves, a merge and
 // a bulk delete on a Google Address Book to Google, and refuses a photo,
 // which Outpost cannot send to Google yet.

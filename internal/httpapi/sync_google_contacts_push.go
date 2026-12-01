@@ -115,7 +115,7 @@ func sendGoogleContactPush(ctx context.Context, deps Dependencies, session *davS
 		}
 
 		if push.Op == pushDelete {
-			return deleteGoogleContact(ctx, client, resource, base, current, card, &result)
+			return deleteGoogleContact(ctx, client, resource, base, current, push.BaseEtag, card, &result)
 		}
 		if !current {
 			// The stored copy moved on since the local change was made.
@@ -269,9 +269,11 @@ func landedGoogleCreate[T any](ctx context.Context, q *sqlcgen.Queries, collecti
 
 // deleteGoogleContact deletes a contact Google still has as Outpost last
 // saw it. Google takes no version for a delete, so a contact changed on
-// Google since then is kept and the deletion becomes a Sync Conflict.
+// Google since then is kept and the deletion becomes a Sync Conflict. With no
+// stored copy to compare, such as before a full sync stores it again, Google's
+// copy is compared with the card the User deleted.
 func deleteGoogleContact(ctx context.Context, client *providersync.GoogleClient, resource string, base *providersync.GoogleContact, current bool,
-	card func(*providersync.GoogleContact) *providersync.Object, result *pushResult) error {
+	cardEtag string, card func(*providersync.GoogleContact) *providersync.Object, result *pushResult) error {
 	fresh, err := client.Person(ctx, resource)
 	if err != nil {
 		return err
@@ -283,7 +285,11 @@ func deleteGoogleContact(ctx context.Context, client *providersync.GoogleClient,
 	}
 	// Google's version, not the card: a change to a field Outpost does not
 	// show leaves the card as it was.
-	if !current || base == nil || fresh.ETag != base.ETag {
+	unchanged := current && base != nil && fresh.ETag == base.ETag
+	if base == nil && cardEtag != "" && card(fresh).ETag == cardEtag {
+		unchanged = true
+	}
+	if !unchanged {
 		result.remote = card(fresh)
 		result.googleContacts = &googleContactUpdate{upserts: []providersync.GoogleContact{*fresh}}
 		return providersync.ErrPrecondition

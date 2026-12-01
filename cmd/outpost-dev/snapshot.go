@@ -140,14 +140,40 @@ func listSnapshots(cfg settings) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	type snapshot struct {
+		name     string
+		modified time.Time
+	}
+	var found []snapshot
 	for _, entry := range entries {
 		// A dot prefix marks a copy that did not finish.
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-			names = append(names, entry.Name())
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
 		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, snapshot{name: entry.Name(), modified: info.ModTime()})
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	// Names start with the second they were taken. Two taken in the same
+	// second, such as a pre-restore snapshot and the one the restarted
+	// backend takes, are ordered by when they were written, not by reason.
+	stamp := len("20060102-150405")
+	sort.SliceStable(found, func(i, j int) bool {
+		a, b := found[i], found[j]
+		if a.name[:min(stamp, len(a.name))] != b.name[:min(stamp, len(b.name))] {
+			return a.name > b.name
+		}
+		if !a.modified.Equal(b.modified) {
+			return a.modified.After(b.modified)
+		}
+		return a.name > b.name
+	})
+	names := make([]string, len(found))
+	for i, s := range found {
+		names[i] = s.name
+	}
 	return names, nil
 }
 

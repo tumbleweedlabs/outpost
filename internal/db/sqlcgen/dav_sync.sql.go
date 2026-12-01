@@ -1960,7 +1960,7 @@ func (q *Queries) MarkDAVPushCreateSent(ctx context.Context, arg MarkDAVPushCrea
 	return err
 }
 
-const moveDAVPush = `-- name: MoveDAVPush :exec
+const moveDAVPush = `-- name: MoveDAVPush :execrows
 UPDATE OR IGNORE dav_pushes SET href = ?1
 WHERE collection_id = ?2 AND href = ?3
 `
@@ -1972,10 +1972,13 @@ type MoveDAVPushParams struct {
 }
 
 // Moves a change to the member URL its provider assigned. A change already
-// queued there stays, and the moved one is dropped.
-func (q *Queries) MoveDAVPush(ctx context.Context, arg MoveDAVPushParams) error {
-	_, err := q.db.ExecContext(ctx, moveDAVPush, arg.NewHref, arg.CollectionID, arg.OldHref)
-	return err
+// queued there stays, and the moved one is dropped: no row moves.
+func (q *Queries) MoveDAVPush(ctx context.Context, arg MoveDAVPushParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, moveDAVPush, arg.NewHref, arg.CollectionID, arg.OldHref)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const nextDuePush = `-- name: NextDuePush :one

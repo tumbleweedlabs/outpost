@@ -326,3 +326,23 @@ func TestGooglePeopleWritesRecordedResponses(t *testing.T) {
 		t.Fatal("a malformed resource name was requested")
 	}
 }
+
+// Google takes one name per person, so a stored name the card can't show is
+// not sent beside the edited one.
+func TestBuildGoogleFieldSendsOneName(t *testing.T) {
+	t.Parallel()
+	i := slices.IndexFunc(personFields, func(f personField) bool { return f.name == "names" })
+	field := personFields[i]
+	stored := []json.RawMessage{
+		json.RawMessage(`{"givenName":"Ada","familyName":"Lovelace"}`),
+		json.RawMessage(`{"metadata":{"source":{"type":"PROFILE","id":"1"}}}`),
+	}
+	if key := storedEntryKey(field, stored[1]); key != "" {
+		t.Fatalf("the second stored name shows on a card (key %q); the test needs one that doesn't", key)
+	}
+	entries := fieldEntries(field, parseCard("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Augusta King\r\nN:King;Augusta;;;\r\nEND:VCARD\r\n"))
+	out, err := buildGoogleField(field, entries, stored)
+	if err != nil || len(out) != 1 {
+		t.Fatalf("names = %v, %v; want exactly one name", out, err)
+	}
+}
