@@ -1,7 +1,9 @@
 import { apiClient } from '../../api/client';
 import { requireData, checkResponse } from '../../api/result';
 import type { components } from '../../api/schema';
+import type { MailIdentity } from '../identities';
 import { addressOf } from './recipient-field';
+import { withoutSignatureHTML, withoutSignatureText } from './signature';
 
 export type MailDraft = components['schemas']['MailDraftResource'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
@@ -31,6 +33,9 @@ export interface ComposeInlineImage {
 // `jane@example.com` or `"Jane Doe" <jane@example.com>`.
 export interface ComposeFields {
   accountID: string;
+  // The Sending Identity the message goes out as. Empty means the account's
+  // primary identity, its own address.
+  identityID: string;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -71,6 +76,7 @@ export function fromAddress({ name, address }: MailAddress): string {
 export function fieldsFromDraft(draft: MailDraft): ComposeFields {
   return {
     accountID: draft.account_id,
+    identityID: draft.identity_id,
     to: (draft.to ?? []).map(fromAddress),
     cc: (draft.cc ?? []).map(fromAddress),
     bcc: (draft.bcc ?? []).map(fromAddress),
@@ -124,9 +130,13 @@ export function keptFiles(fields: ComposeFields, stored: MailDraft | null): Comp
   };
 }
 
-// An editor with nothing typed still holds an empty paragraph.
-export function isBlank(fields: ComposeFields): boolean {
-  const text = fields.plainText ? fields.bodyText.trim() : fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
+// An editor with nothing typed still holds an empty paragraph, and a new
+// message holds its identity's signature (signature, while untouched).
+export function isBlank(fields: ComposeFields, signature?: MailIdentity): boolean {
+  const text = fields.plainText
+    ? withoutSignatureText(fields.bodyText, signature).trim()
+    : withoutSignatureHTML(fields.bodyHTML, signature).replace(/<[^>]*>/gu, '').trim() ||
+      (fields.plainText === null ? withoutSignatureText(fields.bodyText, signature).trim() : '');
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
     !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
 }
@@ -134,6 +144,7 @@ export function isBlank(fields: ComposeFields): boolean {
 function draftBody(fields: ComposeFields) {
   return {
     account_id: fields.accountID,
+    identity_id: fields.identityID,
     to: fields.to.map(toAddress),
     cc: fields.cc.map(toAddress),
     bcc: fields.bcc.map(toAddress),

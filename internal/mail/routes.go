@@ -350,6 +350,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerRecipientRoutes(deps)
 	registerSearchRemoteRoutes(deps)
 	registerReconnectRoutes(deps)
+	registerIdentityRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {

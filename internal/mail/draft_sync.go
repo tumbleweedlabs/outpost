@@ -125,6 +125,9 @@ func BuildDraftMessage(m OutgoingMessage) (BuiltMessage, error) {
 	var h gomail.Header
 	h.SetDate(m.Date)
 	h.SetAddressList("From", toGoAddresses([]MailAddress{from}))
+	if replyTo, err := checkReplyTo(m.ReplyTo); err == nil && len(replyTo) > 0 {
+		h.SetAddressList("Reply-To", toGoAddresses(replyTo))
+	}
 	if len(to) > 0 {
 		h.SetAddressList("To", toGoAddresses(to))
 	}
@@ -596,8 +599,14 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 		} else if cur.Version != targetVersion {
 			continue
 		}
+		identity, err := sendingIdentityTx(ctx, s.store.Queries(), workspaceID, acct.ID, draft.IdentityID)
+		if err != nil {
+			return err
+		}
+		from, replyTo := senderFor(identity, user.DisplayName)
 		built, err := BuildDraftMessage(OutgoingMessage{
-			From:        MailAddress{Name: user.DisplayName, Address: acct.Email},
+			From:        from,
+			ReplyTo:     replyTo,
 			To:          draftRes.To,
 			Cc:          draftRes.Cc,
 			Bcc:         draftRes.Bcc,
