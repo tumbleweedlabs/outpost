@@ -525,17 +525,11 @@ func (s *Service) settleMove(
 				}
 			}
 		}
-		if resync {
-			if err := q.ResetMailFolderSyncState(ctx, sqlcgen.ResetMailFolderSyncStateParams{
-				WorkspaceID: ws,
-				ID:          p.SourceFolderID,
-			}); err != nil {
+		if resync && s.jobs != nil {
+			// A dropped message is no longer at its source UID; sync finds it
+			// as new mail wherever the server holds it now.
+			if _, err := s.enqueueSyncAccountTx(ctx, q, ws, p.AccountID); err != nil {
 				return err
-			}
-			if s.jobs != nil {
-				if _, err := s.enqueueSyncAccountTx(ctx, q, ws, p.AccountID); err != nil {
-					return err
-				}
 			}
 		}
 		if err := refreshTouchedFolders(ctx, q, s.clock, ws, nowStr, touched, func(ch wsync.Change) { last = ch }); err != nil {
@@ -878,8 +872,7 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
 		}
 		if done {
-			s.recordMessageModSeq(t.row.ID, f.ID, modseq)
-			return nil
+			return s.recordMessageModSeq(ctx, t.row, modseq)
 		}
 		if len(add) > 0 {
 			if err := storeFlag(c, uid, imap.StoreFlagsAdd, add, 0); err != nil {
@@ -893,7 +886,7 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		}
 		if condstore {
 			if _, afterModSeq, found, err := fetchFlags(c, uid, true); err == nil && found {
-				s.recordMessageModSeq(t.row.ID, f.ID, afterModSeq)
+				return s.recordMessageModSeq(ctx, t.row, afterModSeq)
 			}
 		}
 		return nil
@@ -932,7 +925,9 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		if conflict || !hasAll(sp, add) {
 			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
 		}
-		s.recordMessageModSeq(t.row.ID, f.ID, modseq)
+		if err := s.recordMessageModSeq(ctx, t.row, modseq); err != nil {
+			return err
+		}
 		base = modseq
 	}
 	if len(del) > 0 {
@@ -948,41 +943,33 @@ func (s *Service) storeMessageFlags(ctx context.Context, c *imapclient.Client, a
 		if conflict || !hasNone(sp, del) {
 			return s.applyServerFlags(ctx, acct, f, t.row, server, modseq)
 		}
-		s.recordMessageModSeq(t.row.ID, f.ID, modseq)
+		return s.recordMessageModSeq(ctx, t.row, modseq)
 	}
 	return nil
 }
 
-const maxCachedFlagModSeqs = 4096
-
-func (s *Service) messageModSeq(messageID, folderID string) int64 {
-	s.flagModSeqMu.Lock()
-	defer s.flagModSeqMu.Unlock()
-	if entry, ok := s.flagModSeqs[messageID]; ok && entry.folderID == folderID {
-		return entry.modseq
-	}
-	return 0
-}
-
-func (s *Service) recordMessageModSeq(messageID, folderID string, modseq uint64) {
+// recordMessageModSeq remembers the mod-sequence of Outpost's own flag write
+// on the message, so the User's next change is conditional on that and not on
+// the older folder sync point.
+func (s *Service) recordMessageModSeq(ctx context.Context, row sqlcgen.MailMessage, modseq uint64) error {
 	if modseq == 0 {
-		return
+		return nil
 	}
-	s.flagModSeqMu.Lock()
-	defer s.flagModSeqMu.Unlock()
-	if s.flagModSeqs == nil || len(s.flagModSeqs) >= maxCachedFlagModSeqs {
-		s.flagModSeqs = make(map[string]flagModSeqEntry)
-	}
-	cur := s.flagModSeqs[messageID]
-	if cur.folderID != folderID || int64(modseq) > cur.modseq {
-		s.flagModSeqs[messageID] = flagModSeqEntry{folderID: folderID, modseq: int64(modseq)}
-	}
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		return q.SetMailMessageModseq(ctx, sqlcgen.SetMailMessageModseqParams{
+			Modseq:      int64(modseq),
+			WorkspaceID: row.WorkspaceID,
+			ID:          row.ID,
+			FolderID:    row.FolderID,
+			Uidvalidity: row.Uidvalidity,
+			Uid:         row.Uid,
+		})
+	})
 }
 
 // applyServerFlags takes the server's flags for a message whose flag change
 // lost to a newer change made on another device.
 func (s *Service) applyServerFlags(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow, f sqlcgen.MailFolder, row sqlcgen.MailMessage, server []imap.Flag, modseq uint64) error {
-	s.recordMessageModSeq(row.ID, f.ID, modseq)
 	ws := acct.WorkspaceID
 	strs, read, flagged, answered, draft := flagFields(server)
 	nowStr := db.FormatTime(s.clock.Now().UTC())
@@ -1007,6 +994,18 @@ func (s *Service) applyServerFlags(ctx context.Context, acct sqlcgen.GetMailAcco
 			return err
 		}
 		applied = true
+		if modseq > 0 {
+			if err := q.SetMailMessageModseq(ctx, sqlcgen.SetMailMessageModseqParams{
+				Modseq:      int64(modseq),
+				WorkspaceID: ws,
+				ID:          row.ID,
+				FolderID:    row.FolderID,
+				Uidvalidity: row.Uidvalidity,
+				Uid:         row.Uid,
+			}); err != nil {
+				return err
+			}
+		}
 		last, err = wsync.AppendChangeTx(ctx, q, s.clock, wsync.AppendInput{
 			WorkspaceID:  ws,
 			Pillar:       "mail",

@@ -338,7 +338,7 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				base = max(s.messageModSeq(existing.ID, existing.FolderID), f.HighestModseq)
+				base = max(existing.Modseq, f.HighestModseq)
 			}
 			payload, err := json.Marshal(storeFlagsPayload{
 				MessageID: updated.ID,

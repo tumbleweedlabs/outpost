@@ -32,6 +32,7 @@ UPDATE mail_messages
 SET folder_id = sqlc.arg(folder_id),
     uidvalidity = sqlc.arg(uidvalidity),
     uid = sqlc.arg(uid),
+    modseq = 0,
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id)
@@ -79,3 +80,14 @@ SET uidvalidity = 0,
     status_fingerprint = ''
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id);
+
+-- name: SetMailMessageModseq :exec
+-- Remembers the mod-sequence of Outpost's own flag write, while the message is
+-- still at the position the write named. It never moves backwards.
+UPDATE mail_messages
+SET modseq = MAX(modseq, CAST(sqlc.arg(modseq) AS INTEGER))
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+  AND folder_id = sqlc.arg(folder_id)
+  AND uidvalidity = sqlc.arg(uidvalidity)
+  AND uid = sqlc.arg(uid);
