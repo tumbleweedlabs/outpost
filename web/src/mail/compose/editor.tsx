@@ -1,5 +1,6 @@
 import { Placeholder } from '@tiptap/extensions';
 import { EditorContent, Extension, useEditor, useEditorState, type Editor } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import {
   Bold,
@@ -15,6 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { InlineImage } from './inline-image';
 
 const allowedLink = /^(?:https?:\/\/|mailto:)/iu;
 
@@ -33,12 +35,18 @@ export function messageFormatting() {
   });
 }
 
+// Image files in a paste or drop. Anything else is left to the editor.
+function imageFiles(data: DataTransfer | null): File[] {
+  return Array.from(data?.files ?? []).filter((file) => file.type.startsWith('image/'));
+}
+
 // Rich text only: StarterKit carries the Markdown input rules the ticket asks
 // for (**bold**, "- ", "> ", "# ", backticks), so typing Markdown formats as
 // you go and there is no raw-source mode.
 function extensions(onSubmit: () => void) {
   return [
     messageFormatting(),
+    InlineImage,
     Placeholder.configure({ placeholder: 'Write your message' }),
     // Mod-Enter is a hard break in StarterKit; here it sends.
     Extension.create({
@@ -58,22 +66,30 @@ export function ComposeEditor({
   initialHTML,
   onChange,
   onSubmit,
+  onImages,
+  onReady,
   labelledBy,
   autoFocus = false,
 }: {
   initialHTML: string;
   onChange: (html: string) => void;
   onSubmit: () => void;
+  // Images pasted or dropped into the body. The sheet stores each on the
+  // draft and puts it back in the body with insertInlineImage.
+  onImages?: (files: File[]) => void;
+  onReady?: (editor: Editor | null) => void;
   labelledBy: string;
   // A reply starts with the cursor in the body, above the quote.
   autoFocus?: boolean;
 }) {
   const onChangeRef = useRef(onChange);
   const onSubmitRef = useRef(onSubmit);
+  const onImagesRef = useRef(onImages);
   useEffect(() => {
     onChangeRef.current = onChange;
     onSubmitRef.current = onSubmit;
-  }, [onChange, onSubmit]);
+    onImagesRef.current = onImages;
+  }, [onChange, onSubmit, onImages]);
 
   const editor = useEditor({
     extensions: extensions(() => onSubmitRef.current()),
@@ -88,9 +104,33 @@ export function ComposeEditor({
         'aria-labelledby': labelledBy,
         'data-testid': 'compose-body',
       },
+      handlePaste: (_view, event) => {
+        const files = imageFiles(event.clipboardData);
+        if (files.length === 0 || !onImagesRef.current) return false;
+        event.preventDefault();
+        onImagesRef.current(files);
+        return true;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        const files = moved ? [] : imageFiles(event.dataTransfer);
+        if (files.length === 0 || !onImagesRef.current) return false;
+        event.preventDefault();
+        // The images land where they were dropped.
+        const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        if (at) view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(at.pos))));
+        onImagesRef.current(files);
+        return true;
+      },
     },
     onUpdate: ({ editor: current }) => onChangeRef.current(current.isEmpty ? '' : current.getHTML()),
   });
+
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    onReadyRef.current?.(editor);
+    return () => onReadyRef.current?.(null);
+  }, [editor]);
 
   return (
     <div className="compose-editor">
