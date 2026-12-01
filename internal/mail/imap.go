@@ -69,14 +69,23 @@ type IMAPTestResult struct {
 // connection through the Instance outbound policy and returns the client along
 // with the underlying net.Conn. Any custom certificate pinned to the connection
 // or Mail Account is enforced strictly for this connection only.
+// For saved Mail Accounts, prefer DialAccountIMAP or supply both WorkspaceID
+// and AccountID (or PinnedCertPEM directly).
 func (s *Service) DialIMAP(ctx context.Context, cfg IMAPConnectConfig) (*imapclient.Client, net.Conn, error) {
+	return s.dialIMAP(ctx, cfg, true)
+}
+
+func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAccountPin bool) (*imapclient.Client, net.Conn, error) {
 	host, port, err := validateEndpoint(cfg.Host, cfg.Port, cfg.Security)
 	if err != nil {
 		return nil, nil, err
 	}
-	pinnedPEM, err := s.resolvePinnedCertPEM(ctx, cfg)
-	if err != nil {
-		return nil, nil, err
+	pinnedPEM := strings.TrimSpace(cfg.PinnedCertPEM)
+	if pinnedPEM == "" && lookupAccountPin {
+		pinnedPEM, err = s.resolvePinnedCertPEM(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if pinnedPEM != "" && cfg.Security == SecurityLocalBridge {
 		return nil, nil, fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
@@ -142,11 +151,14 @@ func (s *Service) DialIMAP(ctx context.Context, cfg IMAPConnectConfig) (*imapcli
 }
 
 func (s *Service) resolvePinnedCertPEM(ctx context.Context, cfg IMAPConnectConfig) (string, error) {
-	if trimmed := strings.TrimSpace(cfg.PinnedCertPEM); trimmed != "" {
-		return trimmed, nil
-	}
-	if cfg.WorkspaceID == "" || cfg.AccountID == "" || s.store == nil {
+	if cfg.AccountID == "" {
 		return "", nil
+	}
+	if cfg.WorkspaceID == "" {
+		return "", fmt.Errorf("%w: workspace ID is required when dialing by Mail Account ID", ErrInvalidAccount)
+	}
+	if s.store == nil {
+		return "", fmt.Errorf("%w: mail account store unavailable to load pinned certificate", ErrMailConnectionFailed)
 	}
 	if !id.IsValid(id.PrefixMailAccount, cfg.AccountID) {
 		return "", ErrAccountNotFound
@@ -203,7 +215,7 @@ func (s *Service) DialAccountIMAP(ctx context.Context, workspaceID, userID, acco
 	if err != nil {
 		return nil, nil, IMAPConnectConfig{}, err
 	}
-	client, conn, err := s.DialIMAP(ctx, cfg)
+	client, conn, err := s.dialIMAP(ctx, cfg, false)
 	if err != nil {
 		return nil, nil, IMAPConnectConfig{}, err
 	}
@@ -217,12 +229,16 @@ func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, u
 	if err != nil {
 		return IMAPTestResult{}, err
 	}
-	return s.TestIMAPConnection(ctx, cfg)
+	return s.testIMAPConnection(ctx, cfg, false)
 }
 
 // TestIMAPConnection connects to an IMAP server, signs in with the supplied
 // credentials, lists mailboxes, and logs out without persisting anything.
 func (s *Service) TestIMAPConnection(ctx context.Context, cfg IMAPConnectConfig) (IMAPTestResult, error) {
+	return s.testIMAPConnection(ctx, cfg, true)
+}
+
+func (s *Service) testIMAPConnection(ctx context.Context, cfg IMAPConnectConfig, lookupAccountPin bool) (IMAPTestResult, error) {
 	username := strings.TrimSpace(cfg.Username)
 	if username == "" || cfg.Password == "" {
 		return IMAPTestResult{}, fmt.Errorf("%w: enter the IMAP username and password", ErrInvalidAccount)
@@ -242,7 +258,7 @@ func (s *Service) TestIMAPConnection(ctx context.Context, cfg IMAPConnectConfig)
 	testCtx, cancel := context.WithTimeout(ctx, defaultIMAPTestTimeout)
 	defer cancel()
 
-	client, conn, err := s.DialIMAP(testCtx, cfg)
+	client, conn, err := s.dialIMAP(testCtx, cfg, lookupAccountPin)
 	if err != nil {
 		return IMAPTestResult{}, err
 	}

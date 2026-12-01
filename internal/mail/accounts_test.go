@@ -2,10 +2,17 @@ package mail_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"net"
 	"strconv"
 	"strings"
@@ -569,6 +576,55 @@ func TestPinnedCertificateScopedToAccountAndRefusesDifferentCert(t *testing.T) {
 	}
 	_ = clientA.Close()
 
+	// DialIMAP with AccountID set but WorkspaceID missing fails instead of silently skipping the pin.
+	if _, _, err := trustedSvc.DialIMAP(t.Context(), mail.IMAPConnectConfig{
+		AccountID: acctA.ID,
+		Host:      "imap.example.test",
+		Port:      993,
+		Security:  mail.SecurityTLS,
+	}); !errors.Is(err, mail.ErrInvalidAccount) {
+		t.Fatalf("DialIMAP(missing workspaceID) err = %v, want ErrInvalidAccount", err)
+	}
+
+	// Creating or updating a Local bridge IMAP account with a pinned cert is rejected
+	// even when outgoing SMTP uses TLS (since IMAP cannot use the pin).
+	if _, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:             "Bridge + TLS SMTP",
+		Email:            "bridge@example.test",
+		IMAPHost:         "127.0.0.1",
+		IMAPPort:         1143,
+		IMAPSecurity:     mail.SecurityLocalBridge,
+		IMAPUsername:     "bridge@example.test",
+		IMAPPassword:     "secret-pw",
+		SMTPHost:         "smtp.example.test",
+		SMTPPort:         465,
+		SMTPSecurity:     mail.SecurityTLS,
+		TLSPinnedCertPEM: cert1PEM,
+	}); !errors.Is(err, mail.ErrInvalidAccount) {
+		t.Fatalf("CreateAccount(local_bridge IMAP + TLS SMTP + pin) err = %v, want ErrInvalidAccount", err)
+	}
+	bridgeAcct, err := svc.CreateAccount(t.Context(), workspaceID, userID, mail.CreateAccountParams{
+		Name:         "Bridge + TLS SMTP",
+		Email:        "bridge@example.test",
+		IMAPHost:     "127.0.0.1",
+		IMAPPort:     1143,
+		IMAPSecurity: mail.SecurityLocalBridge,
+		IMAPUsername: "bridge@example.test",
+		IMAPPassword: "secret-pw",
+		SMTPHost:     "smtp.example.test",
+		SMTPPort:     465,
+		SMTPSecurity: mail.SecurityTLS,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(bridge): %v", err)
+	}
+	if _, err := svc.UpdateAccount(t.Context(), workspaceID, userID, bridgeAcct.ID, mail.UpdateAccountParams{
+		TLSPinnedCertPEM: &cert1PEM,
+		IfMatch:          bridgeAcct.ETag,
+	}); !errors.Is(err, mail.ErrInvalidAccount) {
+		t.Fatalf("UpdateAccount(local_bridge IMAP + pin) err = %v, want ErrInvalidAccount", err)
+	}
+
 	// Replacing Account A's pin with cert2 causes saved connection to fake1 to fail.
 	updatedA, err := svc.UpdateAccount(t.Context(), workspaceID, userID, acctA.ID, mail.UpdateAccountParams{
 		TLSPinnedCertPEM: &cert2PEM,
@@ -598,5 +654,87 @@ func TestPinnedCertificateScopedToAccountAndRefusesDifferentCert(t *testing.T) {
 	}
 	if _, err := svc.TestSavedAccountConnection(t.Context(), workspaceID, userID, acctA.ID); !errors.Is(err, mail.ErrMailConnectionFailed) {
 		t.Fatalf("TestSavedAccountConnection(A cleared) err = %v, want ErrMailConnectionFailed", err)
+	}
+}
+
+func TestPinnedCustomCACertVerifiesSignedLeafAndHostname(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Homelab Root CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "imap.homelab.test"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"imap.homelab.test"},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafCert, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parsedCA, err := mail.ParsePinnedCertPEM(certToPEM(caDER))
+	if err != nil {
+		t.Fatalf("ParsePinnedCertPEM(CA): %v", err)
+	}
+
+	// Matching hostname signed by pinned CA is accepted.
+	goodCfg := mail.PinnedTLSConfig("imap.homelab.test", parsedCA)
+	if err := goodCfg.VerifyConnection(tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{leafCert},
+	}); err != nil {
+		t.Fatalf("expected signed leaf for matching hostname to pass: %v", err)
+	}
+
+	// Wrong hostname signed by pinned CA is refused.
+	wrongHostCfg := mail.PinnedTLSConfig("other.homelab.test", parsedCA)
+	if err := wrongHostCfg.VerifyConnection(tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{leafCert},
+	}); err == nil {
+		t.Fatal("expected signed leaf for mismatched hostname to be refused")
+	}
+
+	// Leaf signed by an unrelated CA is refused.
+	otherFake, err := fakemail.Start(fakemail.Options{Hostnames: []string{"imap.homelab.test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = otherFake.Close() })
+	if err := goodCfg.VerifyConnection(tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{otherFake.Certificate()},
+	}); err == nil {
+		t.Fatal("expected unrelated certificate to be refused by pinned CA")
 	}
 }

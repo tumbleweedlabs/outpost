@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
 	netmail "net/mail"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -84,21 +84,21 @@ func (c AccountCredentials) EffectiveSMTPPassword() string {
 // MailAccountResource is the public JSON representation of a connected Mail Account.
 // Credentials are never included.
 type MailAccountResource struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Email         string `json:"email"`
-	Color         string `json:"color" doc:"Display color as #rrggbb."`
-	Provider      string `json:"provider" enum:"gmail,microsoft365,fastmail,icloud,generic,pop3" doc:"Provider preset identifier."`
-	Protocol      string `json:"protocol" enum:"imap,pop3"`
-	AuthKind      string `json:"auth_kind" enum:"password,oauth"`
-	IMAPHost      string `json:"imap_host"`
-	IMAPPort      int64  `json:"imap_port"`
-	IMAPSecurity  string `json:"imap_security" enum:"tls,starttls,local_bridge"`
-	IMAPUsername  string `json:"imap_username"`
-	SMTPHost      string `json:"smtp_host,omitempty"`
-	SMTPPort      int64  `json:"smtp_port,omitempty"`
-	SMTPSecurity  string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
-	SMTPUsername  string `json:"smtp_username,omitempty"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Email                 string `json:"email"`
+	Color                 string `json:"color" doc:"Display color as #rrggbb."`
+	Provider              string `json:"provider" enum:"gmail,microsoft365,fastmail,icloud,generic,pop3" doc:"Provider preset identifier."`
+	Protocol              string `json:"protocol" enum:"imap,pop3"`
+	AuthKind              string `json:"auth_kind" enum:"password,oauth"`
+	IMAPHost              string `json:"imap_host"`
+	IMAPPort              int64  `json:"imap_port"`
+	IMAPSecurity          string `json:"imap_security" enum:"tls,starttls,local_bridge"`
+	IMAPUsername          string `json:"imap_username"`
+	SMTPHost              string `json:"smtp_host,omitempty"`
+	SMTPPort              int64  `json:"smtp_port,omitempty"`
+	SMTPSecurity          string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
+	SMTPUsername          string `json:"smtp_username,omitempty"`
 	HasSMTP               bool   `json:"has_smtp" doc:"True when outgoing SMTP settings are configured."`
 	SavesSentMail         bool   `json:"saves_sent_mail" doc:"True when the provider automatically saves sent mail so Outpost skips appending to Sent."`
 	HasPinnedCert         bool   `json:"has_pinned_cert" doc:"True when a custom TLS certificate is pinned for this Mail Account."`
@@ -510,7 +510,7 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 		pinnedPEM := existing.TlsPinnedCertPem
 		pinnedSHA := existing.TlsPinnedCertSha256
 		if updatePinnedCert {
-			if nextPinnedPEM != "" && existing.ImapSecurity == SecurityLocalBridge && (existing.SmtpHost == "" || existing.SmtpSecurity == SecurityLocalBridge) {
+			if nextPinnedPEM != "" && existing.ImapSecurity == SecurityLocalBridge {
 				return fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
 			}
 			pinnedPEM = nextPinnedPEM
@@ -710,7 +710,7 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, string
 	var pinnedSHA string
 	out.TLSPinnedCertPEM = strings.TrimSpace(in.TLSPinnedCertPEM)
 	if out.TLSPinnedCertPEM != "" {
-		if out.IMAPSecurity == SecurityLocalBridge && (out.SMTPHost == "" || out.SMTPSecurity == SecurityLocalBridge) {
+		if out.IMAPSecurity == SecurityLocalBridge {
 			return out, "", fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
 		}
 		parsed, err := ParsePinnedCertPEM(out.TLSPinnedCertPEM)
