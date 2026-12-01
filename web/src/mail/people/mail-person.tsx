@@ -19,12 +19,13 @@ export function MailPerson({ userID, person, children }: {
   const address = person.address?.trim() ?? '';
   const name = person.name?.trim() ?? '';
   if (!address) return <>{children ?? name}</>;
-  const label = children ?? (name || address);
+  // The recipient lines read as before, Name <address>; the sender line
+  // passes its own label.
+  const label = children ?? (name ? `${name} <${address}>` : address);
   return (
     <>
       <Menu side="bottom" trigger={(
-        <MenuTrigger className="mail-person" title={name ? `${name} <${address}>` : address}
-          data-address={address}>
+        <MenuTrigger className="mail-person" data-address={address}>
           {label}
         </MenuTrigger>
       )}>

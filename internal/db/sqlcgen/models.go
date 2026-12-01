@@ -533,6 +533,15 @@ type MailBlob struct {
 	CreatedAt       string `json:"created_at"`
 }
 
+type MailCorrespondent struct {
+	MailAccountID  string `json:"mail_account_id"`
+	WorkspaceID    string `json:"workspace_id"`
+	Address        string `json:"address"`
+	Name           string `json:"name"`
+	LastSentAt     string `json:"last_sent_at"`
+	LastReceivedAt string `json:"last_received_at"`
+}
+
 type MailDraft struct {
 	ID             string `json:"id"`
 	WorkspaceID    string `json:"workspace_id"`
