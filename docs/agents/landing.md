@@ -37,7 +37,7 @@ gh issue view <ticket> -R tumbleweedlabs/outpost --json parent --jq .parent.numb
 gh issue view <spec> -R tumbleweedlabs/outpost --json body --jq .body | grep -m1 '^Branch:'
 ```
 
-A ticket with no parent is a one-off: see [One-off tickets](#one-off-tickets).
+A ticket with no parent goes onto the fixes branch: see [Fixes branch](#fixes-branch).
 
 **Start a spec branch** when the spec has none yet, usually right after it is
 split into tickets:
@@ -289,18 +289,30 @@ A spec whose PR merged with tickets still to build gets its branch back the
 same way it started: cut `spec/<issue>-<slug>` from `origin/master` again
 under the same name.
 
-## One-off tickets
+## Fixes branch
 
 A ticket with no parent spec (a bug, a flaky test, a small change that touches
-code) skips the spec branch. Build it in its own worktree on
-`feat/<issue>-<slug>` cut from `origin/master`, verify it, run
-`make check-new-tests BASE=origin/master`, and settle the one critic review.
-For changes spanning layers, builds, CI or uncertain scope, run the full local
-preflight. Right before opening the PR, run `git fetch origin`, merge
-`origin/master` if it moved, and run `scripts/renumber-migrations
-origin/master` if the ticket adds a migration. Then push the branch, open a PR
-with `Closes #<issue>`, and follow steps 5–7 of
-[Open the spec PR](#open-the-spec-pr).
+code) goes onto the open fixes branch, `fixes/<version>` (for example
+`fixes/v0.2`), never into a PR of its own unless the user asks for one. Find
+it with `git ls-remote --heads origin 'fixes/*'`. When none is open, cut one
+from `origin/master` and push it:
+
+```sh
+git fetch origin
+git push origin origin/master:refs/heads/fixes/<version>
+```
+
+From there a fix follows the spec steps with the fixes branch in place of the
+spec branch: build it in its own worktree on `feat/<issue>-<slug>` cut from
+`origin/fixes/<version>`, verify it, run
+`make check-new-tests BASE=origin/fixes/<version>`, settle the critic review,
+push it onto the fixes branch, label the issue `on-spec-branch`, and
+[move the live checkout](#live-checkout) to the fixes branch. The issue stays
+open until the fixes PR merges.
+
+When the user asks to land the fixes, open the PR as in
+[Open the spec PR](#open-the-spec-pr), with `Closes #<issue>` for every issue
+on the branch. Once it merges, the next fix cuts a new fixes branch.
 
 ## Straight to `master`
 
@@ -337,7 +349,7 @@ tests `master` after a merge; that risk is accepted.
   The update earns no new critic review.
 - **Both have already merged**: run the checks on `master` once with
   `gh workflow run ci.yml -R tumbleweedlabs/outpost --ref master`, and fix a
-  failure as a one-off ticket.
+  failure on the fixes branch.
 
 ## Resolve a conflict
 
@@ -371,7 +383,7 @@ Two branches that each add migration `000NN` merge without a git conflict, so
 the clash shows up as a failed `TestMigrationNumbersUniqueAndContiguous`.
 Renumber after every merge that brings in someone else's migrations. Here
 `<base>` is the branch you just merged in: `origin/<spec branch>` in a ticket
-worktree, `origin/master` on a spec branch or a one-off ticket.
+worktree, `origin/master` on a spec or fixes branch.
 
 1. `git fetch origin` and `git -c rerere.enabled=false merge <base>`.
 2. `scripts/renumber-migrations <base>`. It renames the branch's new
