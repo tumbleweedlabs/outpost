@@ -35,6 +35,8 @@ export type FakeMailServer = {
     raw?: string;
     flags?: string[];
     headers?: Record<string, string>;
+    /** RFC 3339 time for the Date header and the IMAP arrival time. */
+    date?: string;
   }) => Promise<{ uid: number }>;
   messageFlags: (uid: number, options?: { username?: string; mailbox?: string }) => Promise<{ uid: number; flags: string[] }>;
   /** Creates a mailbox, with optional SPECIAL-USE attributes such as '\\Archive'. */
@@ -241,6 +243,7 @@ export const test = base.extend<{
               raw: input.raw,
               flags: input.flags,
               headers: input.headers,
+              date: input.date,
             }),
           });
           if (!response.ok) {
