@@ -20,10 +20,30 @@ export interface ComposeSeed {
 // What the send toast shows: a send still on its way to the server (Undo
 // pressed now waits for it), an Outbox entry it is following, or a send the
 // server never took, with the message to reopen.
+// `since` is when the send began in this tab, so the Undo countdown never
+// outlasts the server's hold.
 export type SendNotice =
-  | { kind: 'submitting'; undo: boolean }
-  | { kind: 'outbox'; outboxID: string }
+  | { kind: 'submitting'; sendID: string; undo: boolean }
+  | { kind: 'outbox'; outboxID: string; since?: number }
   | { kind: 'error'; text: string; seed: ComposeSeed };
+
+// The sends Undo was pressed on before the server answered. A send checks
+// for its own ID, so a newer send's toast never takes back an older one, and
+// a toast replaced meanwhile doesn't lose the Undo.
+const undoRequested = new Set<string>();
+
+export function requestUndo(sendID: string) {
+  undoRequested.add(sendID);
+  const notice = useCompose.getState().sending;
+  if (notice?.kind === 'submitting' && notice.sendID === sendID) {
+    useCompose.getState().setSending({ ...notice, undo: true });
+  }
+}
+
+// takeUndoRequest reports whether Undo was pressed on this send, and forgets it.
+export function takeUndoRequest(sendID: string) {
+  return undoRequested.delete(sendID);
+}
 
 export interface ComposeSession {
   // Changes every time a new message opens, so the sheet remounts cleanly.

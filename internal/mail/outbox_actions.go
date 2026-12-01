@@ -18,9 +18,9 @@ import (
 // way there, so it can no longer be taken back, edited or discarded.
 var ErrOutboxAlreadySent = errors.New("This message is already on its way, so it can't be taken back.")
 
-// ErrOutboxBusy means the last attempt to send a failed message is still
-// winding down, so it can't be retried for a moment.
-var ErrOutboxBusy = errors.New("Outpost is still finishing the last attempt to send this message. Try again in a moment.")
+// ErrOutboxBusy means an attempt to send the message is still running, so
+// Send now or Retry can't move it for a moment.
+var ErrOutboxBusy = errors.New("Outpost is in the middle of an attempt to send this message. Try again in a moment.")
 
 // defaultUndoSendSeconds matches the preference's default.
 const (
@@ -29,11 +29,13 @@ const (
 )
 
 // outboxDraft is what an Outbox entry keeps of the draft it was sent from,
-// threading headers included, so Undo and Edit as draft bring all of it back.
+// threading headers and version included, so Undo and Edit as draft bring all
+// of it back.
 type outboxDraft struct {
 	MailDraftResource
-	InReplyTo  string   `json:"in_reply_to,omitempty"`
-	References []string `json:"references,omitempty"`
+	InReplyTo    string   `json:"in_reply_to,omitempty"`
+	References   []string `json:"references,omitempty"`
+	DraftVersion int64    `json:"draft_version,omitempty"`
 }
 
 // undoSendDelayTx reads the User's Undo Send delay (mail_undo_send_seconds)
@@ -92,7 +94,6 @@ func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outbox
 		}
 		nowTime := s.clock.Now().UTC()
 		now := db.FormatTime(nowTime)
-		wasFailed := row.Status == OutboxFailed
 		switch row.Status {
 		case OutboxQueued:
 			if updated, err := q.SendMailOutboxNow(ctx, sqlcgen.SendMailOutboxNowParams{Now: now, WorkspaceID: workspaceID, ID: row.ID}); err == nil {
@@ -129,10 +130,12 @@ func (s *Service) SendOutboxNow(ctx context.Context, workspaceID, userID, outbox
 		if err != nil {
 			return err
 		}
-		// The job that just failed the entry may not have finished yet.
-		// Requeuing now would leave the entry waiting on a job about to end,
-		// so this rolls back and the User tries again in a moment.
-		if wasFailed && job.Status == jobs.StatusRunning {
+		// A running job can't be moved: it is mid-attempt, or it just failed
+		// the entry or set it to retry and is about to end or wait out its
+		// backoff. Requeuing a failed entry then would leave it waiting on a
+		// job about to end, and a queued one would keep its backoff, so this
+		// rolls back and the User tries again in a moment.
+		if job.Status == jobs.StatusRunning {
 			return ErrOutboxBusy
 		}
 		if err := s.jobs.RunNowTx(ctx, q, workspaceID, sendJobDedupeKey(row.ID)); err != nil {
@@ -174,7 +177,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			return nil, err
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
-		draft, err := q.CreateMailDraft(ctx, sqlcgen.CreateMailDraftParams{
+		draft, err := q.RestoreMailDraft(ctx, sqlcgen.RestoreMailDraftParams{
 			ID:             row.DraftID,
 			WorkspaceID:    workspaceID,
 			MailAccountID:  row.MailAccountID,
@@ -185,6 +188,7 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			BodyHtml:       saved.BodyHTML,
 			InReplyTo:      saved.InReplyTo,
 			ReferencesJson: string(refsJSON),
+			Version:        saved.DraftVersion + 1,
 			CreatedAt:      orNow(saved.CreatedAt, now),
 			UpdatedAt:      now,
 		})

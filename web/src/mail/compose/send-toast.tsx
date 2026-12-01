@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { APIError } from '../../api/result';
 import { sendNow, undoAndReopen } from '../outbox/outbox';
 import { getOutboxEntry } from './drafts';
-import { openCompose, useCompose, type SendNotice } from './store';
+import { openCompose, requestUndo, useCompose, type SendNotice } from './store';
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
@@ -19,10 +19,11 @@ function undoErrorText(error: unknown) {
 
 // useHold counts down the Undo delay the server set on the message. The
 // server says how long it holds the message (deliver_at minus created_at);
-// the count starts when this tab first sees the entry, so a clock that is
-// off on either side doesn't shorten it.
-function useHold(holdMs: number | null) {
-  const [start] = useState(() => Date.now());
+// the count starts when this tab began the send (or, failing that, first saw
+// the entry), so it ends no later than the server's hold and a clock that is
+// off on either side doesn't matter.
+function useHold(holdMs: number | null, since?: number) {
+  const [start] = useState(() => since ?? Date.now());
   const [now, setNow] = useState(start);
   const remaining = holdMs === null ? 0 : Math.max(0, holdMs - (now - start));
   useEffect(() => {
@@ -34,10 +35,11 @@ function useHold(holdMs: number | null) {
 }
 
 function OutboxToastBody({
-  userID, outboxID, focused, announce,
+  userID, outboxID, since, focused, announce,
 }: {
   userID: string;
   outboxID: string;
+  since?: number;
   focused: boolean;
   announce: (text: string) => void;
 }) {
@@ -58,7 +60,7 @@ function OutboxToastBody({
   const holdMs = data && data.status === 'queued' && data.attempts === 0
     ? Date.parse(data.deliver_at) - Date.parse(data.created_at)
     : null;
-  const remaining = useHold(holdMs);
+  const remaining = useHold(holdMs, since);
   const holding = holdMs !== null && remaining > 0;
   const state = error ? 'failed' : data?.status;
 
@@ -138,7 +140,7 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
   let body: ReactNode;
   let state = 'queued';
   if (notice.kind === 'outbox') {
-    body = <OutboxToastBody userID={userID} outboxID={notice.outboxID} focused={focused} announce={announce} />;
+    body = <OutboxToastBody userID={userID} outboxID={notice.outboxID} since={notice.since} focused={focused} announce={announce} />;
   } else if (notice.kind === 'submitting') {
     // Undo pressed before the server answered waits for the Outbox entry,
     // then pulls it straight back.
@@ -151,7 +153,7 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
             type="button"
             className="text-button"
             data-testid="send-undo"
-            onClick={() => setSending({ kind: 'submitting', undo: true })}
+            onClick={() => requestUndo(notice.sendID)}
           >
             Undo
           </button>

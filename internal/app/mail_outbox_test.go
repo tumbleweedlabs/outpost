@@ -101,7 +101,15 @@ func TestMailComposeUndoSendHTTP(t *testing.T) {
 	}
 	f.assertOutboxGone(t, o.ID)
 	f.stream.waitJob(t, "", mail.KindSendMessage, "cancelled")
-	resp, raw := doJSONReq(t, f.ti, http.MethodGet, mailDraftsPath+"/"+d.ID, nil, f.aliceCookie, nil)
+	// The draft comes back one version on, so the Send request that was
+	// undone can't be replayed with the version it carried.
+	if back.ETag == d.ETag {
+		t.Fatalf("undone draft kept the sent version's ETag %s", d.ETag)
+	}
+	resp, raw := doJSONReq(t, f.ti, http.MethodPost, mailDraftsPath+"/"+d.ID+"/send", nil, f.aliceCookie,
+		f.headers("If-Match", d.ETag, "Idempotency-Key", "8d3f0f5e-4c55-4a0b-9d0e-1f6b1b7a3c22"))
+	assertAccountStatus(t, resp, raw, http.StatusPreconditionFailed, "version_conflict")
+	resp, raw = doJSONReq(t, f.ti, http.MethodGet, mailDraftsPath+"/"+d.ID, nil, f.aliceCookie, nil)
 	assertAccountStatus(t, resp, raw, http.StatusOK, "")
 	f.undo(t, o.ID, http.StatusNotFound, "not_found")
 
