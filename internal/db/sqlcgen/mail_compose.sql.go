@@ -12,28 +12,33 @@ import (
 const createMailDraft = `-- name: CreateMailDraft :one
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    in_reply_to, references_json, version, created_at, updated_at
+    in_reply_to, references_json, source_message_id, source_kind, quote_html,
+    version, created_at, updated_at
 ) VALUES (
     ?1, ?2, ?3,
     ?4, ?5, ?6, ?7, ?8,
-    ?9, ?10, 1, ?11, ?12
+    ?9, ?10, ?11, ?12,
+    ?13, 1, ?14, ?15
 )
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html
 `
 
 type CreateMailDraftParams struct {
-	ID             string `json:"id"`
-	WorkspaceID    string `json:"workspace_id"`
-	MailAccountID  string `json:"mail_account_id"`
-	ToJson         string `json:"to_json"`
-	CcJson         string `json:"cc_json"`
-	BccJson        string `json:"bcc_json"`
-	Subject        string `json:"subject"`
-	BodyHtml       string `json:"body_html"`
-	InReplyTo      string `json:"in_reply_to"`
-	ReferencesJson string `json:"references_json"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	ToJson          string `json:"to_json"`
+	CcJson          string `json:"cc_json"`
+	BccJson         string `json:"bcc_json"`
+	Subject         string `json:"subject"`
+	BodyHtml        string `json:"body_html"`
+	InReplyTo       string `json:"in_reply_to"`
+	ReferencesJson  string `json:"references_json"`
+	SourceMessageID string `json:"source_message_id"`
+	SourceKind      string `json:"source_kind"`
+	QuoteHtml       string `json:"quote_html"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 func (q *Queries) CreateMailDraft(ctx context.Context, arg CreateMailDraftParams) (MailDraft, error) {
@@ -48,6 +53,9 @@ func (q *Queries) CreateMailDraft(ctx context.Context, arg CreateMailDraftParams
 		arg.BodyHtml,
 		arg.InReplyTo,
 		arg.ReferencesJson,
+		arg.SourceMessageID,
+		arg.SourceKind,
+		arg.QuoteHtml,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -66,6 +74,9 @@ func (q *Queries) CreateMailDraft(ctx context.Context, arg CreateMailDraftParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 	)
 	return i, err
 }
@@ -207,7 +218,7 @@ func (q *Queries) GetLatestMailOutboxForDraft(ctx context.Context, arg GetLatest
 }
 
 const getMailDraft = `-- name: GetMailDraft :one
-SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html
 FROM mail_drafts
 WHERE workspace_id = ?1 AND id = ?2
 `
@@ -234,6 +245,9 @@ func (q *Queries) GetMailDraft(ctx context.Context, arg GetMailDraftParams) (Mai
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 	)
 	return i, err
 }
@@ -319,7 +333,7 @@ func (q *Queries) GetMailOutboxByIdempotencyKey(ctx context.Context, arg GetMail
 }
 
 const listMailDrafts = `-- name: ListMailDrafts :many
-SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at
+SELECT id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html
 FROM mail_drafts
 WHERE workspace_id = ?1
 ORDER BY updated_at DESC, id DESC
@@ -354,6 +368,9 @@ func (q *Queries) ListMailDrafts(ctx context.Context, arg ListMailDraftsParams) 
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SourceMessageID,
+			&i.SourceKind,
+			&i.QuoteHtml,
 		); err != nil {
 			return nil, err
 		}
@@ -623,12 +640,13 @@ SET mail_account_id = ?1,
     bcc_json = ?4,
     subject = ?5,
     body_html = ?6,
+    quote_html = ?7,
     version = version + 1,
-    updated_at = ?7
-WHERE workspace_id = ?8
-  AND id = ?9
-  AND version = ?10
-RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at
+    updated_at = ?8
+WHERE workspace_id = ?9
+  AND id = ?10
+  AND version = ?11
+RETURNING id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html, in_reply_to, references_json, version, created_at, updated_at, source_message_id, source_kind, quote_html
 `
 
 type UpdateMailDraftParams struct {
@@ -638,6 +656,7 @@ type UpdateMailDraftParams struct {
 	BccJson       string `json:"bcc_json"`
 	Subject       string `json:"subject"`
 	BodyHtml      string `json:"body_html"`
+	QuoteHtml     string `json:"quote_html"`
 	UpdatedAt     string `json:"updated_at"`
 	WorkspaceID   string `json:"workspace_id"`
 	ID            string `json:"id"`
@@ -652,6 +671,7 @@ func (q *Queries) UpdateMailDraft(ctx context.Context, arg UpdateMailDraftParams
 		arg.BccJson,
 		arg.Subject,
 		arg.BodyHtml,
+		arg.QuoteHtml,
 		arg.UpdatedAt,
 		arg.WorkspaceID,
 		arg.ID,
@@ -672,6 +692,9 @@ func (q *Queries) UpdateMailDraft(ctx context.Context, arg UpdateMailDraftParams
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourceMessageID,
+		&i.SourceKind,
+		&i.QuoteHtml,
 	)
 	return i, err
 }

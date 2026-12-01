@@ -291,6 +291,9 @@
     box-shadow: none;
   }
 
+  /* No fixed height to share out: the editor takes the height of what is in it. */
+  .compose-sheet[data-view="inline"] .compose-editor { flex: none; }
+
   .compose-sheet[data-view="inline"] .compose-editor-scroll {
     min-block-size: 8rem;
     max-block-size: 60dvh;
