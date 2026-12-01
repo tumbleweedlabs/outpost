@@ -31,6 +31,9 @@ type remoteImageNet struct {
 	srv *httptest.Server
 	// rebound flips rebind.example.test from a public answer to a private one.
 	rebound atomic.Bool
+	// flipLookups counts lookups of flip.example.test, which answers with a
+	// public address the first time and a private one after that.
+	flipLookups atomic.Int32
 	// refusedDials counts dials to anything but the fixture's public address.
 	// The proxy must refuse those before it connects.
 	refusedDials atomic.Int32
@@ -123,6 +126,11 @@ func (n *remoteImageNet) network() outbound.Network {
 				return addr("100.100.100.200"), nil
 			case "mixed.example.test.":
 				return []netip.Addr{netip.MustParseAddr(fixturePublicIP), netip.MustParseAddr(fixturePrivateIP)}, nil
+			case "flip.example.test.":
+				if n.flipLookups.Add(1) == 1 {
+					return addr(fixturePublicIP), nil
+				}
+				return addr(fixturePrivateIP), nil
 			case "rebind.example.test.":
 				if n.rebound.Load() {
 					return addr(fixturePrivateIP), nil
@@ -227,7 +235,7 @@ func TestMailRemoteImageProxyHTTP(t *testing.T) {
 		"http://img.example.test/missing.png":   "remote_image_unavailable",
 	}
 	images := []string{"http://img.example.test/ok.png", "http://img.example.test/hop?n=3",
-		"http://rebind.example.test/ok.png", "http://img.example.test/to-rebind"}
+		"http://rebind.example.test/ok.png", "http://img.example.test/to-rebind", "http://flip.example.test/ok.png"}
 	images = append(images, refused...)
 	for remote := range limits {
 		images = append(images, remote)
@@ -333,6 +341,16 @@ func TestMailRemoteImageProxyHTTP(t *testing.T) {
 	resp, body = fetch(t, proxied["http://rebind.example.test/ok.png"], nil, nil)
 	assertAccountStatus(t, resp, body, http.StatusBadGateway, "remote_image_blocked")
 	resp, body = fetch(t, proxied["http://img.example.test/to-rebind"], nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusBadGateway, "remote_image_blocked")
+	// A name whose answer changes between two lookups in one fetch: the
+	// proxy looks it up once and connects to the address it checked, so a
+	// second, private answer never gets the chance to be dialed.
+	resp, body = fetch(t, proxied["http://flip.example.test/ok.png"], nil, nil)
+	assertAccountStatus(t, resp, body, http.StatusOK, "")
+	if n := inet.flipLookups.Load(); n != 1 {
+		t.Fatalf("one fetch looked up flip.example.test %d times, want 1", n)
+	}
+	resp, body = fetch(t, proxied["http://flip.example.test/ok.png"], nil, nil)
 	assertAccountStatus(t, resp, body, http.StatusBadGateway, "remote_image_blocked")
 	if n := inet.refusedDials.Load(); n != 0 {
 		t.Fatalf("the proxy dialed a refused address %d times", n)

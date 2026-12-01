@@ -213,23 +213,49 @@ func (s *Service) remoteImageRewrite() (func(string) (string, bool), string, err
 	}, proxyCSP, nil
 }
 
+// remoteImageSlots is how many proxied images the Instance fetches and holds
+// at once. With imageproxy.MaxBytes each, the proxy never holds more than
+// 128 MiB of images however many readers open mail together.
+const remoteImageSlots = 16
+
+// acquireImageSlot waits for one of the Instance's image slots, or for ctx
+// to end. The caller calls release once it no longer holds the image.
+func (s *Service) acquireImageSlot(ctx context.Context) (release func(), err error) {
+	select {
+	case s.imageSlots <- struct{}{}:
+		return func() { <-s.imageSlots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // FetchRemoteImage checks a proxy URL's query and fetches the image it
 // names through the Instance outbound policy, with no private origins
-// approved.
-func (s *Service) FetchRemoteImage(ctx context.Context, q url.Values) (imageproxy.Image, error) {
+// approved. On success the image holds one of the Instance's image slots
+// until the caller calls release.
+func (s *Service) FetchRemoteImage(ctx context.Context, q url.Values) (img imageproxy.Image, release func(), err error) {
 	if !s.remoteImageProxyOn() {
-		return imageproxy.Image{}, ErrRemoteImageProxyOff
+		return imageproxy.Image{}, nil, ErrRemoteImageProxyOff
 	}
 	signer, err := s.imageSigner()
 	if err != nil {
-		return imageproxy.Image{}, err
+		return imageproxy.Image{}, nil, err
 	}
 	remote, err := signer.Verify(q, s.clock.Now())
 	if err != nil {
-		return imageproxy.Image{}, err
+		return imageproxy.Image{}, nil, err
 	}
-	return imageproxy.Fetcher{
+	release, err = s.acquireImageSlot(ctx)
+	if err != nil {
+		return imageproxy.Image{}, nil, imageproxy.ErrUnavailable
+	}
+	img, err = imageproxy.Fetcher{
 		Policy:  outbound.Policy{Network: s.providerNetwork},
 		Timeout: s.remoteImageTimeout,
 	}.Fetch(ctx, remote)
+	if err != nil {
+		release()
+		return imageproxy.Image{}, nil, err
+	}
+	return img, release, nil
 }

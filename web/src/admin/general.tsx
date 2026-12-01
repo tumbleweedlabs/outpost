@@ -85,6 +85,10 @@ export function General({ userID }: { userID: string }) {
           await queryClient.invalidateQueries({ queryKey: instanceQuery.queryKey });
           await queryClient.invalidateQueries({ queryKey: ['capabilities'] });
           await queryClient.invalidateQueries({ queryKey: ['shares'] });
+          if (patch.mail_remote_image_proxy !== undefined) {
+            // Messages built under the old image setting are fetched again.
+            await queryClient.invalidateQueries({ predicate: ({ queryKey: key }) => key[0] === 'mail' && key[2] === 'message-html' });
+          }
           setSaved(true);
         }));
       })}>
