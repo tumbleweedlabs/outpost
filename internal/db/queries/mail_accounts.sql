@@ -3,6 +3,7 @@ INSERT INTO mail_accounts (
     id, workspace_id, name, email, color, provider, protocol, auth_kind,
     imap_host, imap_port, imap_security, imap_username,
     smtp_host, smtp_port, smtp_security, smtp_username,
+    saves_sent_mail, tls_pinned_cert_pem, tls_pinned_cert_sha256,
     credential_cipher, state, last_error, last_synced_at,
     version, created_at, updated_at
 ) VALUES (
@@ -10,6 +11,7 @@ INSERT INTO mail_accounts (
     sqlc.arg(provider), sqlc.arg(protocol), sqlc.arg(auth_kind),
     sqlc.arg(imap_host), sqlc.arg(imap_port), sqlc.arg(imap_security), sqlc.arg(imap_username),
     sqlc.arg(smtp_host), sqlc.arg(smtp_port), sqlc.arg(smtp_security), sqlc.arg(smtp_username),
+    sqlc.arg(saves_sent_mail), sqlc.arg(tls_pinned_cert_pem), sqlc.arg(tls_pinned_cert_sha256),
     sqlc.arg(credential_cipher), sqlc.arg(state), sqlc.arg(last_error), sqlc.arg(last_synced_at),
     1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
@@ -32,6 +34,9 @@ LIMIT sqlc.arg(page_size);
 UPDATE mail_accounts
 SET name = sqlc.arg(name),
     color = sqlc.arg(color),
+    saves_sent_mail = sqlc.arg(saves_sent_mail),
+    tls_pinned_cert_pem = sqlc.arg(tls_pinned_cert_pem),
+    tls_pinned_cert_sha256 = sqlc.arg(tls_pinned_cert_sha256),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)

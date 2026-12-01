@@ -1637,6 +1637,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/accounts/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test a saved Mail Account's live IMAP connection */
+        post: operations["testSavedMailAccountConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/folders": {
         parameters: {
             query?: never;
@@ -1698,6 +1715,23 @@ export interface paths {
         };
         /** Get the original RFC 5322 message source and headers */
         get: operations["getMailMessageSource"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mail/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List provider presets for connecting a Mail Account */
+        get: operations["listMailProviders"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3705,10 +3739,12 @@ export interface components {
             /** @description User-chosen display name for the Mail Account. */
             name: string;
             /**
-             * @description Provider preset identifier (currently generic).
+             * @description Provider preset identifier (defaults to generic).
              * @enum {string}
              */
-            provider?: "generic";
+            provider?: "gmail" | "microsoft365" | "fastmail" | "icloud" | "generic" | "pop3";
+            /** @description Whether the provider automatically saves sent mail (defaults from provider preset). */
+            saves_sent_mail?: boolean;
             smtp_host?: string;
             smtp_password?: string;
             /** Format: int64 */
@@ -3716,6 +3752,8 @@ export interface components {
             /** @enum {string} */
             smtp_security?: "tls" | "starttls" | "local_bridge";
             smtp_username?: string;
+            /** @description Optional PEM-encoded X.509 certificate pinned exclusively to this Mail Account. */
+            tls_pinned_cert_pem?: string;
         };
         CreateNoteInputBody: {
             /** @description Number the filename when a collision exists. */
@@ -4321,6 +4359,8 @@ export interface components {
             created_at: string;
             email: string;
             etag: string;
+            /** @description True when a custom TLS certificate is pinned for this Mail Account. */
+            has_pinned_cert: boolean;
             /** @description True when outgoing SMTP settings are configured. */
             has_smtp: boolean;
             id: string;
@@ -4337,8 +4377,13 @@ export interface components {
             name: string;
             /** @enum {string} */
             protocol: "imap" | "pop3";
-            /** @description Provider preset identifier (currently generic). */
-            provider: string;
+            /**
+             * @description Provider preset identifier.
+             * @enum {string}
+             */
+            provider: "gmail" | "microsoft365" | "fastmail" | "icloud" | "generic" | "pop3";
+            /** @description True when the provider automatically saves sent mail so Outpost skips appending to Sent. */
+            saves_sent_mail: boolean;
             smtp_host?: string;
             /** Format: int64 */
             smtp_port?: number;
@@ -4347,6 +4392,12 @@ export interface components {
             smtp_username?: string;
             /** @enum {string} */
             state: "pending" | "ready" | "error" | "reauthorization_required";
+            /** @description Expiration timestamp (UTC RFC 3339) of the pinned custom TLS certificate, if set. */
+            tls_pinned_cert_not_after?: string;
+            /** @description Lowercase hex SHA-256 fingerprint of the pinned custom TLS certificate, if set. */
+            tls_pinned_cert_sha256?: string;
+            /** @description Subject common name of the pinned custom TLS certificate, if set. */
+            tls_pinned_cert_subject?: string;
             updated_at: string;
         };
         MailAddress: {
@@ -5174,6 +5225,34 @@ export interface components {
             title: string;
             /** @description URI identifying the error class. */
             type: string;
+        };
+        ProviderPreset: {
+            app_password_required: boolean;
+            auth_guidance: string;
+            disabled_reason?: string;
+            enabled: boolean;
+            /** @enum {string} */
+            id: "gmail" | "microsoft365" | "fastmail" | "icloud" | "generic" | "pop3";
+            incoming_host?: string;
+            /** Format: int64 */
+            incoming_port?: number;
+            /** @enum {string} */
+            incoming_security?: "tls" | "starttls" | "local_bridge";
+            name: string;
+            /** @enum {string} */
+            protocol: "imap" | "pop3";
+            /** @enum {string} */
+            recommended_auth: "oauth" | "app_password" | "password";
+            /** @description True when the provider automatically stores sent messages in Sent so Outpost skips appending a duplicate copy. */
+            saves_sent_mail: boolean;
+            smtp_host?: string;
+            /** Format: int64 */
+            smtp_port?: number;
+            /** @enum {string} */
+            smtp_security?: "tls" | "starttls" | "local_bridge";
+        };
+        ProviderPresetsResponse: {
+            items: components["schemas"]["ProviderPreset"][] | null;
         };
         PublicShare: {
             /** @description Detected or extension-derived MIME type. */
@@ -6082,6 +6161,8 @@ export interface components {
             imap_security: "tls" | "starttls" | "local_bridge";
             /** @description IMAP login username. */
             imap_username: string;
+            /** @description Optional PEM-encoded X.509 certificate pinned exclusively for this connection. */
+            tls_pinned_cert_pem?: string;
         };
         TotpConfirmRequestBody: {
             /** @description 6-digit TOTP verification code generated by the authenticator app. */
@@ -6181,6 +6262,10 @@ export interface components {
             color?: string;
             /** @description Updated display name. */
             name?: string;
+            /** @description Updated provider auto-saves-sent-mail setting. */
+            saves_sent_mail?: boolean;
+            /** @description Replacement PEM certificate to pin, or empty string to clear the pin. */
+            tls_pinned_cert_pem?: string;
         };
         UpdateMailMessageInputBody: {
             /** @description Set to true to mark read (\Seen) or false to mark unread. */
@@ -16569,6 +16654,120 @@ export interface operations {
             };
         };
     };
+    testSavedMailAccountConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Mail Account identifier (mac_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IMAPTestResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listMailFolders: {
         parameters: {
             query?: {
@@ -17062,6 +17261,117 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MailMessageSourceResource"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMailProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderPresetsResponse"];
                 };
             };
             /** @description Bad Request */

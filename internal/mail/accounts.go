@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
 	netmail "net/mail"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -29,7 +29,6 @@ const (
 	CredentialPurpose = "mail_account_credentials"
 
 	defaultAccountColor = "#3b82f6"
-	providerGeneric     = "generic"
 	protocolIMAP        = "imap"
 	authKindPassword    = "password"
 	statePending        = "pending"
@@ -85,53 +84,62 @@ func (c AccountCredentials) EffectiveSMTPPassword() string {
 // MailAccountResource is the public JSON representation of a connected Mail Account.
 // Credentials are never included.
 type MailAccountResource struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	Color        string `json:"color" doc:"Display color as #rrggbb."`
-	Provider     string `json:"provider" doc:"Provider preset identifier (currently generic)."`
-	Protocol     string `json:"protocol" enum:"imap,pop3"`
-	AuthKind     string `json:"auth_kind" enum:"password,oauth"`
-	IMAPHost     string `json:"imap_host"`
-	IMAPPort     int64  `json:"imap_port"`
-	IMAPSecurity string `json:"imap_security" enum:"tls,starttls,local_bridge"`
-	IMAPUsername string `json:"imap_username"`
-	SMTPHost     string `json:"smtp_host,omitempty"`
-	SMTPPort     int64  `json:"smtp_port,omitempty"`
-	SMTPSecurity string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
-	SMTPUsername string `json:"smtp_username,omitempty"`
-	HasSMTP      bool   `json:"has_smtp" doc:"True when outgoing SMTP settings are configured."`
-	State        string `json:"state" enum:"pending,ready,error,reauthorization_required"`
-	LastError    string `json:"last_error,omitempty" doc:"Most recent sync or sign-in error, if any."`
-	LastSyncedAt string `json:"last_synced_at,omitempty" doc:"Last successful sync timestamp (UTC RFC 3339), if synced."`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-	ETag         string `json:"etag"`
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Email                 string `json:"email"`
+	Color                 string `json:"color" doc:"Display color as #rrggbb."`
+	Provider              string `json:"provider" enum:"gmail,microsoft365,fastmail,icloud,generic,pop3" doc:"Provider preset identifier."`
+	Protocol              string `json:"protocol" enum:"imap,pop3"`
+	AuthKind              string `json:"auth_kind" enum:"password,oauth"`
+	IMAPHost              string `json:"imap_host"`
+	IMAPPort              int64  `json:"imap_port"`
+	IMAPSecurity          string `json:"imap_security" enum:"tls,starttls,local_bridge"`
+	IMAPUsername          string `json:"imap_username"`
+	SMTPHost              string `json:"smtp_host,omitempty"`
+	SMTPPort              int64  `json:"smtp_port,omitempty"`
+	SMTPSecurity          string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
+	SMTPUsername          string `json:"smtp_username,omitempty"`
+	HasSMTP               bool   `json:"has_smtp" doc:"True when outgoing SMTP settings are configured."`
+	SavesSentMail         bool   `json:"saves_sent_mail" doc:"True when the provider automatically saves sent mail so Outpost skips appending to Sent."`
+	HasPinnedCert         bool   `json:"has_pinned_cert" doc:"True when a custom TLS certificate is pinned for this Mail Account."`
+	TLSPinnedCertSHA256   string `json:"tls_pinned_cert_sha256,omitempty" doc:"Lowercase hex SHA-256 fingerprint of the pinned custom TLS certificate, if set."`
+	TLSPinnedCertSubject  string `json:"tls_pinned_cert_subject,omitempty" doc:"Subject common name of the pinned custom TLS certificate, if set."`
+	TLSPinnedCertNotAfter string `json:"tls_pinned_cert_not_after,omitempty" doc:"Expiration timestamp (UTC RFC 3339) of the pinned custom TLS certificate, if set."`
+	State                 string `json:"state" enum:"pending,ready,error,reauthorization_required"`
+	LastError             string `json:"last_error,omitempty" doc:"Most recent sync or sign-in error, if any."`
+	LastSyncedAt          string `json:"last_synced_at,omitempty" doc:"Last successful sync timestamp (UTC RFC 3339), if synced."`
+	CreatedAt             string `json:"created_at"`
+	UpdatedAt             string `json:"updated_at"`
+	ETag                  string `json:"etag"`
 }
 
-// CreateAccountParams holds the validated fields for creating a Generic IMAP/SMTP account.
+// CreateAccountParams holds the validated fields for creating a Mail Account.
 type CreateAccountParams struct {
-	Name         string
-	Email        string
-	Color        string
-	Provider     string
-	IMAPHost     string
-	IMAPPort     int
-	IMAPSecurity string
-	IMAPUsername string
-	IMAPPassword string
-	SMTPHost     string
-	SMTPPort     int
-	SMTPSecurity string
-	SMTPUsername string
-	SMTPPassword string
+	Name             string
+	Email            string
+	Color            string
+	Provider         string
+	IMAPHost         string
+	IMAPPort         int
+	IMAPSecurity     string
+	IMAPUsername     string
+	IMAPPassword     string
+	SMTPHost         string
+	SMTPPort         int
+	SMTPSecurity     string
+	SMTPUsername     string
+	SMTPPassword     string
+	SavesSentMail    *bool
+	TLSPinnedCertPEM string
 }
 
 // UpdateAccountParams holds optional mutable fields for PATCH /api/v1/mail/accounts/{id}.
 type UpdateAccountParams struct {
-	Name    *string
-	Color   *string
-	IfMatch string
+	Name             *string
+	Color            *string
+	SavesSentMail    *bool
+	TLSPinnedCertPEM *string
+	IfMatch          string
 }
 
 // SealAccountCredentials encrypts creds under userID's existing DEK bound to
@@ -196,7 +204,7 @@ func (s *Service) createAccountWithIdempotency(
 		return MailAccountResource{}, ErrInvalidIdempotencyKey
 	}
 
-	normalized, err := normalizeCreateAccount(in)
+	normalized, pinnedSHA, err := normalizeCreateAccount(in)
 	if err != nil {
 		return MailAccountResource{}, err
 	}
@@ -279,29 +287,36 @@ func (s *Service) createAccountWithIdempotency(
 			return err
 		}
 
+		savesSent := false
+		if normalized.SavesSentMail != nil {
+			savesSent = *normalized.SavesSentMail
+		}
 		row, err := q.CreateMailAccount(ctx, sqlcgen.CreateMailAccountParams{
-			ID:               accountID,
-			WorkspaceID:      workspaceID,
-			Name:             normalized.Name,
-			Email:            normalized.Email,
-			Color:            normalized.Color,
-			Provider:         normalized.Provider,
-			Protocol:         protocolIMAP,
-			AuthKind:         authKindPassword,
-			ImapHost:         normalized.IMAPHost,
-			ImapPort:         int64(normalized.IMAPPort),
-			ImapSecurity:     normalized.IMAPSecurity,
-			ImapUsername:     normalized.IMAPUsername,
-			SmtpHost:         normalized.SMTPHost,
-			SmtpPort:         int64(normalized.SMTPPort),
-			SmtpSecurity:     normalized.SMTPSecurity,
-			SmtpUsername:     normalized.SMTPUsername,
-			CredentialCipher: cipher,
-			State:            statePending,
-			LastError:        "",
-			LastSyncedAt:     "",
-			CreatedAt:        nowStr,
-			UpdatedAt:        nowStr,
+			ID:                  accountID,
+			WorkspaceID:         workspaceID,
+			Name:                normalized.Name,
+			Email:               normalized.Email,
+			Color:               normalized.Color,
+			Provider:            normalized.Provider,
+			Protocol:            protocolIMAP,
+			AuthKind:            authKindPassword,
+			ImapHost:            normalized.IMAPHost,
+			ImapPort:            int64(normalized.IMAPPort),
+			ImapSecurity:        normalized.IMAPSecurity,
+			ImapUsername:        normalized.IMAPUsername,
+			SmtpHost:            normalized.SMTPHost,
+			SmtpPort:            int64(normalized.SMTPPort),
+			SmtpSecurity:        normalized.SMTPSecurity,
+			SmtpUsername:        normalized.SMTPUsername,
+			SavesSentMail:       savesSent,
+			TlsPinnedCertPem:    normalized.TLSPinnedCertPEM,
+			TlsPinnedCertSha256: pinnedSHA,
+			CredentialCipher:    cipher,
+			State:               statePending,
+			LastError:           "",
+			LastSyncedAt:        "",
+			CreatedAt:           nowStr,
+			UpdatedAt:           nowStr,
 		})
 		if err != nil {
 			return err
@@ -422,8 +437,8 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 	if !id.IsValid(id.PrefixMailAccount, accountID) {
 		return MailAccountResource{}, ErrAccountNotFound
 	}
-	if in.Name == nil && in.Color == nil {
-		return MailAccountResource{}, fmt.Errorf("%w: provide a name or color to update", ErrInvalidAccount)
+	if in.Name == nil && in.Color == nil && in.SavesSentMail == nil && in.TLSPinnedCertPEM == nil {
+		return MailAccountResource{}, fmt.Errorf("%w: provide at least one field to update", ErrInvalidAccount)
 	}
 	if in.Name != nil {
 		trimmed := strings.TrimSpace(*in.Name)
@@ -438,6 +453,23 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 			return MailAccountResource{}, fmt.Errorf("%w: color must be a #rrggbb hex value", ErrInvalidAccount)
 		}
 		in.Color = &c
+	}
+	var (
+		updatePinnedCert bool
+		nextPinnedPEM    string
+		nextPinnedSHA    string
+	)
+	if in.TLSPinnedCertPEM != nil {
+		updatePinnedCert = true
+		trimmedPEM := strings.TrimSpace(*in.TLSPinnedCertPEM)
+		if trimmedPEM != "" {
+			parsed, err := ParsePinnedCertPEM(trimmedPEM)
+			if err != nil {
+				return MailAccountResource{}, err
+			}
+			nextPinnedPEM = parsed.PEM
+			nextPinnedSHA = parsed.SHA256
+		}
 	}
 
 	var (
@@ -471,13 +503,29 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 		if in.Color != nil {
 			color = *in.Color
 		}
+		savesSent := existing.SavesSentMail
+		if in.SavesSentMail != nil {
+			savesSent = *in.SavesSentMail
+		}
+		pinnedPEM := existing.TlsPinnedCertPem
+		pinnedSHA := existing.TlsPinnedCertSha256
+		if updatePinnedCert {
+			if nextPinnedPEM != "" && existing.ImapSecurity == SecurityLocalBridge {
+				return fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
+			}
+			pinnedPEM = nextPinnedPEM
+			pinnedSHA = nextPinnedSHA
+		}
 		nowStr := db.FormatTime(s.clock.Now().UTC())
 		updated, err := q.UpdateMailAccount(ctx, sqlcgen.UpdateMailAccountParams{
-			Name:        name,
-			Color:       color,
-			UpdatedAt:   nowStr,
-			WorkspaceID: workspaceID,
-			ID:          accountID,
+			Name:                name,
+			Color:               color,
+			SavesSentMail:       savesSent,
+			TlsPinnedCertPem:    pinnedPEM,
+			TlsPinnedCertSha256: pinnedSHA,
+			UpdatedAt:           nowStr,
+			WorkspaceID:         workspaceID,
+			ID:                  accountID,
 		})
 		if err != nil {
 			return err
@@ -507,30 +555,43 @@ func (s *Service) UpdateAccount(ctx context.Context, workspaceID, userID, accoun
 }
 
 func accountFromRow(r sqlcgen.MailAccount) MailAccountResource {
-	return MailAccountResource{
-		ID:           r.ID,
-		Name:         r.Name,
-		Email:        r.Email,
-		Color:        r.Color,
-		Provider:     r.Provider,
-		Protocol:     r.Protocol,
-		AuthKind:     r.AuthKind,
-		IMAPHost:     r.ImapHost,
-		IMAPPort:     r.ImapPort,
-		IMAPSecurity: r.ImapSecurity,
-		IMAPUsername: r.ImapUsername,
-		SMTPHost:     r.SmtpHost,
-		SMTPPort:     r.SmtpPort,
-		SMTPSecurity: r.SmtpSecurity,
-		SMTPUsername: r.SmtpUsername,
-		HasSMTP:      r.SmtpHost != "",
-		State:        r.State,
-		LastError:    r.LastError,
-		LastSyncedAt: r.LastSyncedAt,
-		CreatedAt:    r.CreatedAt,
-		UpdatedAt:    r.UpdatedAt,
-		ETag:         mailAccountETag(r.ID, r.Version),
+	res := MailAccountResource{
+		ID:                  r.ID,
+		Name:                r.Name,
+		Email:               r.Email,
+		Color:               r.Color,
+		Provider:            r.Provider,
+		Protocol:            r.Protocol,
+		AuthKind:            r.AuthKind,
+		IMAPHost:            r.ImapHost,
+		IMAPPort:            r.ImapPort,
+		IMAPSecurity:        r.ImapSecurity,
+		IMAPUsername:        r.ImapUsername,
+		SMTPHost:            r.SmtpHost,
+		SMTPPort:            r.SmtpPort,
+		SMTPSecurity:        r.SmtpSecurity,
+		SMTPUsername:        r.SmtpUsername,
+		HasSMTP:             r.SmtpHost != "",
+		SavesSentMail:       r.SavesSentMail,
+		HasPinnedCert:       r.TlsPinnedCertPem != "",
+		TLSPinnedCertSHA256: r.TlsPinnedCertSha256,
+		State:               r.State,
+		LastError:           r.LastError,
+		LastSyncedAt:        r.LastSyncedAt,
+		CreatedAt:           r.CreatedAt,
+		UpdatedAt:           r.UpdatedAt,
+		ETag:                mailAccountETag(r.ID, r.Version),
 	}
+	if r.TlsPinnedCertPem != "" {
+		if parsed, err := ParsePinnedCertPEM(r.TlsPinnedCertPem); err == nil {
+			if res.TLSPinnedCertSHA256 == "" {
+				res.TLSPinnedCertSHA256 = parsed.SHA256
+			}
+			res.TLSPinnedCertSubject = parsed.Subject
+			res.TLSPinnedCertNotAfter = db.FormatTime(parsed.NotAfter)
+		}
+	}
+	return res
 }
 
 func mailAccountETag(accountID string, version int64) string {
@@ -559,56 +620,68 @@ func ensureActiveWorkspaceTx(ctx context.Context, q *sqlcgen.Queries, userID, wo
 	return err
 }
 
-func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, error) {
+func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, string, error) {
 	out := in
 	out.Name = strings.TrimSpace(in.Name)
 	if out.Name == "" || len(out.Name) > 128 {
-		return out, fmt.Errorf("%w: account name must be 1 to 128 characters", ErrInvalidAccount)
+		return out, "", fmt.Errorf("%w: account name must be 1 to 128 characters", ErrInvalidAccount)
 	}
 
 	out.Email = strings.TrimSpace(in.Email)
 	if out.Email == "" || len(out.Email) > 320 {
-		return out, fmt.Errorf("%w: enter a valid email address", ErrInvalidAccount)
+		return out, "", fmt.Errorf("%w: enter a valid email address", ErrInvalidAccount)
 	}
 	parsedAddr, err := netmail.ParseAddress(out.Email)
 	if err != nil || parsedAddr.Address != out.Email || !strings.Contains(parsedAddr.Address, "@") {
-		return out, fmt.Errorf("%w: enter a valid email address", ErrInvalidAccount)
+		return out, "", fmt.Errorf("%w: enter a valid email address", ErrInvalidAccount)
 	}
 
 	out.Color = strings.ToLower(strings.TrimSpace(in.Color))
 	if out.Color == "" {
 		out.Color = defaultAccountColor
 	} else if !colorHexPattern.MatchString(out.Color) {
-		return out, fmt.Errorf("%w: color must be a #rrggbb hex value", ErrInvalidAccount)
+		return out, "", fmt.Errorf("%w: color must be a #rrggbb hex value", ErrInvalidAccount)
 	}
 
 	out.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
 	if out.Provider == "" {
-		out.Provider = providerGeneric
+		out.Provider = ProviderGeneric
 	}
-	if out.Provider != providerGeneric {
-		return out, fmt.Errorf("%w: only generic IMAP/SMTP accounts are supported here", ErrInvalidAccount)
+	preset, ok := LookupProviderPreset(out.Provider)
+	if !ok {
+		return out, "", fmt.Errorf("%w: choose Gmail, Microsoft 365, Fastmail, iCloud, or Generic IMAP/SMTP", ErrInvalidAccount)
+	}
+	if !preset.Enabled {
+		reason := preset.DisabledReason
+		if reason == "" {
+			reason = preset.Name + " is not enabled yet."
+		}
+		return out, "", fmt.Errorf("%w: %s", ErrInvalidAccount, reason)
+	}
+	if out.SavesSentMail == nil {
+		savesSent := preset.SavesSentMail
+		out.SavesSentMail = &savesSent
 	}
 
 	imapHost, imapPort, err := validateEndpoint(in.IMAPHost, in.IMAPPort, in.IMAPSecurity)
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	out.IMAPHost = imapHost
 	out.IMAPPort = imapPort
 
 	out.IMAPUsername = strings.TrimSpace(in.IMAPUsername)
 	if out.IMAPUsername == "" || len(out.IMAPUsername) > 320 {
-		return out, fmt.Errorf("%w: enter the IMAP username", ErrInvalidAccount)
+		return out, "", fmt.Errorf("%w: enter the IMAP username", ErrInvalidAccount)
 	}
 	if in.IMAPPassword == "" || len(in.IMAPPassword) > 1024 {
-		return out, fmt.Errorf("%w: enter the IMAP password or app password", ErrInvalidAccount)
+		return out, "", fmt.Errorf("%w: enter the IMAP password or app password", ErrInvalidAccount)
 	}
 
 	smtpHostRaw := strings.TrimSpace(in.SMTPHost)
 	if smtpHostRaw == "" {
 		if in.SMTPPort != 0 || in.SMTPSecurity != "" || strings.TrimSpace(in.SMTPUsername) != "" || in.SMTPPassword != "" {
-			return out, fmt.Errorf("%w: enter an SMTP host or leave all outgoing SMTP settings blank", ErrInvalidAccount)
+			return out, "", fmt.Errorf("%w: enter an SMTP host or leave all outgoing SMTP settings blank", ErrInvalidAccount)
 		}
 		out.SMTPHost = ""
 		out.SMTPPort = 0
@@ -618,7 +691,7 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, error)
 	} else {
 		smtpHost, smtpPort, err := validateEndpoint(smtpHostRaw, in.SMTPPort, in.SMTPSecurity)
 		if err != nil {
-			return out, err
+			return out, "", err
 		}
 		out.SMTPHost = smtpHost
 		out.SMTPPort = smtpPort
@@ -627,14 +700,28 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, error)
 			out.SMTPUsername = out.IMAPUsername
 		}
 		if len(out.SMTPUsername) > 320 {
-			return out, fmt.Errorf("%w: SMTP username is too long", ErrInvalidAccount)
+			return out, "", fmt.Errorf("%w: SMTP username is too long", ErrInvalidAccount)
 		}
 		if len(in.SMTPPassword) > 1024 {
-			return out, fmt.Errorf("%w: SMTP password is too long", ErrInvalidAccount)
+			return out, "", fmt.Errorf("%w: SMTP password is too long", ErrInvalidAccount)
 		}
 	}
 
-	return out, nil
+	var pinnedSHA string
+	out.TLSPinnedCertPEM = strings.TrimSpace(in.TLSPinnedCertPEM)
+	if out.TLSPinnedCertPEM != "" {
+		if out.IMAPSecurity == SecurityLocalBridge {
+			return out, "", fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
+		}
+		parsed, err := ParsePinnedCertPEM(out.TLSPinnedCertPEM)
+		if err != nil {
+			return out, "", err
+		}
+		out.TLSPinnedCertPEM = parsed.PEM
+		pinnedSHA = parsed.SHA256
+	}
+
+	return out, pinnedSHA, nil
 }
 
 func validateEndpoint(rawHost string, port int, security string) (string, int, error) {

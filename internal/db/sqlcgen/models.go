@@ -485,29 +485,32 @@ type Job struct {
 }
 
 type MailAccount struct {
-	ID               string `json:"id"`
-	WorkspaceID      string `json:"workspace_id"`
-	Name             string `json:"name"`
-	Email            string `json:"email"`
-	Color            string `json:"color"`
-	Provider         string `json:"provider"`
-	Protocol         string `json:"protocol"`
-	AuthKind         string `json:"auth_kind"`
-	ImapHost         string `json:"imap_host"`
-	ImapPort         int64  `json:"imap_port"`
-	ImapSecurity     string `json:"imap_security"`
-	ImapUsername     string `json:"imap_username"`
-	SmtpHost         string `json:"smtp_host"`
-	SmtpPort         int64  `json:"smtp_port"`
-	SmtpSecurity     string `json:"smtp_security"`
-	SmtpUsername     string `json:"smtp_username"`
-	CredentialCipher string `json:"credential_cipher"`
-	State            string `json:"state"`
-	LastError        string `json:"last_error"`
-	LastSyncedAt     string `json:"last_synced_at"`
-	Version          int64  `json:"version"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
+	ID                  string `json:"id"`
+	WorkspaceID         string `json:"workspace_id"`
+	Name                string `json:"name"`
+	Email               string `json:"email"`
+	Color               string `json:"color"`
+	Provider            string `json:"provider"`
+	Protocol            string `json:"protocol"`
+	AuthKind            string `json:"auth_kind"`
+	ImapHost            string `json:"imap_host"`
+	ImapPort            int64  `json:"imap_port"`
+	ImapSecurity        string `json:"imap_security"`
+	ImapUsername        string `json:"imap_username"`
+	SmtpHost            string `json:"smtp_host"`
+	SmtpPort            int64  `json:"smtp_port"`
+	SmtpSecurity        string `json:"smtp_security"`
+	SmtpUsername        string `json:"smtp_username"`
+	CredentialCipher    string `json:"credential_cipher"`
+	State               string `json:"state"`
+	LastError           string `json:"last_error"`
+	LastSyncedAt        string `json:"last_synced_at"`
+	Version             int64  `json:"version"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
+	SavesSentMail       bool   `json:"saves_sent_mail"`
+	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
+	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
 }
 
 type MailAccountSyncState struct {
