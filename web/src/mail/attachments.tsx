@@ -200,7 +200,7 @@ export function MailAttachments({ userID, messageID, attachments }: {
         })}
       </ul>
       {saveTarget && (
-        <DriveFolderDialog userID={userID} testID="mail-save-to-drive"
+        <DriveFolderDialog userID={userID} testID="mail-save-to-drive" rememberAs="mail-save-to-drive"
           title={saveTarget.kind === 'all' ? 'Save all attachments to Drive' : `Save ${saveTarget.name} to Drive`}
           confirmLabel="Save here" close={() => setSaveTarget(undefined)} submit={submitSave} />
       )}

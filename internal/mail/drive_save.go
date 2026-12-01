@@ -62,25 +62,20 @@ func (s *Service) SaveToDrive(ctx context.Context, req SaveToDriveRequest) ([]dr
 	}
 	digest := sha256.Sum256(metadata)
 	hash := hex.EncodeToString(digest[:])
-	record := func(partID string) *driveSave {
+	record := func(suffix string) *driveSave {
 		if req.IdempotencyKey == "" {
 			return nil
 		}
-		path := req.Path
-		if req.PartID == "" {
-			// Every attachment of Save all has its own record, so a retry
-			// after a partial failure saves only what is missing.
-			path += "#part=" + partID
-		}
 		return &driveSave{hash: hash, key: sqlcgen.GetIdempotencyKeyParams{
-			WorkspaceID: req.WorkspaceID, Method: http.MethodPost, Path: path, Key: req.IdempotencyKey,
+			WorkspaceID: req.WorkspaceID, Method: http.MethodPost, Path: req.Path + suffix, Key: req.IdempotencyKey,
 		}}
 	}
 
 	if req.PartID != "" {
-		retry := record(req.PartID)
-		if saved, err := s.replayDriveSave(ctx, req.UserID, retry); err != nil || saved != nil {
-			return driveSaveItems(saved), err
+		retry := record("")
+		var saved drive.UploadResult
+		if found, err := s.replayDriveSave(ctx, req.UserID, retry, &saved); err != nil || found {
+			return []drive.Item{saved.Item}, err
 		}
 		part, err := s.OpenMessagePart(ctx, req.WorkspaceID, req.MessageID, req.PartID)
 		if err != nil {
@@ -95,6 +90,13 @@ func (s *Service) SaveToDrive(ctx context.Context, req SaveToDriveRequest) ([]dr
 		return []drive.Item{item}, nil
 	}
 
+	// A finished Save all is answered from its own record, so a retry
+	// works even after the message or its cached body is gone.
+	whole := record("")
+	var done []drive.Item
+	if found, err := s.replayDriveSave(ctx, req.UserID, whole, &done); err != nil || found {
+		return done, err
+	}
 	archive, err := s.OpenAttachmentsArchive(ctx, req.WorkspaceID, req.MessageID)
 	if err != nil {
 		return nil, err
@@ -102,22 +104,26 @@ func (s *Service) SaveToDrive(ctx context.Context, req SaveToDriveRequest) ([]dr
 	defer func() { _ = archive.Close() }()
 	items := make([]drive.Item, 0, len(archive.entries))
 	for _, entry := range archive.entries {
-		item, err := s.saveArchiveEntry(ctx, req, record(entry.partID), entry)
+		// Every attachment has its own record too, so a retry after a
+		// failure part way through saves only what is missing.
+		item, err := s.saveArchiveEntry(ctx, req, record("#part="+entry.partID), entry)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
+	if whole != nil {
+		// Each file is already recorded, so losing this shortcut only means
+		// a retry stages the attachments again.
+		_ = s.rememberDriveSave(ctx, s.store.WriteQueries(), req.UserID, whole, items)
+	}
 	return items, nil
 }
 
 func (s *Service) saveArchiveEntry(ctx context.Context, req SaveToDriveRequest, retry *driveSave, entry archiveEntry) (drive.Item, error) {
-	saved, err := s.replayDriveSave(ctx, req.UserID, retry)
-	if err != nil {
-		return drive.Item{}, err
-	}
-	if saved != nil {
-		return saved.Item, nil
+	var saved drive.UploadResult
+	if found, err := s.replayDriveSave(ctx, req.UserID, retry, &saved); err != nil || found {
+		return saved.Item, err
 	}
 	f, err := os.Open(entry.path)
 	if err != nil {
@@ -139,7 +145,11 @@ func (s *Service) commitToDrive(ctx context.Context, req SaveToDriveRequest, ret
 			}
 			// Under the Workspace's mutation lock: a concurrent retry that
 			// finished first is answered from its record.
-			return s.replayDriveSave(ctx, req.UserID, retry)
+			var saved drive.UploadResult
+			if found, err := s.replayDriveSave(ctx, req.UserID, retry, &saved); err != nil || !found {
+				return nil, err
+			}
+			return &saved, nil
 		},
 	}
 	if retry != nil {
@@ -161,33 +171,34 @@ func (s *Service) commitToDrive(ctx context.Context, req SaveToDriveRequest, ret
 	return result.Item, err
 }
 
-func (s *Service) replayDriveSave(ctx context.Context, userID string, retry *driveSave) (*drive.UploadResult, error) {
+// replayDriveSave decodes the saved answer for retry into out and reports
+// whether there was one.
+func (s *Service) replayDriveSave(ctx context.Context, userID string, retry *driveSave, out any) (bool, error) {
 	if retry == nil {
-		return nil, nil
+		return false, nil
 	}
 	row, err := s.store.Queries().GetIdempotencyKey(ctx, retry.key)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && row.ExpiresAt <= db.FormatTime(s.clock.Now().UTC()) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	if row.RequestHash != retry.hash {
-		return nil, ErrIdempotencyConflict
+		return false, ErrIdempotencyConflict
 	}
 	body, err := s.crypto.DecryptForUser(ctx, userID, retryRecordID(retry.key), retryResponsePurpose, string(row.ResponseBody))
 	if err != nil {
-		return nil, ErrIdempotencyUnavailable
+		return false, ErrIdempotencyUnavailable
 	}
 	defer clear(body)
-	var result drive.UploadResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, ErrIdempotencyUnavailable
+	if err := json.Unmarshal(body, out); err != nil {
+		return false, ErrIdempotencyUnavailable
 	}
-	return &result, nil
+	return true, nil
 }
 
-func (s *Service) rememberDriveSave(ctx context.Context, q *sqlcgen.Queries, userID string, retry *driveSave, result drive.UploadResult) error {
+func (s *Service) rememberDriveSave(ctx context.Context, q *sqlcgen.Queries, userID string, retry *driveSave, result any) error {
 	now := s.clock.Now().UTC()
 	nowStr := db.FormatTime(now)
 	raw, err := json.Marshal(result)
@@ -208,11 +219,4 @@ func (s *Service) rememberDriveSave(ctx context.Context, q *sqlcgen.Queries, use
 		RequestHash: retry.hash, ResponseStatus: http.StatusCreated, ResponseHeadersJson: "{}", ResponseBody: []byte(body),
 		CreatedAt: nowStr, ExpiresAt: db.FormatTime(now.Add(idempotencyTTL)),
 	})
-}
-
-func driveSaveItems(saved *drive.UploadResult) []drive.Item {
-	if saved == nil {
-		return nil
-	}
-	return []drive.Item{saved.Item}
 }
