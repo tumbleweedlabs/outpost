@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, Mail, Plus } from 'lucide-react';
-import { type CSSProperties, useId, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Info, Mail, Plus, ShieldAlert } from 'lucide-react';
+import { type ChangeEvent, type CSSProperties, useId, useRef, useState } from 'react';
 import { ActionError, Field, submit, useAction, value } from '../account/controls';
 import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
@@ -10,6 +10,144 @@ import './settings.css';
 
 type MailAccount = components['schemas']['MailAccountResource'];
 type SecurityMode = MailAccount['imap_security'];
+type ProviderID = 'gmail' | 'microsoft365' | 'fastmail' | 'icloud' | 'generic' | 'pop3';
+
+interface ProviderPresetItem {
+  id: ProviderID;
+  name: string;
+  protocol: 'imap' | 'pop3';
+  enabled: boolean;
+  disabled_reason?: string;
+  incoming_host?: string;
+  incoming_port?: number;
+  incoming_security?: SecurityMode;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_security?: SecurityMode;
+  recommended_auth: 'oauth' | 'app_password' | 'password';
+  app_password_required: boolean;
+  auth_guidance: string;
+  saves_sent_mail: boolean;
+}
+
+const defaultProviderPresets: ProviderPresetItem[] = [
+  {
+    id: 'gmail',
+    name: 'Gmail',
+    protocol: 'imap',
+    enabled: true,
+    incoming_host: 'imap.gmail.com',
+    incoming_port: 993,
+    incoming_security: 'tls',
+    smtp_host: 'smtp.gmail.com',
+    smtp_port: 465,
+    smtp_security: 'tls',
+    recommended_auth: 'oauth',
+    app_password_required: true,
+    auth_guidance:
+      'Gmail uses OAuth sign-in (coming soon). Until OAuth is enabled, turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.',
+    saves_sent_mail: true,
+  },
+  {
+    id: 'microsoft365',
+    name: 'Microsoft 365',
+    protocol: 'imap',
+    enabled: true,
+    incoming_host: 'outlook.office365.com',
+    incoming_port: 993,
+    incoming_security: 'tls',
+    smtp_host: 'smtp.office365.com',
+    smtp_port: 587,
+    smtp_security: 'starttls',
+    recommended_auth: 'oauth',
+    app_password_required: false,
+    auth_guidance:
+      'Microsoft 365 and Outlook.com require OAuth sign-in for IMAP and SMTP (coming soon). Server settings are pre-filled below.',
+    saves_sent_mail: true,
+  },
+  {
+    id: 'fastmail',
+    name: 'Fastmail',
+    protocol: 'imap',
+    enabled: true,
+    incoming_host: 'imap.fastmail.com',
+    incoming_port: 993,
+    incoming_security: 'tls',
+    smtp_host: 'smtp.fastmail.com',
+    smtp_port: 465,
+    smtp_security: 'tls',
+    recommended_auth: 'app_password',
+    app_password_required: true,
+    auth_guidance:
+      'Requires a Fastmail app password. In Fastmail, open Settings → Privacy & Security → Integrations → App passwords and create one with IMAP and SMTP access. Use your Fastmail email address as the username.',
+    saves_sent_mail: true,
+  },
+  {
+    id: 'icloud',
+    name: 'iCloud',
+    protocol: 'imap',
+    enabled: true,
+    incoming_host: 'imap.mail.me.com',
+    incoming_port: 993,
+    incoming_security: 'tls',
+    smtp_host: 'smtp.mail.me.com',
+    smtp_port: 587,
+    smtp_security: 'starttls',
+    recommended_auth: 'app_password',
+    app_password_required: true,
+    auth_guidance:
+      'Requires an Apple app-specific password. Sign in at account.apple.com, open Sign-In and Security → App-Specific Passwords, and generate a password for Outpost. Use your Apple Account email as the username.',
+    saves_sent_mail: false,
+  },
+  {
+    id: 'generic',
+    name: 'Generic IMAP/SMTP',
+    protocol: 'imap',
+    enabled: true,
+    incoming_host: '',
+    incoming_port: 993,
+    incoming_security: 'tls',
+    smtp_host: '',
+    smtp_port: 465,
+    smtp_security: 'tls',
+    recommended_auth: 'password',
+    app_password_required: false,
+    auth_guidance:
+      'Enter the IMAP and optional SMTP server settings from your mail provider. Use an app password if your provider has two-factor authentication enabled.',
+    saves_sent_mail: false,
+  },
+  {
+    id: 'pop3',
+    name: 'POP3/SMTP',
+    protocol: 'pop3',
+    enabled: false,
+    disabled_reason: 'POP3 support is not enabled yet.',
+    incoming_host: '',
+    incoming_port: 995,
+    incoming_security: 'tls',
+    smtp_host: '',
+    smtp_port: 465,
+    smtp_security: 'tls',
+    recommended_auth: 'password',
+    app_password_required: false,
+    auth_guidance: 'POP3/SMTP accounts will be available once POP3 sync is enabled.',
+    saves_sent_mail: false,
+  },
+];
+
+function providerSummary(preset: ProviderPresetItem): string {
+  if (!preset.enabled) {
+    return preset.disabled_reason ?? 'Coming soon';
+  }
+  switch (preset.recommended_auth) {
+    case 'oauth':
+      return 'OAuth sign-in (coming soon)';
+    case 'app_password':
+      return 'App password required';
+    default:
+      return 'Custom IMAP & SMTP servers';
+  }
+}
 
 const mailAccountsPath = '/api/v1/mail/accounts' as const;
 const mailAccountsTestPath = '/api/v1/mail/accounts/test' as const;
@@ -324,26 +462,63 @@ function AddMailAccountForm({
   const formRef = useRef<HTMLFormElement>(null);
   const retryKey = useRef<string | undefined>(undefined);
 
+  const presets = defaultProviderPresets;
+  const [provider, setProvider] = useState<ProviderID>('generic');
+  const [imapHost, setIMAPHost] = useState('');
   const [imapSecurity, setIMAPSecurity] = useState<SecurityMode>('tls');
   const [imapPort, setIMAPPort] = useState('993');
   const [imapPortTouched, setIMAPPortTouched] = useState(false);
+  const [smtpHost, setSMTPHost] = useState('');
   const [smtpSecurity, setSMTPSecurity] = useState<SecurityMode>('tls');
   const [smtpPort, setSMTPPort] = useState('465');
   const [smtpPortTouched, setSMTPPortTouched] = useState(false);
+  const [savesSentMail, setSavesSentMail] = useState(false);
+  const [usePinnedCert, setUsePinnedCert] = useState(false);
+  const [pinnedCertPEM, setPinnedCertPEM] = useState('');
+  const [certReadError, setCertReadError] = useState('');
   const [color, setColor] = useState('#3b82f6');
   const [showIMAPPassword, setShowIMAPPassword] = useState(false);
   const [showSMTPPassword, setShowSMTPPassword] = useState(false);
   const [testResult, setTestResult] = useState('');
   const [testingNow, setTestingNow] = useState(false);
 
+  const providerGuideID = useId();
   const colorID = useId();
   const imapPassID = useId();
   const smtpPassID = useId();
+  const pinnedCertID = useId();
+  const pinnedCertHintID = useId();
+  const pinnedCertFileID = useId();
+
+  const selectedPreset = presets.find((p) => p.id === provider) ?? defaultProviderPresets[4]!;
+
+  function selectProvider(nextID: ProviderID) {
+    const preset = presets.find((p) => p.id === nextID);
+    if (!preset || !preset.enabled) return;
+    setProvider(preset.id);
+    setIMAPHost(preset.incoming_host ?? '');
+    setIMAPSecurity(preset.incoming_security ?? 'tls');
+    setIMAPPort(String(preset.incoming_port ?? 993));
+    setIMAPPortTouched(false);
+    setSMTPHost(preset.smtp_host ?? '');
+    setSMTPSecurity(preset.smtp_security ?? 'tls');
+    setSMTPPort(String(preset.smtp_port ?? 465));
+    setSMTPPortTouched(false);
+    setSavesSentMail(preset.saves_sent_mail);
+    retryKey.current = undefined;
+    setTestResult('');
+    action.clearError();
+  }
 
   function selectIMAPSecurity(next: SecurityMode) {
     setIMAPSecurity(next);
     if (!imapPortTouched) {
       setIMAPPort(defaultIMAPPort(next));
+    }
+    if (next === 'local_bridge') {
+      setUsePinnedCert(false);
+      setPinnedCertPEM('');
+      setCertReadError('');
     }
     retryKey.current = undefined;
     setTestResult('');
@@ -357,6 +532,27 @@ function AddMailAccountForm({
     }
     retryKey.current = undefined;
     action.clearError();
+  }
+
+  function handleCertFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    setCertReadError('');
+    if (file.size > 16 * 1024) {
+      setCertReadError('Certificate file is larger than 16 KB. Choose a single PEM certificate file.');
+      return;
+    }
+    void file.text().then(
+      (text) => {
+        setPinnedCertPEM(text.trim());
+        retryKey.current = undefined;
+        setTestResult('');
+        action.clearError();
+      },
+      () => {
+        setCertReadError('Could not read the selected certificate file.');
+      },
+    );
   }
 
   return (
@@ -375,13 +571,13 @@ function AddMailAccountForm({
         const testing = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test';
         submit((data, form) => {
           setTestResult('');
-          const imapHost = value(data, 'imap_host').trim();
-          const parsedIMAPPort = Number(value(data, 'imap_port'));
+          const trimmedIMAPHost = imapHost.trim();
+          const parsedIMAPPort = Number(imapPort);
           const imapUsername = value(data, 'imap_username').trim();
           const imapPassword = value(data, 'imap_password');
 
           if (testing) {
-            if (!imapHost || !Number.isInteger(parsedIMAPPort) || parsedIMAPPort < 1 || parsedIMAPPort > 65535 || !imapUsername || !imapPassword) {
+            if (!trimmedIMAPHost || !Number.isInteger(parsedIMAPPort) || parsedIMAPPort < 1 || parsedIMAPPort > 65535 || !imapUsername || !imapPassword) {
               void action.run(async () => {
                 throw new Error('Enter the IMAP host, port, username, and password before testing.');
               });
@@ -393,7 +589,7 @@ function AddMailAccountForm({
                 const res = requireData(
                   await apiClient.POST(mailAccountsTestPath, {
                     body: {
-                      imap_host: imapHost,
+                      imap_host: trimmedIMAPHost,
                       imap_port: parsedIMAPPort,
                       imap_security: imapSecurity,
                       imap_username: imapUsername,
@@ -402,7 +598,7 @@ function AddMailAccountForm({
                   }),
                 );
                 setTestResult(
-                  `Connected to ${imapHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`,
+                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`,
                 );
               } finally {
                 setTestingNow(false);
@@ -413,8 +609,8 @@ function AddMailAccountForm({
 
           const name = value(data, 'name').trim();
           const email = value(data, 'email').trim();
-          const smtpHost = value(data, 'smtp_host').trim();
-          const parsedSMTPPort = Number(value(data, 'smtp_port'));
+          const trimmedSMTPHost = smtpHost.trim();
+          const parsedSMTPPort = Number(smtpPort);
           const smtpUsername = value(data, 'smtp_username').trim();
           const smtpPassword = value(data, 'smtp_password');
 
@@ -429,14 +625,14 @@ function AddMailAccountForm({
                   email,
                   color,
                   provider: 'generic',
-                  imap_host: imapHost,
+                  imap_host: trimmedIMAPHost,
                   imap_port: parsedIMAPPort,
                   imap_security: imapSecurity,
                   imap_username: imapUsername,
                   imap_password: imapPassword,
-                  ...(smtpHost
+                  ...(trimmedSMTPHost
                     ? {
-                        smtp_host: smtpHost,
+                        smtp_host: trimmedSMTPHost,
                         smtp_port: parsedSMTPPort || Number(defaultSMTPPort(smtpSecurity)),
                         smtp_security: smtpSecurity,
                         ...(smtpUsername ? { smtp_username: smtpUsername } : {}),
@@ -448,12 +644,19 @@ function AddMailAccountForm({
             );
             retryKey.current = undefined;
             form.reset();
+            setProvider('generic');
+            setIMAPHost('');
             setIMAPSecurity('tls');
             setIMAPPort('993');
             setIMAPPortTouched(false);
+            setSMTPHost('');
             setSMTPSecurity('tls');
             setSMTPPort('465');
             setSMTPPortTouched(false);
+            setSavesSentMail(false);
+            setUsePinnedCert(false);
+            setPinnedCertPEM('');
+            setCertReadError('');
             setColor('#3b82f6');
             setShowIMAPPassword(false);
             setShowSMTPPassword(false);
@@ -466,8 +669,50 @@ function AddMailAccountForm({
     >
       <h3 id="mail-add-heading" className="mail-add-heading">
         <Plus size={16} aria-hidden="true" />
-        <span>Add a Generic IMAP/SMTP account</span>
+        <span>Add a Mail Account</span>
       </h3>
+
+      <fieldset className="mail-fieldset" disabled={action.pending} data-testid="mail-provider-picker">
+        <legend>Provider</legend>
+        <div className="mail-provider-grid">
+          {presets.map((preset) => (
+            <label
+              key={preset.id}
+              className="mail-provider-option"
+              data-disabled={preset.enabled ? undefined : 'true'}
+            >
+              <input
+                type="radio"
+                name="provider"
+                value={preset.id}
+                checked={provider === preset.id}
+                disabled={!preset.enabled}
+                aria-describedby={providerGuideID}
+                onChange={() => selectProvider(preset.id)}
+              />
+              <span className="mail-provider-option-body">
+                <span className="mail-provider-option-title">
+                  <span>{preset.name}</span>
+                  {!preset.enabled && <span className="mail-provider-badge">Coming soon</span>}
+                </span>
+                <span className="mail-provider-option-meta">{providerSummary(preset)}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+
+        <div id={providerGuideID} className="mail-provider-guide" role="note" data-testid="mail-provider-guide">
+          <Info size={16} aria-hidden="true" />
+          <div className="mail-provider-guide-body">
+            <p>{selectedPreset.auth_guidance}</p>
+            <p className="muted">
+              {selectedPreset.saves_sent_mail
+                ? `${selectedPreset.name} saves sent mail automatically, so Outpost won't append a duplicate copy to Sent.`
+                : 'Outpost will save a copy of messages you send to your Sent folder.'}
+            </p>
+          </div>
+        </div>
+      </fieldset>
 
       <fieldset className="mail-fieldset" disabled={action.pending}>
         <legend>Account</legend>
@@ -526,6 +771,8 @@ function AddMailAccountForm({
             required
             maxLength={253}
             placeholder="imap.example.com"
+            value={imapHost}
+            onChange={(e) => setIMAPHost(e.currentTarget.value)}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -570,25 +817,99 @@ function AddMailAccountForm({
           </label>
 
           <details className="mail-advanced-disclosure" data-testid="imap-advanced-disclosure">
-            <summary>Advanced</summary>
+            <summary>Advanced TLS &amp; local bridge</summary>
             <div className="mail-advanced-body">
-              <label className="check-field">
-                <input
-                  type="radio"
-                  name="imap_security"
-                  value="local_bridge"
-                  checked={imapSecurity === 'local_bridge'}
-                  onChange={() => selectIMAPSecurity('local_bridge')}
-                />
-                <span>Local bridge (plain connection, loopback only)</span>
-              </label>
-              <div className="mail-security-warning" role="note">
-                <AlertTriangle size={16} aria-hidden="true" />
-                <p>
-                  <strong>Warning:</strong> Local bridge connects without TLS encryption. Use it only for a local mail
-                  bridge running on this same machine (such as Proton Mail Bridge on <code>127.0.0.1</code> or{' '}
-                  <code>localhost</code>). Outpost refuses any non-loopback address in this mode.
-                </p>
+              <div className="mail-advanced-section" data-testid="imap-pinned-cert-section">
+                <label className="check-field">
+                  <input
+                    type="checkbox"
+                    name="use_pinned_cert"
+                    checked={usePinnedCert}
+                    disabled={imapSecurity === 'local_bridge'}
+                    onChange={(e) => {
+                      const checked = e.currentTarget.checked;
+                      setUsePinnedCert(checked);
+                      if (!checked) {
+                        setPinnedCertPEM('');
+                        setCertReadError('');
+                      }
+                    }}
+                  />
+                  <span>Trust a pinned custom certificate for this account</span>
+                </label>
+                <div className="mail-security-warning" role="note">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <p>
+                    <strong>Warning:</strong> Pinning a custom certificate bypasses standard certificate authority
+                    verification for this account only. Only trust a certificate you obtained directly from your mail
+                    server. Outpost refuses any different certificate until you update the pin.
+                  </p>
+                </div>
+                {usePinnedCert && imapSecurity !== 'local_bridge' && (
+                  <div className="mail-cert-field">
+                    <label htmlFor={pinnedCertID}>Custom TLS certificate (PEM)</label>
+                    <small id={pinnedCertHintID}>
+                      Paste the server&apos;s PEM certificate (starting with <code>-----BEGIN CERTIFICATE-----</code>)
+                      or choose a <code>.pem</code> or <code>.crt</code> file.
+                    </small>
+                    <textarea
+                      id={pinnedCertID}
+                      name="tls_pinned_cert_pem"
+                      className="mail-cert-textarea"
+                      rows={5}
+                      maxLength={16384}
+                      required={usePinnedCert}
+                      aria-describedby={pinnedCertHintID}
+                      placeholder="-----BEGIN CERTIFICATE-----&#10;...&#10;-----END CERTIFICATE-----"
+                      value={pinnedCertPEM}
+                      onChange={(e) => {
+                        setPinnedCertPEM(e.currentTarget.value);
+                        setCertReadError('');
+                      }}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                    />
+                    <div className="mail-cert-actions">
+                      <label htmlFor={pinnedCertFileID} className="sr-only">
+                        Load PEM certificate file
+                      </label>
+                      <input
+                        id={pinnedCertFileID}
+                        type="file"
+                        accept=".pem,.crt,.cer,application/x-pem-file,application/pkix-cert"
+                        className="mail-cert-file-input"
+                        onChange={handleCertFileChange}
+                      />
+                    </div>
+                    {certReadError && (
+                      <p role="alert" className="inline-error">
+                        {certReadError}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="mail-advanced-section">
+                <label className="check-field">
+                  <input
+                    type="radio"
+                    name="imap_security"
+                    value="local_bridge"
+                    checked={imapSecurity === 'local_bridge'}
+                    onChange={() => selectIMAPSecurity('local_bridge')}
+                  />
+                  <span>Local bridge (plain connection, loopback only)</span>
+                </label>
+                <div className="mail-security-warning" role="note">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <p>
+                    <strong>Warning:</strong> Local bridge connects without TLS encryption. Use it only for a local mail
+                    bridge running on this same machine (such as Proton Mail Bridge on <code>127.0.0.1</code> or{' '}
+                    <code>localhost</code>). Outpost refuses any non-loopback address in this mode.
+                  </p>
+                </div>
               </div>
             </div>
           </details>
@@ -608,7 +929,7 @@ function AddMailAccountForm({
         <div className="password-field">
           <Field
             id={imapPassID}
-            label="IMAP password or app password"
+            label={selectedPreset.app_password_required ? 'App password' : 'IMAP password or app password'}
             name="imap_password"
             type={showIMAPPassword ? 'text' : 'password'}
             required
@@ -635,6 +956,8 @@ function AddMailAccountForm({
             name="smtp_host"
             maxLength={253}
             placeholder="smtp.example.com"
+            value={smtpHost}
+            onChange={(e) => setSMTPHost(e.currentTarget.value)}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -730,6 +1053,16 @@ function AddMailAccountForm({
             {showSMTPPassword ? 'Hide password' : 'Show password'}
           </button>
         </div>
+
+        <label className="check-field">
+          <input
+            type="checkbox"
+            name="saves_sent_mail"
+            checked={savesSentMail}
+            onChange={(e) => setSavesSentMail(e.currentTarget.checked)}
+          />
+          <span>Provider saves sent mail automatically (skip appending to Sent)</span>
+        </label>
       </fieldset>
 
       <ActionError error={action.error} />
