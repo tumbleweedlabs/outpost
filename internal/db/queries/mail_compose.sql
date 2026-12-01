@@ -9,6 +9,20 @@ INSERT INTO mail_drafts (
 )
 RETURNING *;
 
+-- name: RestoreMailDraft :one
+-- Brings back a draft taken out of the Outbox under its old ID, one version
+-- past the one that was sent, so a tab or request still holding that
+-- version's ETag can't overwrite, discard or resend it.
+INSERT INTO mail_drafts (
+    id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
+    in_reply_to, references_json, version, created_at, updated_at
+) VALUES (
+    sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
+    sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
+    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
+)
+RETURNING *;
+
 -- name: GetMailDraft :one
 SELECT *
 FROM mail_drafts
@@ -78,7 +92,7 @@ LIMIT 1;
 -- name: ListMailOutbox :many
 SELECT *
 FROM mail_outbox
-WHERE workspace_id = sqlc.arg(workspace_id)
+WHERE workspace_id = sqlc.arg(workspace_id) AND status <> 'sent'
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -140,3 +154,27 @@ SELECT EXISTS (
       AND m.message_id_header = sqlc.arg(message_id_header)
       AND NOT (m.uidvalidity = sqlc.arg(uidvalidity) AND m.uid = sqlc.arg(uid))
 ) AS found;
+
+-- name: SendMailOutboxNow :one
+UPDATE mail_outbox
+SET deliver_at = sqlc.arg(now),
+    version = version + 1,
+    updated_at = sqlc.arg(now)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'queued' AND deliver_at > sqlc.arg(now)
+RETURNING *;
+
+-- name: RequeueFailedMailOutbox :one
+UPDATE mail_outbox
+SET status = 'queued',
+    last_error = '',
+    deliver_at = sqlc.arg(now),
+    version = version + 1,
+    updated_at = sqlc.arg(now)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'failed' AND smtp_accepted_at = ''
+RETURNING *;
+
+-- name: DeleteUnsentMailOutbox :one
+DELETE FROM mail_outbox
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+  AND status IN ('queued', 'failed') AND smtp_accepted_at = ''
+RETURNING *;
