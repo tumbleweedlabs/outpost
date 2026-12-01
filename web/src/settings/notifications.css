@@ -1,0 +1,16 @@
+@reference "../styles.css";
+
+@layer components.settings {
+  .mail-notification-settings { @apply grid gap-2; }
+  .mail-notification-settings h3 { @apply mt-3 text-sm font-semibold; }
+  .mail-badge-choices {
+    @apply flex flex-wrap gap-4;
+    border: none;
+    margin: 0;
+    padding: 0;
+    min-inline-size: 0;
+  }
+  .mail-badge-choices > legend { @apply mb-1.5 p-0 text-sm; }
+  .mail-badge-choice { @apply flex items-center gap-2 text-sm; }
+  .mail-badge-choice > input { accent-color: var(--accent, currentColor); }
+}

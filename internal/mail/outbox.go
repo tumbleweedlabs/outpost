@@ -260,6 +260,12 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if err != nil {
 		return SentCopyPending, err
 	}
+	// The Sent copy uses the account's one command connection.
+	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
+	if err != nil {
+		return SentCopyPending, err
+	}
+	defer releaseSlot()
 	client, conn, err := s.DialIMAP(ctx, IMAPConnectConfig{
 		WorkspaceID: acct.WorkspaceID,
 		AccountID:   acct.ID,
@@ -293,7 +299,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 		return SentCopyPending, fmt.Errorf("search %s: %w", sentName, err)
 	}
 	if len(found.AllUIDs()) > 0 {
-		_ = client.Logout().Wait()
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
 		return SentCopyAppended, nil
 	}
 	when, _ := time.Parse(db.TimestampFormat, row.SmtpAcceptedAt)
@@ -311,7 +317,7 @@ func (s *Service) saveSentCopy(ctx context.Context, acct sqlcgen.GetMailAccountF
 	if _, err := cmd.Wait(); err != nil {
 		return SentCopyPending, fmt.Errorf("append to %s: %w", sentName, err)
 	}
-	_ = client.Logout().Wait()
+	logoutAndCloseIMAP(client, conn, 5*time.Second)
 	return SentCopyAppended, nil
 }
 
