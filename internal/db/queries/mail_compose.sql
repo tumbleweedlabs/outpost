@@ -262,7 +262,7 @@ SET remote_draft_account_id = sqlc.arg(remote_draft_account_id),
     remote_draft_pending_message_id = ''
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND draft_id = sqlc.arg(draft_id)
-  AND status IN ('queued', 'failed')
+  AND status IN ('queued', 'sending', 'failed')
   AND smtp_accepted_at = ''
 RETURNING *;
 

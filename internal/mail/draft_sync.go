@@ -623,6 +623,21 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 		newUV, newUID, err := appendDraftIdempotent(client, draftsFolder.ImapName, built.Raw, built.MessageID, updatedAt, reusedPending)
 		if err != nil {
 			resetConn()
+			// The append may have landed even though its reply was lost. If the
+			// draft was discarded or sent meanwhile, the retry will find nothing
+			// to do and never look for that copy, so queue its removal now.
+			if qerr := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+				_, gerr := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID})
+				if !errors.Is(gerr, sql.ErrNoRows) {
+					return gerr
+				}
+				if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, acct.ID, draftsFolder.ImapName, 0, 0, built.MessageID); err != nil {
+					return err
+				}
+				return s.enqueueDraftCleanupTx(ctx, q, workspaceID, acct.ID)
+			}); qerr != nil {
+				return errors.Join(err, qerr)
+			}
 			if draftSyncErrorIsPermanent(err) {
 				return jobs.Permanent(err)
 			}
@@ -746,7 +761,12 @@ func appendDraftIdempotent(
 ) (uidValidity, uid int64, err error) {
 	if checkExisting && messageID != "" {
 		uv, foundUIDs, serr := findRemoteUIDsByMessageID(client, mailbox, messageID)
-		if serr == nil && len(foundUIDs) > 0 {
+		if serr != nil {
+			// Appending without knowing whether the earlier try landed could
+			// leave two copies; retry the job instead.
+			return 0, 0, serr
+		}
+		if len(foundUIDs) > 0 {
 			return uv, int64(foundUIDs[len(foundUIDs)-1]), nil
 		}
 	}
@@ -836,7 +856,11 @@ func (s *Service) runCleanupDraftJob(ctx context.Context, rc jobs.RunContext) er
 	attemptCtx, cancel := context.WithTimeout(ctx, draftSyncTimeout)
 	defer cancel()
 
-	if err := s.cleanupRemoteDraftsForAccount(attemptCtx, rc.Job.WorkspaceID, payload.AccountID); err != nil {
+	var complete func(context.Context, *sqlcgen.Queries) error
+	if rc.CompleteTx != nil {
+		complete = func(ctx context.Context, q *sqlcgen.Queries) error { return rc.CompleteTx(ctx, q, nil) }
+	}
+	if err := s.cleanupRemoteDraftsForAccount(attemptCtx, rc.Job.WorkspaceID, payload.AccountID, complete); err != nil {
 		if draftSyncErrorIsPermanent(err) {
 			return jobs.Permanent(err)
 		}
@@ -846,44 +870,82 @@ func (s *Service) runCleanupDraftJob(ctx context.Context, rc jobs.RunContext) er
 }
 
 // cleanupRemoteDraftsForAccount connects to accountID once and removes all
-// queued mail_draft_remote_deletes entries for it.
-func (s *Service) cleanupRemoteDraftsForAccount(ctx context.Context, workspaceID, accountID string) error {
-	pending, err := s.store.Queries().ListMailDraftRemoteDeletesForAccount(ctx, sqlcgen.ListMailDraftRemoteDeletesForAccountParams{
-		WorkspaceID:   workspaceID,
-		MailAccountID: accountID,
-	})
-	if err != nil || len(pending) == 0 {
-		return err
-	}
-	acct, err := s.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
-		WorkspaceID: workspaceID,
-		ID:          accountID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if acct.UserStatus != "active" {
-		return ErrUnauthenticated
-	}
-	if acct.Protocol != protocolIMAP {
-		return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
-			for _, item := range pending {
-				if err := q.DeleteMailDraftRemoteDelete(ctx, sqlcgen.DeleteMailDraftRemoteDeleteParams{WorkspaceID: workspaceID, ID: item.ID}); err != nil {
-					return err
-				}
+// queued mail_draft_remote_deletes entries for it. It keeps going until the
+// queue is empty, and complete (when set) ends the job in the same transaction
+// that sees it empty: a delete queued while this runs has its cleanup enqueue
+// deduped onto this job, so ending any earlier could strand it.
+func (s *Service) cleanupRemoteDraftsForAccount(ctx context.Context, workspaceID, accountID string, complete func(context.Context, *sqlcgen.Queries) error) error {
+	var (
+		client  *imapclient.Client
+		closeFn func()
+		acct    sqlcgen.GetMailAccountForSyncRow
+		loaded  bool
+	)
+	defer func() {
+		if closeFn != nil {
+			closeFn()
+		}
+	}()
+	for iter := 0; iter < maxDraftSyncIterations; iter++ {
+		var pending []sqlcgen.MailDraftRemoteDelete
+		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			var err error
+			pending, err = q.ListMailDraftRemoteDeletesForAccount(ctx, sqlcgen.ListMailDraftRemoteDeletesForAccountParams{
+				WorkspaceID:   workspaceID,
+				MailAccountID: accountID,
+			})
+			if err != nil || len(pending) > 0 || complete == nil {
+				return err
 			}
+			return complete(ctx, q)
+		}); err != nil {
+			return err
+		}
+		if len(pending) == 0 {
 			return nil
-		})
+		}
+		if !loaded {
+			var err error
+			acct, err = s.store.Queries().GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
+				WorkspaceID: workspaceID,
+				ID:          accountID,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil // account removed; its queue went with it
+			}
+			if err != nil {
+				return err
+			}
+			if acct.UserStatus != "active" {
+				return ErrUnauthenticated
+			}
+			loaded = true
+		}
+		if acct.Protocol != protocolIMAP {
+			if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+				for _, item := range pending {
+					if err := q.DeleteMailDraftRemoteDelete(ctx, sqlcgen.DeleteMailDraftRemoteDeleteParams{WorkspaceID: workspaceID, ID: item.ID}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		if client == nil {
+			var err error
+			client, closeFn, err = s.dialDraftIMAP(ctx, acct)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.processRemoteDeletesOnConn(ctx, client, workspaceID, accountID); err != nil {
+			return err
+		}
 	}
-	client, cleanup, err := s.dialDraftIMAP(ctx, acct)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	return s.processRemoteDeletesOnConn(ctx, client, workspaceID, accountID)
+	return errors.New("mail draft cleanup: deletes kept arriving; retrying")
 }
 
 // processRemoteDeletesOnConn executes every pending remote delete for accountID
@@ -928,7 +990,8 @@ func (s *Service) processRemoteDeletesOnConn(ctx context.Context, client *imapcl
 //     guarantees UIDs are unique within a UIDVALIDITY).
 //   - If UID == 0 or UIDVALIDITY changed, it NEVER deletes by UID; instead it
 //     searches by Message-ID and verifies ENVELOPE equality before deleting.
-//   - Uses UID EXPUNGE when UIDPLUS is supported, and plain EXPUNGE otherwise.
+//   - Uses UID EXPUNGE when UIDPLUS is supported. Otherwise it runs plain
+//     EXPUNGE only when no other message in the folder is flagged \Deleted.
 func deleteRemoteDraftOnConn(client *imapclient.Client, item sqlcgen.MailDraftRemoteDelete, hasUIDPlus bool) error {
 	sel, err := client.Select(item.FolderName, nil).Wait()
 	if err != nil {
@@ -972,10 +1035,23 @@ func deleteRemoteDraftOnConn(client *imapclient.Client, item sqlcgen.MailDraftRe
 		if err := client.UIDExpunge(uidSet).Close(); err != nil {
 			return fmt.Errorf("uid expunge draft in %s: %w", item.FolderName, err)
 		}
-	} else {
-		if err := client.Expunge().Close(); err != nil {
-			return fmt.Errorf("expunge draft in %s: %w", item.FolderName, err)
+		return nil
+	}
+	// Without UIDPLUS, EXPUNGE removes every \Deleted message in the folder,
+	// including ones another mail app flagged and still means to keep or undo.
+	// Expunge only when every flagged message is ours; otherwise leave ours
+	// flagged \Deleted for whichever mail app expunges the folder next.
+	flagged, err := client.UIDSearch(&imap.SearchCriteria{Flag: []imap.Flag{imap.FlagDeleted}}, nil).Wait()
+	if err != nil {
+		return fmt.Errorf("search deleted in %s: %w", item.FolderName, err)
+	}
+	for _, u := range flagged.AllUIDs() {
+		if !uidSet.Contains(u) {
+			return nil
 		}
+	}
+	if err := client.Expunge().Close(); err != nil {
+		return fmt.Errorf("expunge draft in %s: %w", item.FolderName, err)
 	}
 	return nil
 }
@@ -1009,6 +1085,11 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 	}
 
 	parsed, _ := ParseMIME(raw)
+	// Outpost drafts hold no attachments yet, so saving or sending this one
+	// would silently drop its files. Leave it to the app that started it.
+	if msg.HasAttachments != 0 || len(parsed.Attachments) > 0 {
+		return MailDraftResource{}, fmt.Errorf("%w: it has attachments, which Outpost can't keep in a draft yet. Finish it in the mail app that started it", ErrInvalidDraft)
+	}
 	toList := pickAddresses(parsed.To, decodeAddressList(msg.ToJson))
 	ccList := pickAddresses(parsed.Cc, decodeAddressList(msg.CcJson))
 	bccList := pickAddresses(parsed.Bcc, decodeAddressList(msg.BccJson))

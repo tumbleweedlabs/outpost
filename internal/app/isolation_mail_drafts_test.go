@@ -50,10 +50,14 @@ func remoteDraftIsolationTarget(t *testing.T, f isolationFixture) isolationTarge
 			assertAccountStatus(t, resp, body, http.StatusOK, "")
 			resp, body = doJSONReq(t, f.ti, http.MethodGet, mailDraftsPath, nil, f.aliceCookie, nil)
 			assertAccountStatus(t, resp, body, http.StatusOK, "")
-			if got := decodeIsolation[struct {
+			// Other cases in this fixture save drafts too; only one on this
+			// account would come from opening this message.
+			for _, d := range decodeIsolation[struct {
 				Items []mail.MailDraftResource `json:"items"`
-			}](t, body).Items; len(got) != 0 {
-				t.Fatalf("a cross-Workspace call opened Alice's remote draft: %+v", got)
+			}](t, body).Items {
+				if d.AccountID == acctID {
+					t.Fatalf("a cross-Workspace call opened Alice's remote draft: %+v", d)
+				}
 			}
 		},
 	}

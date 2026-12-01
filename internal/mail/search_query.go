@@ -116,8 +116,10 @@ func (q *mailSearchQuery) addText(columns, text string, phrase, negated bool) {
 
 func (q *mailSearchQuery) addWhere(p searchPredicate, negated bool) {
 	if negated {
+		// Read the draft form before p.sql changes: forDraft falls back to p.sql.
+		draft := p.forDraft()
 		p.sql = "NOT " + p.sql
-		p.draftSQL = "NOT " + p.forDraft()
+		p.draftSQL = "NOT " + draft
 	}
 	q.where = append(q.where, p)
 }
