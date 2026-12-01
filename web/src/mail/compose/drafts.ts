@@ -7,6 +7,8 @@ export type MailDraft = components['schemas']['MailDraftResource'];
 export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
 export type MailReplySeed = components['schemas']['MailReplySeed'];
 type MailAddress = components['schemas']['MailAddress'];
+type MailDraftAttachment = components['schemas']['MailDraftAttachment'];
+type Problem = { code?: string; detail?: string };
 
 // A file on the message. A stored one has its id; a file of the forwarded
 // message that is not stored on the draft yet names its part instead, and
@@ -16,6 +18,12 @@ export interface ComposeAttachment {
   sourcePartID: string;
   filename: string;
   contentType: string;
+  sizeBytes: number;
+}
+
+// An image stored on the draft and shown in the body by its address.
+export interface ComposeInlineImage {
+  url: string;
   sizeBytes: number;
 }
 
@@ -33,11 +41,13 @@ export interface ComposeFields {
   quoteHTML: string;
   // The message this answers. Fixed when the draft is first stored.
   source: { messageID: string; kind: 'reply' | 'reply_all' | 'forward' } | null;
-  // The files on the message, in order. Inline images live in bodyHTML.
+  // The files on the message, in order.
   attachments: ComposeAttachment[];
+  // The images stored on the draft. Those bodyHTML shows are sent with it.
+  inlineImages: ComposeInlineImage[];
   // Plain-text mode: the body is bodyText and the message goes out as
-  // text/plain only.
-  plainText: boolean;
+  // text/plain only. null until the User picks: the account's default.
+  plainText: boolean | null;
   bodyText: string;
 }
 
@@ -70,9 +80,18 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
     source: draft.source_kind && draft.source_message_id
       ? { messageID: draft.source_message_id, kind: draft.source_kind }
       : null,
-    attachments: [],
-    plainText: false,
-    bodyText: '',
+    attachments: (draft.attachments ?? []).filter((file) => !file.inline).map(attachmentFromDraft),
+    inlineImages: (draft.attachments ?? []).filter((file) => file.inline)
+      .map((file) => ({ url: file.content_url, sizeBytes: file.size_bytes })),
+    plainText: draft.plain_text,
+    bodyText: draft.body_text ?? '',
+  };
+}
+
+export function attachmentFromDraft(file: MailDraftAttachment): ComposeAttachment {
+  return {
+    id: file.id, sourcePartID: file.source_part_id ?? '', filename: file.filename,
+    contentType: file.content_type, sizeBytes: file.size_bytes,
   };
 }
 
@@ -92,6 +111,11 @@ function draftBody(fields: ComposeFields) {
     subject: fields.subject,
     body_html: fields.bodyHTML,
     quote_html: fields.quoteHTML,
+    body_text: fields.bodyText,
+    // Left out until the User picks, so a new draft starts in the account's default.
+    ...(fields.plainText === null ? {} : { plain_text: fields.plainText }),
+    // A forward's original file is copied onto the draft by its part.
+    attachments: fields.attachments.map((file) => (file.id ? { id: file.id } : { source_part_id: file.sourcePartID })),
     // Read when the draft is created, so the server can thread the reply.
     ...(fields.source ? { source_message_id: fields.source.messageID, source_kind: fields.source.kind } : {}),
   };
@@ -143,4 +167,39 @@ export async function sendDraft(ref: DraftRef, idempotencyKey: string): Promise<
 
 export async function getOutboxEntry(id: string): Promise<MailOutboxEntry> {
   return requireData(await apiClient.GET('/api/v1/mail/outbox/{id}', { params: { path: { id } } }));
+}
+
+export type UploadOutcome =
+  | { kind: 'stored'; attachment: MailDraftAttachment }
+  | { kind: 'error'; detail: string };
+
+// uploadAttachment stores one file on a draft, reporting how much has gone.
+// It returns a function that cancels the upload.
+export function uploadAttachment(
+  draftID: string, file: File, inline: boolean,
+  onProgress: (loaded: number) => void, onOutcome: (outcome: UploadOutcome) => void,
+): () => void {
+  const params = new URLSearchParams({ name: file.name });
+  if (inline) params.set('inline', 'true');
+  const request = new XMLHttpRequest();
+  request.upload.onprogress = (event) => onProgress(event.loaded);
+  request.onload = () => {
+    const response = request.response as (MailDraftAttachment & Problem) | null;
+    if (request.status === 201 && response?.id) {
+      onOutcome({ kind: 'stored', attachment: response });
+    } else {
+      onOutcome({ kind: 'error', detail: response?.detail ?? 'The file could not be attached. Try again.' });
+    }
+  };
+  request.onerror = () => onOutcome({ kind: 'error', detail: 'Connection lost while attaching. Try again.' });
+  request.open('POST', `/api/v1/mail/drafts/${encodeURIComponent(draftID)}/attachments?${params.toString()}`);
+  request.responseType = 'json';
+  request.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+  request.send(file);
+  return () => {
+    request.onload = null;
+    request.onerror = null;
+    request.upload.onprogress = null;
+    request.abort();
+  };
 }

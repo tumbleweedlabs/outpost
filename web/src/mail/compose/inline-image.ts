@@ -6,8 +6,7 @@ import { mergeAttributes, Node } from '@tiptap/react';
 const draftImage = /^\/api\/v1\/mail\/drafts\/drf_[A-Za-z0-9_-]+\/attachments\/att_[A-Za-z0-9_-]+$/u;
 
 export function isDraftImageURL(src: string | null | undefined): src is string {
-  // PLACEHOLDER (screen first): blob: shows a pasted image before uploads are wired up.
-  return typeof src === 'string' && (draftImage.test(src) || src.startsWith('blob:'));
+  return typeof src === 'string' && draftImage.test(src);
 }
 
 declare module '@tiptap/core' {
