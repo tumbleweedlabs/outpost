@@ -7,6 +7,7 @@ import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
 import { MailFolderRoles } from './mail-folder-roles';
+import { MailLocalCopy } from './mail-local-copy';
 import { MailRemoteImageSenders } from './mail-remote-images';
 import './settings.css';
 
@@ -417,6 +418,7 @@ function MailAccountCard({
       )}
 
       {!editing && <MailFolderRoles userID={userID} account={account} />}
+      {!editing && <MailLocalCopy userID={userID} account={account} />}
 
       {editing && (
         <form

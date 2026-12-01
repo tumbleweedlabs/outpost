@@ -38,6 +38,7 @@ type isolationOperation struct {
 
 type isolationTarget struct {
 	id              string
+	pathParams      map[string]string // path parameters besides {id}
 	payload         any
 	query           url.Values
 	headers         map[string]string
@@ -117,6 +118,9 @@ func TestOpenAPIWorkspaceIDIsolation(t *testing.T) {
 				t.Fatal("expected an existing resource ID")
 			}
 			path := strings.ReplaceAll(operation.path, "{id}", target.id)
+			for name, value := range target.pathParams {
+				path = strings.ReplaceAll(path, "{"+name+"}", value)
+			}
 			query := target.query
 			if query == nil {
 				query = make(url.Values)

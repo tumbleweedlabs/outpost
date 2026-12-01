@@ -225,6 +225,12 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, messageID string)
 	if err != nil {
 		return MailMessageDetail{}, err
 	}
+	if row.BodyFetched == 0 {
+		// Older than the local-copy window: download the body now.
+		if row, err = s.EnsureMessageBody(ctx, workspaceID, messageID); err != nil {
+			return MailMessageDetail{}, err
+		}
+	}
 	return messageDetailFromRow(row), nil
 }
 
@@ -334,39 +340,11 @@ func (s *Service) UpdateMessage(ctx context.Context, workspaceID, userID, messag
 // GetMessageSource reads the raw RFC 5322 message from the zstd content-addressed
 // blob store and returns both parsed headers and the original raw source text.
 func (s *Service) GetMessageSource(ctx context.Context, workspaceID, messageID string) (MailMessageSourceResource, error) {
-	if !id.IsValid(id.PrefixMessage, messageID) {
-		return MailMessageSourceResource{}, ErrMessageNotFound
-	}
-	row, err := s.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
-		WorkspaceID: workspaceID,
-		ID:          messageID,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return MailMessageSourceResource{}, ErrMessageNotFound
-	}
+	// messageRow downloads the body when it is not stored.
+	row, raw, err := s.messageRow(ctx, workspaceID, messageID)
 	if err != nil {
 		return MailMessageSourceResource{}, err
 	}
-	if row.RawBlobSha256 == "" {
-		return MailMessageSourceResource{}, ErrBlobNotFound
-	}
-
-	bs, err := s.BlobStore()
-	if err != nil {
-		return MailMessageSourceResource{}, err
-	}
-	raw, err := bs.Get(workspaceID, row.RawBlobSha256)
-	if err != nil {
-		return MailMessageSourceResource{}, err
-	}
-
-	// Best-effort LRU access touch so eviction honors recently inspected messages.
-	nowStr := db.FormatTime(s.clock.Now().UTC())
-	_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
-		LastAccessedAt: nowStr,
-		WorkspaceID:    workspaceID,
-		Sha256:         row.RawBlobSha256,
-	})
 
 	parsed, _ := ParseMIME(raw)
 	headers := parsed.Headers

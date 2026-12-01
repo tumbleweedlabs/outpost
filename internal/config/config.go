@@ -193,6 +193,15 @@ func Schema() []FieldSpec {
 			Description:     "Maximum disk usage in bytes for cached Drive previews.",
 		},
 		{
+			Key:             "mail.cache_limit_bytes",
+			EnvVar:          "OUTPOST_MAIL_CACHE_LIMIT_BYTES",
+			Type:            TypeInt,
+			Default:         1024 * 1024 * 1024,
+			Scope:           ScopeInfra,
+			RestartRequired: true,
+			Description:     "Maximum disk usage in bytes for each Workspace's downloaded IMAP mail. The least recently opened messages are removed first and downloaded again when opened.",
+		},
+		{
 			Key:             "drive.preview_workers",
 			EnvVar:          "OUTPOST_DRIVE_PREVIEW_WORKERS",
 			Type:            TypeInt,
@@ -460,6 +469,7 @@ type Config struct {
 	DriveTUSChunkBytes         int64
 	DrivePreviewCacheBytes     int64
 	DrivePreviewWorkers        int
+	MailCacheLimitBytes        int64
 	PublicURL                  string
 	TrustedProxies             []string
 	TLSCertFile                string
@@ -874,6 +884,8 @@ func assignField(cfg *Config, key string, val any) {
 		cfg.DrivePreviewCacheBytes = int64(val.(int))
 	case "drive.preview_workers":
 		cfg.DrivePreviewWorkers = val.(int)
+	case "mail.cache_limit_bytes":
+		cfg.MailCacheLimitBytes = int64(val.(int))
 	case "server.public_url":
 		cfg.PublicURL = strings.TrimRight(val.(string), "/")
 	case "server.trusted_proxies":
@@ -967,6 +979,9 @@ func (c *Config) validate() error {
 	}
 	if c.DrivePreviewCacheBytes < 1 {
 		return errors.New("drive.preview_cache_bytes must be positive")
+	}
+	if c.MailCacheLimitBytes < 1 {
+		return errors.New("mail.cache_limit_bytes must be positive")
 	}
 	if c.DrivePreviewWorkers < 0 || c.DrivePreviewWorkers > 8 {
 		return errors.New("drive.preview_workers must be between 0 and 8")
