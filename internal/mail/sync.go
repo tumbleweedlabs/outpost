@@ -773,13 +773,28 @@ func (s *Service) commitMessageBatch(
 		stored := make([]string, 0, len(batch))
 		for _, m := range batch {
 			// One sent message, two copies in Sent (the provider's and ours): keep the first.
-			if dupID := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID); dupID != "" && !uidValidityChanged {
+			dupID := firstNonEmpty(m.parsed.MessageID, m.envelopeMsgID)
+			if dupID != "" && !uidValidityChanged {
 				if dup, err := q.SentFolderHasMessageID(ctx, sqlcgen.SentFolderHasMessageIDParams{WorkspaceID: workspaceID, FolderID: folderID, MessageIDHeader: dupID, Uidvalidity: m.uidValidity, Uid: m.uid}); err != nil || dup {
 					if err != nil {
 						return err
 					}
 					continue
 				}
+			}
+			// Do not import Outpost's own appended draft copy back as a second
+			// draft message.
+			if owned, err := q.DraftsFolderMessageOwned(ctx, sqlcgen.DraftsFolderMessageOwnedParams{
+				WorkspaceID:     workspaceID,
+				FolderID:        folderID,
+				Uidvalidity:     m.uidValidity,
+				Uid:             m.uid,
+				MessageIDHeader: dupID,
+			}); err != nil || owned {
+				if err != nil {
+					return err
+				}
+				continue
 			}
 			if m.bodyFetched && m.blob.SHA256 != "" {
 				if err := q.UpsertMailBlob(ctx, sqlcgen.UpsertMailBlobParams{

@@ -12,10 +12,19 @@ import (
 const mailTextColumns = "{subject sender recipients attachments body}"
 
 // searchPredicate is one relational condition on the message m, its folder f
-// or its Mail Account a. Values are always bound, never spliced into SQL.
+// or its Mail Account a, paired with the matching predicate on a draft d and
+// its optional Drafts folder df. Values are always bound, never spliced into SQL.
 type searchPredicate struct {
-	sql  string
-	args []any
+	sql      string
+	draftSQL string
+	args     []any
+}
+
+func (p searchPredicate) forDraft() string {
+	if p.draftSQL != "" {
+		return p.draftSQL
+	}
+	return p.sql
 }
 
 // mailSearchQuery is a parsed Email search.
@@ -52,15 +61,21 @@ func (q mailSearchQuery) conditions() []searchPredicate {
 			continue
 		}
 		parts := make([]string, len(group))
+		draftParts := make([]string, len(group))
 		var args []any
 		for i, p := range group {
 			parts[i] = p.sql
+			draftParts[i] = p.forDraft()
 			args = append(args, p.args...)
 		}
-		out = append(out, searchPredicate{sql: "(" + strings.Join(parts, " OR ") + ")", args: args})
+		out = append(out, searchPredicate{
+			sql:      "(" + strings.Join(parts, " OR ") + ")",
+			draftSQL: "(" + strings.Join(draftParts, " OR ") + ")",
+			args:     args,
+		})
 	}
 	if len(q.folders) == 0 && !q.anywhere {
-		out = append(out, searchPredicate{sql: "f.role NOT IN ('trash', 'spam')"})
+		out = append(out, searchPredicate{sql: "f.role NOT IN ('trash', 'spam')", draftSQL: "1 = 1"})
 	}
 	return out
 }
@@ -102,6 +117,7 @@ func (q *mailSearchQuery) addText(columns, text string, phrase, negated bool) {
 func (q *mailSearchQuery) addWhere(p searchPredicate, negated bool) {
 	if negated {
 		p.sql = "NOT " + p.sql
+		p.draftSQL = "NOT " + p.forDraft()
 	}
 	q.where = append(q.where, p)
 }
@@ -119,15 +135,15 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 		if lower != "attachment" && lower != "attachments" {
 			return false
 		}
-		q.addWhere(searchPredicate{sql: "(m.has_attachments = 1)"}, negated)
+		q.addWhere(searchPredicate{sql: "(m.has_attachments = 1)", draftSQL: "(0 = 1)"}, negated)
 	case "is":
 		switch lower {
 		case "unread":
-			q.addWhere(searchPredicate{sql: "(m.is_read = 0)"}, negated)
+			q.addWhere(searchPredicate{sql: "(m.is_read = 0)", draftSQL: "(1 = 0)"}, negated)
 		case "read":
-			q.addWhere(searchPredicate{sql: "(m.is_read = 1)"}, negated)
+			q.addWhere(searchPredicate{sql: "(m.is_read = 1)", draftSQL: "(1 = 1)"}, negated)
 		case "flagged", "starred":
-			q.addWhere(searchPredicate{sql: "(m.is_flagged = 1)"}, negated)
+			q.addWhere(searchPredicate{sql: "(m.is_flagged = 1)", draftSQL: "(0 = 1)"}, negated)
 		default:
 			return false
 		}
@@ -143,8 +159,9 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 		}
 	case "folder":
 		p := searchPredicate{
-			sql:  "(f.id = ? OR f.display_name = ? COLLATE NOCASE OR f.imap_name = ? COLLATE NOCASE)",
-			args: []any{value, value, value},
+			sql:      "(f.id = ? OR f.display_name = ? COLLATE NOCASE OR f.imap_name = ? COLLATE NOCASE)",
+			draftSQL: "(coalesce(df.id, '') = ? OR coalesce(df.display_name, 'Drafts') = ? COLLATE NOCASE OR coalesce(df.imap_name, 'Drafts') = ? COLLATE NOCASE)",
+			args:     []any{value, value, value},
 		}
 		if negated {
 			q.addWhere(p, true)
@@ -163,7 +180,7 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 		if !ok {
 			return false
 		}
-		p := searchPredicate{sql: "(f.role = ?)", args: []any{role}}
+		p := searchPredicate{sql: "(f.role = ?)", draftSQL: "('drafts' = ?)", args: []any{role}}
 		if negated {
 			q.addWhere(p, true)
 		} else {
@@ -178,7 +195,11 @@ func (q *mailSearchQuery) applyOperator(key, value string, quoted, negated bool,
 		if key == "before" {
 			op = "<"
 		}
-		q.addWhere(searchPredicate{sql: "(m.received_at " + op + " ?)", args: []any{db.FormatTime(day)}}, negated)
+		q.addWhere(searchPredicate{
+			sql:      "(m.received_at " + op + " ?)",
+			draftSQL: "(d.updated_at " + op + " ?)",
+			args:     []any{db.FormatTime(day)},
+		}, negated)
 	default:
 		return false
 	}

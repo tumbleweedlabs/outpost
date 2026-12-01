@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { MailAccount } from '../api';
 import { formatAddressDisplay, formatShortDate } from '../format';
 import { openDraft } from '../compose/store';
-import { useDraftsView, type DraftsViewItem } from './drafts';
+import { openRemoteDraft, useDraftsView, type DraftsViewItem } from './drafts';
 import './drafts.css';
 
 function errorText(error: unknown) {
@@ -18,7 +18,7 @@ function DraftRow({ item, account, showAccount, onOpen }: {
 }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const to = item.to.map((a) => formatAddressDisplay(a)).join(', ');
+  const to = (item.to ?? []).map((a) => formatAddressDisplay(a)).join(', ');
   const open = async () => {
     setOpening(true);
     setError(null);
@@ -35,7 +35,7 @@ function DraftRow({ item, account, showAccount, onOpen }: {
       <button type="button" className="drafts-row-button" disabled={opening} onClick={() => void open()}>
         <span className="drafts-row-top">
           {showAccount && account && (
-            <span className="mail-account-dot" style={{ background: account.color }} aria-hidden="true" />
+            <span className="mail-account-dot" style={{ background: account.color }} title={account.name} aria-hidden="true" />
           )}
           <span className="drafts-row-to">{to ? `To ${to}` : 'No recipients'}</span>
           <time className="drafts-row-date" dateTime={item.date}>{formatShortDate(item.date)}</time>
@@ -63,11 +63,12 @@ export function DraftsView({ userID, accounts, accountID, title }: {
 }) {
   const query = useDraftsView(userID, accountID);
   const pages = query.data?.pages ?? [];
-  const items = pages.flatMap((page) => page.items);
+  const items = pages.flatMap((page) => page.items ?? []);
   const total = pages[0]?.total_count;
   const byID = new Map(accounts.map((a) => [a.id, a]));
   const open = async (item: DraftsViewItem) => {
     if (item.kind === 'draft') await openDraft(item.id);
+    else await openRemoteDraft(item.id);
   };
   return (
     <section className="mail-list-pane drafts-pane" aria-label={title} data-testid="mail-drafts-view">
