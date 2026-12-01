@@ -10,8 +10,9 @@ import {
   deleteDraft, getOutboxEntry, isBlank, saveDraft, sendDraft, type ComposeFields, type DraftRef,
 } from './drafts';
 import { ComposeEditor } from './editor';
+import { QuotedOriginal } from './quoted-original';
 import { isValidRecipient, RecipientField } from './recipient-field';
-import { announceSent, openCompose, useCompose, type ComposeSession } from './store';
+import { announceSent, openCompose, useCompose, type ComposeSeed, type ComposeSession, type ReplyKind } from './store';
 import './compose.css';
 
 export type { ComposeFields } from './drafts';
@@ -25,44 +26,80 @@ function initialFields(session: ComposeSession): ComposeFields {
     bcc: seed.bcc ?? [],
     subject: seed.subject ?? '',
     bodyHTML: seed.bodyHTML ?? '',
+    quoteHTML: seed.quoteHTML ?? '',
+    source: seed.reply ? { messageID: seed.reply.messageID, kind: seed.reply.kind } : null,
   };
 }
+
+// What an inline reply hands the docked sheet when the user leaves its
+// conversation, so nothing typed is lost.
+function seedFromFields(fields: ComposeFields, session: ComposeSession): ComposeSeed {
+  const { source: _source, ...rest } = fields;
+  return { ...session.seed, ...rest, draft: undefined };
+}
+
+const replyTitles: Record<ReplyKind, string> = { reply: 'Reply', reply_all: 'Reply all', forward: 'Forward' };
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
 }
 
+// The stored draft behind one open message. It lives outside the sheet so an
+// inline reply that moves to the docked sheet keeps writing the same draft.
+interface DraftKeeper {
+  ref: DraftRef | null;
+  savedFields: string;
+  // The fields the message opened with. A reply nobody touched is never
+  // stored, just like an empty new message.
+  openedWith: string;
+  queue: Promise<unknown>;
+}
+
+const keepers = new Map<number, DraftKeeper>();
+
 // useDraft keeps one stored draft in step with the sheet. Saves run one at a
-// time, a save with nothing new is skipped, and an untouched new message is
-// never stored. The draft is saved at set moments (closing, minimizing,
-// popping out, opening another message, leaving the tab, sending); saving
-// every few seconds as the user types comes with drafts sync (#320).
-function useDraft(initial: DraftRef | undefined, initialFields: ComposeFields) {
-  const ref = useRef<DraftRef | null>(initial ?? null);
-  const [savedAtOpen] = useState(() => (initial ? JSON.stringify(initialFields) : ''));
-  const savedFields = useRef(savedAtOpen);
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
+// time, a save with nothing new is skipped, and an untouched message is never
+// stored. The draft is saved at set moments (closing, minimizing, popping
+// out, opening another message, leaving the tab, sending); saving every few
+// seconds as the user types comes with drafts sync (#320).
+function useDraft(sessionKey: number, initial: DraftRef | undefined, initialFields: ComposeFields) {
+  const [keeper] = useState(() => {
+    const existing = keepers.get(sessionKey);
+    if (existing) return existing;
+    const opened = JSON.stringify(initialFields);
+    const created: DraftKeeper = {
+      ref: initial ?? null,
+      savedFields: initial ? opened : '',
+      openedWith: opened,
+      queue: Promise.resolve(),
+    };
+    // Only the newest message needs its keeper; older ones are closed.
+    keepers.clear();
+    keepers.set(sessionKey, created);
+    return created;
+  });
 
   const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
     const run = async () => {
       const snapshot = JSON.stringify(fields);
-      if (ref.current && snapshot === savedFields.current) return ref.current;
-      if (!fields.accountID || (!ref.current && !force && isBlank(fields))) return ref.current;
-      const draft = await saveDraft(ref.current, fields);
-      ref.current = { id: draft.id, etag: draft.etag };
-      savedFields.current = snapshot;
-      return ref.current;
+      if (keeper.ref && snapshot === keeper.savedFields) return keeper.ref;
+      const untouched = isBlank(fields) || snapshot === keeper.openedWith;
+      if (!fields.accountID || (!keeper.ref && !force && untouched)) return keeper.ref;
+      const draft = await saveDraft(keeper.ref, fields);
+      keeper.ref = { id: draft.id, etag: draft.etag };
+      keeper.savedFields = snapshot;
+      return keeper.ref;
     };
-    const next = queue.current.then(run, run);
-    queue.current = next.catch(() => undefined);
+    const next = keeper.queue.then(run, run);
+    keeper.queue = next.catch(() => undefined);
     return next;
-  }, []);
+  }, [keeper]);
 
   const discard = useCallback(async () => {
-    await queue.current;
-    if (ref.current) await deleteDraft(ref.current);
-    ref.current = null;
-  }, []);
+    await keeper.queue;
+    if (keeper.ref) await deleteDraft(keeper.ref);
+    keeper.ref = null;
+  }, [keeper]);
 
   return useMemo(() => ({ save, discard }), [save, discard]);
 }
@@ -71,14 +108,15 @@ type Status = { text: string; error?: boolean } | null;
 
 // The composer. Docked, it is a non-modal popover dialog in the bottom-right
 // corner of the workspace shell, so the rest of the app stays usable beside
-// it and it stays open when the user switches pillars. Popped out, the same
-// form fills its own browser window.
+// it and it stays open when the user switches pillars. Inline, a reply sits
+// at the top of the conversation it answers. Popped out, the same form fills
+// its own browser window.
 export function ComposeSheet({
   userID, session, mode = 'docked', onDone,
 }: {
   userID: string;
   session: ComposeSession;
-  mode?: 'docked' | 'window';
+  mode?: 'docked' | 'inline' | 'window';
   onDone?: () => void;
 }) {
   const storedView = useCompose((s) => s.view);
@@ -86,7 +124,8 @@ export function ComposeSheet({
   const closeSession = useCompose((s) => s.close);
   const setFlush = useCompose((s) => s.setFlush);
   const setSending = useCompose((s) => s.setSending);
-  const view = mode === 'window' ? 'window' : storedView;
+  const dock = useCompose((s) => s.dock);
+  const view = mode === 'docked' ? storedView : mode;
   const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleID = useId();
@@ -99,16 +138,22 @@ export function ComposeSheet({
   const [showBcc, setShowBcc] = useState(fields.bcc.length > 0);
   const [status, setStatus] = useState<Status>(null);
   const [busy, setBusy] = useState(false);
+  // Quoting inline rewrites the body, so the editor starts over from it.
+  const [editorKey, setEditorKey] = useState(0);
   const sendingNow = useRef(false);
   const closeFailed = useRef(false);
-  const accountID = fields.accountID || sendable[0]?.id || '';
+  // A reply starts from the account that received the message. When that
+  // account cannot send, the first one that can takes its place.
+  const accountID = accounts === undefined || sendable.some(({ id }) => id === fields.accountID)
+    ? fields.accountID
+    : sendable[0]?.id ?? '';
   const account = sendable.find(({ id }) => id === accountID);
   const current = useMemo(() => ({ ...fields, accountID }), [fields, accountID]);
   // Handlers read the latest fields through this ref, so a save started by a
   // shortcut or by another sheet opening never stores a stale copy.
   const latest = useRef(current);
   latest.current = current;
-  const draft = useDraft(session.seed.draft, fields);
+  const draft = useDraft(session.key, session.seed.draft, fields);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
   // sending again.
@@ -120,7 +165,7 @@ export function ComposeSheet({
   }, []);
 
   useEffect(() => {
-    if (mode !== 'docked') return undefined;
+    if (mode === 'window') return undefined;
     setFlush(async () => {
       try {
         await draft.save(latest.current);
@@ -133,6 +178,21 @@ export function ComposeSheet({
     });
     return () => setFlush(null);
   }, [draft, mode, setFlush]);
+
+  // Leaving the conversation moves an inline reply to the docked sheet with
+  // what was typed. The store ignores this once the message is closed, sent
+  // or replaced.
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (mode !== 'inline') return undefined;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current) dock(session.key, seedFromFields(latest.current, session));
+      });
+    };
+  }, [dock, mode, session]);
 
   useEffect(() => {
     const onHide = () => {
@@ -223,13 +283,19 @@ export function ComposeSheet({
     }
   }
 
-  const title = fields.subject.trim() || 'New message';
+  const quoteInline = useCallback(() => {
+    setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML || '<p></p>'}${value.quoteHTML}`, quoteHTML: '' }));
+    setEditorKey((value) => value + 1);
+  }, []);
+
+  const replyKind = session.seed.reply?.kind;
+  const title = mode === 'inline' && replyKind ? replyTitles[replyKind] : fields.subject.trim() || 'New message';
   const minimized = view === 'minimized';
 
   const header = (
     <header className="compose-header">
       <h2 id={titleID} className="compose-title">
-        {mode === 'window' ? <span className="compose-title-text">{title}</span> : (
+        {mode !== 'docked' ? <span className="compose-title-text">{title}</span> : (
           <button type="button" className="compose-title-button" aria-expanded={!minimized}
             onClick={() => changeView(minimized ? 'docked' : 'minimized')}>
             {title}
@@ -247,10 +313,12 @@ export function ComposeSheet({
               title={view === 'expanded' ? 'Shrink' : 'Expand'} onClick={() => changeView(view === 'expanded' ? 'docked' : 'expanded')}>
               {view === 'expanded' ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
             </button>
-            <button type="button" className="icon-button" aria-label="Pop out" title="Pop out" onClick={() => void popOut()}>
-              <ExternalLink size={14} aria-hidden="true" />
-            </button>
           </>
+        )}
+        {mode !== 'window' && (
+          <button type="button" className="icon-button" aria-label="Pop out" title="Pop out" onClick={() => void popOut()}>
+            <ExternalLink size={14} aria-hidden="true" />
+          </button>
         )}
         <button type="button" className="icon-button" aria-label="Close" title="Close"
           onClick={() => { if (closeFailed.current) done(); else void close(); }}>
@@ -295,8 +363,13 @@ export function ComposeSheet({
           onChange={(event) => update({ subject: event.target.value })} />
       </div>
       <span id={bodyLabelID} className="sr-only">Message</span>
-      <ComposeEditor initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
+      <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
+        autoFocus={replyKind !== undefined && fields.to.length > 0}
         onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
+      {fields.quoteHTML && (
+        <QuotedOriginal html={fields.quoteHTML} forward={replyKind === 'forward'} onQuoteInline={quoteInline}
+          onRemove={() => update({ quoteHTML: '' })} />
+      )}
       <footer className="compose-footer">
         <button type="button" className="primary-button" disabled={!account || busy} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
@@ -316,6 +389,14 @@ export function ComposeSheet({
         {header}
         {form}
       </main>
+    );
+  }
+  if (mode === 'inline') {
+    return (
+      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" aria-labelledby={titleID} onKeyDown={onKeyDown}>
+        {header}
+        {form}
+      </section>
     );
   }
   return (
@@ -376,14 +457,15 @@ function SendingNotice({ outboxID }: { outboxID: string }) {
 }
 
 // ComposeHost lives in the workspace shell. It owns the C shortcut (Email
-// scope) and renders the one open message, if any.
+// scope) and renders the open message when it is docked. An inline reply is
+// rendered by its conversation (reply.tsx).
 export function ComposeHost({ userID }: { userID: string }) {
   const session = useCompose((s) => s.session);
   const sending = useCompose((s) => s.sending);
   const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
   const definitions = useMemo(() => configuredShortcuts(prefs?.shortcuts)
-    .filter(({ scope }) => scope === 'Email'), [prefs?.shortcuts]);
+    .filter(({ id }) => id === 'email.compose'), [prefs?.shortcuts]);
   const onAction = useCallback((action: ShortcutActionId) => {
     if (action === 'email.compose') void openCompose();
   }, []);
@@ -391,7 +473,7 @@ export function ComposeHost({ userID }: { userID: string }) {
 
   return (
     <>
-      {session && <ComposeSheet key={session.key} userID={userID} session={session} />}
+      {session?.placement === 'docked' && <ComposeSheet key={session.key} userID={userID} session={session} />}
       {sending && <SendingNotice key={sending} outboxID={sending} />}
     </>
   );
