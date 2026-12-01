@@ -503,10 +503,16 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		if err != nil {
 			return err
 		}
-		draftJSON, err := json.Marshal(draftRes)
+		draftJSON, err := json.Marshal(outboxDraft{MailDraftResource: draftRes, InReplyTo: draft.InReplyTo, References: refs, DraftVersion: draft.Version})
 		if err != nil {
 			return err
 		}
+		// The message waits out the User's Undo delay before the job runs.
+		delay, err := undoSendDelayTx(ctx, q, workspaceID)
+		if err != nil {
+			return err
+		}
+		deliverAt := now.Add(delay)
 		nowStr := db.FormatTime(now)
 		row, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
 			ID:              outboxID,
@@ -520,7 +526,7 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			RecipientsJson:  string(rcptJSON),
 			RawMessage:      built.Raw,
 			DraftJson:       string(draftJSON),
-			DeliverAt:       nowStr,
+			DeliverAt:       db.FormatTime(deliverAt),
 			CreatedAt:       nowStr,
 			UpdatedAt:       nowStr,
 		})
@@ -538,10 +544,10 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 			WorkspaceID: workspaceID,
 			Pool:        jobs.PoolIO,
 			Kind:        KindSendMessage,
-			DedupeKey:   KindSendMessage + ":" + row.ID,
+			DedupeKey:   sendJobDedupeKey(row.ID),
 			Payload:     payload,
 			MaxAttempts: sendJobMaxAttempts,
-			RunAt:       now,
+			RunAt:       deliverAt,
 		}); err != nil {
 			return err
 		}
