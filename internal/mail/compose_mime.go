@@ -40,6 +40,11 @@ type OutgoingMessage struct {
 	// InReplyTo and References thread a reply or forward (later tickets).
 	InReplyTo  string
 	References []string
+	// Calendar is an iCalendar object sent as a text/calendar part after
+	// the text and HTML, with CalendarMethod (such as REPLY) as its method
+	// parameter, so the recipient's calendar reads it (iMIP, RFC 6047).
+	Calendar       []byte
+	CalendarMethod string
 }
 
 // BuiltMessage is a message ready to hand to SMTP and to append to Sent.
@@ -213,6 +218,11 @@ func BuildMessage(m OutgoingMessage) (BuiltMessage, error) {
 			return BuiltMessage{}, err
 		}
 	}
+	if len(m.Calendar) > 0 {
+		if err := writeCalendarPart(w, m.Calendar, m.CalendarMethod); err != nil {
+			return BuiltMessage{}, err
+		}
+	}
 	if err := w.Close(); err != nil {
 		return BuiltMessage{}, err
 	}
@@ -265,4 +275,24 @@ func newMessageID(from string) string {
 	var b [20]byte
 	_, _ = rand.Read(b[:])
 	return strings.ToLower(messageIDEncoding.EncodeToString(b[:])) + "@" + domain
+}
+
+// writeCalendarPart adds the iMIP text/calendar part. The iCalendar bytes
+// already use CRLF line ends.
+func writeCalendarPart(w *gomail.InlineWriter, calendar []byte, method string) error {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" || strings.ContainsFunc(method, func(r rune) bool { return r < 'A' || r > 'Z' }) {
+		return fmt.Errorf("%w: invalid calendar method", ErrInvalidCompose)
+	}
+	var ph gomail.InlineHeader
+	ph.SetContentType("text/calendar", map[string]string{"charset": "utf-8", "method": method})
+	ph.Set("Content-Transfer-Encoding", "quoted-printable")
+	pw, err := w.CreatePart(ph)
+	if err != nil {
+		return err
+	}
+	if _, err := pw.Write(calendar); err != nil {
+		return err
+	}
+	return pw.Close()
 }
