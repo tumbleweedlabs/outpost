@@ -1,0 +1,15 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Structure",
+    "html": "<h1>Plan</h1><ul><li><p>First</p></li><li><p>Second</p></li></ul><ol><li><p>One</p></li><li><p>Two</p></li></ol><blockquote><p>Quoted line</p><p>Second quoted</p></blockquote><pre><code>code  with  spaces\nline two</code></pre><hr><p>Line one<br>Line two with <em>em</em>, <u>u</u>, <s>s</s> and <code>x</code></p><p><a href=\"mailto:bob@example.test\">bob@example.test</a></p>"
+  },
+  "want": {
+    "subject": "Structure",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "Plan\n\n- First\n- Second\n\n1. One\n2. Two\n\n> Quoted line\n>\n> Second quoted\n\ncode  with  spaces\nline two\n\n----\n\nLine one\nLine two with em, u, s and x\n\nbob@example.test",
+    "html_contains": ["<h1 style=", "<blockquote style=", "<pre style=", "<hr style=", "<em>em</em>", "<u>u</u>", "<s>s</s>", "<a href=\"mailto:bob@example.test\">"]
+  }
+}

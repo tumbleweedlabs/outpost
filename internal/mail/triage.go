@@ -93,10 +93,14 @@ func (sc triageScope) holds(m sqlcgen.MailMessage, role string) bool {
 		return m.FolderID == sc.folder.ID
 	}
 	switch sc.view {
-	case "all_inboxes":
+	case ViewAllInboxes:
 		return role == RoleInbox
-	case "flagged":
+	case ViewFlagged:
 		return m.IsFlagged != 0 && !hiddenRole(role)
+	case ViewDrafts:
+		return role == RoleDrafts
+	case ViewSent:
+		return role == RoleSent
 	default:
 		return !hiddenRole(role)
 	}

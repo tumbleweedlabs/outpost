@@ -1,0 +1,17 @@
+{
+  "input": {
+    "from": {"name": "Example, Alice", "address": "alice@example.test"},
+    "to": [{"name": "O'Brien (Ops)", "address": "ops@example.test"}, {"name": "\"Quoted\" Name", "address": "q@example.test"}],
+    "bcc": [{"address": "secret@example.test"}],
+    "subject": "Names with commas, quotes and parentheses",
+    "html": "<p>hello</p>"
+  },
+  "want": {
+    "subject": "Names with commas, quotes and parentheses",
+    "from": ["Example, Alice <alice@example.test>"],
+    "to": ["O'Brien (Ops) <ops@example.test>", "\"Quoted\" Name <q@example.test>"],
+    "recipients": ["ops@example.test", "q@example.test", "secret@example.test"],
+    "text": "hello",
+    "raw_excludes": ["secret@example.test", "Bcc:"]
+  }
+}

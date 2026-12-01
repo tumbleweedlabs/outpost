@@ -2,8 +2,8 @@
 // github.com/emersion/go-imap/v2/imapserver/imapmemserver for Go harness tests
 // and the standalone Playwright test server (cmd/outpost-fakemail).
 //
-// Later Phase 3 tickets extend Server with POP3 and SMTP listeners sharing the
-// same accounts and in-memory mailboxes.
+// Beside each IMAP listener runs a fake SMTP listener (smtp.go) that checks
+// the same accounts and records what it receives. Later tickets add POP3.
 package fakemail
 
 import (
@@ -64,6 +64,13 @@ type Options struct {
 	// DisableUIDPlus turns off UIDPLUS (RFC 4315): no COPYUID or APPENDUID
 	// codes and no UID EXPUNGE.
 	DisableUIDPlus bool
+
+	// DisableSMTP skips the SMTP listeners that otherwise start beside each
+	// enabled IMAP listener (see smtp.go).
+	DisableSMTP bool
+	// SMTPListenAddr is where the plain SMTP listener binds. It defaults to
+	// ListenAddr's host on a free port.
+	SMTPListenAddr string
 }
 
 func (o Options) specialUse() bool { return !o.DisableSpecialUse }
@@ -95,6 +102,8 @@ type Server struct {
 	plainAddr    string
 	startTLSAddr string
 	tlsAddr      string
+
+	smtp smtpState
 }
 
 // Account is one mailbox user on a Server, with helpers for seeding mailboxes
@@ -249,6 +258,12 @@ func Start(opts Options) (*Server, error) {
 			return nil, fmt.Errorf("fakemail: listen tls: %w", err)
 		}
 	}
+	if !opts.DisableSMTP {
+		if err := s.startSMTP(); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
@@ -304,6 +319,7 @@ func (s *Server) Close() error {
 	for _, c := range conns {
 		_ = c.Close()
 	}
+	s.closeSMTP()
 	// Stop the inner Serve loop before closing the inner server: imapserver
 	// races if Close runs while Serve is still starting.
 	_ = s.innerLn.Close()
@@ -334,7 +350,9 @@ func (s *Server) Certificate() *x509.Certificate { return s.cert }
 
 // ProviderNetwork returns an outbound.Network that resolves hosts to a public
 // IP and routes port 993 to the implicit TLS listener, port 143 to the STARTTLS
-// listener, and any other port (including loopback dials) to the plain listener.
+// listener, SMTP ports 465 (implicit TLS) and 587 or 25 (STARTTLS) to the fake
+// SMTP listeners, and any other port (including loopback dials) to the plain
+// IMAP listener.
 // Pass trustCert=true so verified TLS trusts this Server's generated certificate.
 func (s *Server) ProviderNetwork(trustCert bool, hosts ...string) outbound.Network {
 	if len(hosts) == 0 {
@@ -372,7 +390,8 @@ func (s *Server) ProviderNetwork(trustCert bool, hosts ...string) outbound.Netwo
 			if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() && s.plainAddr != "" {
 				// Direct loopback dials (Local bridge) hit the literal address if it
 				// matches one of our listeners, otherwise fall back to PlainAddr.
-				if address == s.plainAddr || address == s.startTLSAddr || address == s.tlsAddr {
+				if address == s.plainAddr || address == s.startTLSAddr || address == s.tlsAddr ||
+					address == s.smtp.plainAddr || address == s.smtp.startTLSAddr || address == s.smtp.tlsAddr {
 					target = address
 				} else {
 					target = s.plainAddr
@@ -383,6 +402,10 @@ func (s *Server) ProviderNetwork(trustCert bool, hosts ...string) outbound.Netwo
 					target = s.tlsAddr
 				case "143":
 					target = s.startTLSAddr
+				case "465":
+					target = s.smtp.tlsAddr
+				case "587", "25":
+					target = s.smtp.startTLSAddr
 				default:
 					if s.plainAddr != "" {
 						target = s.plainAddr
@@ -609,10 +632,11 @@ type StoredMessage struct {
 	Subject   string
 	MessageID string
 	Flags     []imap.Flag
+	Raw       []byte
 }
 
-// Messages lists every message in a mailbox in UID order, as a test checks
-// what Outpost left on the server.
+// Messages lists every message in a mailbox in UID order with its flags,
+// envelope fields and exact bytes, without setting \Seen.
 func (a *Account) Messages(mailbox string) ([]StoredMessage, error) {
 	client, err := a.innerClient()
 	if err != nil {
@@ -630,13 +654,23 @@ func (a *Account) Messages(mailbox string) ([]StoredMessage, error) {
 	}
 	var all imap.UIDSet
 	all.AddRange(1, 0)
-	msgs, err := client.Fetch(all, &imap.FetchOptions{UID: true, Flags: true, Envelope: true}).Collect()
+	section := &imap.FetchItemBodySection{Peek: true}
+	msgs, err := client.Fetch(all, &imap.FetchOptions{
+		UID:         true,
+		Flags:       true,
+		Envelope:    true,
+		BodySection: []*imap.FetchItemBodySection{section},
+	}).Collect()
 	if err != nil {
 		return nil, err
 	}
 	_ = client.Logout().Wait()
 	for _, m := range msgs {
-		sm := StoredMessage{UID: m.UID, Flags: append([]imap.Flag(nil), m.Flags...)}
+		sm := StoredMessage{
+			UID:   m.UID,
+			Flags: append([]imap.Flag(nil), m.Flags...),
+			Raw:   bytes.Clone(m.FindBodySection(section)),
+		}
 		if m.Envelope != nil {
 			sm.Subject = m.Envelope.Subject
 			sm.MessageID = m.Envelope.MessageID

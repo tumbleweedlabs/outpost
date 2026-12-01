@@ -512,6 +512,7 @@ type MailAccount struct {
 	TlsPinnedCertPem    string `json:"tls_pinned_cert_pem"`
 	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
 	LocalCopyWindow     string `json:"local_copy_window"`
+	IncludeInAllInboxes bool   `json:"include_in_all_inboxes"`
 }
 
 type MailAccountSyncState struct {
@@ -531,6 +532,22 @@ type MailBlob struct {
 	Pinned          int64  `json:"pinned"`
 	LastAccessedAt  string `json:"last_accessed_at"`
 	CreatedAt       string `json:"created_at"`
+}
+
+type MailDraft struct {
+	ID             string `json:"id"`
+	WorkspaceID    string `json:"workspace_id"`
+	MailAccountID  string `json:"mail_account_id"`
+	ToJson         string `json:"to_json"`
+	CcJson         string `json:"cc_json"`
+	BccJson        string `json:"bcc_json"`
+	Subject        string `json:"subject"`
+	BodyHtml       string `json:"body_html"`
+	InReplyTo      string `json:"in_reply_to"`
+	ReferencesJson string `json:"references_json"`
+	Version        int64  `json:"version"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 type MailFolder struct {
@@ -561,6 +578,21 @@ type MailFolderRoleOverride struct {
 	FolderID      sql.NullString `json:"folder_id"`
 	CreatedAt     string         `json:"created_at"`
 	UpdatedAt     string         `json:"updated_at"`
+}
+
+type MailFt struct {
+	WsToken     string `json:"ws_token"`
+	MessageID   string `json:"message_id"`
+	Subject     string `json:"subject"`
+	Sender      string `json:"sender"`
+	Recipients  string `json:"recipients"`
+	Attachments string `json:"attachments"`
+	Body        string `json:"body"`
+}
+
+type MailFtsEntry struct {
+	FtsRowid  int64  `json:"fts_rowid"`
+	MessageID string `json:"message_id"`
 }
 
 type MailMessage struct {
@@ -610,11 +642,38 @@ type MailMessageRef struct {
 	Ref           string `json:"ref"`
 }
 
+type MailOutbox struct {
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	DraftID         string `json:"draft_id"`
+	IdempotencyKey  string `json:"idempotency_key"`
+	MessageIDHeader string `json:"message_id_header"`
+	Subject         string `json:"subject"`
+	EnvelopeFrom    string `json:"envelope_from"`
+	RecipientsJson  string `json:"recipients_json"`
+	RawMessage      []byte `json:"raw_message"`
+	DraftJson       string `json:"draft_json"`
+	Status          string `json:"status"`
+	Attempts        int64  `json:"attempts"`
+	LastError       string `json:"last_error"`
+	DeliverAt       string `json:"deliver_at"`
+	SmtpAcceptedAt  string `json:"smtp_accepted_at"`
+	SentCopyState   string `json:"sent_copy_state"`
+	Version         int64  `json:"version"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
 type MailRemoteImageSender struct {
 	ID          string `json:"id"`
 	WorkspaceID string `json:"workspace_id"`
 	Address     string `json:"address"`
 	CreatedAt   string `json:"created_at"`
+}
+
+type MailSearchUpdate struct {
+	ID string `json:"id"`
 }
 
 type MailThreadAlias struct {

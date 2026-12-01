@@ -13,6 +13,9 @@ export function availableActions(folderRole: string | undefined): ReadonlySet<Ma
       return new Set<MailMessageAction>([...marks, 'not_spam', 'trash', 'delete']);
     case 'archive':
       return new Set<MailMessageAction>([...marks, 'trash', 'spam']);
+    case 'sent':
+    case 'drafts':
+      return new Set<MailMessageAction>([...marks, 'trash']);
     default:
       return new Set<MailMessageAction>([...marks, 'archive', 'trash', 'spam']);
   }

@@ -6,9 +6,11 @@ import { apiClient } from '../api/client';
 import { APIError, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { newIdempotencyKey } from '../notes/api';
+import { MailAllInboxesSwitch } from './mail-all-inboxes';
 import { MailFolderRoles } from './mail-folder-roles';
 import { MailLocalCopy } from './mail-local-copy';
 import { MailRemoteImageSenders } from './mail-remote-images';
+import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
 import './settings.css';
 
 type MailAccount = components['schemas']['MailAccountResource'];
@@ -291,6 +293,7 @@ export function MailSettings({ userID }: { userID: string }) {
         }}
       />
       <MailRemoteImageSenders userID={userID} />
+      <UndoSendSetting userID={userID} />
     </section>
   );
 }
@@ -419,6 +422,7 @@ function MailAccountCard({
 
       {!editing && <MailFolderRoles userID={userID} account={account} />}
       {!editing && <MailLocalCopy userID={userID} account={account} />}
+      {!editing && <MailAllInboxesSwitch userID={userID} account={account} />}
 
       {editing && (
         <form
@@ -740,11 +744,16 @@ function AddMailAccountForm({
                       imap_username: imapUsername,
                       imap_password: imapPassword,
                       ...(trimmedPinnedPEM ? { tls_pinned_cert_pem: trimmedPinnedPEM } : {}),
+                      ...(smtpHost.trim() ? {
+                        smtp_host: smtpHost.trim(), smtp_port: Number(smtpPort) || Number(defaultSMTPPort(smtpSecurity)), smtp_security: smtpSecurity,
+                        smtp_username: value(data, 'smtp_username').trim() || undefined, smtp_password: value(data, 'smtp_password') || undefined,
+                      } : {}),
                     },
                   }),
                 );
                 setTestResult(
-                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`,
+                  `Connected to ${trimmedIMAPHost}:${parsedIMAPPort}. Found ${plural(res.mailboxes, 'mailbox', 'mailboxes')}.`
+                  + (res.smtp?.ok ? ` Signed in to ${smtpHost.trim()} for sending.` : ''),
                 );
               } finally {
                 setTestingNow(false);

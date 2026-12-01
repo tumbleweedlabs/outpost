@@ -46,6 +46,9 @@ export function useMailAction(userID: string) {
     },
     onMutate: async (req) => {
       if (!movingActions.has(req.action)) return;
+      if ((req.action === 'archive' || req.action === 'move') && (req.view === 'all_mail' || req.view === 'flagged')) {
+        return;
+      }
       const gone = new Set(req.rowIDs);
       for (const kind of ['conversations', 'messages'] as const) {
         await queryClient.cancelQueries({ queryKey: ['mail', userID, kind] });
@@ -61,6 +64,7 @@ export function useMailAction(userID: string) {
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'conversation'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'messages'] });
       void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'message'] });
+      void queryClient.invalidateQueries({ queryKey: ['mail', userID, 'search'] });
       void queryClient.invalidateQueries({ queryKey: mailFoldersKey(userID) });
     },
   });

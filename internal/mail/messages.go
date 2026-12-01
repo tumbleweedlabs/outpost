@@ -147,15 +147,7 @@ func (s *Service) ListMessages(ctx context.Context, workspaceID string, params L
 		return pagination.Page[MailMessageSummary]{}, err
 	}
 
-	rows, err := s.store.Queries().ListMailMessages(ctx, sqlcgen.ListMailMessagesParams{
-		WorkspaceID:      workspaceID,
-		AccountID:        f.accountID,
-		FolderID:         f.folderID,
-		ViewFilter:       f.view,
-		CursorReceivedAt: f.cursorReceivedAt,
-		CursorID:         f.cursorID,
-		PageSize:         int64(normLimit + 1),
-	})
+	rows, err := s.listMessageRows(ctx, workspaceID, f, int64(normLimit+1))
 	if err != nil {
 		return pagination.Page[MailMessageSummary]{}, err
 	}
@@ -179,7 +171,7 @@ type messageFilter struct {
 
 // resolveMessageFilter checks the account, folder, view and cursor of a list
 // request against workspaceID. With neither a folder nor a view it lists All
-// Inboxes.
+// Inboxes; with a folder, the view is ignored.
 func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, accountID, folderID, view, cursor string) (messageFilter, error) {
 	f := messageFilter{
 		accountID: strings.TrimSpace(accountID),
@@ -210,12 +202,12 @@ func (s *Service) resolveMessageFilter(ctx context.Context, workspaceID, account
 		}
 		f.folderRole = folder.Role
 	}
-	if f.folderID == "" && f.view == "" {
-		f.view = "all_inboxes"
-	}
-	switch f.view {
-	case "", "all_inboxes", "flagged", "all_mail":
-	default:
+	switch {
+	case f.folderID != "":
+		f.view = ""
+	case f.view == "":
+		f.view = ViewAllInboxes
+	case !validMailView(f.view):
 		return messageFilter{}, fmt.Errorf("%w: unsupported mail view %q", ErrInvalidMessage, f.view)
 	}
 	if strings.TrimSpace(cursor) != "" {
