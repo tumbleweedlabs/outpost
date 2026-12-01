@@ -1065,6 +1065,27 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	if err != nil {
 		return err
 	}
+
+	// Wait for the account's command connection before the command timeout
+	// starts, so a long sync ahead in the queue never fails the write-back.
+	// The account and User are read again once it is ours, so a User
+	// suspended or an account changed while this waited is seen.
+	releaseSlot, err := s.acquireCommandSlot(ctx, row.MailAccountID)
+	if err != nil {
+		return err
+	}
+	defer releaseSlot()
+
+	row, err = s.store.Queries().GetMailMessageForFlagSync(ctx, sqlcgen.GetMailMessageForFlagSyncParams{
+		WorkspaceID: rc.Job.WorkspaceID,
+		ID:          payload.MessageID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	if row.UserStatus != "active" {
 		return nil
 	}
@@ -1081,14 +1102,6 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 		}
 		return err
 	}
-
-	// Wait for the account's command connection before the command timeout
-	// starts, so a long sync ahead in the queue never fails the write-back.
-	releaseSlot, err := s.acquireCommandSlot(ctx, row.MailAccountID)
-	if err != nil {
-		return err
-	}
-	defer releaseSlot()
 
 	cmdCtx, cancel := context.WithTimeout(ctx, defaultIMAPCommandTimeout)
 	defer cancel()

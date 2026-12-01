@@ -60,16 +60,27 @@ func (s *Service) takeSyncDirty(accountID string) bool {
 // logoutAndCloseIMAP logs out cleanly and waits for the server to close its
 // end of the connection (bounded by conn's deadline) before closing the local
 // socket. That ensures the server has freed the connection slot before the
-// next command connection dials.
+// next command connection dials. The wait is bounded by timeout on its own,
+// because the client clears the socket's read deadline after each reply, so a
+// server that answers LOGOUT but keeps the socket open would otherwise hold
+// the account's command slot forever.
 func logoutAndCloseIMAP(client *imapclient.Client, conn net.Conn, timeout time.Duration) {
 	if client == nil {
 		return
 	}
-	if conn != nil && timeout > 0 {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	if conn != nil {
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
 	if err := client.Logout().Wait(); err == nil {
-		<-client.Closed()
+		wait := time.NewTimer(timeout)
+		select {
+		case <-client.Closed():
+		case <-wait.C:
+		}
+		wait.Stop()
 	}
 	_ = client.Close()
 }

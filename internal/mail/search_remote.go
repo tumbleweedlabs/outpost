@@ -615,9 +615,7 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	var closeOnce sync.Once
 	c.close = func() {
 		closeOnce.Do(func() {
-			c.deadline(5 * time.Second)
-			_ = client.Logout().Wait()
-			_ = client.Close()
+			logoutAndCloseIMAP(client, conn, 5*time.Second)
 			stopWatch()
 			unlock()
 		})
