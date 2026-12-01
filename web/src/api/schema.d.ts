@@ -2006,6 +2006,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mail/messages/{id}/reply-seed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a reply, reply all or forward of a message starts with: its account, recipients, subject and quoted original */
+        get: operations["getMailReplySeed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/mail/messages/{id}/source": {
         parameters: {
             query?: never;
@@ -4996,6 +5013,15 @@ export interface components {
             /** @description The composer's HTML. The server cleans it when the message is sent. */
             body_html?: string;
             cc?: components["schemas"]["MailAddress"][] | null;
+            /** @description The quoted original of a reply or forward, sent below body_html. Send it on every save: an empty value removes it. */
+            quote_html?: string;
+            /**
+             * @description Creating a reply or forward: which one. Ignored on update.
+             * @enum {string}
+             */
+            source_kind?: "reply" | "reply_all" | "forward";
+            /** @description Creating a reply or forward: the message it answers (msg_...), from the reply seed. The server sets In-Reply-To and References from it. Ignored on update. */
+            source_message_id?: string;
             subject?: string;
             to?: components["schemas"]["MailAddress"][] | null;
         };
@@ -5013,6 +5039,15 @@ export interface components {
             etag: string;
             /** @description Draft identifier (drf_...). */
             id: string;
+            /** @description The quoted original of a reply or forward, sent below body_html. Empty when there is none. */
+            quote_html: string;
+            /**
+             * @description reply, reply_all or forward, or empty for a new message.
+             * @enum {string}
+             */
+            source_kind: "" | "reply" | "reply_all" | "forward";
+            /** @description The message this draft replies to or forwards (msg_...), or empty. */
+            source_message_id: string;
             subject: string;
             to: components["schemas"]["MailAddress"][] | null;
             updated_at: string;
@@ -5317,6 +5352,19 @@ export interface components {
              * @description Matching messages on the servers, across every account searched.
              */
             matched: number;
+        };
+        MailReplySeed: {
+            /** @description The Mail Account that received the message (mac_...). The reply starts from it. */
+            account_id: string;
+            cc: components["schemas"]["MailAddress"][] | null;
+            /** @description The original message, cleaned down to plain formatting, to quote below the reply. It has no images, styles or scripts. */
+            quote_html: string;
+            /** @enum {string} */
+            source_kind: "reply" | "reply_all" | "forward";
+            /** @description The message being answered (msg_...). Pass it with source_kind when creating the draft. */
+            source_message_id: string;
+            subject: string;
+            to: components["schemas"]["MailAddress"][] | null;
         };
         MailSearchHit: {
             account_id: string;
@@ -20456,6 +20504,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SaveToDriveResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMailReplySeed: {
+        parameters: {
+            query: {
+                /** @description Reply to the sender, reply to everyone, or forward. */
+                kind: "reply" | "reply_all" | "forward";
+            };
+            header?: never;
+            path: {
+                /** @description Message identifier (msg_...). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailReplySeed"];
                 };
             };
             /** @description Bad Request */

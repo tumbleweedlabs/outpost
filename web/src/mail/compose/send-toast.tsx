@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { APIError } from '../../api/result';
 import { sendNow, undoAndReopen } from '../outbox/outbox';
 import { getOutboxEntry } from './drafts';
-import { openCompose, requestUndo, useCompose, type SendNotice } from './store';
+import { openCompose, placementFor, requestUndo, useCompose, type ReplyOrigin, type SendNotice } from './store';
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
@@ -35,11 +35,12 @@ function useHold(holdMs: number | null, since?: number) {
 }
 
 function OutboxToastBody({
-  userID, outboxID, since, focused, announce,
+  userID, outboxID, since, origin, focused, announce,
 }: {
   userID: string;
   outboxID: string;
   since?: number;
+  origin?: ReplyOrigin;
   focused: boolean;
   announce: (text: string) => void;
 }) {
@@ -82,7 +83,7 @@ function OutboxToastBody({
     }
   };
   const undo = () => act(async () => {
-    await undoAndReopen(outboxID);
+    await undoAndReopen(outboxID, origin);
     setSending(null);
   }, undoErrorText);
   const now = () => act(async () => {
@@ -140,7 +141,7 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
   let body: ReactNode;
   let state = 'queued';
   if (notice.kind === 'outbox') {
-    body = <OutboxToastBody userID={userID} outboxID={notice.outboxID} since={notice.since} focused={focused} announce={announce} />;
+    body = <OutboxToastBody userID={userID} outboxID={notice.outboxID} since={notice.since} origin={notice.origin} focused={focused} announce={announce} />;
   } else if (notice.kind === 'submitting') {
     // Undo pressed before the server answered waits for the Outbox entry,
     // then pulls it straight back.
@@ -162,7 +163,7 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
     );
   } else {
     state = 'failed';
-    const { seed } = notice;
+    const { seed, origin } = notice;
     body = (
       <>
         <CircleAlert size={15} aria-hidden="true" />
@@ -171,8 +172,10 @@ export function SendToast({ userID, notice }: { userID: string; notice: SendNoti
           type="button"
           className="text-button"
           onClick={() => {
-            setSending(null);
-            void openCompose(seed);
+            const placement = placementFor(origin);
+            void openCompose(seed, placement).then((opened) => {
+              if (opened && useCompose.getState().sending === notice) setSending(null);
+            });
           }}
         >
           Open message
