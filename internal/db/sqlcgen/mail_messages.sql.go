@@ -445,6 +445,74 @@ func (q *Queries) ListDueMailAccounts(ctx context.Context) ([]ListDueMailAccount
 	return items, nil
 }
 
+const listIdleMailAccounts = `-- name: ListIdleMailAccounts :many
+SELECT
+    m.id,
+    m.workspace_id,
+    m.imap_host,
+    m.imap_port,
+    m.imap_security,
+    m.imap_username,
+    m.credential_cipher,
+    m.tls_pinned_cert_sha256,
+    u.id AS user_id
+FROM mail_accounts m
+JOIN workspaces w ON w.id = m.workspace_id
+JOIN users u ON u.id = w.user_id
+WHERE m.protocol = 'imap'
+  AND u.status = 'active'
+  AND m.credential_cipher <> ''
+  AND m.state <> 'reauthorization_required'
+ORDER BY m.workspace_id, m.id
+`
+
+type ListIdleMailAccountsRow struct {
+	ID                  string `json:"id"`
+	WorkspaceID         string `json:"workspace_id"`
+	ImapHost            string `json:"imap_host"`
+	ImapPort            int64  `json:"imap_port"`
+	ImapSecurity        string `json:"imap_security"`
+	ImapUsername        string `json:"imap_username"`
+	CredentialCipher    string `json:"credential_cipher"`
+	TlsPinnedCertSha256 string `json:"tls_pinned_cert_sha256"`
+	UserID              string `json:"user_id"`
+}
+
+// Mail Accounts that may hold an IDLE connection on INBOX: the same accounts
+// the poll would sync. The caller keeps those whose User is active in Outpost.
+func (q *Queries) ListIdleMailAccounts(ctx context.Context) ([]ListIdleMailAccountsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listIdleMailAccounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIdleMailAccountsRow{}
+	for rows.Next() {
+		var i ListIdleMailAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.ImapHost,
+			&i.ImapPort,
+			&i.ImapSecurity,
+			&i.ImapUsername,
+			&i.CredentialCipher,
+			&i.TlsPinnedCertSha256,
+			&i.UserID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMailFolders = `-- name: ListMailFolders :many
 SELECT id, workspace_id, mail_account_id, imap_name, display_name, delimiter, role, uidvalidity, highest_modseq, last_synced_uid, unread_count, total_count, last_synced_at, created_at, updated_at, detected_role, selectable, status_fingerprint
 FROM mail_folders

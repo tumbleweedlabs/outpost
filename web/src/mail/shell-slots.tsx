@@ -10,6 +10,8 @@ export interface MailRailBadgeState {
   badgeMode: MailBadgeMode;
   hasAuthWarning: boolean;
   warningLabel: string;
+  /** The count shown in the tab title, or 0 when the User turned it off. */
+  titleUnreadCount: number;
 }
 
 interface MailShellSlotState extends MailRailBadgeState {
@@ -24,6 +26,7 @@ const initialBadgeState: MailRailBadgeState = {
   badgeMode: 'count',
   hasAuthWarning: false,
   warningLabel: 'Mail account needs reconnection',
+  titleUnreadCount: 0,
 };
 
 // Shared shell slot state filled by later Mail tickets (live unread counts,
@@ -55,7 +58,7 @@ export function useMailRailAriaLabel(baseTitle: string): string {
   return parts.join(', ');
 }
 
-export function MailRailBadge({ userID: _userID }: { userID: string }) {
+export function MailRailBadge() {
   const unreadCount = useMailShellSlots((s) => s.unreadCount);
   const badgeMode = useMailShellSlots((s) => s.badgeMode);
   const hasAuthWarning = useMailShellSlots((s) => s.hasAuthWarning);

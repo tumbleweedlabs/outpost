@@ -583,15 +583,15 @@ func (c *remoteSearchConn) deadline(d time.Duration) {
 }
 
 // openRemoteSearchConnection is the one place a server search connects to
-// a mail server. It holds the account's command slot (the one on-demand
-// body downloads use) until close runs, so a server search and opening an
-// old message take turns rather than opening a connection each.
+// a mail server. It holds the account's command slot (shared with sync,
+// flag writes and on-demand body downloads) until close runs, so a server
+// search waits its turn and the account keeps to one command connection.
 func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow) (*remoteSearchConn, error) {
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := s.lockAccountDownload(ctx, acct.ID)
+	unlock, err := s.acquireCommandSlot(ctx, acct.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -615,9 +615,7 @@ func (s *Service) openRemoteSearchConnection(ctx context.Context, acct sqlcgen.G
 	var closeOnce sync.Once
 	c.close = func() {
 		closeOnce.Do(func() {
-			c.deadline(5 * time.Second)
-			_ = client.Logout().Wait()
-			_ = client.Close()
+			logoutAndCloseIMAP(client, conn, 5*time.Second)
 			stopWatch()
 			unlock()
 		})

@@ -261,9 +261,15 @@ func plainTextToComposeHTML(text string) string {
 }
 
 // dialDraftIMAP is the single place where draft sync and remote-draft cleanup
-// dial IMAP, passing WorkspaceID and AccountID on IMAPConnectConfig.
+// dial IMAP, passing WorkspaceID and AccountID on IMAPConnectConfig. It takes
+// the account's command slot before it dials, and the returned cleanup gives
+// the slot back after the connection is closed.
 func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccountForSyncRow) (*imapclient.Client, func(), error) {
 	creds, err := s.AccountCredentials(ctx, acct.WorkspaceID, acct.UserID, acct.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	releaseSlot, err := s.acquireCommandSlot(ctx, acct.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -277,6 +283,7 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 		Password:    creds.IMAPPassword,
 	})
 	if err != nil {
+		releaseSlot()
 		return nil, nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
@@ -286,12 +293,13 @@ func (s *Service) dialDraftIMAP(ctx context.Context, acct sqlcgen.GetMailAccount
 	if err := client.Login(acct.ImapUsername, creds.IMAPPassword).Wait(); err != nil {
 		stopWatch()
 		_ = client.Close()
+		releaseSlot()
 		return nil, nil, classifyDialError(err, acct.ImapSecurity == SecurityLocalBridge)
 	}
 	cleanup := func() {
 		stopWatch()
-		_ = client.Logout().Wait()
-		_ = client.Close()
+		logoutAndCloseIMAP(client, conn, 5*time.Second)
+		releaseSlot()
 	}
 	return client, cleanup, nil
 }

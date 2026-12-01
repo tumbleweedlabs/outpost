@@ -583,6 +583,12 @@ func (p *proxy) rewriteCaps(list string, condstore, qresync bool) string {
 			return strings.EqualFold(c, "LIST-STATUS") || strings.EqualFold(c, "IMAP4rev2")
 		})
 	}
+	if opts.DisableIdle {
+		// IMAP4rev2 includes IDLE, so a server without it is IMAP4rev1.
+		caps = slices.DeleteFunc(caps, func(c string) bool {
+			return strings.EqualFold(c, "IDLE") || strings.EqualFold(c, "IMAP4rev2")
+		})
+	}
 	if opts.DisableUIDPlus {
 		// IMAP4rev2 includes UIDPLUS, so a server without it is IMAP4rev1.
 		caps = slices.DeleteFunc(caps, func(c string) bool {
