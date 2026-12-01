@@ -332,7 +332,7 @@ func TestMailLiveIdleTailAndConfigurablePollHTTP(t *testing.T) {
 
 	// 20 minutes into the tail: IDLE is still running and delivers new mail live.
 	pollsBefore20m := countSucceededPollJobs(t, f)
-	f.ti.Clock.Advance(20 * time.Minute)
+	advanceAfterPollQueued(t, f, 20*time.Minute)
 	waitForPollJobCount(t, f, pollsBefore20m+1)
 	if _, err := fakeAcct.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Idling == 1 }); err != nil {
 		t.Fatalf("IDLE should stay up during 30m tail: %v", err)
@@ -349,7 +349,7 @@ func TestMailLiveIdleTailAndConfigurablePollHTTP(t *testing.T) {
 
 	// Cross the 30-minute tail boundary: IDLE stops immediately on the test clock.
 	pollsBeforeTailEnd := countSucceededPollJobs(t, f)
-	f.ti.Clock.Advance(11 * time.Minute)
+	advanceAfterPollQueued(t, f, 11*time.Minute)
 	if _, err := fakeAcct.WaitConnections(t.Context(), func(s fakemail.ConnStats) bool { return s.Open == 0 && s.Idling == 0 }); err != nil {
 		t.Fatalf("IDLE did not stop after 30-minute tail: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestMailLiveIdleTailAndConfigurablePollHTTP(t *testing.T) {
 	syncsBeforePoll := countJobsOfKind(t, f, mail.KindSyncAccount)
 
 	// 5 minutes later (< 10-minute configured interval): poll runs, enqueues nothing.
-	f.ti.Clock.Advance(5 * time.Minute)
+	advanceAfterPollQueued(t, f, 5*time.Minute)
 	waitForPollJobCount(t, f, prevPolls+1)
 	if got := countJobsOfKind(t, f, mail.KindSyncAccount); got != syncsBeforePoll {
 		t.Fatalf("poll enqueued sync after 5m (configured 10m): got %d, want %d", got, syncsBeforePoll)
@@ -393,7 +393,7 @@ func TestMailLiveIdleTailAndConfigurablePollHTTP(t *testing.T) {
 	}
 
 	// Another 6 minutes crosses the 10-minute configured poll interval.
-	f.ti.Clock.Advance(6 * time.Minute)
+	advanceAfterPollQueued(t, f, 6*time.Minute)
 	waitForMailSubject(t, f, f.aliceCookie, "Offline polled mail")
 }
 
@@ -772,4 +772,30 @@ func waitForNoPendingMailJobs(t *testing.T, f isolationFixture, accountID string
 		}
 		runtime.Gosched()
 	}
+}
+
+// advanceAfterPollQueued moves the test clock once the next periodic poll is
+// queued. The job manager queues the next poll only after the last one is
+// marked succeeded, at "now + interval"; moving the clock in that gap would
+// schedule it after the jump and the poll would never run.
+func advanceAfterPollQueued(t *testing.T, f isolationFixture, d time.Duration) {
+	t.Helper()
+	for {
+		var n int
+		if err := f.ti.DB.Reader().QueryRowContext(
+			t.Context(),
+			`SELECT count(*) FROM jobs WHERE kind = ? AND status = 'queued'`,
+			mail.KindPollAccounts,
+		).Scan(&n); err != nil {
+			t.Fatalf("count queued poll jobs: %v", err)
+		}
+		if n > 0 {
+			break
+		}
+		if err := t.Context().Err(); err != nil {
+			t.Fatalf("timed out waiting for the next %s: %v", mail.KindPollAccounts, err)
+		}
+		runtime.Gosched()
+	}
+	f.ti.Clock.Advance(d)
 }
