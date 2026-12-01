@@ -106,13 +106,16 @@ func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
 	if err := s.registerSyncJobs(mgr); err != nil {
 		return err
 	}
-	return s.registerComposeJobs(mgr)
+	if err := s.registerComposeJobs(mgr); err != nil {
+		return err
+	}
+	return s.registerThreadJobs(mgr)
 }
 
 // Start launches Mail's long-lived coordinators after the Instance job manager
 // is running.
-func (s *Service) Start(_ context.Context) error {
-	return nil
+func (s *Service) Start(ctx context.Context) error {
+	return s.enqueueThreadBackfill(ctx)
 }
 
 // Close stops Mail's active background coordinators cleanly. It is idempotent.
