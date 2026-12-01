@@ -16,6 +16,7 @@ import (
 	"github.com/tumbleweedlabs/outpost/internal/db"
 	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
 	"github.com/tumbleweedlabs/outpost/internal/id"
+	"github.com/tumbleweedlabs/outpost/internal/mail/imageproxy"
 	"github.com/tumbleweedlabs/outpost/internal/mail/mailhtml"
 )
 
@@ -41,6 +42,16 @@ type MailMessageHTMLResource struct {
 	BlockedRemoteCount int `json:"blocked_remote_count" doc:"Number of remote references removed."`
 	// InlineImages lists the inline parts the document references.
 	InlineImages []MailInlineImageRef `json:"inline_images" doc:"Inline images the document references, with the authenticated URL each reference points at."`
+	// RemoteImagesLoaded says whether remote images were let through, by
+	// request or because the sender is always allowed.
+	RemoteImagesLoaded bool `json:"remote_images_loaded" doc:"True when the document loads the message's remote images, through the Instance's image proxy or, when the Admin has switched the proxy off, straight from the sender with no referrer."`
+	// RemoteImageCount counts the remote images loading would show.
+	RemoteImageCount int `json:"remote_image_count" doc:"Number of remote images the message references that can be loaded. Remote stylesheets, media and blocked addresses are never loaded and are not counted."`
+	// SenderAddress is the From address, lowercased, for the "always load
+	// images from this sender" choice.
+	SenderAddress string `json:"sender_address" doc:"The message's From address, lowercased. Empty when the message has none."`
+	// SenderAlwaysLoads says whether the sender is on the allowed senders.
+	SenderAlwaysLoads bool `json:"sender_always_loads" doc:"True when the sender is on the Workspace's allowed senders, so remote images load without asking."`
 }
 
 // MailInlineImageRef maps a cid: reference to the URL that serves it.
@@ -60,18 +71,48 @@ func inlineImageURL(messageID, contentID string) string {
 	return mailMessagesPath + "/" + url.PathEscape(messageID) + "/inline?cid=" + url.QueryEscape(contentID)
 }
 
-// GetMessageHTML sanitizes a message's HTML body. Remote content is always
-// blocked here; loading it is a separate, explicit choice.
-func (s *Service) GetMessageHTML(ctx context.Context, workspaceID, messageID string) (MailMessageHTMLResource, error) {
-	raw, err := s.messageRaw(ctx, workspaceID, messageID)
+// GetMessageHTML sanitizes a message's HTML body. Remote images stay blocked
+// unless loadRemote is true or the sender is on the Workspace's allowed
+// senders; remote stylesheets and media are always blocked.
+func (s *Service) GetMessageHTML(ctx context.Context, workspaceID, messageID string, loadRemote bool) (MailMessageHTMLResource, error) {
+	row, raw, err := s.messageRow(ctx, workspaceID, messageID)
 	if err != nil {
 		return MailMessageHTMLResource{}, err
 	}
-	return sanitizeMessageHTML(raw, messageID)
+	sender := normalizeSenderAddress(row.FromAddress)
+	always, err := s.senderAlwaysLoads(ctx, workspaceID, sender)
+	if err != nil {
+		return MailMessageHTMLResource{}, err
+	}
+	var remote remoteImages
+	if loadRemote || always {
+		rewrite, csp, err := s.remoteImageRewrite()
+		if err != nil {
+			return MailMessageHTMLResource{}, err
+		}
+		remote = remoteImages{rewrite: rewrite, csp: csp}
+	}
+	res, err := sanitizeMessageHTML(raw, messageID, remote)
+	if err != nil {
+		return MailMessageHTMLResource{}, err
+	}
+	res.SenderAddress = sender
+	res.SenderAlwaysLoads = always
+	return res, nil
+}
+
+// remoteImages says how sanitizing treats remote images. The zero value
+// blocks them.
+type remoteImages struct {
+	// rewrite maps a remote image address to the URL the document uses, or
+	// false to block it.
+	rewrite func(string) (string, bool)
+	// csp is the document policy that lets the rewritten URLs load.
+	csp string
 }
 
 // sanitizeMessageHTML sanitizes the HTML body of the raw message.
-func sanitizeMessageHTML(raw []byte, messageID string) (MailMessageHTMLResource, error) {
+func sanitizeMessageHTML(raw []byte, messageID string, remote remoteImages) (MailMessageHTMLResource, error) {
 	body, ok := findHTMLBody(raw)
 	if !ok {
 		return MailMessageHTMLResource{}, ErrNoHTMLBody
@@ -81,6 +122,7 @@ func sanitizeMessageHTML(raw []byte, messageID string) (MailMessageHTMLResource,
 	// reference share a URL and the reader fetches each image once.
 	known := inlineImageCIDs(raw)
 	canonical := func(cid string) string { return known[strings.ToLower(trimAngleBrackets(cid))] }
+	loadable, loaded := 0, 0
 	res := mailhtml.Sanitize(body, mailhtml.Options{
 		InlineURL: func(cid string) string {
 			if c := canonical(cid); c != "" {
@@ -88,6 +130,21 @@ func sanitizeMessageHTML(raw []byte, messageID string) (MailMessageHTMLResource,
 			}
 			return ""
 		},
+		RemoteURL: func(abs string) (string, bool) {
+			if _, ok := imageproxy.CleanURL(abs); !ok {
+				return "", false
+			}
+			loadable++
+			if remote.rewrite == nil {
+				return "", false
+			}
+			u, ok := remote.rewrite(abs)
+			if ok {
+				loaded++
+			}
+			return u, ok
+		},
+		CSP: remote.csp,
 	})
 	images := make([]MailInlineImageRef, 0, len(res.InlineContentIDs))
 	listed := map[string]bool{}
@@ -106,6 +163,8 @@ func sanitizeMessageHTML(raw []byte, messageID string) (MailMessageHTMLResource,
 		RemoteContentBlocked:  res.RemoteBlocked > 0,
 		BlockedRemoteCount:    res.RemoteBlocked,
 		InlineImages:          images,
+		RemoteImagesLoaded:    loaded > 0,
+		RemoteImageCount:      loadable,
 	}, nil
 }
 
@@ -129,29 +188,36 @@ func (s *Service) GetMessageInlinePart(ctx context.Context, workspaceID, message
 
 // messageRaw loads a message's stored raw source, scoped to the Workspace.
 func (s *Service) messageRaw(ctx context.Context, workspaceID, messageID string) ([]byte, error) {
+	_, raw, err := s.messageRow(ctx, workspaceID, messageID)
+	return raw, err
+}
+
+// messageRow loads a message and its stored raw source, scoped to the
+// Workspace.
+func (s *Service) messageRow(ctx context.Context, workspaceID, messageID string) (sqlcgen.MailMessage, []byte, error) {
 	if !id.IsValid(id.PrefixMessage, messageID) {
-		return nil, ErrMessageNotFound
+		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
 	}
 	row, err := s.store.Queries().GetMailMessage(ctx, sqlcgen.GetMailMessageParams{
 		WorkspaceID: workspaceID,
 		ID:          messageID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrMessageNotFound
+		return sqlcgen.MailMessage{}, nil, ErrMessageNotFound
 	}
 	if err != nil {
-		return nil, err
+		return sqlcgen.MailMessage{}, nil, err
 	}
 	if row.RawBlobSha256 == "" {
-		return nil, ErrBlobNotFound
+		return sqlcgen.MailMessage{}, nil, ErrBlobNotFound
 	}
 	bs, err := s.BlobStore()
 	if err != nil {
-		return nil, err
+		return sqlcgen.MailMessage{}, nil, err
 	}
 	raw, err := bs.Get(workspaceID, row.RawBlobSha256)
 	if err != nil {
-		return nil, err
+		return sqlcgen.MailMessage{}, nil, err
 	}
 	// Best-effort LRU touch, as GetMessageSource does.
 	_ = s.store.WriteQueries().TouchMailBlob(ctx, sqlcgen.TouchMailBlobParams{
@@ -159,7 +225,7 @@ func (s *Service) messageRaw(ctx context.Context, workspaceID, messageID string)
 		WorkspaceID:    workspaceID,
 		Sha256:         row.RawBlobSha256,
 	})
-	return raw, nil
+	return row, raw, nil
 }
 
 // walkMIMEParts calls fn for each leaf part of raw, in the order ParseMIME
