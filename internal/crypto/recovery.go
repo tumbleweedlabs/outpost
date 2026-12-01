@@ -149,6 +149,11 @@ func resetUserCiphertext(ctx context.Context, q *sqlcgen.Queries, userID, now st
 	if err := q.DeleteUserSyncOAuthGrants(ctx, userID); err != nil {
 		return 0, 0, err
 	}
+	if err := q.ClearUnreadableMailCredentials(ctx, sqlcgen.ClearUnreadableMailCredentialsParams{
+		UserID: userID, UpdatedAt: now,
+	}); err != nil {
+		return 0, 0, err
+	}
 	clearedShares, err := q.ClearUserShareLinkTokenCiphertext(ctx, userID)
 	if err != nil {
 		return 0, 0, err
