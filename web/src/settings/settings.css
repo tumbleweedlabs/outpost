@@ -74,7 +74,7 @@
   .storage-fieldset, .shortcut-fieldset { @apply grid min-w-0 gap-3 rounded-md p-3; border: 1px solid var(--border-hairline); }
   .storage-fieldset > legend, .shortcut-fieldset > legend { @apply px-1 text-sm font-medium; color: var(--text-secondary); }
 
-  /* Settings -> Mail account management and Generic IMAP/SMTP onboarding. */
+  /* Settings -> Mail account management, provider presets, and custom TLS onboarding. */
   .mail-settings-section { @apply grid gap-5; }
   .mail-settings-header { @apply grid gap-1; }
   .mail-settings-status:empty { display: none; }
@@ -108,12 +108,51 @@
     background: var(--bg-subtle);
     border: 1px solid var(--border-hairline);
   }
-  .mail-add-form { @apply max-w-[36rem] gap-4; }
+  .mail-add-form { @apply max-w-[38rem] gap-4; }
   .mail-fieldset {
     @apply grid min-w-0 gap-3 rounded-lg p-3.5;
     border: 1px solid var(--border-hairline);
   }
   .mail-fieldset > legend { @apply px-1 text-sm font-semibold; color: var(--text-primary); }
+  .mail-provider-grid {
+    @apply grid gap-2 sm:grid-cols-2;
+  }
+  .mail-provider-option {
+    @apply flex cursor-pointer items-start gap-2.5 rounded-md px-3 py-2.5 text-sm;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+  .mail-provider-option:has(input:checked) {
+    border-color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 8%, var(--bg-canvas));
+  }
+  .mail-provider-option:has(input:focus-visible) {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+  .mail-provider-option[data-disabled="true"] {
+    @apply cursor-not-allowed opacity-65;
+    background: var(--bg-subtle);
+  }
+  .mail-provider-option input { @apply mt-0.5 shrink-0; }
+  .mail-provider-option-body { @apply grid min-w-0 gap-0.5; }
+  .mail-provider-option-title { @apply flex flex-wrap items-center gap-1.5 font-medium; }
+  .mail-provider-option-meta { @apply text-xs; color: var(--text-secondary); }
+  .mail-provider-badge {
+    @apply rounded px-1.5 py-0.5 text-[0.7rem] font-medium;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-secondary);
+  }
+  .mail-provider-guide {
+    @apply flex items-start gap-2 rounded-md px-3 py-2.5 text-xs leading-relaxed;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-primary);
+  }
+  .mail-provider-guide svg { @apply mt-0.5 shrink-0; color: var(--text-secondary); }
+  .mail-provider-guide-body { @apply grid gap-1; }
   .mail-host-port { @apply grid gap-3 sm:grid-cols-[minmax(0,1fr)_7.5rem]; }
   .mail-security-group { @apply grid min-w-0 gap-2; }
   .mail-security-group > legend { @apply mb-1 text-sm font-medium; color: var(--text-secondary); }
@@ -123,7 +162,15 @@
     border: 1px solid var(--border-hairline);
   }
   .mail-advanced-disclosure > summary { @apply cursor-pointer text-sm font-medium; color: var(--text-secondary); }
-  .mail-advanced-body { @apply mt-2.5 grid gap-2.5; }
+  .mail-advanced-body { @apply mt-2.5 grid gap-3; }
+  .mail-advanced-section {
+    @apply grid gap-2 pt-2.5;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+  .mail-advanced-section:first-child {
+    @apply pt-0;
+    border-block-start: none;
+  }
   .mail-security-warning {
     @apply flex items-start gap-2 rounded-md p-2.5 text-xs leading-relaxed;
     background: color-mix(in oklab, var(--status-warn) 14%, var(--bg-canvas));
@@ -131,6 +178,23 @@
     color: var(--text-primary);
   }
   .mail-security-warning svg { @apply mt-0.5 shrink-0; color: var(--status-warn); }
+  .mail-cert-field { @apply grid gap-1.5; }
+  .mail-cert-textarea {
+    @apply w-full rounded-md p-2 font-mono text-xs leading-snug;
+    min-block-size: 7rem;
+    resize: vertical;
+    background: var(--bg-canvas);
+    border: 1px solid var(--text-muted);
+    color: var(--text-primary);
+  }
+  .mail-cert-actions { @apply flex flex-wrap items-center gap-2; }
+  .mail-cert-file-input {
+    @apply text-xs;
+    color: var(--text-secondary);
+  }
+  .mail-cert-fingerprint {
+    @apply break-all font-mono text-xs;
+  }
   .mail-color-controls { @apply flex flex-wrap items-center gap-2.5; }
   .mail-color-input {
     @apply h-9 w-12 cursor-pointer rounded-md p-0.5;
