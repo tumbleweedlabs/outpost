@@ -1,0 +1,215 @@
+package mail
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+
+	"github.com/tumbleweedlabs/outpost/internal/outbound"
+)
+
+const (
+	// SecurityTLS uses implicit TLS (typically port 993 for IMAP, 465 for SMTP).
+	SecurityTLS = "tls"
+	// SecurityStartTLS upgrades a plain TCP socket using STARTTLS before auth.
+	SecurityStartTLS = "starttls"
+	// SecurityLocalBridge opens an unencrypted TCP socket strictly to loopback.
+	SecurityLocalBridge = "local_bridge"
+
+	defaultIMAPTestTimeout = 15 * time.Second
+)
+
+var (
+	// ErrMailAuthFailed indicates the IMAP server rejected the supplied credentials.
+	ErrMailAuthFailed = errors.New("Sign-in failed. Check your username and password or app password.")
+	// ErrMailDestinationBlocked indicates the outbound policy or Local bridge loopback rule refused the host.
+	ErrMailDestinationBlocked = errors.New("The mail server address is blocked by the Instance outbound policy.")
+	// ErrMailConnectionFailed indicates a TCP, TLS, STARTTLS, or protocol failure.
+	ErrMailConnectionFailed = errors.New("Could not connect to the IMAP server.")
+	// ErrInvalidAccount indicates invalid Mail Account input fields.
+	ErrInvalidAccount = errors.New("Invalid Mail Account settings.")
+)
+
+// IMAPConnectConfig specifies how to dial and authenticate to an IMAP server.
+type IMAPConnectConfig struct {
+	Host     string
+	Port     int
+	Security string
+	Username string
+	Password string
+}
+
+// IMAPTestResult summarizes a successful live IMAP connection test.
+type IMAPTestResult struct {
+	OK           bool     `json:"ok"`
+	Mailboxes    int      `json:"mailboxes"`
+	Capabilities []string `json:"capabilities"`
+}
+
+// DialIMAP opens a verified TLS, STARTTLS, or loopback-only Local bridge IMAP
+// connection through the Instance outbound policy and returns the client along
+// with the underlying net.Conn.
+func (s *Service) DialIMAP(ctx context.Context, cfg IMAPConnectConfig) (*imapclient.Client, net.Conn, error) {
+	host, port, err := validateEndpoint(cfg.Host, cfg.Port, cfg.Security)
+	if err != nil {
+		return nil, nil, err
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+
+	switch cfg.Security {
+	case SecurityTLS:
+		conn, err := s.DialTLSContext(ctx, "tcp", addr, nil)
+		if err != nil {
+			return nil, nil, classifyDialError(err, false)
+		}
+		client := imapclient.New(conn, nil)
+		if err := waitGreetingWithContext(ctx, conn, client); err != nil {
+			_ = client.Close()
+			return nil, nil, classifyDialError(err, false)
+		}
+		return client, conn, nil
+
+	case SecurityStartTLS:
+		policy, err := s.OutboundPolicy(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrMailConnectionFailed, err)
+		}
+		conn, err := policy.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, nil, classifyDialError(err, false)
+		}
+		done := cancelConnOnDone(ctx, conn)
+		client, err := imapclient.NewStartTLS(conn, &imapclient.Options{
+			TLSConfig: policy.TLSConfig(host, nil),
+		})
+		done()
+		if err != nil {
+			_ = conn.Close()
+			return nil, nil, classifyDialError(err, false)
+		}
+		return client, conn, nil
+
+	case SecurityLocalBridge:
+		conn, err := s.DialLocalBridge(ctx, "tcp", addr)
+		if err != nil {
+			return nil, nil, classifyDialError(err, true)
+		}
+		client := imapclient.New(conn, nil)
+		if err := waitGreetingWithContext(ctx, conn, client); err != nil {
+			_ = client.Close()
+			return nil, nil, classifyDialError(err, true)
+		}
+		return client, conn, nil
+
+	default:
+		return nil, nil, fmt.Errorf("%w: choose TLS, STARTTLS, or Local bridge", ErrInvalidAccount)
+	}
+}
+
+// TestIMAPConnection connects to an IMAP server, signs in with the supplied
+// credentials, lists mailboxes, and logs out without persisting anything.
+func (s *Service) TestIMAPConnection(ctx context.Context, cfg IMAPConnectConfig) (IMAPTestResult, error) {
+	username := strings.TrimSpace(cfg.Username)
+	if username == "" || cfg.Password == "" {
+		return IMAPTestResult{}, fmt.Errorf("%w: enter the IMAP username and password", ErrInvalidAccount)
+	}
+	if _, _, err := validateEndpoint(cfg.Host, cfg.Port, cfg.Security); err != nil {
+		return IMAPTestResult{}, err
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, defaultIMAPTestTimeout)
+	defer cancel()
+
+	client, conn, err := s.DialIMAP(testCtx, cfg)
+	if err != nil {
+		return IMAPTestResult{}, err
+	}
+	defer func() { _ = client.Close() }()
+
+	if deadline, ok := testCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	stopWatch := cancelConnOnDone(testCtx, conn)
+	defer stopWatch()
+
+	if err := client.Login(username, cfg.Password).Wait(); err != nil {
+		var imapErr *imap.Error
+		if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeNo {
+			return IMAPTestResult{}, ErrMailAuthFailed
+		}
+		return IMAPTestResult{}, classifyDialError(err, cfg.Security == SecurityLocalBridge)
+	}
+
+	mailboxes, err := client.List("", "*", nil).Collect()
+	if err != nil {
+		return IMAPTestResult{}, fmt.Errorf("%w: could not list mailboxes", ErrMailConnectionFailed)
+	}
+
+	capSet := client.Caps()
+	caps := make([]string, 0, len(capSet))
+	for c := range capSet {
+		caps = append(caps, string(c))
+	}
+	slices.Sort(caps)
+
+	_ = client.Logout().Wait()
+
+	return IMAPTestResult{
+		OK:           true,
+		Mailboxes:    len(mailboxes),
+		Capabilities: caps,
+	}, nil
+}
+
+func waitGreetingWithContext(ctx context.Context, conn net.Conn, client *imapclient.Client) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	}
+	stopWatch := cancelConnOnDone(ctx, conn)
+	defer stopWatch()
+	return client.WaitGreeting()
+}
+
+func cancelConnOnDone(ctx context.Context, conn net.Conn) func() {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
+}
+
+func classifyDialError(err error, localBridge bool) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, outbound.ErrDestination) {
+		if localBridge {
+			return fmt.Errorf("%w: Local bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)", ErrMailDestinationBlocked)
+		}
+		return ErrMailDestinationBlocked
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var certInvalid x509.CertificateInvalidError
+	if errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &certInvalid) {
+		return fmt.Errorf("%w: TLS certificate verification failed", ErrMailConnectionFailed)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: connection timed out", ErrMailConnectionFailed)
+	}
+	return fmt.Errorf("%w: check the server host, port, and security mode", ErrMailConnectionFailed)
+}
