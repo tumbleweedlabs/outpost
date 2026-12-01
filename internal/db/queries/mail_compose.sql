@@ -78,7 +78,7 @@ LIMIT 1;
 -- name: ListMailOutbox :many
 SELECT *
 FROM mail_outbox
-WHERE workspace_id = sqlc.arg(workspace_id)
+WHERE workspace_id = sqlc.arg(workspace_id) AND status <> 'sent'
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -140,3 +140,27 @@ SELECT EXISTS (
       AND m.message_id_header = sqlc.arg(message_id_header)
       AND NOT (m.uidvalidity = sqlc.arg(uidvalidity) AND m.uid = sqlc.arg(uid))
 ) AS found;
+
+-- name: SendMailOutboxNow :one
+UPDATE mail_outbox
+SET deliver_at = sqlc.arg(now),
+    version = version + 1,
+    updated_at = sqlc.arg(now)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'queued' AND deliver_at > sqlc.arg(now)
+RETURNING *;
+
+-- name: RequeueFailedMailOutbox :one
+UPDATE mail_outbox
+SET status = 'queued',
+    last_error = '',
+    deliver_at = sqlc.arg(now),
+    version = version + 1,
+    updated_at = sqlc.arg(now)
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id) AND status = 'failed' AND smtp_accepted_at = ''
+RETURNING *;
+
+-- name: DeleteUnsentMailOutbox :one
+DELETE FROM mail_outbox
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+  AND status IN ('queued', 'failed') AND smtp_accepted_at = ''
+RETURNING *;

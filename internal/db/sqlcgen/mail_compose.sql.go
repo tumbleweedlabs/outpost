@@ -165,6 +165,46 @@ func (q *Queries) DeleteMailDraft(ctx context.Context, arg DeleteMailDraftParams
 	return result.RowsAffected()
 }
 
+const deleteUnsentMailOutbox = `-- name: DeleteUnsentMailOutbox :one
+DELETE FROM mail_outbox
+WHERE workspace_id = ?1 AND id = ?2
+  AND status IN ('queued', 'failed') AND smtp_accepted_at = ''
+RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at
+`
+
+type DeleteUnsentMailOutboxParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+func (q *Queries) DeleteUnsentMailOutbox(ctx context.Context, arg DeleteUnsentMailOutboxParams) (MailOutbox, error) {
+	row := q.db.QueryRowContext(ctx, deleteUnsentMailOutbox, arg.WorkspaceID, arg.ID)
+	var i MailOutbox
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.DraftID,
+		&i.IdempotencyKey,
+		&i.MessageIDHeader,
+		&i.Subject,
+		&i.EnvelopeFrom,
+		&i.RecipientsJson,
+		&i.RawMessage,
+		&i.DraftJson,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.DeliverAt,
+		&i.SmtpAcceptedAt,
+		&i.SentCopyState,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getLatestMailOutboxForDraft = `-- name: GetLatestMailOutboxForDraft :one
 SELECT id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at
 FROM mail_outbox
@@ -371,7 +411,7 @@ func (q *Queries) ListMailDrafts(ctx context.Context, arg ListMailDraftsParams) 
 const listMailOutbox = `-- name: ListMailOutbox :many
 SELECT id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at
 FROM mail_outbox
-WHERE workspace_id = ?1
+WHERE workspace_id = ?1 AND status <> 'sent'
 ORDER BY created_at DESC, id DESC
 LIMIT ?2
 `
@@ -577,6 +617,94 @@ func (q *Queries) MarkMailOutboxSent(ctx context.Context, arg MarkMailOutboxSent
 		arg.ID,
 	)
 	return err
+}
+
+const requeueFailedMailOutbox = `-- name: RequeueFailedMailOutbox :one
+UPDATE mail_outbox
+SET status = 'queued',
+    last_error = '',
+    deliver_at = ?1,
+    version = version + 1,
+    updated_at = ?1
+WHERE workspace_id = ?2 AND id = ?3 AND status = 'failed' AND smtp_accepted_at = ''
+RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at
+`
+
+type RequeueFailedMailOutboxParams struct {
+	Now         string `json:"now"`
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+func (q *Queries) RequeueFailedMailOutbox(ctx context.Context, arg RequeueFailedMailOutboxParams) (MailOutbox, error) {
+	row := q.db.QueryRowContext(ctx, requeueFailedMailOutbox, arg.Now, arg.WorkspaceID, arg.ID)
+	var i MailOutbox
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.DraftID,
+		&i.IdempotencyKey,
+		&i.MessageIDHeader,
+		&i.Subject,
+		&i.EnvelopeFrom,
+		&i.RecipientsJson,
+		&i.RawMessage,
+		&i.DraftJson,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.DeliverAt,
+		&i.SmtpAcceptedAt,
+		&i.SentCopyState,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const sendMailOutboxNow = `-- name: SendMailOutboxNow :one
+UPDATE mail_outbox
+SET deliver_at = ?1,
+    version = version + 1,
+    updated_at = ?1
+WHERE workspace_id = ?2 AND id = ?3 AND status = 'queued' AND deliver_at > ?1
+RETURNING id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header, subject, envelope_from, recipients_json, raw_message, draft_json, status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state, version, created_at, updated_at
+`
+
+type SendMailOutboxNowParams struct {
+	Now         string `json:"now"`
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+}
+
+func (q *Queries) SendMailOutboxNow(ctx context.Context, arg SendMailOutboxNowParams) (MailOutbox, error) {
+	row := q.db.QueryRowContext(ctx, sendMailOutboxNow, arg.Now, arg.WorkspaceID, arg.ID)
+	var i MailOutbox
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.MailAccountID,
+		&i.DraftID,
+		&i.IdempotencyKey,
+		&i.MessageIDHeader,
+		&i.Subject,
+		&i.EnvelopeFrom,
+		&i.RecipientsJson,
+		&i.RawMessage,
+		&i.DraftJson,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.DeliverAt,
+		&i.SmtpAcceptedAt,
+		&i.SentCopyState,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const sentFolderHasMessageID = `-- name: SentFolderHasMessageID :one

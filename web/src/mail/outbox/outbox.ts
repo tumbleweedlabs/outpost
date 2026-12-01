@@ -1,50 +1,45 @@
 import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '../../api/client';
+import { checkResponse, requireData } from '../../api/result';
 import type { components } from '../../api/schema';
 import { fieldsFromDraft, type MailDraft } from '../compose/drafts';
 import { openCompose } from '../compose/store';
 
 export type OutboxEntry = components['schemas']['MailOutboxResource'];
 
+// Under ['mail', userID], so the mail change stream refreshes it as entries
+// are held, retried, sent or fail.
 export const outboxKey = (userID: string) => ['mail', userID, 'outbox'] as const;
 
-// Placeholder rows while the endpoints are built.
-const placeholder: OutboxEntry[] = [
-  {
-    id: 'obx_placeholder1', account_id: 'mac_x', draft_id: 'drf_x', message_id: 'x@example.test',
-    subject: 'Quarterly numbers', recipients: ['bob@example.test', 'carol@example.test'],
-    status: 'failed', attempts: 1, last_error: 'The mail server refused the message: 550 no such user',
-    deliver_at: new Date().toISOString(), sent_copy: 'pending', etag: '"x"',
-    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-  },
-  {
-    id: 'obx_placeholder2', account_id: 'mac_x', draft_id: 'drf_y', message_id: 'y@example.test',
-    subject: 'Lunch on Friday?', recipients: ['dana@example.test'],
-    status: 'queued', attempts: 2, last_error: 'The mail server is busy: 451 try again later',
-    deliver_at: new Date().toISOString(), sent_copy: 'pending', etag: '"y"',
-    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-  },
-];
-
 // The messages still waiting to leave: held for Undo, retrying, or failed.
+// Sent ones drop off the list.
 export function useOutbox(userID: string) {
   return useQuery({
     queryKey: outboxKey(userID),
-    queryFn: async () => placeholder,
+    queryFn: async () => requireData(await apiClient.GET('/api/v1/mail/outbox')).items ?? [],
   });
 }
 
-// Placeholder actions until the Outbox endpoints exist.
+// undoSend takes a message back before the mail server has it and returns
+// the draft it was sent from. A 409 means it is already on its way.
 export async function undoSend(id: string): Promise<MailDraft> {
-  throw new Error(`Undo for ${id} is not wired yet.`);
+  return requireData(await apiClient.POST('/api/v1/mail/outbox/{id}/undo', { params: { path: { id } } }));
 }
+
+// sendNow skips the rest of the Undo delay or the wait before the next retry.
 export async function sendNow(id: string): Promise<OutboxEntry> {
-  throw new Error(`Send now for ${id} is not wired yet.`);
+  return requireData(await apiClient.POST('/api/v1/mail/outbox/{id}/send-now', { params: { path: { id } } }));
 }
-export async function retrySend(id: string): Promise<OutboxEntry> {
-  throw new Error(`Retry for ${id} is not wired yet.`);
-}
+
+// retrySend hands a failed message to the mail server again.
+export const retrySend = sendNow;
+
+// discardOutboxEntry drops a message the mail server does not have. One that
+// is already gone counts as discarded.
 export async function discardOutboxEntry(id: string): Promise<void> {
-  throw new Error(`Discard for ${id} is not wired yet.`);
+  const result = await apiClient.DELETE('/api/v1/mail/outbox/{id}', { params: { path: { id } } });
+  if (result.response.status === 404) return;
+  checkResponse(result);
 }
 
 // undoAndReopen pulls a message back out of the Outbox and opens it in the
