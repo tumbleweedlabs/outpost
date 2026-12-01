@@ -214,6 +214,34 @@ func newControlHandler(srv *fakemail.Server) http.Handler {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"uid": uint32(uid)})
 	})
+	mux.HandleFunc("GET /messages", func(w http.ResponseWriter, r *http.Request) {
+		username := strings.TrimSpace(r.URL.Query().Get("username"))
+		mailbox := strings.TrimSpace(r.URL.Query().Get("mailbox"))
+		if mailbox == "" {
+			mailbox = "INBOX"
+		}
+		uidStr := strings.TrimSpace(r.URL.Query().Get("uid"))
+		uidNum, err := strconv.ParseUint(uidStr, 10, 32)
+		if err != nil || uidNum == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "valid uid query parameter is required"})
+			return
+		}
+		acct := srv.Account(username)
+		if acct == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "account not found"})
+			return
+		}
+		flags, err := acct.MessageFlags(mailbox, imap.UID(uidNum))
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		flagStrs := make([]string, 0, len(flags))
+		for _, f := range flags {
+			flagStrs = append(flagStrs, string(f))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"uid": uint32(uidNum), "flags": flagStrs})
+	})
 	return mux
 }
 
