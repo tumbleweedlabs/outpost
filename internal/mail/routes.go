@@ -341,6 +341,8 @@ func RegisterRoutes(deps RouteDeps) {
 	registerDriveSaveRoutes(deps)
 	registerConversationRoutes(deps)
 	registerSearchRoutes(deps)
+	registerRecipientRoutes(deps)
+	registerSearchRemoteRoutes(deps)
 }
 
 func requireMailService(ctx context.Context, deps RouteDeps) (*Service, *authctx.Principal, error) {

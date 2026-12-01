@@ -33,16 +33,18 @@ import {
   type MailMessageSummary,
 } from './api';
 import { ConversationReader } from './conversation-reader';
-import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailFolderTree, folderLabel } from './folder-tree';
 import { MailAttachments } from './attachments';
 import { MailHTMLBody } from './html-body';
+import { MailPeople, MailPerson } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import { MailSearchBox, MailSearchResults, useMailSearch, type MailSearchLink } from './search';
 import { MailLayoutPicker, useMailLayout } from './reading-layout';
 import { OutboxNavItem } from './outbox/outbox-nav';
 import { OutboxView } from './outbox/outbox-view';
 import { isStackedViewport, MailReadingSplit } from './reading-split';
+import { InlineReply, ReplyActions } from './compose/reply';
 import {
   allInboxesUnread as countAllInboxesUnread,
   defaultMailSelection,
@@ -136,6 +138,17 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
   const prefsSettled = prefsQuery.isSuccess || prefsQuery.isError;
   const foldersSettled = foldersQuery.isSuccess || foldersQuery.isError;
   const selection = pickedSelection ?? defaultMailSelection(accounts, folders);
+  // The default view can change by itself, as when a single account's Inbox
+  // appears after its first sync. Keep what the User is reading open across
+  // that switch, so the reader and a reply being written there stay put.
+  const defaultViewKey = pickedSelection ? null : `${selection.kind}:${selection.id}`;
+  const [shownDefaultView, setShownDefaultView] = useState(defaultViewKey);
+  if (defaultViewKey !== shownDefaultView) {
+    setShownDefaultView(defaultViewKey);
+    if (shownDefaultView !== null && defaultViewKey !== null && selectedMessageID !== null) {
+      setPinnedMessageID(selectedMessageID);
+    }
+  }
   const grouping = prefsQuery.data?.mail_conversation_grouping ?? true;
 
   // Auto-trigger initial sync once for newly connected pending accounts when opening Mail.
@@ -579,6 +592,11 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         <span>Back to list</span>
                       </button>
                       <div className="mail-reader-actions" aria-label="Message actions">
+                        <ReplyActions
+                          userID={userID}
+                          threadID={selectedSummary.id}
+                          messages={activeMessage ? [activeMessage] : []}
+                        />
                         <button
                           type="button"
                           className="secondary-button mail-toolbar-btn"
@@ -608,6 +626,8 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                         </button>
                       </div>
                     </header>
+
+                    <InlineReply userID={userID} threadID={selectedSummary.id} />
 
                     {activeMessageQuery.isPending ? (
                       <div className="mail-reader-empty" role="status">
@@ -639,19 +659,33 @@ export function MailPage({ userID, query: filter, onQueryChange: setFilter, open
                             </span>
                             <div className="mail-sender-details">
                               <div className="mail-sender-line">
-                                <strong>{formatAddressDisplay(activeMessage.from)}</strong>
-                                {activeMessage.from?.address && (
-                                  <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
+                                {(activeMessage.from_list?.length ?? 0) > 1 ? (
+                                  <MailPeople userID={userID} label="From" people={activeMessage.from_list} />
+                                ) : (
+                                  <>
+                                    <strong>
+                                      <MailPerson userID={userID} person={activeMessage.from ?? {}}>
+                                        {formatAddressDisplay(activeMessage.from)}
+                                      </MailPerson>
+                                    </strong>
+                                    {activeMessage.from?.address && (
+                                      <span className="mail-sender-address">&lt;{activeMessage.from.address}&gt;</span>
+                                    )}
+                                  </>
                                 )}
                               </div>
                               <div className="mail-recipient-line">
-                                {(activeMessage.to?.length ?? 0) > 0 && (
-                                  <span>To {formatAddressList(activeMessage.to)}</span>
-                                )}
+                                <MailPeople userID={userID} label="To" people={activeMessage.to} />
                                 {(activeMessage.cc?.length ?? 0) > 0 && (
                                   <>
                                     <span aria-hidden="true">·</span>
-                                    <span>Cc {formatAddressList(activeMessage.cc)}</span>
+                                    <MailPeople userID={userID} label="Cc" people={activeMessage.cc} />
+                                  </>
+                                )}
+                                {(activeMessage.bcc?.length ?? 0) > 0 && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <MailPeople userID={userID} label="Bcc" people={activeMessage.bcc} />
                                   </>
                                 )}
                                 <span aria-hidden="true">·</span>
