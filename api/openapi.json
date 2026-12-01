@@ -2757,6 +2757,10 @@
           "drive_write": {
             "type": "boolean"
           },
+          "mail": {
+            "description": "True when Email, including Email search, is available.",
+            "type": "boolean"
+          },
           "previews": {
             "type": "boolean"
           },
@@ -2781,7 +2785,8 @@
           "previews",
           "share_links",
           "soft_quota",
-          "calendar_subscriptions"
+          "calendar_subscriptions",
+          "mail"
         ],
         "type": "object"
       },
@@ -2796,6 +2801,46 @@
         },
         "required": [
           "events"
+        ],
+        "type": "object"
+      },
+      "FieldChange": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "enum": [
+              "summary",
+              "start",
+              "end",
+              "timezone",
+              "location",
+              "url",
+              "description",
+              "availability",
+              "recurrence",
+              "attendees",
+              "alarms",
+              "other"
+            ],
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "local": {
+            "description": "The local value. Empty when the local edit does not have it.",
+            "type": "string"
+          },
+          "remote": {
+            "description": "The provider's value. Empty when the provider copy does not have it or was deleted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "remote",
+          "local"
         ],
         "type": "object"
       },
@@ -3793,6 +3838,10 @@
           "imap_username": {
             "type": "string"
           },
+          "include_in_all_inboxes": {
+            "description": "True when this account's Inbox shows in the All Inboxes view. Other unified views always include every account.",
+            "type": "boolean"
+          },
           "last_error": {
             "description": "Most recent sync or sign-in error, if any.",
             "type": "string"
@@ -3895,6 +3944,7 @@
           "has_smtp",
           "saves_sent_mail",
           "local_copy_window",
+          "include_in_all_inboxes",
           "has_pinned_cert",
           "state",
           "created_at",
@@ -4469,6 +4519,207 @@
         ],
         "type": "object"
       },
+      "MailInvitation": {
+        "additionalProperties": false,
+        "properties": {
+          "all_day": {
+            "type": "boolean"
+          },
+          "can_apply": {
+            "description": "The update, cancellation or reply can be applied to the saved copy.",
+            "type": "boolean"
+          },
+          "can_reply": {
+            "type": "boolean"
+          },
+          "changes": {
+            "description": "For an update: what differs from the saved copy (remote is this message, local the saved copy).",
+            "items": {
+              "$ref": "#/components/schemas/FieldChange"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "clashes": {
+            "items": {
+              "$ref": "#/components/schemas/MailInvitationClash"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "end": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "request",
+              "cancel",
+              "reply"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "description": "The message is about one occurrence of a recurring event.",
+            "type": "boolean"
+          },
+          "organizer": {
+            "$ref": "#/components/schemas/MailInvitationParty"
+          },
+          "recurrence_summary": {
+            "type": "string"
+          },
+          "replier": {
+            "$ref": "#/components/schemas/MailInvitationParty",
+            "description": "For a reply: the attendee who answered."
+          },
+          "reply_blocked_reason": {
+            "type": "string"
+          },
+          "saved": {
+            "$ref": "#/components/schemas/MailInvitationSaved"
+          },
+          "start": {
+            "description": "UTC RFC 3339 instant, or a date for an all-day event.",
+            "type": "string"
+          },
+          "state": {
+            "description": "How this message compares with the saved copy. new: nothing saved yet.",
+            "enum": [
+              "new",
+              "newer",
+              "current",
+              "outdated"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "description": "The receiving account's answer, from the saved copy when there is one. Empty when the account is not invited.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action",
+              ""
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "trusted": {
+            "description": "The message comes from the organizer (or, for a reply, from the attendee who answered).",
+            "type": "boolean"
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "uid",
+          "summary",
+          "start",
+          "end",
+          "all_day",
+          "occurrence",
+          "organizer",
+          "trusted",
+          "status",
+          "state",
+          "changes",
+          "clashes",
+          "can_reply",
+          "can_apply"
+        ],
+        "type": "object"
+      },
+      "MailInvitationClash": {
+        "additionalProperties": false,
+        "properties": {
+          "all_day": {
+            "type": "boolean"
+          },
+          "end": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "start",
+          "end",
+          "all_day"
+        ],
+        "type": "object"
+      },
+      "MailInvitationOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "invitation": {
+            "$ref": "#/components/schemas/MailInvitation",
+            "description": "Absent when the message has no invitation Outpost can read."
+          }
+        },
+        "type": "object"
+      },
+      "MailInvitationParty": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "description": "An attendee's answer. Set on the attendee who sent a reply.",
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined",
+              "needs_action"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object"
+      },
+      "MailInvitationSaved": {
+        "additionalProperties": false,
+        "properties": {
+          "calendar_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "synced": {
+            "description": "The copy is on a synced Calendar, so the provider sends answers and applies updates.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "event_id",
+          "calendar_id",
+          "synced"
+        ],
+        "type": "object"
+      },
       "MailMessageDetail": {
         "additionalProperties": false,
         "properties": {
@@ -4965,6 +5216,153 @@
           "id",
           "address",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "MailSearchHit": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "excerpt": {
+            "$ref": "#/components/schemas/HighlightedText",
+            "description": "Matching text from the body, sender, recipients or attachment names."
+          },
+          "folder_id": {
+            "type": "string"
+          },
+          "folder_name": {
+            "description": "Display name of the folder that holds the message.",
+            "type": "string"
+          },
+          "folder_role": {
+            "description": "Role of that folder, such as inbox, trash or spam, or empty.",
+            "type": "string"
+          },
+          "from": {
+            "$ref": "#/components/schemas/MailAddress"
+          },
+          "has_attachments": {
+            "type": "boolean"
+          },
+          "has_html": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_answered": {
+            "type": "boolean"
+          },
+          "is_draft": {
+            "type": "boolean"
+          },
+          "is_flagged": {
+            "type": "boolean"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "received_at": {
+            "type": "string"
+          },
+          "sent_at": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "subject_highlight": {
+            "$ref": "#/components/schemas/HighlightedText"
+          },
+          "thread_id": {
+            "description": "Conversation (thr_...) the message belongs to.",
+            "type": "string"
+          },
+          "to": {
+            "items": {
+              "$ref": "#/components/schemas/MailAddress"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "uid": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folder_name",
+          "folder_role",
+          "subject_highlight",
+          "id",
+          "account_id",
+          "folder_id",
+          "thread_id",
+          "uid",
+          "subject",
+          "to",
+          "snippet",
+          "received_at",
+          "is_read",
+          "is_flagged",
+          "is_answered",
+          "is_draft",
+          "has_attachments",
+          "has_html",
+          "size_bytes",
+          "etag"
+        ],
+        "type": "object"
+      },
+      "MailSearchResults": {
+        "additionalProperties": false,
+        "properties": {
+          "has_more": {
+            "description": "True when additional items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "Items in this page.",
+            "items": {
+              "$ref": "#/components/schemas/MailSearchHit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "next_cursor": {
+            "description": "Opaque cursor for fetching the next page, or null when no more items exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_count": {
+            "description": "Total matching messages in the authenticated Workspace.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_count",
+          "items",
+          "next_cursor",
+          "has_more"
         ],
         "type": "object"
       },
@@ -7911,6 +8309,28 @@
         ],
         "type": "object"
       },
+      "RespondToMailInvitationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "calendar_id": {
+            "description": "The local Calendar to save a new invitation in. Remembered for next time.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "accepted",
+              "tentative",
+              "declined"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "RestoreResult": {
         "additionalProperties": false,
         "properties": {
@@ -8267,6 +8687,33 @@
         },
         "required": [
           "content"
+        ],
+        "type": "object"
+      },
+      "SaveToDriveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_id": {
+            "description": "Drive folder to save into. Omit for the top of Drive.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SaveToDriveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "The saved files, in the order of the message's attachments list.",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -10381,6 +10828,10 @@
             "pattern": "^#[0-9a-fA-F]{6}$",
             "type": "string"
           },
+          "include_in_all_inboxes": {
+            "description": "Whether this account's Inbox shows in the All Inboxes view.",
+            "type": "boolean"
+          },
           "local_copy_window": {
             "description": "How far back to keep full messages: 30d, 90d, 1y or all. Widening it downloads the newly covered messages.",
             "enum": [
@@ -10777,6 +11228,14 @@
             "maxItems": 5,
             "type": "array"
           },
+          "mail": {
+            "description": "Email matches in relevance order. Trash and Spam are left out unless the query names them.",
+            "items": {
+              "$ref": "#/components/schemas/MailSearchHit"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
           "notes": {
             "description": "Registered Note matches in relevance order.",
             "items": {
@@ -10790,6 +11249,7 @@
           "calendar",
           "contacts",
           "drive",
+          "mail",
           "notes"
         ],
         "type": "object"
@@ -16954,7 +17414,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Answer an invitation as the synced Calendar's account, for the whole series",
+        "summary": "Answer an invitation as the synced Calendar's account, or by email for one received by email, for the whole series",
         "tags": [
           "Calendar"
         ]
@@ -26474,6 +26934,8 @@
               "enum": [
                 "all_inboxes",
                 "flagged",
+                "drafts",
+                "sent",
                 "all_mail"
               ],
               "type": "string"
@@ -27946,6 +28408,8 @@
               "enum": [
                 "all_inboxes",
                 "flagged",
+                "drafts",
+                "sent",
                 "all_mail"
               ],
               "type": "string"
@@ -28563,6 +29027,174 @@
         ]
       }
     },
+    "/api/v1/mail/messages/{id}/attachments/save-to-drive": {
+      "post": {
+        "description": "The decoded bytes are copied from the mail cache into the Workspace's Drive, through the same staging, indexing and change feed as an upload. A name already in the folder is kept, and the saved file gets a numbered name such as \"report (1).pdf\". File names lose any folder and characters Drive refuses. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Returns 404 when the folder is not a folder of this Workspace. With an Idempotency-Key, a retry within 24 hours answers with the files the first request saved instead of saving them again. Names that would collide within the message are numbered the same way as Download all. A retry after a failure part way through saves only the attachments the first request did not.",
+        "operationId": "saveMailMessageAttachmentsToDrive",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Message identifier (msg_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key kept for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key kept for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveToDriveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveToDriveResult"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Save every attachment of a mail message to Drive",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/messages/{id}/html": {
       "get": {
         "description": "Returns the message's HTML body as a complete, sanitized document for a sandboxed iframe's srcdoc. Remote images, stylesheets and media are removed and counted in blocked_remote_count; cid: references point at getMailMessageInlineImage. With load_remote=true, or when the sender is on the allowed senders, remote images point at signed getMailRemoteImage URLs instead (or at the sender when the Admin has switched the proxy off). Returns 404 when the message has no HTML part.",
@@ -29061,6 +29693,385 @@
         ]
       }
     },
+    "/api/v1/mail/messages/{id}/invitation": {
+      "get": {
+        "operationId": "getMailInvitation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailInvitationOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Read the calendar invitation in a message",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/invitation/apply": {
+      "post": {
+        "operationId": "applyMailInvitation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailInvitationOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Apply an invitation update, cancellation or reply to the saved event",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/messages/{id}/invitation/response": {
+      "post": {
+        "description": "Records the answer on the event. When a synced Calendar has the event and its account is invited, the provider tells the organizer. Otherwise the event is saved in calendar_id (or updated where it is already saved) and the reply is emailed to the organizer from the account that received the invitation.",
+        "operationId": "respondToMailInvitation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RespondToMailInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailInvitationOutputBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Answer the invitation in a message",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/messages/{id}/parts/{part_id}": {
       "get": {
         "description": "Streams the decoded bytes of one part the message's attachments list names by part_id. When the message body is not stored on the Instance (older than the account's local-copy window, or evicted from the cache), it is downloaded from the mail server first without marking the message read. The part is served as an attachment unless disposition=inline is asked for. Then its type comes from its bytes, as getMailMessagePartMetadata reports, under the Drive preview rules: images, PDF, audio and video with their own type, text, tables and HTML as text/plain, SVG inline only when loaded as an image (Sec-Fetch-Dest: image), and anything else as an application/octet-stream attachment. Without disposition=inline, types a browser could run, such as HTML and SVG, are served as application/octet-stream. With check=true it answers 204 once the part is ready, without sending it. Supports Range, If-Range, If-Match and If-None-Match.",
@@ -29531,6 +30542,185 @@
         ]
       }
     },
+    "/api/v1/mail/messages/{id}/parts/{part_id}/save-to-drive": {
+      "post": {
+        "description": "The decoded bytes are copied from the mail cache into the Workspace's Drive, through the same staging, indexing and change feed as an upload. A name already in the folder is kept, and the saved file gets a numbered name such as \"report (1).pdf\". File names lose any folder and characters Drive refuses. When the message body is not stored on the Instance it is downloaded first, without marking the message read. Returns 404 when the folder is not a folder of this Workspace. With an Idempotency-Key, a retry within 24 hours answers with the files the first request saved instead of saving them again.",
+        "operationId": "saveMailMessagePartToDrive",
+        "parameters": [
+          {
+            "description": "Mail Message identifier (msg_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Mail Message identifier (msg_...).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The part_id from the message's attachments list.",
+            "in": "path",
+            "name": "part_id",
+            "required": true,
+            "schema": {
+              "description": "The part_id from the message's attachments list.",
+              "pattern": "^[1-9][0-9]{0,4}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional UUID retry key kept for 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Optional UUID retry key kept for 24 hours.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveToDriveBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveToDriveResult"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Save one attachment of a mail message to Drive",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
     "/api/v1/mail/messages/{id}/source": {
       "get": {
         "operationId": "getMailMessageSource",
@@ -29824,13 +31014,145 @@
             "oauthBearer": []
           }
         ],
-        "summary": "List the Workspace's Outbox entries, newest first",
+        "summary": "List the Workspace's Outbox entries that have not been sent yet (held, retrying or failed), newest first",
         "tags": [
           "Mail"
         ]
       }
     },
     "/api/v1/mail/outbox/{id}": {
+      "delete": {
+        "operationId": "discardMailOutbox",
+        "parameters": [
+          {
+            "description": "Outbox entry identifier (obx_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Outbox entry identifier (obx_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Discard an Outbox entry the mail server does not have yet. No draft is kept. 409 once it is on its way",
+        "tags": [
+          "Mail"
+        ]
+      },
       "get": {
         "operationId": "getMailOutbox",
         "parameters": [
@@ -29983,6 +31305,317 @@
           }
         ],
         "summary": "Get one Outbox entry and its delivery state",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/outbox/{id}/send-now": {
+      "post": {
+        "operationId": "sendMailOutboxNow",
+        "parameters": [
+          {
+            "description": "Outbox entry identifier (obx_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Outbox entry identifier (obx_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailOutboxResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Send an Outbox entry now: skip the rest of its Undo delay or its wait before the next retry, or hand a failed entry to the mail server again. An entry already sending or sent is returned unchanged",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/outbox/{id}/undo": {
+      "post": {
+        "operationId": "undoMailOutbox",
+        "parameters": [
+          {
+            "description": "Outbox entry identifier (obx_...).",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Outbox entry identifier (obx_...).",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailDraftResource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Take back an Outbox entry the mail server does not have yet and turn it back into the draft it was sent from (Undo Send, Edit as draft). 409 once it is on its way",
         "tags": [
           "Mail"
         ]
@@ -30937,6 +32570,192 @@
           }
         ],
         "summary": "Stop always loading remote images from a sender",
+        "tags": [
+          "Mail"
+        ]
+      }
+    },
+    "/api/v1/mail/search": {
+      "get": {
+        "operationId": "searchMail",
+        "parameters": [
+          {
+            "description": "Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:.",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Search subjects, senders, recipients, attachment names and message text. Supports prefixes, quoted phrases, exclusions and the operators from:, to:, has:attachment, is:unread, is:read, is:flagged, account:, folder:, in:, before: and after:. Trash and Spam are searched only with in:trash, in:spam, in:anywhere or folder:.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone in which before: and after: dates are read.",
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "default": "UTC",
+              "description": "IANA time zone in which before: and after: dates are read.",
+              "maxLength": 128,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor from the previous page.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque cursor from the previous page.",
+              "maxLength": 512,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum results per page (default 25, max 100).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 25,
+              "description": "Maximum results per page (default 25, max 100).",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSearchResults"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "oauthBearer": []
+          }
+        ],
+        "summary": "Search synced mail in the authenticated Workspace",
         "tags": [
           "Mail"
         ]
@@ -37310,16 +39129,16 @@
     },
     "/api/v1/search": {
       "get": {
-        "description": "Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.",
+        "description": "Returns up to five relevance-ranked matches per available pillar with plain-text excerpts and highlight spans. Use a leading mail:, drive:, notes:, calendar:, or contacts: prefix to select a pillar. Paginate with the dedicated pillar search endpoint.",
         "operationId": "searchWorkspace",
         "parameters": [
           {
-            "description": "Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
+            "description": "Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
             "explode": false,
             "in": "query",
             "name": "q",
             "schema": {
-              "description": "Search query using each pillar's terms and filters. Start with drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
+              "description": "Search query using each pillar's terms and filters. Start with mail:, drive:, notes:, calendar:, or contacts: to search only that pillar, especially when using a pillar-specific filter.",
               "maxLength": 1024,
               "type": "string"
             }
@@ -37416,7 +39235,7 @@
             "oauthBearer": []
           }
         ],
-        "summary": "Search Drive, Notes, Calendar and Contacts in the authenticated Workspace",
+        "summary": "Search Email, Drive, Notes, Calendar and Contacts in the authenticated Workspace",
         "tags": [
           "Search"
         ]
