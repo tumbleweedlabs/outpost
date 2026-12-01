@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
+
+	"github.com/tumbleweedlabs/outpost/internal/mail/fakemail"
 )
 
 func TestOutpostFakeMailCLIAndControlAPI(t *testing.T) {
@@ -178,4 +181,37 @@ func fakeSpecialUse(t *testing.T, addr, user, pass, name string) []imap.MailboxA
 		t.Fatalf("LIST %q = %v, %v", name, rows, err)
 	}
 	return rows[0].Attrs
+}
+
+func TestOutpostFakeMailControlChangesPassword(t *testing.T) {
+	t.Parallel()
+	srv, err := fakemail.Start(fakemail.Options{})
+	if err != nil {
+		t.Fatalf("fakemail.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	if _, err := srv.AddAccount("alice@example.test", "old-pass"); err != nil {
+		t.Fatal(err)
+	}
+	control := httptest.NewServer(newControlHandler(srv))
+	t.Cleanup(control.Close)
+
+	post := func(body string) int {
+		t.Helper()
+		resp, err := http.Post(control.URL+"/accounts/password", "application/json", bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatalf("POST /accounts/password: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := post(`{"username":"alice@example.test","password":"new-pass"}`); got != http.StatusNoContent {
+		t.Fatalf("POST /accounts/password status = %d, want 204", got)
+	}
+	if got := srv.Account("alice@example.test").Password(); got != "new-pass" {
+		t.Fatalf("password after change = %q, want new-pass", got)
+	}
+	if got := post(`{"username":"nobody@example.test","password":"x"}`); got != http.StatusNotFound {
+		t.Fatalf("unknown account status = %d, want 404", got)
+	}
 }

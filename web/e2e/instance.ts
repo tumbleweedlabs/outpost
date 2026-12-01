@@ -30,6 +30,8 @@ export type FakeMailServer = {
   /** What the fake SMTP server accepted, oldest first. `data` is the raw message. */
   smtpMessages: () => Promise<{ username: string; from: string; to: string[]; data: string }[]>;
   addAccount: (username: string, password: string, mailboxes?: string[]) => Promise<void>;
+  /** Changes the password the account accepts, as a User changing it at the provider would. */
+  setPassword: (username: string, password: string) => Promise<void>;
   deliverMessage: (input: {
     username?: string;
     mailbox?: string;
@@ -244,6 +246,16 @@ export const test = base.extend<{
           });
           if (!response.ok) {
             throw new Error(`fakemail addAccount failed (${response.status}): ${await response.text()}`);
+          }
+        },
+        async setPassword(username, password) {
+          const response = await fetch(info.control_url + '/accounts/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          if (!response.ok) {
+            throw new Error(`fakemail setPassword failed (${response.status}): ${await response.text()}`);
           }
         },
         async deliverMessage(input) {
