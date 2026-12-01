@@ -83,8 +83,13 @@ export function useDraft(initial: DraftRef | undefined, initialFields: ComposeFi
     if (state.kind === 'conflict' && state.gone) {
       ref.current = null;
     } else if (ref.current) {
-      const theirs = await getDraft(ref.current.id);
-      ref.current = { id: theirs.id, etag: theirs.etag };
+      try {
+        const theirs = await getDraft(ref.current.id);
+        ref.current = { id: theirs.id, etag: theirs.etag };
+      } catch (error) {
+        if (error instanceof APIError && error.status === 404) ref.current = null;
+        else throw error;
+      }
     }
     savedFields.current = '';
     conflicted.current = false;

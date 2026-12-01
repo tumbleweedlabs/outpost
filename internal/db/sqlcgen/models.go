@@ -535,19 +535,49 @@ type MailBlob struct {
 }
 
 type MailDraft struct {
-	ID             string `json:"id"`
-	WorkspaceID    string `json:"workspace_id"`
-	MailAccountID  string `json:"mail_account_id"`
-	ToJson         string `json:"to_json"`
-	CcJson         string `json:"cc_json"`
-	BccJson        string `json:"bcc_json"`
-	Subject        string `json:"subject"`
-	BodyHtml       string `json:"body_html"`
-	InReplyTo      string `json:"in_reply_to"`
-	ReferencesJson string `json:"references_json"`
-	Version        int64  `json:"version"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	ID                   string `json:"id"`
+	WorkspaceID          string `json:"workspace_id"`
+	MailAccountID        string `json:"mail_account_id"`
+	ToJson               string `json:"to_json"`
+	CcJson               string `json:"cc_json"`
+	BccJson              string `json:"bcc_json"`
+	Subject              string `json:"subject"`
+	BodyHtml             string `json:"body_html"`
+	InReplyTo            string `json:"in_reply_to"`
+	ReferencesJson       string `json:"references_json"`
+	Version              int64  `json:"version"`
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
+	BodyText             string `json:"body_text"`
+	Snippet              string `json:"snippet"`
+	SyncedVersion        int64  `json:"synced_version"`
+	RemoteAccountID      string `json:"remote_account_id"`
+	RemoteFolderName     string `json:"remote_folder_name"`
+	RemoteUidvalidity    int64  `json:"remote_uidvalidity"`
+	RemoteUid            int64  `json:"remote_uid"`
+	RemoteMessageID      string `json:"remote_message_id"`
+	PendingSyncVersion   int64  `json:"pending_sync_version"`
+	PendingSyncMessageID string `json:"pending_sync_message_id"`
+}
+
+type MailDraftFtsEntry struct {
+	FtsRowid int64  `json:"fts_rowid"`
+	DraftID  string `json:"draft_id"`
+}
+
+type MailDraftRemoteDelete struct {
+	ID              int64  `json:"id"`
+	WorkspaceID     string `json:"workspace_id"`
+	MailAccountID   string `json:"mail_account_id"`
+	FolderName      string `json:"folder_name"`
+	Uidvalidity     int64  `json:"uidvalidity"`
+	Uid             int64  `json:"uid"`
+	MessageIDHeader string `json:"message_id_header"`
+	CreatedAt       string `json:"created_at"`
+}
+
+type MailDraftSearchUpdate struct {
+	ID string `json:"id"`
 }
 
 type MailFolder struct {
@@ -643,26 +673,32 @@ type MailMessageRef struct {
 }
 
 type MailOutbox struct {
-	ID              string `json:"id"`
-	WorkspaceID     string `json:"workspace_id"`
-	MailAccountID   string `json:"mail_account_id"`
-	DraftID         string `json:"draft_id"`
-	IdempotencyKey  string `json:"idempotency_key"`
-	MessageIDHeader string `json:"message_id_header"`
-	Subject         string `json:"subject"`
-	EnvelopeFrom    string `json:"envelope_from"`
-	RecipientsJson  string `json:"recipients_json"`
-	RawMessage      []byte `json:"raw_message"`
-	DraftJson       string `json:"draft_json"`
-	Status          string `json:"status"`
-	Attempts        int64  `json:"attempts"`
-	LastError       string `json:"last_error"`
-	DeliverAt       string `json:"deliver_at"`
-	SmtpAcceptedAt  string `json:"smtp_accepted_at"`
-	SentCopyState   string `json:"sent_copy_state"`
-	Version         int64  `json:"version"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	ID                          string `json:"id"`
+	WorkspaceID                 string `json:"workspace_id"`
+	MailAccountID               string `json:"mail_account_id"`
+	DraftID                     string `json:"draft_id"`
+	IdempotencyKey              string `json:"idempotency_key"`
+	MessageIDHeader             string `json:"message_id_header"`
+	Subject                     string `json:"subject"`
+	EnvelopeFrom                string `json:"envelope_from"`
+	RecipientsJson              string `json:"recipients_json"`
+	RawMessage                  []byte `json:"raw_message"`
+	DraftJson                   string `json:"draft_json"`
+	Status                      string `json:"status"`
+	Attempts                    int64  `json:"attempts"`
+	LastError                   string `json:"last_error"`
+	DeliverAt                   string `json:"deliver_at"`
+	SmtpAcceptedAt              string `json:"smtp_accepted_at"`
+	SentCopyState               string `json:"sent_copy_state"`
+	Version                     int64  `json:"version"`
+	CreatedAt                   string `json:"created_at"`
+	UpdatedAt                   string `json:"updated_at"`
+	RemoteDraftAccountID        string `json:"remote_draft_account_id"`
+	RemoteDraftFolder           string `json:"remote_draft_folder"`
+	RemoteDraftUidvalidity      int64  `json:"remote_draft_uidvalidity"`
+	RemoteDraftUid              int64  `json:"remote_draft_uid"`
+	RemoteDraftMessageID        string `json:"remote_draft_message_id"`
+	RemoteDraftPendingMessageID string `json:"remote_draft_pending_message_id"`
 }
 
 type MailRemoteImageSender struct {

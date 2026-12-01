@@ -255,6 +255,7 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			return err
 		}
 		nowStr := db.FormatTime(s.clock.Now().UTC())
+		bodyText, snippet := draftTextAndSnippet(in.BodyHTML)
 		row, err := q.CreateMailDraft(ctx, sqlcgen.CreateMailDraftParams{
 			ID:             draftID,
 			WorkspaceID:    workspaceID,
@@ -264,12 +265,17 @@ func (s *Service) CreateDraft(ctx context.Context, workspaceID, userID string, i
 			BccJson:        encodeAddressList(in.Bcc),
 			Subject:        in.Subject,
 			BodyHtml:       in.BodyHTML,
+			BodyText:       bodyText,
+			Snippet:        snippet,
 			InReplyTo:      "",
 			ReferencesJson: "[]",
 			CreatedAt:      nowStr,
 			UpdatedAt:      nowStr,
 		})
 		if err != nil {
+			return err
+		}
+		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
 		out = draftFromRow(row)
@@ -351,6 +357,7 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 				return err
 			}
 		}
+		bodyText, snippet := draftTextAndSnippet(in.BodyHTML)
 		row, err := q.UpdateMailDraft(ctx, sqlcgen.UpdateMailDraftParams{
 			MailAccountID: in.AccountID,
 			ToJson:        encodeAddressList(in.To),
@@ -358,6 +365,8 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 			BccJson:       encodeAddressList(in.Bcc),
 			Subject:       in.Subject,
 			BodyHtml:      in.BodyHTML,
+			BodyText:      bodyText,
+			Snippet:       snippet,
 			UpdatedAt:     db.FormatTime(s.clock.Now().UTC()),
 			WorkspaceID:   workspaceID,
 			ID:            draftID,
@@ -367,6 +376,9 @@ func (s *Service) UpdateDraft(ctx context.Context, workspaceID, userID, draftID,
 			return &VersionConflictError{CurrentETag: currentETag}
 		}
 		if err != nil {
+			return err
+		}
+		if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, row.ID); err != nil {
 			return err
 		}
 		out = draftFromRow(row)
@@ -402,6 +414,31 @@ func (s *Service) DeleteDraft(ctx context.Context, workspaceID, userID, draftID,
 		}
 		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draftID}); err != nil {
 			return err
+		}
+		if s.jobs != nil {
+			if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(draftID)); err != nil {
+				return err
+			}
+		}
+		if current.RemoteAccountID != "" && (current.RemoteUid > 0 || current.RemoteMessageID != "") {
+			if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.RemoteAccountID, current.RemoteFolderName, current.RemoteUidvalidity, current.RemoteUid, current.RemoteMessageID); err != nil {
+				return err
+			}
+			if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.RemoteAccountID); err != nil {
+				return err
+			}
+		}
+		if current.PendingSyncMessageID != "" {
+			if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, current.MailAccountID); err != nil {
+				return err
+			} else if ok {
+				if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, current.MailAccountID, df.ImapName, 0, 0, current.PendingSyncMessageID); err != nil {
+					return err
+				}
+				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, current.MailAccountID); err != nil {
+					return err
+				}
+			}
 		}
 		change, err = s.appendDraftChangeTx(ctx, q, workspaceID, draftID, "", wsync.OpDelete)
 		return err
@@ -503,7 +540,13 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		if err != nil {
 			return err
 		}
-		draftJSON, err := json.Marshal(outboxDraft{MailDraftResource: draftRes, InReplyTo: draft.InReplyTo, References: refs, DraftVersion: draft.Version})
+		draftJSON, err := json.Marshal(outboxDraft{
+			MailDraftResource: draftRes,
+			InReplyTo:         draft.InReplyTo,
+			References:        refs,
+			DraftVersion:      draft.Version,
+			SyncedVersion:     draft.SyncedVersion,
+		})
 		if err != nil {
 			return err
 		}
@@ -515,25 +558,34 @@ func (s *Service) SendDraft(ctx context.Context, workspaceID, userID, draftID, i
 		deliverAt := now.Add(delay)
 		nowStr := db.FormatTime(now)
 		row, err := q.CreateMailOutbox(ctx, sqlcgen.CreateMailOutboxParams{
-			ID:              outboxID,
-			WorkspaceID:     workspaceID,
-			MailAccountID:   acct.ID,
-			DraftID:         draft.ID,
-			IdempotencyKey:  idemKey,
-			MessageIDHeader: built.MessageID,
-			Subject:         cleanHeaderText(draft.Subject),
-			EnvelopeFrom:    acct.Email,
-			RecipientsJson:  string(rcptJSON),
-			RawMessage:      built.Raw,
-			DraftJson:       string(draftJSON),
-			DeliverAt:       db.FormatTime(deliverAt),
-			CreatedAt:       nowStr,
-			UpdatedAt:       nowStr,
+			ID:                          outboxID,
+			WorkspaceID:                 workspaceID,
+			MailAccountID:               acct.ID,
+			DraftID:                     draft.ID,
+			IdempotencyKey:              idemKey,
+			MessageIDHeader:             built.MessageID,
+			Subject:                     cleanHeaderText(draft.Subject),
+			EnvelopeFrom:                acct.Email,
+			RecipientsJson:              string(rcptJSON),
+			RawMessage:                  built.Raw,
+			DraftJson:                   string(draftJSON),
+			RemoteDraftAccountID:        draft.RemoteAccountID,
+			RemoteDraftFolder:           draft.RemoteFolderName,
+			RemoteDraftUidvalidity:      draft.RemoteUidvalidity,
+			RemoteDraftUid:              draft.RemoteUid,
+			RemoteDraftMessageID:        draft.RemoteMessageID,
+			RemoteDraftPendingMessageID: draft.PendingSyncMessageID,
+			DeliverAt:                   db.FormatTime(deliverAt),
+			CreatedAt:                   nowStr,
+			UpdatedAt:                   nowStr,
 		})
 		if err != nil {
 			return err
 		}
 		if _, err := q.DeleteMailDraft(ctx, sqlcgen.DeleteMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID}); err != nil {
+			return err
+		}
+		if err := s.jobs.CancelQueuedTx(ctx, q, workspaceID, draftSyncDedupeKey(draft.ID)); err != nil {
 			return err
 		}
 		payload, err := json.Marshal(sendMessagePayload{OutboxID: row.ID})

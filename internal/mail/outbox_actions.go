@@ -33,9 +33,10 @@ const (
 // of it back.
 type outboxDraft struct {
 	MailDraftResource
-	InReplyTo    string   `json:"in_reply_to,omitempty"`
-	References   []string `json:"references,omitempty"`
-	DraftVersion int64    `json:"draft_version,omitempty"`
+	InReplyTo     string   `json:"in_reply_to,omitempty"`
+	References    []string `json:"references,omitempty"`
+	DraftVersion  int64    `json:"draft_version,omitempty"`
+	SyncedVersion int64    `json:"synced_version,omitempty"`
 }
 
 // undoSendDelayTx reads the User's Undo Send delay (mail_undo_send_seconds)
@@ -177,23 +178,48 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 			return nil, err
 		}
 		now := db.FormatTime(s.clock.Now().UTC())
+		bodyText, snippet := draftTextAndSnippet(saved.BodyHTML)
+		restoredVersion := saved.DraftVersion + 1
+		syncedVersion := saved.SyncedVersion
+		needsSync := true
+		if row.RemoteDraftAccountID == row.MailAccountID &&
+			(row.RemoteDraftUid > 0 || row.RemoteDraftMessageID != "") &&
+			saved.SyncedVersion >= saved.DraftVersion {
+			// The remote copy already matches what was sent and was kept
+			// intact during the Undo delay; no redundant re-append needed.
+			syncedVersion = restoredVersion
+			needsSync = false
+		}
 		draft, err := q.RestoreMailDraft(ctx, sqlcgen.RestoreMailDraftParams{
-			ID:             row.DraftID,
-			WorkspaceID:    workspaceID,
-			MailAccountID:  row.MailAccountID,
-			ToJson:         encodeAddressList(saved.To),
-			CcJson:         encodeAddressList(saved.Cc),
-			BccJson:        encodeAddressList(saved.Bcc),
-			Subject:        saved.Subject,
-			BodyHtml:       saved.BodyHTML,
-			InReplyTo:      saved.InReplyTo,
-			ReferencesJson: string(refsJSON),
-			Version:        saved.DraftVersion + 1,
-			CreatedAt:      orNow(saved.CreatedAt, now),
-			UpdatedAt:      now,
+			ID:               row.DraftID,
+			WorkspaceID:      workspaceID,
+			MailAccountID:    row.MailAccountID,
+			ToJson:           encodeAddressList(saved.To),
+			CcJson:           encodeAddressList(saved.Cc),
+			BccJson:          encodeAddressList(saved.Bcc),
+			Subject:          saved.Subject,
+			BodyHtml:         saved.BodyHTML,
+			BodyText:         bodyText,
+			Snippet:          snippet,
+			InReplyTo:        saved.InReplyTo,
+			ReferencesJson:   string(refsJSON),
+			SyncedVersion:    syncedVersion,
+			RemoteAccountID:  row.RemoteDraftAccountID,
+			RemoteFolderName: row.RemoteDraftFolder,
+			RemoteUidvalidity: row.RemoteDraftUidvalidity,
+			RemoteUid:        row.RemoteDraftUid,
+			RemoteMessageID:  row.RemoteDraftMessageID,
+			Version:          restoredVersion,
+			CreatedAt:        orNow(saved.CreatedAt, now),
+			UpdatedAt:        now,
 		})
 		if err != nil {
 			return nil, err
+		}
+		if needsSync {
+			if err := s.enqueueDraftSyncTx(ctx, q, workspaceID, draft.ID); err != nil {
+				return nil, err
+			}
 		}
 		out = draftFromRow(draft)
 		change, err := s.appendDraftChangeTx(ctx, q, workspaceID, draft.ID, out.ETag, wsync.OpUpsert)
@@ -210,9 +236,31 @@ func (s *Service) UndoSend(ctx context.Context, workspaceID, userID, outboxID st
 }
 
 // DiscardOutbox drops a message the mail server does not have yet. No draft
-// is kept.
+// is kept, and any remote copy of the draft is queued for removal.
 func (s *Service) DiscardOutbox(ctx context.Context, workspaceID, userID, outboxID string) error {
-	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, nil)
+	changes, err := s.removeOutbox(ctx, workspaceID, userID, outboxID, func(ctx context.Context, q *sqlcgen.Queries, row sqlcgen.MailOutbox) ([]wsync.Change, error) {
+		if row.RemoteDraftAccountID != "" && (row.RemoteDraftUid > 0 || row.RemoteDraftMessageID != "") {
+			if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, row.RemoteDraftAccountID, row.RemoteDraftFolder, row.RemoteDraftUidvalidity, row.RemoteDraftUid, row.RemoteDraftMessageID); err != nil {
+				return nil, err
+			}
+			if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, row.RemoteDraftAccountID); err != nil {
+				return nil, err
+			}
+		}
+		if row.RemoteDraftPendingMessageID != "" {
+			if df, ok, err := findDraftsFolderForAccount(ctx, q, workspaceID, row.MailAccountID); err != nil {
+				return nil, err
+			} else if ok {
+				if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, row.MailAccountID, df.ImapName, 0, 0, row.RemoteDraftPendingMessageID); err != nil {
+					return nil, err
+				}
+				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, row.MailAccountID); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return nil, nil
+	})
 	if err != nil {
 		return err
 	}

@@ -93,58 +93,126 @@ func (s *Service) Search(ctx context.Context, workspaceID string, params SearchP
 		return result, nil
 	}
 
-	from := `
-FROM mail_messages m`
-	var whereArgs []any
+	var (
+		msgFrom, draftFrom         string
+		msgWhereArgs, draftWhereArgs []any
+	)
 	if query.hasText() {
-		from = `
+		msgFrom = `
 FROM mail_fts
 JOIN mail_fts_entries e ON e.fts_rowid = mail_fts.rowid
 JOIN mail_messages m ON m.id = e.message_id AND m.id = mail_fts.message_id`
+		draftFrom = `
+FROM mail_fts
+JOIN mail_draft_fts_entries de ON de.fts_rowid = -mail_fts.rowid
+JOIN mail_drafts d ON d.id = de.draft_id AND d.id = mail_fts.message_id`
+	} else {
+		msgFrom = `
+FROM mail_messages m`
+		draftFrom = `
+FROM mail_drafts d`
 	}
-	from += `
+	msgFrom += `
 JOIN mail_folders f ON f.id = m.folder_id AND f.workspace_id = m.workspace_id
 JOIN mail_accounts a ON a.id = m.mail_account_id AND a.workspace_id = m.workspace_id
-WHERE m.workspace_id = ?`
-	whereArgs = append(whereArgs, workspaceID)
+WHERE m.workspace_id = ?
+  AND NOT (
+      f.role = 'drafts' AND (
+          EXISTS (
+              SELECT 1 FROM mail_drafts md
+              WHERE md.workspace_id = m.workspace_id
+                AND (
+                    (md.remote_account_id = m.mail_account_id AND md.remote_folder_name = f.imap_name AND md.remote_uid > 0 AND md.remote_uidvalidity = m.uidvalidity AND md.remote_uid = m.uid)
+                    OR (m.message_id_header <> '' AND md.remote_account_id = m.mail_account_id AND md.remote_message_id = m.message_id_header AND (md.remote_uid = 0 OR md.remote_uidvalidity <> m.uidvalidity))
+                    OR (m.message_id_header <> '' AND md.mail_account_id = m.mail_account_id AND md.pending_sync_message_id = m.message_id_header)
+                )
+          )
+          OR EXISTS (
+              SELECT 1 FROM mail_outbox mo
+              WHERE mo.workspace_id = m.workspace_id
+                AND mo.status <> 'sent'
+                AND (
+                    (mo.remote_draft_account_id = m.mail_account_id AND mo.remote_draft_folder = f.imap_name AND mo.remote_draft_uid > 0 AND mo.remote_draft_uidvalidity = m.uidvalidity AND mo.remote_draft_uid = m.uid)
+                    OR (m.message_id_header <> '' AND mo.remote_draft_account_id = m.mail_account_id AND mo.remote_draft_message_id = m.message_id_header AND (mo.remote_draft_uid = 0 OR mo.remote_draft_uidvalidity <> m.uidvalidity))
+                    OR (m.message_id_header <> '' AND mo.mail_account_id = m.mail_account_id AND mo.remote_draft_pending_message_id = m.message_id_header)
+                )
+          )
+          OR EXISTS (
+              SELECT 1 FROM mail_draft_remote_deletes rd
+              WHERE rd.workspace_id = m.workspace_id
+                AND rd.mail_account_id = m.mail_account_id
+                AND rd.folder_name = f.imap_name
+                AND (
+                    (rd.uid > 0 AND rd.uidvalidity = m.uidvalidity AND rd.uid = m.uid)
+                    OR (m.message_id_header <> '' AND rd.message_id_header = m.message_id_header)
+                )
+          )
+      )
+  )`
+	draftFrom += `
+JOIN mail_accounts a ON a.id = d.mail_account_id AND a.workspace_id = d.workspace_id
+LEFT JOIN mail_folders df ON df.id = (
+    SELECT f2.id FROM mail_folders f2
+    WHERE f2.workspace_id = d.workspace_id AND f2.mail_account_id = d.mail_account_id AND f2.role = 'drafts'
+    LIMIT 1
+)
+WHERE d.workspace_id = ?`
+
+	msgWhereArgs = append(msgWhereArgs, workspaceID)
+	draftWhereArgs = append(draftWhereArgs, workspaceID)
 	if query.hasText() {
-		from += " AND mail_fts MATCH ?"
-		whereArgs = append(whereArgs, fts.MatchColumns(fts.WorkspaceToken(workspaceID), query.positive, query.excluded))
+		matchExpr := fts.MatchColumns(fts.WorkspaceToken(workspaceID), query.positive, query.excluded)
+		msgFrom += " AND mail_fts MATCH ?"
+		msgWhereArgs = append(msgWhereArgs, matchExpr)
+		draftFrom += " AND mail_fts MATCH ?"
+		draftWhereArgs = append(draftWhereArgs, matchExpr)
 	}
 	for _, p := range query.conditions() {
-		from += " AND " + p.sql
-		whereArgs = append(whereArgs, p.args...)
+		msgFrom += " AND " + p.sql
+		msgWhereArgs = append(msgWhereArgs, p.args...)
+		draftFrom += " AND " + p.forDraft()
+		draftWhereArgs = append(draftWhereArgs, p.args...)
 	}
 
 	// Rank: lower sorts first. BM25 is negative, so the recency factor,
 	// between 1 and 1.25, lifts newer matches a little without burying an
 	// older message that matches much better.
-	age := "(julianday(?) - julianday(m.received_at))"
-	refArg := db.FormatTime(ref)
-	selectList := "m.id, f.display_name, f.role, "
-	var selectArgs []any
-	if len(query.positive) > 0 {
-		selectList += "bm25(mail_fts, 0, 0, 10, 5, 3, 4, 1) * (1 + 0.25 / (1 + max(0, " + age + ") / 30.0)) AS score"
-	} else {
-		selectList += age + " AS score"
-	}
-	selectArgs = append(selectArgs, refArg)
-	if query.hasText() {
-		selectList += `,
+	buildSelect := func(idExpr, folderNameExpr, folderRoleExpr, dateExpr string) (string, []any) {
+		age := "(julianday(?) - julianday(" + dateExpr + "))"
+		sel := idExpr + ", " + folderNameExpr + ", " + folderRoleExpr + ", "
+		var sArgs []any
+		if len(query.positive) > 0 {
+			sel += "bm25(mail_fts, 0, 0, 10, 5, 3, 4, 1) * (1 + 0.25 / (1 + max(0, " + age + ") / 30.0)) AS score"
+		} else {
+			sel += age + " AS score"
+		}
+		sArgs = append(sArgs, db.FormatTime(ref))
+		if query.hasText() {
+			sel += `,
     highlight(mail_fts, 2, ?, ?),
     snippet(mail_fts, 6, ?, ?, '…', 16),
     snippet(mail_fts, 3, ?, ?, '…', 16),
     snippet(mail_fts, 4, ?, ?, '…', 16),
     snippet(mail_fts, 5, ?, ?, '…', 16)`
-		for range 5 {
-			selectArgs = append(selectArgs, fts.HighlightStart, fts.HighlightEnd)
+			for range 5 {
+				sArgs = append(sArgs, fts.HighlightStart, fts.HighlightEnd)
+			}
+		} else {
+			sel += ", '', '', '', '', ''"
 		}
-	} else {
-		selectList += ", '', '', '', '', ''"
+		return sel, sArgs
 	}
+	msgSelect, msgSelectArgs := buildSelect("m.id", "f.display_name", "f.role", "m.received_at")
+	draftSelect, draftSelectArgs := buildSelect("d.id", "coalesce(df.display_name, 'Drafts')", "'drafts'", "d.updated_at")
+
 	sqlText := "WITH matched (id, folder_name, folder_role, score, subject_marked, body, sender, recipients, attachments) AS (\nSELECT " +
-		selectList + from + "\n)\nSELECT id, folder_name, folder_role, score, subject_marked, body, sender, recipients, attachments FROM matched"
-	args := append(selectArgs, whereArgs...)
+		msgSelect + msgFrom + "\nUNION ALL\nSELECT " + draftSelect + draftFrom +
+		"\n)\nSELECT id, folder_name, folder_role, score, subject_marked, body, sender, recipients, attachments FROM matched"
+	args := make([]any, 0, len(msgSelectArgs)+len(msgWhereArgs)+len(draftSelectArgs)+len(draftWhereArgs)+3)
+	args = append(args, msgSelectArgs...)
+	args = append(args, msgWhereArgs...)
+	args = append(args, draftSelectArgs...)
+	args = append(args, draftWhereArgs...)
 	if after != nil {
 		sqlText += " WHERE (score, id) > (?, ?)"
 		args = append(args, after.rank, after.id)
@@ -152,12 +220,15 @@ WHERE m.workspace_id = ?`
 	sqlText += " ORDER BY score, id LIMIT ?"
 	args = append(args, limit+1)
 
+	countSQL := "SELECT (SELECT count(*)" + msgFrom + ") + (SELECT count(*)" + draftFrom + ")"
+	countArgs := append(append([]any{}, msgWhereArgs...), draftWhereArgs...)
+
 	type rankedHit struct {
 		hit  MailSearchHit
 		rank float64
 	}
 	err = s.store.ReadTxSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT count(*)"+from, whereArgs...).Scan(&result.TotalCount); err != nil {
+		if err := tx.QueryRowContext(ctx, countSQL, countArgs...).Scan(&result.TotalCount); err != nil {
 			return fmt.Errorf("count mail search: %w", err)
 		}
 		rows, err := tx.QueryContext(ctx, sqlText, args...)
@@ -190,6 +261,15 @@ WHERE m.workspace_id = ?`
 			return err
 		}
 		for i := range ranked {
+			if id.IsValid(id.PrefixMailDraft, ranked[i].hit.ID) {
+				summary, err := loadSearchDraftSummaryRow(ctx, tx, workspaceID, ranked[i].hit.ID)
+				if err != nil {
+					return fmt.Errorf("load mail draft search hit: %w", err)
+				}
+				ranked[i].hit.MailMessageSummary = summary
+				ranked[i].hit.SubjectHighlight = fts.Highlights(subjects[i], summary.Subject)
+				continue
+			}
 			msg, err := loadSearchSummaryRow(ctx, tx, workspaceID, ranked[i].hit.ID)
 			if err != nil {
 				return fmt.Errorf("load mail search hit: %w", err)
@@ -210,6 +290,51 @@ WHERE m.workspace_id = ?`
 		return nil
 	})
 	return result, err
+}
+
+func loadSearchDraftSummaryRow(ctx context.Context, tx *sql.Tx, workspaceID, draftID string) (MailMessageSummary, error) {
+	var (
+		d           sqlcgen.MailDraft
+		folderID    string
+		displayName string
+		accountMail string
+	)
+	err := tx.QueryRowContext(ctx, `
+SELECT d.id, d.mail_account_id, coalesce(df.id, ''), d.remote_uid, d.subject,
+       coalesce(u.display_name, ''), a.email, d.to_json, d.snippet, d.updated_at,
+       length(d.body_html), d.version
+FROM mail_drafts d
+JOIN mail_accounts a ON a.id = d.mail_account_id AND a.workspace_id = d.workspace_id
+JOIN workspaces w ON w.id = d.workspace_id
+LEFT JOIN users u ON u.id = w.user_id
+LEFT JOIN mail_folders df ON df.id = (
+    SELECT f2.id FROM mail_folders f2
+    WHERE f2.workspace_id = d.workspace_id AND f2.mail_account_id = d.mail_account_id AND f2.role = 'drafts'
+    LIMIT 1
+)
+WHERE d.workspace_id = ? AND d.id = ?`, workspaceID, draftID).Scan(
+		&d.ID, &d.MailAccountID, &folderID, &d.RemoteUid, &d.Subject,
+		&displayName, &accountMail, &d.ToJson, &d.Snippet, &d.UpdatedAt,
+		&d.RemoteUidvalidity, &d.Version)
+	if err != nil {
+		return MailMessageSummary{}, err
+	}
+	return MailMessageSummary{
+		ID:         d.ID,
+		AccountID:  d.MailAccountID,
+		FolderID:   folderID,
+		UID:        d.RemoteUid,
+		Subject:    d.Subject,
+		From:       &MailAddress{Name: displayName, Address: accountMail},
+		To:         decodeAddressList(d.ToJson),
+		Snippet:    d.Snippet,
+		ReceivedAt: d.UpdatedAt,
+		IsRead:     true,
+		IsDraft:    true,
+		HasHTML:    d.RemoteUidvalidity > 0,
+		SizeBytes:  d.RemoteUidvalidity,
+		ETag:       mailDraftETag(d.ID, d.Version),
+	}, nil
 }
 
 // loadSearchSummaryRow reads only the columns a result summary shows. The
@@ -245,7 +370,7 @@ func encodeSearchCursor(scope string, ref time.Time, rank float64, messageID str
 
 func decodeSearchCursor(raw, scope string) (searchCursor, error) {
 	c, err := pagination.DecodeCursor(raw)
-	if err != nil || !id.IsValid(id.PrefixMessage, c.ID) {
+	if err != nil || (!id.IsValid(id.PrefixMessage, c.ID) && !id.IsValid(id.PrefixMailDraft, c.ID)) {
 		return searchCursor{}, ErrInvalidSearchCursor
 	}
 	rest, ok := strings.CutPrefix(c.Timestamp, scope)

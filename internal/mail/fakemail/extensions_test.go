@@ -317,6 +317,74 @@ func TestFakeIMAPMoveAndUIDValidityReset(t *testing.T) {
 	}
 }
 
+func TestDisableUIDPlusAndDropAfterAppend(t *testing.T) {
+	t.Parallel()
+	srv, acct := startExtServer(t, fakemail.Options{DisableUIDPlus: true})
+	if err := acct.CreateMailbox("Drafts", imap.MailboxAttrDrafts); err != nil {
+		t.Fatalf("CreateMailbox Drafts: %v", err)
+	}
+
+	conn, err := net.Dial("tcp", srv.PlainAddr())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	client := imapclient.New(conn, nil)
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.Login("carol@example.test", "pw").Wait(); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if client.Caps().Has(imap.CapUIDPlus) || client.Caps().Has(imap.CapIMAP4rev2) {
+		t.Fatalf("caps = %v, want UIDPLUS and IMAP4rev2 absent", client.Caps())
+	}
+
+	raw := []byte("From: carol@example.test\r\nSubject: Draft 1\r\nMessage-ID: <d1@example.test>\r\n\r\nHello\r\n")
+	cmd := client.Append("Drafts", int64(len(raw)), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagDraft}})
+	if _, err := cmd.Write(raw); err != nil {
+		t.Fatalf("append write: %v", err)
+	}
+	if err := cmd.Close(); err != nil {
+		t.Fatalf("append close: %v", err)
+	}
+	data, err := cmd.Wait()
+	if err != nil {
+		t.Fatalf("append wait: %v", err)
+	}
+	if data.UID != 0 || data.UIDValidity != 0 {
+		t.Fatalf("append returned UIDPLUS data %+v when UIDPLUS is disabled", data)
+	}
+
+	// UID EXPUNGE is refused when UIDPLUS is off; plain EXPUNGE works.
+	if _, err := client.Select("Drafts", nil).Wait(); err != nil {
+		t.Fatalf("Select Drafts: %v", err)
+	}
+	var set imap.UIDSet
+	set.AddNum(1)
+	if err := client.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
+		t.Fatalf("Store Deleted: %v", err)
+	}
+	if err := client.UIDExpunge(set).Close(); err == nil {
+		t.Fatal("UID EXPUNGE succeeded with DisableUIDPlus")
+	}
+	if err := client.Expunge().Close(); err != nil {
+		t.Fatalf("plain EXPUNGE failed: %v", err)
+	}
+	if msgs, err := acct.Messages("Drafts"); err != nil || len(msgs) != 0 {
+		t.Fatalf("Drafts after plain EXPUNGE = %d (%v), want 0", len(msgs), err)
+	}
+
+	// DropAfterAppend stores the draft on the server, then drops the connection.
+	srv.DropAfterAppend("Drafts")
+	cmd2 := client.Append("Drafts", int64(len(raw)), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagDraft}})
+	_, _ = cmd2.Write(raw)
+	_ = cmd2.Close()
+	if _, err := cmd2.Wait(); err == nil {
+		t.Fatal("APPEND succeeded despite DropAfterAppend")
+	}
+	if msgs, err := acct.Messages("Drafts"); err != nil || len(msgs) != 1 {
+		t.Fatalf("Drafts after DropAfterAppend = %d (%v), want 1 stored message", len(msgs), err)
+	}
+}
+
 func allUIDs() imap.UIDSet {
 	var set imap.UIDSet
 	set.AddRange(1, 0)

@@ -117,7 +117,7 @@ export function ComposeSheet({
   }, []);
 
   const send = useCallback(async () => {
-    if (sendingNow.current) return;
+    if (sendingNow.current || draft.state.kind === 'conflict') return;
     const message = latest.current;
     const recipients = [...message.to, ...message.cc, ...message.bcc];
     const invalid = recipients.find((entry) => !isValidRecipient(entry));
@@ -294,20 +294,24 @@ export function ComposeSheet({
       <span id={bodyLabelID} className="sr-only">Message</span>
       {draft.state.kind === 'conflict' && (
         <SaveConflict gone={draft.state.gone}
-          onKeepMine={() => void draft.keepMine(latest.current).catch((error) => setStatus({ text: errorText(error), error: true }))}
+          onKeepMine={() => void draft.keepMine(latest.current).then(() => {
+            closeFailed.current = false;
+            setStatus(null);
+          }, (error) => setStatus({ text: errorText(error), error: true }))}
           onLoadTheirs={() => void draft.loadTheirs().then((theirs) => {
             if (!theirs) return;
             setFields(theirs);
             setShowCc(theirs.cc.length > 0);
             setShowBcc(theirs.bcc.length > 0);
             setEditorKey((k) => k + 1);
+            closeFailed.current = false;
             setStatus(null);
           }, (error) => setStatus({ text: errorText(error), error: true }))} />
       )}
       <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
         onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
       <footer className="compose-footer">
-        <button type="button" className="primary-button" disabled={!account || busy} onClick={() => void send()}>
+        <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
         </button>
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
