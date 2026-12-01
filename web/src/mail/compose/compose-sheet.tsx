@@ -14,6 +14,8 @@ import { AttachButton, AttachmentChips, encodedSize, messageLimit, SizeWarning, 
 import { attachmentFromDraft, sendDraft, uploadAttachment, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
+import { FromPicker } from './from-picker';
+import { cannotSendReason, useMailIdentities, useOwnName } from '../identities';
 import { pinCursor } from './inline-image';
 import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
 import type { Editor } from '@tiptap/react';
@@ -32,6 +34,7 @@ function initialFields(session: ComposeSession): ComposeFields {
   const { seed } = session;
   return {
     accountID: seed.accountID ?? '',
+    identityID: seed.identityID ?? '',
     to: seed.to ?? [],
     cc: seed.cc ?? [],
     bcc: seed.bcc ?? [],
@@ -114,19 +117,25 @@ export function ComposeSheet({
   // account cannot send or is no longer connected, it stays chosen and the
   // User picks another one themselves, so a message never goes out from an
   // address they did not pick.
-  const cannotSend = (accounts ?? []).find(({ id, has_smtp }) => id === fields.accountID && !has_smtp);
+  const identities = useMailIdentities(userID).data;
+  const ownName = useOwnName();
+  // A paused account (waiting to be reconnected) cannot send either.
+  const cannotSend = (accounts ?? []).find((option) => option.id === fields.accountID && cannotSendReason(option) !== '');
   const missingAccount = accounts !== undefined && fields.accountID !== '' && !accounts.some(({ id }) => id === fields.accountID);
   const accountID = fields.accountID !== ''
     ? fields.accountID
-    : sendable[0]?.id ?? '';
-  const account = sendable.find(({ id }) => id === accountID);
+    : sendable.find((option) => cannotSendReason(option) === '')?.id ?? sendable[0]?.id ?? '';
+  const chosenAccount = (accounts ?? []).find(({ id }) => id === accountID);
+  const account = chosenAccount && cannotSendReason(chosenAccount) === '' ? chosenAccount : undefined;
   // Until the User switches, a message starts in its account's default.
-  const plain = fields.plainText ?? account?.plain_text_default ?? false;
+  const plain = fields.plainText ?? chosenAccount?.plain_text_default ?? false;
   const plainRef = useRef(plain);
   plainRef.current = plain;
   const needsAccountChoice = (cannotSend !== undefined || missingAccount) && sendable.length > 0;
   const accountNote = cannotSend
-    ? `${cannotSend.name} cannot send mail. Choose the account to send from.`
+    ? cannotSend.has_smtp
+      ? `${cannotSend.name} is paused until you reconnect it in Settings → Mail. Choose another address to send from.`
+      : `${cannotSend.name} cannot send mail. Choose the account to send from.`
     : missingAccount
       ? 'The original account is no longer available. Choose the account to send from.'
       : '';
@@ -460,23 +469,10 @@ export function ComposeSheet({
     <div className="compose-form" hidden={minimized} {...drop.handlers}>
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
-        {sendable.length > 1 || needsAccountChoice ? (
-          <select id={`${titleID}-from`} className="compose-from" value={accountID}
-            aria-describedby={needsAccountChoice ? `${titleID}-from-note` : undefined}
-            onChange={(event) => update({ accountID: event.target.value, plainText: plain })}>
-            {cannotSend && (
-              <option value={cannotSend.id} disabled>{cannotSend.name} &lt;{cannotSend.email}&gt; (cannot send)</option>
-            )}
-            {missingAccount && (
-              <option value={accountID} disabled>Original account (unavailable)</option>
-            )}
-            {sendable.map((option) => <option key={option.id} value={option.id}>{option.name} &lt;{option.email}&gt;</option>)}
-          </select>
-        ) : (
-          <output id={`${titleID}-from`} className="compose-from">
-            {account ? `${account.name} <${account.email}>` : 'No account can send mail yet'}
-          </output>
-        )}
+        <FromPicker id={`${titleID}-from`} accounts={accounts ?? []} identities={identities} ownName={ownName}
+          choice={{ accountID, identityID: fields.identityID }} cannotSend={cannotSend} missingAccount={missingAccount}
+          describedBy={needsAccountChoice ? `${titleID}-from-note` : undefined}
+          onChange={(next) => update({ accountID: next.accountID, identityID: next.identityID, plainText: plain })} />
       </div>
       {needsAccountChoice && (
         <p id={`${titleID}-from-note`} className="compose-from-note">

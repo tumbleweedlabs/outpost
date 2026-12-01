@@ -23,6 +23,7 @@ export interface ReplySource {
 // passes nothing.
 export interface ComposeSeed {
   accountID?: string;
+  identityID?: string;
   to?: string[];
   cc?: string[];
   bcc?: string[];

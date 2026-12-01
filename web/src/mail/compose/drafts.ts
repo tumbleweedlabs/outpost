@@ -31,6 +31,9 @@ export interface ComposeInlineImage {
 // `jane@example.com` or `"Jane Doe" <jane@example.com>`.
 export interface ComposeFields {
   accountID: string;
+  // The Sending Identity the message goes out as. Empty means the account's
+  // primary identity, its own address.
+  identityID: string;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -71,6 +74,7 @@ export function fromAddress({ name, address }: MailAddress): string {
 export function fieldsFromDraft(draft: MailDraft): ComposeFields {
   return {
     accountID: draft.account_id,
+    identityID: '',
     to: (draft.to ?? []).map(fromAddress),
     cc: (draft.cc ?? []).map(fromAddress),
     bcc: (draft.bcc ?? []).map(fromAddress),
