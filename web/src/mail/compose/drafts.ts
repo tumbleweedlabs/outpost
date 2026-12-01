@@ -8,6 +8,17 @@ export type MailOutboxEntry = components['schemas']['MailOutboxResource'];
 export type MailReplySeed = components['schemas']['MailReplySeed'];
 type MailAddress = components['schemas']['MailAddress'];
 
+// A file on the message. A stored one has its id; a file of the forwarded
+// message that is not stored on the draft yet names its part instead, and
+// the server copies it in on the next save.
+export interface ComposeAttachment {
+  id: string;
+  sourcePartID: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
 // What the sheet edits. Recipients are the chip strings the user typed:
 // `jane@example.com` or `"Jane Doe" <jane@example.com>`.
 export interface ComposeFields {
@@ -22,6 +33,12 @@ export interface ComposeFields {
   quoteHTML: string;
   // The message this answers. Fixed when the draft is first stored.
   source: { messageID: string; kind: 'reply' | 'reply_all' | 'forward' } | null;
+  // The files on the message, in order. Inline images live in bodyHTML.
+  attachments: ComposeAttachment[];
+  // Plain-text mode: the body is bodyText and the message goes out as
+  // text/plain only.
+  plainText: boolean;
+  bodyText: string;
 }
 
 // The stored draft the sheet is writing to, and the version it last saw.
@@ -53,14 +70,17 @@ export function fieldsFromDraft(draft: MailDraft): ComposeFields {
     source: draft.source_kind && draft.source_message_id
       ? { messageID: draft.source_message_id, kind: draft.source_kind }
       : null,
+    attachments: [],
+    plainText: false,
+    bodyText: '',
   };
 }
 
 // An editor with nothing typed still holds an empty paragraph.
 export function isBlank(fields: ComposeFields): boolean {
-  const text = fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
+  const text = fields.plainText ? fields.bodyText.trim() : fields.bodyHTML.replace(/<[^>]*>/gu, '').trim();
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && !text &&
-    !fields.quoteHTML;
+    !fields.quoteHTML && fields.attachments.length === 0 && !/<img\b/u.test(fields.bodyHTML);
 }
 
 function draftBody(fields: ComposeFields) {

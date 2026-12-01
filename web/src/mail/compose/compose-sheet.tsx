@@ -7,9 +7,12 @@ import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import { undoAndReopen } from '../outbox/outbox';
-import { sendDraft, type ComposeFields, type DraftRef } from './drafts';
+import { AttachButton, AttachmentChips, encodedSize, SizeWarning, useFileDrop, type PendingUpload } from './attachments';
+import { sendDraft, type ComposeAttachment, type ComposeFields, type DraftRef } from './drafts';
 import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
+import { hasFormatting, htmlToPlainText, plainTextToHTML, PlainTextBody, PlainTextSwitch, PlainTextWarning } from './plain-text';
+import type { Editor } from '@tiptap/react';
 import { QuotedOriginal } from './quoted-original';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { SendToast } from './send-toast';
@@ -32,8 +35,18 @@ function initialFields(session: ComposeSession): ComposeFields {
     bodyHTML: seed.bodyHTML ?? '',
     quoteHTML: seed.quoteHTML ?? '',
     source: seed.reply ? { messageID: seed.reply.messageID, kind: seed.reply.kind } : null,
+    attachments: seed.attachments ?? placeholderAttachments,
+    plainText: seed.plainText ?? false,
+    bodyText: seed.bodyText ?? '',
   };
 }
+
+// PLACEHOLDER (screen first): sample files until uploads are wired up.
+const placeholderAttachments: ComposeAttachment[] = [
+  { id: 'att_placeholder-1', sourcePartID: '', filename: 'Quarterly report with appendices.pdf', contentType: 'application/pdf', sizeBytes: 12_400_000 },
+  { id: 'att_placeholder-2', sourcePartID: '', filename: 'site-photo.jpg', contentType: 'image/jpeg', sizeBytes: 3_900_000 },
+];
+const placeholderLimitBytes = 25 << 20;
 
 // What an inline reply hands the docked sheet when the user leaves its
 // conversation, so nothing typed is lost.
@@ -86,6 +99,10 @@ export function ComposeSheet({
   const [editorKey, setEditorKey] = useState(0);
   const sendingNow = useRef(false);
   const closeFailed = useRef(false);
+  const editorRef = useRef<Editor | null>(null);
+  const [uploads, setUploads] = useState<PendingUpload[]>([]);
+  // Set while the User is asked to confirm that plain text drops formatting.
+  const [plainWarning, setPlainWarning] = useState<{ images: boolean } | null>(null);
   // A reply or reopened draft keeps the account it started from. If that
   // account cannot send or is no longer connected, it stays chosen and the
   // User picks another one themselves, so a message never goes out from an
@@ -282,6 +299,47 @@ export function ComposeSheet({
     }
   }
 
+  // PLACEHOLDER (screen first): files show as chips at once and pasted
+  // images show from the browser's copy; storing them on the draft comes next.
+  const addFiles = useCallback((files: File[]) => {
+    setFields((value) => ({
+      ...value,
+      attachments: [...value.attachments, ...files.map((file) => ({
+        id: `att_local-${crypto.randomUUID()}`, sourcePartID: '', filename: file.name, contentType: file.type, sizeBytes: file.size,
+      }))],
+    }));
+  }, []);
+  const addImages = useCallback((files: File[]) => {
+    if (latest.current.plainText) {
+      addFiles(files);
+      return;
+    }
+    for (const file of files) editorRef.current?.chain().focus().insertInlineImage({ src: URL.createObjectURL(file), alt: file.name }).run();
+  }, [addFiles]);
+  const drop = useFileDrop(addFiles);
+
+  const removeAttachment = useCallback((index: number) => {
+    setFields((value) => ({ ...value, attachments: value.attachments.filter((_, i) => i !== index) }));
+  }, []);
+
+  const setPlainText = useCallback((next: boolean, confirmed = false) => {
+    const value = latest.current;
+    if (next === value.plainText) return;
+    if (next && !confirmed && hasFormatting(value.bodyHTML)) {
+      setPlainWarning({ images: /<img\b/u.test(value.bodyHTML) });
+      return;
+    }
+    setPlainWarning(null);
+    setFields((current) => (next
+      ? { ...current, plainText: true, bodyText: htmlToPlainText(current.bodyHTML), bodyHTML: '' }
+      : { ...current, plainText: false, bodyHTML: plainTextToHTML(current.bodyText), bodyText: '' }));
+    if (!next) setEditorKey((key) => key + 1);
+  }, []);
+
+  const attachedBytes = fields.attachments.reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0) +
+    uploads.reduce((sum, file) => sum + encodedSize(file.sizeBytes), 0);
+  const messageBytes = attachedBytes + (fields.plainText ? fields.bodyText.length : fields.bodyHTML.length) + fields.quoteHTML.length;
+
   const quoteInline = useCallback(() => {
     setFields((value) => ({ ...value, bodyHTML: `${value.bodyHTML || '<p></p>'}${value.quoteHTML}`, quoteHTML: '' }));
     setEditorKey((value) => value + 1);
@@ -328,7 +386,7 @@ export function ComposeSheet({
   );
 
   const form = (
-    <div className="compose-form" hidden={minimized}>
+    <div className="compose-form" hidden={minimized} {...drop.handlers}>
       <div className="compose-field">
         <label className="compose-field-label" htmlFor={`${titleID}-from`}>From</label>
         {sendable.length > 1 || needsAccountChoice ? (
@@ -391,17 +449,33 @@ export function ComposeSheet({
             setStatus(null);
           }, (error) => setStatus({ text: errorText(error), error: true }))} />
       )}
-      <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
-        autoFocus={replyKind !== undefined && fields.to.length > 0}
-        onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
+      {plainWarning && (
+        <PlainTextWarning images={plainWarning.images} onConfirm={() => setPlainText(true, true)}
+          onCancel={() => setPlainWarning(null)} />
+      )}
+      {fields.plainText ? (
+        <PlainTextBody value={fields.bodyText} labelledBy={bodyLabelID}
+          autoFocus={replyKind !== undefined && fields.to.length > 0}
+          onChange={(bodyText) => update({ bodyText })} onSubmit={() => void send()} />
+      ) : (
+        <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
+          autoFocus={replyKind !== undefined && fields.to.length > 0}
+          onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()}
+          onImages={addImages} onReady={(editor) => { editorRef.current = editor; }} />
+      )}
       {fields.quoteHTML && (
         <QuotedOriginal html={fields.quoteHTML} forward={replyKind === 'forward'} onQuoteInline={quoteInline}
           onRemove={() => update({ quoteHTML: '' })} />
       )}
+      <AttachmentChips attachments={fields.attachments} uploads={uploads} onRemove={removeAttachment}
+        onDismissUpload={(key) => setUploads((list) => list.filter((upload) => upload.key !== key))} />
+      <SizeWarning messageBytes={messageBytes} limitBytes={placeholderLimitBytes} />
       <footer className="compose-footer">
         <button type="button" className="primary-button" disabled={!account || busy || draft.state.kind === 'conflict'} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
         </button>
+        <AttachButton onFiles={addFiles} disabled={busy} />
+        <PlainTextSwitch checked={fields.plainText} onChange={(next) => setPlainText(next)} disabled={busy} />
         <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
           {status?.text ?? <SaveStatus state={draft.state} />}
         </span>
@@ -415,7 +489,7 @@ export function ComposeSheet({
 
   if (mode === 'window') {
     return (
-      <main className="compose-sheet" data-view="window" data-testid="compose-sheet" aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <main className="compose-sheet" data-view="window" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </main>
@@ -423,7 +497,7 @@ export function ComposeSheet({
   }
   if (mode === 'inline') {
     return (
-      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" aria-labelledby={titleID} onKeyDown={onKeyDown}>
+      <section className="compose-sheet" data-view="inline" data-testid="compose-sheet" data-dropping={drop.over ? '' : undefined} aria-labelledby={titleID} onKeyDown={onKeyDown}>
         {header}
         {form}
       </section>
@@ -436,6 +510,7 @@ export function ComposeSheet({
       className="compose-sheet"
       data-view={view}
       data-testid="compose-sheet"
+      data-dropping={drop.over ? '' : undefined}
       aria-labelledby={titleID}
       onKeyDown={onKeyDown}
     >
