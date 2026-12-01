@@ -200,11 +200,13 @@ func (s *Service) runSyncInboxJob(ctx context.Context, rc jobs.RunContext) error
 
 	connectCtx, cancelConnect := context.WithTimeout(ctx, defaultIMAPConnectTimeout)
 	client, conn, err := s.DialIMAP(connectCtx, IMAPConnectConfig{
-		Host:     acct.ImapHost,
-		Port:     int(acct.ImapPort),
-		Security: acct.ImapSecurity,
-		Username: acct.ImapUsername,
-		Password: creds.IMAPPassword,
+		WorkspaceID: acct.WorkspaceID,
+		AccountID:   acct.ID,
+		Host:        acct.ImapHost,
+		Port:        int(acct.ImapPort),
+		Security:    acct.ImapSecurity,
+		Username:    acct.ImapUsername,
+		Password:    creds.IMAPPassword,
 	})
 	cancelConnect()
 	if err != nil {
@@ -962,11 +964,13 @@ func (s *Service) runStoreFlagsJob(ctx context.Context, rc jobs.RunContext) erro
 	defer cancel()
 
 	client, conn, err := s.DialIMAP(cmdCtx, IMAPConnectConfig{
-		Host:     row.ImapHost,
-		Port:     int(row.ImapPort),
-		Security: row.ImapSecurity,
-		Username: row.ImapUsername,
-		Password: creds.IMAPPassword,
+		WorkspaceID: row.WorkspaceID,
+		AccountID:   row.MailAccountID,
+		Host:        row.ImapHost,
+		Port:        int(row.ImapPort),
+		Security:    row.ImapSecurity,
+		Username:    row.ImapUsername,
+		Password:    creds.IMAPPassword,
 	})
 	if err != nil {
 		return err

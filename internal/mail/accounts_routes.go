@@ -1,0 +1,69 @@
+package mail
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+)
+
+const mailProvidersPath = "/api/v1/mail/providers"
+
+// ProviderPresetsResponse lists the Mail Account provider presets supported by
+// Outpost's onboarding picker.
+type ProviderPresetsResponse struct {
+	Items []ProviderPreset `json:"items"`
+}
+
+type listMailProvidersOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         ProviderPresetsResponse
+}
+
+type testSavedMailAccountInput struct {
+	ID string `path:"id" doc:"Mail Account identifier (mac_...)."`
+}
+
+func registerAccountExtraRoutes(deps RouteDeps) {
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"listMailProviders",
+		http.MethodGet,
+		mailProvidersPath,
+		"List provider presets for connecting a Mail Account",
+	), func(ctx context.Context, _ *struct{}) (*listMailProvidersOutput, error) {
+		if _, _, err := requireMailService(ctx, deps); err != nil {
+			return nil, err
+		}
+		return &listMailProvidersOutput{
+			CacheControl: privateNoStore,
+			Body: ProviderPresetsResponse{
+				Items: ProviderPresets(),
+			},
+		}, nil
+	})
+
+	huma.Register(deps.AuthedAPI, mailOperation(
+		"testSavedMailAccountConnection",
+		http.MethodPost,
+		mailAccountsPath+"/{id}/test",
+		"Test a saved Mail Account's live IMAP connection",
+	), func(ctx context.Context, in *testSavedMailAccountInput) (*mailAccountTestOutput, error) {
+		svc, principal, err := requireMailService(ctx, deps)
+		if err != nil {
+			return nil, err
+		}
+		if _, busy := svc.testInFlight.LoadOrStore(principal.UserID, struct{}{}); busy {
+			return nil, newProblem(ctx, http.StatusTooManyRequests, "mail_test_busy", "Another mail connection test is already running. Try again when it finishes.")
+		}
+		defer svc.testInFlight.Delete(principal.UserID)
+
+		res, err := svc.TestSavedAccountConnection(ctx, principal.WorkspaceID, principal.UserID, in.ID)
+		if err != nil {
+			return nil, mapMailError(ctx, deps.Logger, err)
+		}
+		return &mailAccountTestOutput{
+			CacheControl: privateNoStore,
+			Body:         res,
+		}, nil
+	})
+}

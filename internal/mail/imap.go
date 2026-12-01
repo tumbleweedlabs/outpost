@@ -2,7 +2,9 @@ package mail
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -14,6 +16,8 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"github.com/tumbleweedlabs/outpost/internal/db/sqlcgen"
+	"github.com/tumbleweedlabs/outpost/internal/id"
 	"github.com/tumbleweedlabs/outpost/internal/outbound"
 )
 
@@ -40,12 +44,18 @@ var (
 )
 
 // IMAPConnectConfig specifies how to dial and authenticate to an IMAP server.
+// When PinnedCertPEM is set, TLS verification strictly pins to that certificate.
+// When PinnedCertPEM is empty and WorkspaceID and AccountID are set, DialIMAP
+// automatically loads any pinned certificate stored on that Mail Account.
 type IMAPConnectConfig struct {
-	Host     string
-	Port     int
-	Security string
-	Username string
-	Password string
+	WorkspaceID   string
+	AccountID     string
+	Host          string
+	Port          int
+	Security      string
+	Username      string
+	Password      string
+	PinnedCertPEM string
 }
 
 // IMAPTestResult summarizes a successful live IMAP connection test.
@@ -57,17 +67,42 @@ type IMAPTestResult struct {
 
 // DialIMAP opens a verified TLS, STARTTLS, or loopback-only Local bridge IMAP
 // connection through the Instance outbound policy and returns the client along
-// with the underlying net.Conn.
+// with the underlying net.Conn. Any custom certificate pinned to the connection
+// or Mail Account is enforced strictly for this connection only.
+// For saved Mail Accounts, prefer DialAccountIMAP or supply both WorkspaceID
+// and AccountID (or PinnedCertPEM directly).
 func (s *Service) DialIMAP(ctx context.Context, cfg IMAPConnectConfig) (*imapclient.Client, net.Conn, error) {
+	return s.dialIMAP(ctx, cfg, true)
+}
+
+func (s *Service) dialIMAP(ctx context.Context, cfg IMAPConnectConfig, lookupAccountPin bool) (*imapclient.Client, net.Conn, error) {
 	host, port, err := validateEndpoint(cfg.Host, cfg.Port, cfg.Security)
 	if err != nil {
 		return nil, nil, err
 	}
+	pinnedPEM := strings.TrimSpace(cfg.PinnedCertPEM)
+	if pinnedPEM == "" && lookupAccountPin {
+		pinnedPEM, err = s.resolvePinnedCertPEM(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if pinnedPEM != "" && cfg.Security == SecurityLocalBridge {
+		return nil, nil, fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
+	}
+	var pinnedTLS *tls.Config
+	if pinnedPEM != "" {
+		pinnedTLS, err = TLSConfigWithPinnedCert(host, pinnedPEM)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
 	switch cfg.Security {
 	case SecurityTLS:
-		conn, err := s.DialTLSContext(ctx, "tcp", addr, nil)
+		conn, err := s.DialTLSContext(ctx, "tcp", addr, pinnedTLS)
 		if err != nil {
 			return nil, nil, classifyDialError(err, false)
 		}
@@ -89,7 +124,7 @@ func (s *Service) DialIMAP(ctx context.Context, cfg IMAPConnectConfig) (*imapcli
 		}
 		done := cancelConnOnDone(ctx, conn)
 		client, err := imapclient.NewStartTLS(conn, &imapclient.Options{
-			TLSConfig: policy.TLSConfig(host, nil),
+			TLSConfig: policy.TLSConfig(host, pinnedTLS),
 		})
 		done()
 		if err != nil {
@@ -115,9 +150,95 @@ func (s *Service) DialIMAP(ctx context.Context, cfg IMAPConnectConfig) (*imapcli
 	}
 }
 
+func (s *Service) resolvePinnedCertPEM(ctx context.Context, cfg IMAPConnectConfig) (string, error) {
+	if cfg.AccountID == "" {
+		return "", nil
+	}
+	if cfg.WorkspaceID == "" {
+		return "", fmt.Errorf("%w: workspace ID is required when dialing by Mail Account ID", ErrInvalidAccount)
+	}
+	if s.store == nil {
+		return "", fmt.Errorf("%w: mail account store unavailable to load pinned certificate", ErrMailConnectionFailed)
+	}
+	if !id.IsValid(id.PrefixMailAccount, cfg.AccountID) {
+		return "", ErrAccountNotFound
+	}
+	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		WorkspaceID: cfg.WorkspaceID,
+		ID:          cfg.AccountID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrAccountNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(row.TlsPinnedCertPem), nil
+}
+
+// IMAPConfigForAccount loads the stored IMAP connection settings, decrypted
+// credentials, and pinned certificate (if any) for accountID in workspaceID.
+func (s *Service) IMAPConfigForAccount(ctx context.Context, workspaceID, userID, accountID string) (IMAPConnectConfig, error) {
+	if !id.IsValid(id.PrefixMailAccount, accountID) {
+		return IMAPConnectConfig{}, ErrAccountNotFound
+	}
+	row, err := s.store.Queries().GetMailAccount(ctx, sqlcgen.GetMailAccountParams{
+		WorkspaceID: workspaceID,
+		ID:          accountID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return IMAPConnectConfig{}, ErrAccountNotFound
+	}
+	if err != nil {
+		return IMAPConnectConfig{}, err
+	}
+	creds, err := s.AccountCredentials(ctx, workspaceID, userID, accountID)
+	if err != nil {
+		return IMAPConnectConfig{}, err
+	}
+	return IMAPConnectConfig{
+		WorkspaceID:   workspaceID,
+		AccountID:     accountID,
+		Host:          row.ImapHost,
+		Port:          int(row.ImapPort),
+		Security:      row.ImapSecurity,
+		Username:      row.ImapUsername,
+		Password:      creds.IMAPPassword,
+		PinnedCertPEM: row.TlsPinnedCertPem,
+	}, nil
+}
+
+// DialAccountIMAP loads a saved Mail Account's connection settings and pinned
+// certificate and opens an IMAP connection through Service.DialIMAP.
+func (s *Service) DialAccountIMAP(ctx context.Context, workspaceID, userID, accountID string) (*imapclient.Client, net.Conn, IMAPConnectConfig, error) {
+	cfg, err := s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID)
+	if err != nil {
+		return nil, nil, IMAPConnectConfig{}, err
+	}
+	client, conn, err := s.dialIMAP(ctx, cfg, false)
+	if err != nil {
+		return nil, nil, IMAPConnectConfig{}, err
+	}
+	return client, conn, cfg, nil
+}
+
+// TestSavedAccountConnection runs a live IMAP connection test using a saved
+// Mail Account's stored settings, credentials, and pinned certificate.
+func (s *Service) TestSavedAccountConnection(ctx context.Context, workspaceID, userID, accountID string) (IMAPTestResult, error) {
+	cfg, err := s.IMAPConfigForAccount(ctx, workspaceID, userID, accountID)
+	if err != nil {
+		return IMAPTestResult{}, err
+	}
+	return s.testIMAPConnection(ctx, cfg, false)
+}
+
 // TestIMAPConnection connects to an IMAP server, signs in with the supplied
 // credentials, lists mailboxes, and logs out without persisting anything.
 func (s *Service) TestIMAPConnection(ctx context.Context, cfg IMAPConnectConfig) (IMAPTestResult, error) {
+	return s.testIMAPConnection(ctx, cfg, true)
+}
+
+func (s *Service) testIMAPConnection(ctx context.Context, cfg IMAPConnectConfig, lookupAccountPin bool) (IMAPTestResult, error) {
 	username := strings.TrimSpace(cfg.Username)
 	if username == "" || cfg.Password == "" {
 		return IMAPTestResult{}, fmt.Errorf("%w: enter the IMAP username and password", ErrInvalidAccount)
@@ -125,11 +246,19 @@ func (s *Service) TestIMAPConnection(ctx context.Context, cfg IMAPConnectConfig)
 	if _, _, err := validateEndpoint(cfg.Host, cfg.Port, cfg.Security); err != nil {
 		return IMAPTestResult{}, err
 	}
+	if strings.TrimSpace(cfg.PinnedCertPEM) != "" {
+		if cfg.Security == SecurityLocalBridge {
+			return IMAPTestResult{}, fmt.Errorf("%w: a pinned custom certificate requires TLS or STARTTLS security, not Local bridge", ErrInvalidAccount)
+		}
+		if _, err := ParsePinnedCertPEM(cfg.PinnedCertPEM); err != nil {
+			return IMAPTestResult{}, err
+		}
+	}
 
 	testCtx, cancel := context.WithTimeout(ctx, defaultIMAPTestTimeout)
 	defer cancel()
 
-	client, conn, err := s.DialIMAP(testCtx, cfg)
+	client, conn, err := s.dialIMAP(testCtx, cfg, lookupAccountPin)
 	if err != nil {
 		return IMAPTestResult{}, err
 	}
@@ -201,6 +330,9 @@ func classifyDialError(err error, localBridge bool) error {
 			return fmt.Errorf("%w: Local bridge only allows loopback addresses (127.0.0.1, ::1, or localhost)", ErrMailDestinationBlocked)
 		}
 		return ErrMailDestinationBlocked
+	}
+	if errors.Is(err, errPinnedCertMismatch) {
+		return fmt.Errorf("%w: TLS certificate verification failed: server certificate does not match the pinned custom certificate", ErrMailConnectionFailed)
 	}
 	var unknownAuth x509.UnknownAuthorityError
 	var hostErr x509.HostnameError

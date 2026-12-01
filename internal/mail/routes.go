@@ -68,31 +68,34 @@ type mailAccountTestOutput struct {
 
 type testMailAccountInput struct {
 	Body struct {
-		IMAPHost     string `json:"imap_host" minLength:"1" maxLength:"253" doc:"IMAP server hostname or loopback address."`
-		IMAPPort     int    `json:"imap_port" minimum:"1" maximum:"65535" doc:"IMAP server TCP port (typically 993 for TLS, 143 for STARTTLS)."`
-		IMAPSecurity string `json:"imap_security" enum:"tls,starttls,local_bridge" doc:"Transport security mode: tls, starttls, or loopback-only local_bridge."`
-		IMAPUsername string `json:"imap_username" minLength:"1" maxLength:"320" doc:"IMAP login username."`
-		IMAPPassword string `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true" doc:"IMAP password or app password."`
+		IMAPHost         string `json:"imap_host" minLength:"1" maxLength:"253" doc:"IMAP server hostname or loopback address."`
+		IMAPPort         int    `json:"imap_port" minimum:"1" maximum:"65535" doc:"IMAP server TCP port (typically 993 for TLS, 143 for STARTTLS)."`
+		IMAPSecurity     string `json:"imap_security" enum:"tls,starttls,local_bridge" doc:"Transport security mode: tls, starttls, or loopback-only local_bridge."`
+		IMAPUsername     string `json:"imap_username" minLength:"1" maxLength:"320" doc:"IMAP login username."`
+		IMAPPassword     string `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true" doc:"IMAP password or app password."`
+		TLSPinnedCertPEM string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Optional PEM-encoded X.509 certificate pinned exclusively for this connection."`
 	}
 }
 
 type createMailAccountInput struct {
 	IdempotencyKey string `header:"Idempotency-Key" required:"false" doc:"Optional UUID retry key cached for 24 hours."`
 	Body           struct {
-		Name         string `json:"name" minLength:"1" maxLength:"128" doc:"User-chosen display name for the Mail Account."`
-		Email        string `json:"email" minLength:"3" maxLength:"320" doc:"Email address for the Mail Account."`
-		Color        string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$" doc:"Display color as #rrggbb."`
-		Provider     string `json:"provider,omitempty" enum:"generic" doc:"Provider preset identifier (currently generic)."`
-		IMAPHost     string `json:"imap_host" minLength:"1" maxLength:"253"`
-		IMAPPort     int    `json:"imap_port" minimum:"1" maximum:"65535"`
-		IMAPSecurity string `json:"imap_security" enum:"tls,starttls,local_bridge"`
-		IMAPUsername string `json:"imap_username" minLength:"1" maxLength:"320"`
-		IMAPPassword string `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true"`
-		SMTPHost     string `json:"smtp_host,omitempty" maxLength:"253"`
-		SMTPPort     int    `json:"smtp_port,omitempty" minimum:"0" maximum:"65535"`
-		SMTPSecurity string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
-		SMTPUsername string `json:"smtp_username,omitempty" maxLength:"320"`
-		SMTPPassword string `json:"smtp_password,omitempty" maxLength:"1024" writeOnly:"true"`
+		Name             string `json:"name" minLength:"1" maxLength:"128" doc:"User-chosen display name for the Mail Account."`
+		Email            string `json:"email" minLength:"3" maxLength:"320" doc:"Email address for the Mail Account."`
+		Color            string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$" doc:"Display color as #rrggbb."`
+		Provider         string `json:"provider,omitempty" enum:"gmail,microsoft365,fastmail,icloud,generic,pop3" doc:"Provider preset identifier (defaults to generic)."`
+		IMAPHost         string `json:"imap_host" minLength:"1" maxLength:"253"`
+		IMAPPort         int    `json:"imap_port" minimum:"1" maximum:"65535"`
+		IMAPSecurity     string `json:"imap_security" enum:"tls,starttls,local_bridge"`
+		IMAPUsername     string `json:"imap_username" minLength:"1" maxLength:"320"`
+		IMAPPassword     string `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true"`
+		SMTPHost         string `json:"smtp_host,omitempty" maxLength:"253"`
+		SMTPPort         int    `json:"smtp_port,omitempty" minimum:"0" maximum:"65535"`
+		SMTPSecurity     string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
+		SMTPUsername     string `json:"smtp_username,omitempty" maxLength:"320"`
+		SMTPPassword     string `json:"smtp_password,omitempty" maxLength:"1024" writeOnly:"true"`
+		SavesSentMail    *bool  `json:"saves_sent_mail,omitempty" doc:"Whether the provider automatically saves sent mail (defaults from provider preset)."`
+		TLSPinnedCertPEM string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Optional PEM-encoded X.509 certificate pinned exclusively to this Mail Account."`
 	}
 }
 
@@ -109,8 +112,10 @@ type updateMailAccountInput struct {
 	ID      string `path:"id" doc:"Mail Account identifier (mac_...)."`
 	IfMatch string `header:"If-Match" required:"false" doc:"Optional optimistic concurrency ETag."`
 	Body    struct {
-		Name  *string `json:"name,omitempty" minLength:"1" maxLength:"128" doc:"Updated display name."`
-		Color *string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$" doc:"Updated display color as #rrggbb."`
+		Name             *string `json:"name,omitempty" minLength:"1" maxLength:"128" doc:"Updated display name."`
+		Color            *string `json:"color,omitempty" pattern:"^#[0-9a-fA-F]{6}$" doc:"Updated display color as #rrggbb."`
+		SavesSentMail    *bool   `json:"saves_sent_mail,omitempty" doc:"Updated provider auto-saves-sent-mail setting."`
+		TLSPinnedCertPEM *string `json:"tls_pinned_cert_pem,omitempty" maxLength:"16384" doc:"Replacement PEM certificate to pin, or empty string to clear the pin."`
 	}
 }
 
@@ -151,11 +156,12 @@ func RegisterRoutes(deps RouteDeps) {
 		defer svc.testInFlight.Delete(principal.UserID)
 
 		res, err := svc.TestIMAPConnection(ctx, IMAPConnectConfig{
-			Host:     in.Body.IMAPHost,
-			Port:     in.Body.IMAPPort,
-			Security: in.Body.IMAPSecurity,
-			Username: in.Body.IMAPUsername,
-			Password: in.Body.IMAPPassword,
+			Host:          in.Body.IMAPHost,
+			Port:          in.Body.IMAPPort,
+			Security:      in.Body.IMAPSecurity,
+			Username:      in.Body.IMAPUsername,
+			Password:      in.Body.IMAPPassword,
+			PinnedCertPEM: in.Body.TLSPinnedCertPEM,
 		})
 		if err != nil {
 			return nil, mapMailError(ctx, deps.Logger, err)
@@ -212,20 +218,22 @@ func RegisterRoutes(deps RouteDeps) {
 			principal.WorkspaceID,
 			principal.UserID,
 			CreateAccountParams{
-				Name:         in.Body.Name,
-				Email:        in.Body.Email,
-				Color:        in.Body.Color,
-				Provider:     in.Body.Provider,
-				IMAPHost:     in.Body.IMAPHost,
-				IMAPPort:     in.Body.IMAPPort,
-				IMAPSecurity: in.Body.IMAPSecurity,
-				IMAPUsername: in.Body.IMAPUsername,
-				IMAPPassword: in.Body.IMAPPassword,
-				SMTPHost:     in.Body.SMTPHost,
-				SMTPPort:     in.Body.SMTPPort,
-				SMTPSecurity: in.Body.SMTPSecurity,
-				SMTPUsername: in.Body.SMTPUsername,
-				SMTPPassword: in.Body.SMTPPassword,
+				Name:             in.Body.Name,
+				Email:            in.Body.Email,
+				Color:            in.Body.Color,
+				Provider:         in.Body.Provider,
+				IMAPHost:         in.Body.IMAPHost,
+				IMAPPort:         in.Body.IMAPPort,
+				IMAPSecurity:     in.Body.IMAPSecurity,
+				IMAPUsername:     in.Body.IMAPUsername,
+				IMAPPassword:     in.Body.IMAPPassword,
+				SMTPHost:         in.Body.SMTPHost,
+				SMTPPort:         in.Body.SMTPPort,
+				SMTPSecurity:     in.Body.SMTPSecurity,
+				SMTPUsername:     in.Body.SMTPUsername,
+				SMTPPassword:     in.Body.SMTPPassword,
+				SavesSentMail:    in.Body.SavesSentMail,
+				TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
 			},
 			http.MethodPost,
 			mailAccountsPath,
@@ -274,9 +282,11 @@ func RegisterRoutes(deps RouteDeps) {
 			return nil, err
 		}
 		acct, err := svc.UpdateAccount(ctx, principal.WorkspaceID, principal.UserID, in.ID, UpdateAccountParams{
-			Name:    in.Body.Name,
-			Color:   in.Body.Color,
-			IfMatch: in.IfMatch,
+			Name:             in.Body.Name,
+			Color:            in.Body.Color,
+			SavesSentMail:    in.Body.SavesSentMail,
+			TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
+			IfMatch:          in.IfMatch,
 		})
 		if err != nil {
 			return nil, mapMailError(ctx, deps.Logger, err)
@@ -288,6 +298,7 @@ func RegisterRoutes(deps RouteDeps) {
 		}, nil
 	})
 
+	registerAccountExtraRoutes(deps)
 	registerMessageRoutes(deps)
 }
 

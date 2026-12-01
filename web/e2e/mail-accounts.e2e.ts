@@ -1,6 +1,6 @@
 import { admin, expect, post, test } from './instance';
 
-test('tests and connects IMAP Mail Accounts via Local bridge, renames and recolors, and adds a second account', async ({ page, context, origin, fakeMail }) => {
+test('picks provider presets, warns on Advanced TLS pinned cert, connects via Local bridge, renames and recolors, and adds a second account', async ({ page, context, origin, fakeMail }) => {
   await post(context, origin, '/auth/setup', admin);
   await fakeMail.addAccount('work@example.test', 'work-secret-pw', ['Archive']);
 
@@ -9,15 +9,73 @@ test('tests and connects IMAP Mail Accounts via Local bridge, renames and recolo
   await expect(section).toBeVisible();
   await expect(section.getByText('No Mail Accounts connected yet.')).toBeVisible();
 
-  const form = section.getByRole('form', { name: 'Add a Generic IMAP/SMTP account' });
+  const form = section.getByRole('form', { name: 'Add a Mail Account' });
+  const picker = form.getByTestId('mail-provider-picker');
+  const guide = form.getByTestId('mail-provider-guide');
+
+  // Provider picker lists all six presets with POP3/SMTP disabled until its own ticket.
+  await expect(picker.getByRole('radio', { name: /^POP3\/SMTP/ })).toBeDisabled();
+
+  // Picking Gmail fills servers, ports, TLS, saves-sent-mail, and OAuth/app-password guidance.
+  await picker.getByRole('radio', { name: /^Gmail/ }).check();
+  await expect(form.getByLabel('IMAP host')).toHaveValue('imap.gmail.com');
+  await expect(form.getByLabel('IMAP port')).toHaveValue('993');
+  await expect(form.getByLabel('SMTP host')).toHaveValue('smtp.gmail.com');
+  await expect(form.getByLabel('SMTP port')).toHaveValue('465');
+  await expect(form.getByLabel(/Provider saves sent mail automatically/)).toBeChecked();
+  await expect(guide).toContainText('OAuth sign-in');
+
+  // Picking Microsoft 365 fills Office 365 servers (STARTTLS 587 for SMTP) and saves-sent-mail.
+  await picker.getByRole('radio', { name: /^Microsoft 365/ }).check();
+  await expect(form.getByLabel('IMAP host')).toHaveValue('outlook.office365.com');
+  await expect(form.getByLabel('SMTP host')).toHaveValue('smtp.office365.com');
+  await expect(form.getByLabel('SMTP port')).toHaveValue('587');
+  await expect(form.getByLabel(/Provider saves sent mail automatically/)).toBeChecked();
+  await expect(guide).toContainText('OAuth sign-in');
+
+  // Picking Fastmail fills Fastmail servers, saves-sent-mail, and app-password guidance.
+  await picker.getByRole('radio', { name: /^Fastmail/ }).check();
+  await expect(form.getByLabel('IMAP host')).toHaveValue('imap.fastmail.com');
+  await expect(form.getByLabel('SMTP host')).toHaveValue('smtp.fastmail.com');
+  await expect(form.getByLabel(/Provider saves sent mail automatically/)).toBeChecked();
+  await expect(guide).toContainText('app password');
+
+  // Picking iCloud fills iCloud servers, app-specific password guidance, and unchecks saves-sent-mail.
+  await picker.getByRole('radio', { name: /^iCloud/ }).check();
+  await expect(form.getByLabel('IMAP host')).toHaveValue('imap.mail.me.com');
+  await expect(form.getByLabel('SMTP host')).toHaveValue('smtp.mail.me.com');
+  await expect(form.getByLabel('SMTP port')).toHaveValue('587');
+  await expect(form.getByLabel(/Provider saves sent mail automatically/)).not.toBeChecked();
+  await expect(guide).toContainText('app-specific password');
+
+  // Switching back to Generic IMAP/SMTP clears preset hosts and leaves saves-sent-mail unchecked.
+  await picker.getByRole('radio', { name: /^Generic IMAP\/SMTP/ }).check();
+  await expect(form.getByLabel('IMAP host')).toHaveValue('');
+  await expect(form.getByLabel('SMTP host')).toHaveValue('');
+  await expect(form.getByLabel(/Provider saves sent mail automatically/)).not.toBeChecked();
+
   const imapAdvanced = form.getByTestId('imap-advanced-disclosure');
 
-  // Default security mode is verified implicit TLS; Local bridge lives under Advanced with a warning.
+  // Default security mode is verified implicit TLS; pinned custom cert & Local bridge live under Advanced with clear warnings.
   await expect(form.getByRole('radio', { name: /TLS \(implicit/ }).first()).toBeChecked();
   await imapAdvanced.locator('summary').click();
+  const pinnedSection = imapAdvanced.getByTestId('imap-pinned-cert-section');
+  await expect(pinnedSection).toContainText('bypasses standard certificate authority verification for this account only');
+  await pinnedSection.getByRole('checkbox', { name: /Trust a pinned custom certificate/ }).check();
+  await expect(pinnedSection.getByLabel('Custom TLS certificate (PEM)')).toBeVisible();
+  await pinnedSection.getByLabel('Custom TLS certificate (PEM)').fill('not-a-pem-cert');
+  await form.getByLabel('IMAP host').fill('imap.example.test');
+  await form.getByLabel('IMAP port').fill('993');
+  await form.getByLabel('IMAP username').fill(fakeMail.username);
+  await form.getByLabel('IMAP password or app password').fill(fakeMail.password);
+  await form.getByRole('button', { name: 'Test connection' }).click();
+  await expect(form.getByRole('alert')).toContainText('PEM');
+
+  // Switching to Local bridge clears and disables the pinned custom certificate option.
   await expect(imapAdvanced).toContainText('Local bridge connects without TLS encryption');
   await expect(imapAdvanced).toContainText('Outpost refuses any non-loopback address');
   await imapAdvanced.getByRole('radio', { name: /Local bridge/ }).check();
+  await expect(pinnedSection.getByRole('checkbox', { name: /Trust a pinned custom certificate/ })).toBeDisabled();
 
   // Local bridge refuses a non-loopback address during live connection test.
   await form.getByLabel('IMAP host').fill('imap.example.test');
@@ -55,6 +113,7 @@ test('tests and connects IMAP Mail Accounts via Local bridge, renames and recolo
   const list = section.getByRole('list', { name: 'Connected Mail Accounts' });
   const personalCard = list.getByRole('article', { name: 'Personal' });
   await expect(personalCard).toBeVisible();
+  await expect(personalCard).toContainText('Generic IMAP/SMTP');
   await expect(personalCard).toContainText(fakeMail.username);
   await expect(personalCard).toContainText(`${fakeMail.imapHost}:${fakeMail.imapPort}`);
   await expect(personalCard).toContainText('127.0.0.1:1025');
@@ -75,7 +134,7 @@ test('tests and connects IMAP Mail Accounts via Local bridge, renames and recolo
   await expect(reloadedCard.locator('.mail-account-swatch')).toHaveAttribute('style', /#f43f5e/i);
 
   // Add a second Mail Account (receive-only without SMTP).
-  const reloadedForm = page.getByRole('form', { name: 'Add a Generic IMAP/SMTP account' });
+  const reloadedForm = page.getByRole('form', { name: 'Add a Mail Account' });
   await reloadedForm.getByLabel('Account name').fill('Work');
   await reloadedForm.getByLabel('Email address').fill('work@example.test');
   const reloadedImapAdv = reloadedForm.getByTestId('imap-advanced-disclosure');
