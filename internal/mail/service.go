@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"sync"
 
 	"github.com/tumbleweedlabs/outpost/internal/clock"
@@ -54,6 +56,7 @@ type Service struct {
 
 	mu           sync.Mutex
 	closed       bool
+	blobs        *BlobStore
 	testInFlight sync.Map
 }
 
@@ -85,8 +88,8 @@ func NewService(opts Options) (*Service, error) {
 // RegisterJobs registers all Mail background job handlers and periodic
 // schedules on the Instance job manager. Later Mail tickets add their jobs
 // here without modifying internal/app/instance.go.
-func (s *Service) RegisterJobs(_ *jobs.Manager) error {
-	return nil
+func (s *Service) RegisterJobs(mgr *jobs.Manager) error {
+	return s.registerSyncJobs(mgr)
 }
 
 // Start launches Mail's long-lived coordinators after the Instance job manager
@@ -103,7 +106,32 @@ func (s *Service) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.blobs != nil {
+		err := s.blobs.Close()
+		s.blobs = nil
+		return err
+	}
 	return nil
+}
+
+// BlobStore returns the Workspace-partitioned zstd content-addressed mail cache
+// under <data_dir>/cache/mail, initializing it on first use.
+func (s *Service) BlobStore() (*BlobStore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blobs != nil {
+		return s.blobs, nil
+	}
+	cfg := s.Config()
+	if cfg == nil || cfg.DataDir == "" {
+		return nil, errors.New("mail: data directory not configured for blob store")
+	}
+	bs, err := NewBlobStore(filepath.Join(cfg.DataDir, "cache", "mail"))
+	if err != nil {
+		return nil, err
+	}
+	s.blobs = bs
+	return bs, nil
 }
 
 // OutboundPolicy returns the current Instance outbound policy (including
