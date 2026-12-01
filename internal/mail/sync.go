@@ -290,6 +290,7 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	nowStr := db.FormatTime(s.clock.Now().UTC())
 	var acctChange wsync.Change
 	var changed bool
+	var published bool
 	if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 		fresh, err := q.GetMailAccountForSync(ctx, sqlcgen.GetMailAccountForSyncParams{
 			WorkspaceID: acct.WorkspaceID,
@@ -333,17 +334,23 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 		acctChange = ch
 		changed = true
 
+		// Mail the IDLE connection reported while this run was going set
+		// the dirty flag, and runs the sync again now.
+		if s.takeSyncDirty(acct.ID) {
+			reEnqueue = true
+		}
+		// Registered before CompleteTx, so the account change and the
+		// sync status reach clients before the job's "succeeded" event.
+		published = true
+		db.AfterCommit(ctx, func() { s.publishAccountSyncFinished(acct, acctChange, true, reEnqueue) })
+
 		// Complete the job in this transaction, so new mail the IDLE
 		// connection reports after this point enqueues a fresh sync instead
-		// of finding this one still running. Mail it reported while this
-		// run was going sets the dirty flag, and runs the sync again now.
+		// of finding this one still running.
 		if rc.CompleteTx != nil {
 			if err := rc.CompleteTx(ctx, q, nil); err != nil {
 				return err
 			}
-		}
-		if s.takeSyncDirty(acct.ID) {
-			reEnqueue = true
 		}
 		if reEnqueue && s.jobs != nil {
 			if _, err := s.enqueueSyncAccountTx(ctx, q, acct.WorkspaceID, acct.ID); err != nil {
@@ -354,11 +361,18 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 	}); err != nil {
 		return err
 	}
+	if !published {
+		s.publishAccountSyncFinished(acct, acctChange, changed, reEnqueue)
+	}
+	return nil
+}
 
+// publishAccountSyncFinished tells clients a sync run ended and lets the IDLE
+// coordinator start a connection for a new or recovered account.
+func (s *Service) publishAccountSyncFinished(acct sqlcgen.GetMailAccountForSyncRow, acctChange wsync.Change, changed, reEnqueue bool) {
 	if changed && s.syncSvc != nil {
 		s.syncSvc.NotifyChange(acctChange)
 	}
-	// A new account, or one that just recovered, gets its IDLE connection.
 	s.idle.poke()
 	if s.sse != nil {
 		state := "ready"
@@ -371,7 +385,6 @@ func (s *Service) finishAccountSync(ctx context.Context, rc jobs.RunContext, acc
 			State:        state,
 		})
 	}
-	return nil
 }
 
 type mailboxSyncResult struct {
