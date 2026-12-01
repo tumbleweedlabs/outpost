@@ -18,21 +18,27 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 const allowedLink = /^(?:https?:\/\/|mailto:)/iu;
 
+// The formatting a message can hold. Anything else in HTML handed to the
+// editor (scripts, images, styles) is dropped as it loads.
+export function messageFormatting() {
+  return StarterKit.configure({
+    heading: { levels: [1, 2, 3] },
+    link: {
+      openOnClick: false,
+      autolink: true,
+      defaultProtocol: 'https',
+      protocols: ['http', 'https', 'mailto'],
+      isAllowedUri: (url) => allowedLink.test(url),
+    },
+  });
+}
+
 // Rich text only: StarterKit carries the Markdown input rules the ticket asks
 // for (**bold**, "- ", "> ", "# ", backticks), so typing Markdown formats as
 // you go and there is no raw-source mode.
 function extensions(onSubmit: () => void) {
   return [
-    StarterKit.configure({
-      heading: { levels: [1, 2, 3] },
-      link: {
-        openOnClick: false,
-        autolink: true,
-        defaultProtocol: 'https',
-        protocols: ['http', 'https', 'mailto'],
-        isAllowedUri: (url) => allowedLink.test(url),
-      },
-    }),
+    messageFormatting(),
     Placeholder.configure({ placeholder: 'Write your message' }),
     // Mod-Enter is a hard break in StarterKit; here it sends.
     Extension.create({
@@ -53,11 +59,14 @@ export function ComposeEditor({
   onChange,
   onSubmit,
   labelledBy,
+  autoFocus = false,
 }: {
   initialHTML: string;
   onChange: (html: string) => void;
   onSubmit: () => void;
   labelledBy: string;
+  // A reply starts with the cursor in the body, above the quote.
+  autoFocus?: boolean;
 }) {
   const onChangeRef = useRef(onChange);
   const onSubmitRef = useRef(onSubmit);
@@ -70,6 +79,7 @@ export function ComposeEditor({
     extensions: extensions(() => onSubmitRef.current()),
     content: initialHTML,
     immediatelyRender: true,
+    autofocus: autoFocus ? 'start' : false,
     editorProps: {
       attributes: {
         class: 'compose-editor-content',
