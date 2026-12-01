@@ -340,6 +340,19 @@ func TestMailComposeSendRetriesAndFailuresHTTP(t *testing.T) {
 	if n := len(f.fake.SMTPMessages()); n != 1 {
 		t.Fatalf("SMTP received %d messages, want still 1", n)
 	}
+
+	// The server takes the message but the link drops before it answers: it
+	// may have gone out, so it is never handed over a second time.
+	f.fake.FailSMTP(fakemail.SMTPFailure{Stage: "drop"})
+	d = f.createDraft(t, map[string]any{"to": []map[string]string{{"address": "bob@example.test"}}, "subject": "Unanswered"})
+	o = f.send(t, d.ID, "", http.StatusAccepted, "")
+	f.stream.waitJob(t, "", mail.KindSendMessage, "failed")
+	if got := f.outbox(t, o.ID); got.Status != mail.OutboxFailed || got.Attempts != 1 || !strings.Contains(got.LastError, "may have been sent") {
+		t.Fatalf("outbox after a lost reply = %+v", got)
+	}
+	if n := len(f.fake.SMTPMessages()); n != 2 {
+		t.Fatalf("SMTP received %d messages, want 2", n)
+	}
 }
 
 // TestMailComposeConnectionTestChecksSMTPHTTP runs Settings -> Mail's

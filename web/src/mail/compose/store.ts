@@ -32,7 +32,9 @@ interface ComposeState {
   // The Outbox entry the last send created, shown until it is delivered.
   sending: string | null;
   open: (seed?: ComposeSeed) => Promise<void>;
-  close: () => void;
+  // Closes the sheet for session `key` only, so a send that finishes after
+  // another message opened never closes the newer one.
+  close: (key: number) => void;
   setView: (view: ComposeView) => void;
   setFlush: (flush: (() => Promise<void>) | null) => void;
   setSending: (outboxID: string | null) => void;
@@ -48,12 +50,20 @@ export const useCompose = create<ComposeState>((set, get) => ({
   open: async (seed = {}) => {
     const { session, flush } = get();
     if (session && flush) {
-      // Only one message is open at a time: store the open one first.
-      await flush().catch(() => undefined);
+      // Only one message is open at a time: store the open one first. When
+      // that fails the open message stays, showing why, instead of being lost.
+      try {
+        await flush();
+      } catch {
+        set({ view: 'docked' });
+        return;
+      }
     }
     set({ session: { key: ++nextKey, seed }, view: 'docked', flush: null });
   },
-  close: () => set({ session: null, view: 'docked', flush: null }),
+  close: (key) => {
+    if (get().session?.key === key) set({ session: null, view: 'docked', flush: null });
+  },
   setView: (view) => set({ view }),
   setFlush: (flush) => set({ flush }),
   setSending: (sending) => set({ sending }),

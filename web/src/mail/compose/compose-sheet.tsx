@@ -87,7 +87,7 @@ export function ComposeSheet({
   const setFlush = useCompose((s) => s.setFlush);
   const setSending = useCompose((s) => s.setSending);
   const view = mode === 'window' ? 'window' : storedView;
-  const done = onDone ?? closeSession;
+  const done = useCallback(() => (onDone ? onDone() : closeSession(session.key)), [onDone, closeSession, session.key]);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleID = useId();
   const bodyLabelID = useId();
@@ -121,7 +121,16 @@ export function ComposeSheet({
 
   useEffect(() => {
     if (mode !== 'docked') return undefined;
-    setFlush(async () => { await draft.save(latest.current); });
+    setFlush(async () => {
+      try {
+        await draft.save(latest.current);
+        // Store anything typed while the first save was on its way.
+        await draft.save(latest.current);
+      } catch (error) {
+        setStatus({ text: `${errorText(error)} This message was not saved, so it is still open.`, error: true });
+        throw error;
+      }
+    });
     return () => setFlush(null);
   }, [draft, mode, setFlush]);
 

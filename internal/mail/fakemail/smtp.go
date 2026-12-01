@@ -29,7 +29,9 @@ type SMTPMessage struct {
 
 // SMTPFailure makes the fake SMTP server reject submissions, for retry tests.
 type SMTPFailure struct {
-	// Stage is "mail", "rcpt" or "data": the command that fails.
+	// Stage is "mail", "rcpt" or "data": the command that fails. "drop" takes
+	// the message, then cuts the connection before replying, as a server that
+	// queued it and lost the link would.
 	Stage   string
 	Code    int
 	Message string
@@ -240,6 +242,9 @@ func (s *smtpSession) Data(r io.Reader) error {
 		Data:     data,
 		TLS:      isTLS,
 	})
+	if s.server.takeSMTPFailure("drop") != nil {
+		_ = s.conn.Conn().Close()
+	}
 	return nil
 }
 
