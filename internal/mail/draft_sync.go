@@ -431,13 +431,41 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 	}
 	defer resetConn()
 
+	// finishIfSettled ends the job in the same transaction that confirms the
+	// draft needs nothing more. A save committed before it is seen here and the
+	// loop goes round again; a save committed after it finds no active job and
+	// queues a new one. Ending the job any other way could swallow a save made
+	// while this job was running, because that save's enqueue is deduped onto it.
+	finishIfSettled := func(settled func(sqlcgen.MailDraft) bool) (bool, error) {
+		done := false
+		err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+			cur, err := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: payload.DraftID})
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				done = true // discarded or sent
+			case err != nil:
+				return err
+			default:
+				done = settled(cur)
+			}
+			if !done || rc.CompleteTx == nil {
+				return nil
+			}
+			return rc.CompleteTx(ctx, q, nil)
+		})
+		return done, err
+	}
+
 	for iter := 0; iter < maxDraftSyncIterations; iter++ {
 		draft, err := s.store.Queries().GetMailDraft(ctx, sqlcgen.GetMailDraftParams{
 			WorkspaceID: workspaceID,
 			ID:          payload.DraftID,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil // discarded or sent before sync ran
+			if done, err := finishIfSettled(func(sqlcgen.MailDraft) bool { return false }); err != nil || done {
+				return err
+			}
+			continue // restored by Undo Send in the meantime
 		}
 		if err != nil {
 			return err
@@ -481,14 +509,28 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 					return err
 				}
 			}
-			return nil
+			// Local only: settled while the draft stays on this account with no
+			// remote copy.
+			if done, err := finishIfSettled(func(cur sqlcgen.MailDraft) bool {
+				return cur.MailAccountID == acct.ID && cur.RemoteAccountID == ""
+			}); err != nil || done {
+				return err
+			}
+			continue
 		}
 
 		// Already up to date on this account and folder.
-		if draft.SyncedVersion >= draft.Version &&
-			draft.RemoteAccountID == acct.ID &&
-			draft.RemoteFolderName == draftsFolder.ImapName {
-			return nil
+		upToDate := func(cur sqlcgen.MailDraft) bool {
+			return cur.SyncedVersion >= cur.Version &&
+				cur.MailAccountID == acct.ID &&
+				cur.RemoteAccountID == acct.ID &&
+				cur.RemoteFolderName == draftsFolder.ImapName
+		}
+		if upToDate(draft) {
+			if done, err := finishIfSettled(upToDate); err != nil || done {
+				return err
+			}
+			continue
 		}
 
 		// Persist a stable Message-ID for this draft version BEFORE touching
@@ -501,6 +543,27 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 			msgID = newMessageID(acct.Email)
 			var updatedRows int64
 			if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+				// A Message-ID left from an earlier version means that append
+				// may have landed without being recorded (link dropped, job
+				// stopped, or Undo Send brought the draft back). Queue that copy
+				// for deletion so the new version does not leave it behind as a
+				// second draft. Only one sync job runs per draft, so no append
+				// under that ID is still in flight.
+				cur, gerr := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID})
+				if errors.Is(gerr, sql.ErrNoRows) {
+					return nil
+				}
+				if gerr != nil {
+					return gerr
+				}
+				if cur.Version != targetVersion {
+					return nil
+				}
+				if stale := cur.PendingSyncMessageID; stale != "" && stale != cur.RemoteMessageID {
+					if err := s.enqueueRemoteDeleteTx(ctx, q, workspaceID, acct.ID, draftsFolder.ImapName, 0, 0, stale); err != nil {
+						return err
+					}
+				}
 				var perr error
 				updatedRows, perr = q.SetMailDraftPendingSync(ctx, sqlcgen.SetMailDraftPendingSyncParams{
 					PendingSyncVersion:   targetVersion,
@@ -569,10 +632,7 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 		// Record the new remote coordinates atomically and move any old remote
 		// copy (or the just-appended one if the draft was discarded/sent while
 		// APPEND was in flight) to mail_draft_remote_deletes.
-		var (
-			needsAnotherIter bool
-			cleanupOtherAcct string
-		)
+		var cleanupOtherAcct string
 		if err := s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
 			cur, gerr := q.GetMailDraft(ctx, sqlcgen.GetMailDraftParams{WorkspaceID: workspaceID, ID: draft.ID})
 			if errors.Is(gerr, sql.ErrNoRows) {
@@ -620,21 +680,18 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 				}
 			}
 
-			updated, uerr := q.RecordMailDraftSynced(ctx, sqlcgen.RecordMailDraftSyncedParams{
-				SyncedVersion:    targetVersion,
-				RemoteAccountID:  acct.ID,
-				RemoteFolderName: draftsFolder.ImapName,
+			_, uerr := q.RecordMailDraftSynced(ctx, sqlcgen.RecordMailDraftSyncedParams{
+				SyncedVersion:     targetVersion,
+				RemoteAccountID:   acct.ID,
+				RemoteFolderName:  draftsFolder.ImapName,
 				RemoteUidvalidity: newUV,
-				RemoteUid:        newUID,
-				RemoteMessageID:  built.MessageID,
-				WorkspaceID:      workspaceID,
-				ID:               cur.ID,
+				RemoteUid:         newUID,
+				RemoteMessageID:   built.MessageID,
+				WorkspaceID:       workspaceID,
+				ID:                cur.ID,
 			})
 			if uerr != nil {
 				return uerr
-			}
-			if updated.Version > targetVersion {
-				needsAnotherIter = true
 			}
 			if cleanupOtherAcct != "" {
 				if err := s.enqueueDraftCleanupTx(ctx, q, workspaceID, cleanupOtherAcct); err != nil {
@@ -656,11 +713,22 @@ func (s *Service) runSyncDraftJob(ctx context.Context, rc jobs.RunContext) error
 			})
 		}
 
-		if !needsAnotherIter {
-			return nil
-		}
+		// Go round again: the next pass either finds the draft settled and ends
+		// the job, or appends the version saved while this one was in flight.
 	}
-	return nil
+
+	// The draft kept changing faster than it could be appended. Hand off to a
+	// fresh debounced job: end this one first so the new enqueue is not deduped
+	// onto it.
+	if rc.CompleteTx == nil {
+		return nil
+	}
+	return s.store.WriteTx(ctx, func(ctx context.Context, q *sqlcgen.Queries) error {
+		if err := rc.CompleteTx(ctx, q, nil); err != nil {
+			return err
+		}
+		return s.enqueueDraftSyncTx(ctx, q, workspaceID, payload.DraftID)
+	})
 }
 
 // appendDraftIdempotent appends raw to mailbox with (\Draft \Seen) and returns
@@ -978,11 +1046,11 @@ func (s *Service) OpenRemoteDraft(ctx context.Context, workspaceID, userID, mess
 		// Idempotent: if another tab already opened this remote draft, return it.
 		if msg.Uid > 0 {
 			if existing, ferr := q.FindMailDraftByRemoteUID(ctx, sqlcgen.FindMailDraftByRemoteUIDParams{
-				WorkspaceID:      workspaceID,
-				RemoteAccountID:  msg.MailAccountID,
-				RemoteFolderName: folder.ImapName,
+				WorkspaceID:       workspaceID,
+				RemoteAccountID:   msg.MailAccountID,
+				RemoteFolderName:  folder.ImapName,
 				RemoteUidvalidity: msg.Uidvalidity,
-				RemoteUid:        msg.Uid,
+				RemoteUid:         msg.Uid,
 			}); ferr == nil {
 				out = draftFromRow(existing)
 				return nil
