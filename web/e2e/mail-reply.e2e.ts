@@ -1,0 +1,145 @@
+import type { BrowserContext, Page } from '@playwright/test';
+import { admin, connectLocalBridgeMailAccount, expect, post, test, type FakeMailServer } from './instance';
+
+// Samira writes to the User and Carol, copying Dave.
+async function seedPlans(fakeMail: FakeMailServer) {
+  await fakeMail.deliverMessage({
+    from: 'Samira Chen <samira@studio.example>',
+    to: [fakeMail.username, 'carol@example.test'],
+    subject: 'Ridge trip plan',
+    body: 'Shall we take the north ridge on Saturday?',
+    headers: {
+      Cc: 'dave@example.test',
+      'Message-ID': '<ridge-2@studio.example>',
+      'In-Reply-To': '<ridge-1@studio.example>',
+      References: '<ridge-1@studio.example>',
+    },
+  });
+}
+
+async function connect(context: BrowserContext, origin: string, fakeMail: FakeMailServer, canSend = true) {
+  await post(context, origin, '/auth/setup', admin);
+  await connectLocalBridgeMailAccount(context, origin, fakeMail, canSend
+    ? { name: 'Personal', smtp_host: fakeMail.smtpHost, smtp_port: fakeMail.smtpPort, smtp_security: 'local_bridge' }
+    : { name: 'Personal' });
+}
+
+async function openPlans(page: Page) {
+  await page.goto('/mail');
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Ridge trip plan/ }).click();
+  const reading = page.getByTestId('mail-reading-pane');
+  await expect(reading.getByRole('heading', { name: 'Ridge trip plan', exact: true })).toBeVisible();
+  return reading;
+}
+
+function recipients(page: Page, label: string) {
+  return page.getByTestId('compose-sheet').getByRole('list', { name: `${label} recipients` });
+}
+
+test('replies to everyone inline with A, quoting the original collapsed, and threads the reply', async ({ page, context, origin, fakeMail }) => {
+  await seedPlans(fakeMail);
+  await connect(context, origin, fakeMail);
+  const reading = await openPlans(page);
+
+  await page.keyboard.press('a');
+  const sheet = reading.getByTestId('compose-sheet');
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  // Inline at the top of the conversation, from the account that received it.
+  await expect(reading.locator('.compose-sheet[data-view="inline"] ~ ol.mail-conversation')).toHaveCount(1);
+  await expect(sheet.getByText('Personal <alice@example.test>')).toBeVisible();
+  await expect(recipients(page, 'To')).toContainText('samira@studio.example');
+  await expect(recipients(page, 'Cc')).toContainText('carol@example.test');
+  await expect(recipients(page, 'Cc')).toContainText('dave@example.test');
+  await expect(recipients(page, 'Cc')).not.toContainText(fakeMail.username);
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Re: Ridge trip plan');
+  // The cursor starts in the body.
+  await expect(sheet.getByTestId('compose-body')).toBeFocused();
+
+  // The quote is folded below the reply until asked for.
+  const quote = sheet.locator('details.compose-quote');
+  await expect(quote).toHaveJSProperty('open', false);
+  await quote.getByText('Show quoted text').click();
+  await expect(sheet.getByTestId('compose-quote')).toContainText('Shall we take the north ridge on Saturday?');
+  await expect(sheet.getByTestId('compose-quote')).toContainText('Samira Chen <samira@studio.example> wrote:');
+
+  await sheet.getByTestId('compose-body').click();
+  await page.keyboard.type('Saturday works for me.');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
+
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.to.sort()).toEqual(['carol@example.test', 'dave@example.test', 'samira@studio.example']);
+  expect(sent!.data).toContain('Subject: Re: Ridge trip plan');
+  expect(sent!.data).toMatch(/^In-Reply-To: <ridge-2@studio\.example>/mu);
+  expect(sent!.data).toMatch(/^References: <ridge-1@studio\.example> <ridge-2@studio\.example>/mu);
+  expect(sent!.data).toContain('Saturday works for me.');
+  expect(sent!.data).toContain('> Shall we take the north ridge on Saturday?');
+
+  // Once Sent syncs, the reply joins the conversation.
+  await expect(reading.getByRole('list', { name: 'Messages, newest first' }).locator('details')).toHaveCount(2);
+});
+
+test('forwards with F, quotes inline, and keeps the reply when leaving the conversation', async ({ page, context, origin, fakeMail }) => {
+  await seedPlans(fakeMail);
+  await fakeMail.deliverMessage({
+    from: 'Gear Shop <orders@gear.example>',
+    to: [fakeMail.username],
+    subject: 'Your headlamp shipped',
+    body: 'Tracking number inside.',
+    headers: { 'Message-ID': '<order-1@gear.example>' },
+  });
+  await connect(context, origin, fakeMail);
+  const reading = await openPlans(page);
+
+  await page.keyboard.press('f');
+  const sheet = page.getByTestId('compose-sheet');
+  await expect(sheet).toHaveAttribute('data-view', 'inline');
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
+  // A forward starts with nobody, the cursor in To.
+  await expect(recipients(page, 'To')).not.toContainText('@');
+  await expect(sheet.getByLabel('To', { exact: true })).toBeFocused();
+  // A forward shows what it carries.
+  await expect(sheet.locator('details.compose-quote')).toHaveJSProperty('open', true);
+  await expect(sheet.getByTestId('compose-quote')).toContainText('Forwarded message');
+
+  // Quote inline moves the original into the body to answer point by point.
+  await sheet.getByRole('button', { name: 'Quote inline', exact: true }).click();
+  await expect(sheet.locator('details.compose-quote')).toHaveCount(0);
+  await expect(sheet.getByTestId('compose-body')).toContainText('Shall we take the north ridge on Saturday?');
+  const to = sheet.getByLabel('To', { exact: true });
+  await to.fill('frank@example.test');
+  await to.press('Enter');
+
+  // Leaving the conversation keeps the forward, docked.
+  await page.getByTestId('mail-list-pane').getByRole('button', { name: /Your headlamp shipped/ }).click();
+  await expect(reading.getByRole('heading', { name: 'Your headlamp shipped', exact: true })).toBeVisible();
+  await expect(sheet).not.toHaveAttribute('data-view', 'inline');
+  await expect(sheet.getByLabel('Subject', { exact: true })).toHaveValue('Fwd: Ridge trip plan');
+  await expect(recipients(page, 'To')).toContainText('frank@example.test');
+
+  await sheet.getByRole('button', { name: /^Send/ }).click();
+  await expect(page.getByTestId('compose-notice')).toContainText('Message sent');
+  await expect.poll(async () => (await fakeMail.smtpMessages()).length).toBe(1);
+  const [sent] = await fakeMail.smtpMessages();
+  expect(sent!.to).toEqual(['frank@example.test']);
+  expect(sent!.data).toContain('Subject: Fwd: Ridge trip plan');
+  expect(sent!.data).toContain('Forwarded message');
+  expect(sent!.data).toContain('Shall we take the north ridge on Saturday?');
+  expect(sent!.data).not.toMatch(/^In-Reply-To:/mu);
+});
+
+test('turns reply off, saying why, when no account can send', async ({ page, context, origin, fakeMail }) => {
+  await seedPlans(fakeMail);
+  await connect(context, origin, fakeMail, false);
+  const reading = await openPlans(page);
+
+  for (const name of ['Reply', 'Reply all', 'Forward']) {
+    const button = reading.getByRole('button', { name, exact: true });
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleDescription('No account can send mail');
+  }
+  await page.keyboard.press('r');
+  await expect(page.getByTestId('compose-sheet')).toHaveCount(0);
+});

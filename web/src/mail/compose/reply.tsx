@@ -1,6 +1,6 @@
 import { Forward, Reply, ReplyAll } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useId, useMemo } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import { preferencesQuery } from '../../api/queries';
 import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
@@ -8,7 +8,7 @@ import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/regi
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
 import type { MailConversationMessage } from '../api';
 import { ComposeSheet } from './compose-sheet';
-import { fromAddress } from './drafts';
+import { fromAddress, getReplySeed } from './drafts';
 import { openCompose, useCompose, type ReplyKind } from './store';
 
 const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
@@ -17,30 +17,17 @@ const replyShortcuts: Partial<Record<ShortcutActionId, ReplyKind>> = {
   'email.forward': 'forward',
 };
 
-function escapeHTML(text: string) {
-  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-}
-
-// Placeholder until the server builds the seed: the recipients, subject and
-// quote come from the conversation summary.
-function placeholderSeed(message: MailConversationMessage, kind: ReplyKind) {
-  const subject = message.subject.trim();
-  const sender = message.from ? fromAddress(message.from) : '';
-  const prefix = kind === 'forward' ? 'Fwd: ' : 'Re: ';
-  return {
-    accountID: message.account_id,
-    to: kind === 'forward' || !sender ? [] : [sender],
-    subject: subject.toLowerCase().startsWith(prefix.toLowerCase()) ? subject : `${prefix}${subject}`,
-    quoteHTML: `<p>${escapeHTML(sender)} wrote:</p><blockquote><p>${escapeHTML(message.snippet)}</p></blockquote>`,
-  };
-}
-
 // openReply opens a reply, reply all or forward inline at the top of the
-// conversation it answers.
-export function openReply(message: MailConversationMessage, kind: ReplyKind, threadID: string) {
+// conversation it answers, starting from what the server builds for it.
+export async function openReply(message: MailConversationMessage, kind: ReplyKind, threadID: string) {
+  const seed = await getReplySeed(message.id, kind);
   return openCompose({
-    ...placeholderSeed(message, kind),
-    reply: { messageID: message.id, kind, threadID },
+    accountID: seed.account_id,
+    to: (seed.to ?? []).map(fromAddress),
+    cc: (seed.cc ?? []).map(fromAddress),
+    subject: seed.subject,
+    quoteHTML: seed.quote_html,
+    reply: { messageID: seed.source_message_id, kind, threadID },
   }, 'inline');
 }
 
@@ -63,6 +50,16 @@ export function ReplyActions({
   const canSend = (accounts ?? []).some((account) => account.has_smtp);
   const target = replyTarget(messages);
   const enabled = canSend && target !== null;
+  const [opening, setOpening] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const start = useCallback((kind: ReplyKind) => {
+    if (!target || opening) return;
+    setOpening(true);
+    setFailed(false);
+    openReply(target, kind, threadID)
+      .catch(() => setFailed(true))
+      .finally(() => setOpening(false));
+  }, [opening, target, threadID]);
 
   const overlay = useShellState((s) => s.overlay);
   const { data: prefs } = useQuery(preferencesQuery(userID));
@@ -70,8 +67,8 @@ export function ReplyActions({
     .filter(({ id }) => id in replyShortcuts), [prefs?.shortcuts]);
   const onAction = useCallback((action: ShortcutActionId) => {
     const kind = replyShortcuts[action];
-    if (kind && enabled && target) void openReply(target, kind, threadID);
-  }, [enabled, target, threadID]);
+    if (kind && enabled) start(kind);
+  }, [enabled, start]);
   useShortcuts(onAction, overlay !== null, definitions);
 
   const buttons: { kind: ReplyKind; label: string; icon: typeof Reply }[] = [
@@ -88,16 +85,17 @@ export function ReplyActions({
           key={kind}
           type="button"
           className="secondary-button mail-toolbar-btn"
-          disabled={!enabled}
+          disabled={!enabled || opening}
           aria-describedby={explanation ? noteID : undefined}
           title={explanation ? `${explanation}. Add one in Settings → Mail.` : undefined}
-          onClick={() => { if (target) void openReply(target, kind, threadID); }}
+          onClick={() => start(kind)}
         >
           <Icon size={15} aria-hidden="true" />
           <span>{label}</span>
         </button>
       ))}
       {explanation && <span id={noteID} className="mail-reply-note">{explanation}</span>}
+      {failed && <span role="alert" className="mail-reply-note">Could not start the reply. Try again.</span>}
     </>
   );
 }
