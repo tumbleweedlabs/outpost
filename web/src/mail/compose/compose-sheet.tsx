@@ -6,9 +6,8 @@ import { useMailAccounts } from '../../settings/mail';
 import { useShellState } from '../../shell/state';
 import { configuredShortcuts, type ShortcutActionId } from '../../shortcuts/registry';
 import { useShortcuts } from '../../shortcuts/use-shortcuts';
-import {
-  deleteDraft, isBlank, saveDraft, sendDraft, type ComposeFields, type DraftRef,
-} from './drafts';
+import { sendDraft, type ComposeFields, type DraftRef } from './drafts';
+import { SaveConflict, SaveStatus, useAutosave, useDraft } from './autosave';
 import { ComposeEditor } from './editor';
 import { isValidRecipient, RecipientField } from './recipient-field';
 import { undoAndReopen } from '../outbox/outbox';
@@ -32,41 +31,6 @@ function initialFields(session: ComposeSession): ComposeFields {
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Try again.';
-}
-
-// useDraft keeps one stored draft in step with the sheet. Saves run one at a
-// time, a save with nothing new is skipped, and an untouched new message is
-// never stored. The draft is saved at set moments (closing, minimizing,
-// popping out, opening another message, leaving the tab, sending); saving
-// every few seconds as the user types comes with drafts sync (#320).
-function useDraft(initial: DraftRef | undefined, initialFields: ComposeFields) {
-  const ref = useRef<DraftRef | null>(initial ?? null);
-  const [savedAtOpen] = useState(() => (initial ? JSON.stringify(initialFields) : ''));
-  const savedFields = useRef(savedAtOpen);
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-
-  const save = useCallback((fields: ComposeFields, force = false): Promise<DraftRef | null> => {
-    const run = async () => {
-      const snapshot = JSON.stringify(fields);
-      if (ref.current && snapshot === savedFields.current) return ref.current;
-      if (!fields.accountID || (!ref.current && !force && isBlank(fields))) return ref.current;
-      const draft = await saveDraft(ref.current, fields);
-      ref.current = { id: draft.id, etag: draft.etag };
-      savedFields.current = snapshot;
-      return ref.current;
-    };
-    const next = queue.current.then(run, run);
-    queue.current = next.catch(() => undefined);
-    return next;
-  }, []);
-
-  const discard = useCallback(async () => {
-    await queue.current;
-    if (ref.current) await deleteDraft(ref.current);
-    ref.current = null;
-  }, []);
-
-  return useMemo(() => ({ save, discard }), [save, discard]);
 }
 
 type Status = { text: string; error?: boolean } | null;
@@ -111,6 +75,9 @@ export function ComposeSheet({
   const latest = useRef(current);
   latest.current = current;
   const draft = useDraft(session.seed.draft, fields);
+  useAutosave(current, draft.autosave);
+  // Loading the other copy after a conflict remounts the editor with it.
+  const [editorKey, setEditorKey] = useState(0);
   // One key per version of the message: a retried send of the same text
   // reuses it, so the server returns the first Outbox entry instead of
   // sending again.
@@ -325,13 +292,27 @@ export function ComposeSheet({
           onChange={(event) => update({ subject: event.target.value })} />
       </div>
       <span id={bodyLabelID} className="sr-only">Message</span>
-      <ComposeEditor initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
+      {draft.state.kind === 'conflict' && (
+        <SaveConflict gone={draft.state.gone}
+          onKeepMine={() => void draft.keepMine(latest.current).catch((error) => setStatus({ text: errorText(error), error: true }))}
+          onLoadTheirs={() => void draft.loadTheirs().then((theirs) => {
+            if (!theirs) return;
+            setFields(theirs);
+            setShowCc(theirs.cc.length > 0);
+            setShowBcc(theirs.bcc.length > 0);
+            setEditorKey((k) => k + 1);
+            setStatus(null);
+          }, (error) => setStatus({ text: errorText(error), error: true }))} />
+      )}
+      <ComposeEditor key={editorKey} initialHTML={fields.bodyHTML} labelledBy={bodyLabelID}
         onChange={(bodyHTML) => update({ bodyHTML })} onSubmit={() => void send()} />
       <footer className="compose-footer">
         <button type="button" className="primary-button" disabled={!account || busy} onClick={() => void send()}>
           Send <kbd className="compose-kbd">{navigator.platform.startsWith('Mac') ? '⌘↵' : 'Ctrl+↵'}</kbd>
         </button>
-        <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>{status?.text}</span>
+        <span className="compose-status" role="status" data-error={status?.error ? '' : undefined}>
+          {status?.text ?? <SaveStatus state={draft.state} />}
+        </span>
         <button type="button" className="icon-button" aria-label="Discard draft" title="Discard draft"
           disabled={busy} onClick={() => void discard()}>
           <Trash2 size={15} aria-hidden="true" />
