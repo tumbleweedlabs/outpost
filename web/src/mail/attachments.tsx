@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   Download, Eye, File, FileArchive, FileImage, FileMusic, FileSpreadsheet, FileText, FileType, FileVideoCamera, FolderInput,
@@ -64,9 +65,17 @@ type SaveTarget = { kind: 'one'; partID: string; name: string } | { kind: 'all' 
 
 type SavedNotice = { text: string; folder?: string };
 
-async function saveToDrive(_messageID: string, _target: SaveTarget, _folder: string | undefined, _key: string): Promise<SavedNotice> {
-  await Promise.resolve();
-  throw new Error('Saving to Drive is not built yet.');
+async function saveToDrive(messageID: string, target: SaveTarget, folder: string | undefined, key: string): Promise<SavedNotice> {
+  const options = { body: folder ? { folder_id: folder } : {}, params: { header: { 'Idempotency-Key': key } } };
+  const { items } = target.kind === 'one'
+    ? requireData(await apiClient.POST('/api/v1/mail/messages/{id}/parts/{part_id}/save-to-drive', {
+      ...options, params: { ...options.params, path: { id: messageID, part_id: target.partID } },
+    }))
+    : requireData(await apiClient.POST('/api/v1/mail/messages/{id}/attachments/save-to-drive', {
+      ...options, params: { ...options.params, path: { id: messageID } },
+    }));
+  const text = items.length === 1 ? `Saved ${items[0]?.name ?? 'the attachment'} to Drive.` : `Saved ${items.length} attachments to Drive.`;
+  return { text, folder };
 }
 
 function AttachmentIcon({ att }: { att: MailAttachment }) {
@@ -109,6 +118,7 @@ export function MailAttachments({ userID, messageID, attachments }: {
   // One retry key per destination while a dialog is open, so trying again
   // after an error never saves a second copy.
   const saveKeys = useRef(new Map<string, string>());
+  const queryClient = useQueryClient();
   const { start, checking } = useDriveDownload(setNotice);
   const items = attachments ?? [];
   const source = useMemo(() => mailLightboxSource(userID, messageID), [userID, messageID]);
@@ -136,6 +146,7 @@ export function MailAttachments({ userID, messageID, attachments }: {
       saveKeys.current.set(slot, key);
     }
     setSaved(await saveToDrive(messageID, saveTarget, folder, key));
+    await queryClient.invalidateQueries({ queryKey: ['drive', userID] });
   }
 
   return (
