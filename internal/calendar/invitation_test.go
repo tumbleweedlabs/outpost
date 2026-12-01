@@ -287,3 +287,25 @@ func TestBuildReply(t *testing.T) {
 		t.Fatal("needs_action reply was built")
 	}
 }
+
+func TestSavedInvitation(t *testing.T) {
+	invitation := parseCorpus(t, "request-timezone.ics")
+	answered, err := Respond(invitation.Stored, "alice@example.test", ParticipationTentative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := SavedInvitation(answered.Raw)
+	if err != nil {
+		t.Fatalf("SavedInvitation: %v", err)
+	}
+	if saved.Method != MethodRequest || saved.UID != invitation.UID || saved.Sequence != invitation.Sequence ||
+		saved.Organizer.Address != "ada@example.com" {
+		t.Fatalf("saved = %+v", saved)
+	}
+	if party, ok := saved.Attendee("alice@Example.TEST"); !ok || party.Status != ParticipationTentative {
+		t.Fatalf("attendee = %+v, %v", party, ok)
+	}
+	if _, err := SavedInvitation("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20261201T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"); err == nil {
+		t.Fatal("an event with no organizer read as an invitation")
+	}
+}
