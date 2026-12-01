@@ -8,8 +8,9 @@ import {
   type MailConversationMessage,
 } from './api';
 import { MailAttachments } from './attachments';
-import { formatAddressDisplay, formatAddressList, formatFullDate, formatShortDate, senderInitial } from './format';
+import { formatAddressDisplay, formatFullDate, formatShortDate, senderInitial } from './format';
 import { MailHTMLBody } from './html-body';
+import { MailPeople } from './people/mail-person';
 import { MailSourceDialog } from './source-dialog';
 import './conversation-reader.css';
 
@@ -292,11 +293,17 @@ function ConversationMessageBody({ userID, messageID }: { userID: string; messag
   return (
     <div className="mail-conversation-content">
       <div className="mail-recipient-line">
-        {(message.to?.length ?? 0) > 0 && <span>To {formatAddressList(message.to)}</span>}
+        {message.from?.address && <MailPeople userID={userID} label="From" people={[message.from]} />}
+        {(message.to?.length ?? 0) > 0 && (
+          <>
+            {message.from?.address && <span aria-hidden="true">·</span>}
+            <MailPeople userID={userID} label="To" people={message.to} />
+          </>
+        )}
         {(message.cc?.length ?? 0) > 0 && (
           <>
             <span aria-hidden="true">·</span>
-            <span>Cc {formatAddressList(message.cc)}</span>
+            <MailPeople userID={userID} label="Cc" people={message.cc} />
           </>
         )}
         <span aria-hidden="true">·</span>

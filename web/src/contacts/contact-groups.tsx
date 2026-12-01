@@ -4,6 +4,7 @@ import { apiClient } from '../api/client';
 import { APIError, checkResponse, requireData } from '../api/result';
 import type { components } from '../api/schema';
 import { Dialog } from '../components/ui/dialog';
+import { openCompose } from '../mail/compose/store';
 import { newIdempotencyKey } from '../notes/api';
 import './contact-groups.css';
 
@@ -112,16 +113,64 @@ export function ContactGroupSidebar({ scope, groupID, disabled, readOnly, synced
       {query.hasNextPage && <button type="button" disabled={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}>More Groups</button>}
       {!readOnly && <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'create' })}>New Group</button>}
-      {active && !readOnly && <div className="contact-groups-actions">
-        <button type="button" disabled={disabled} onClick={() => addMembers(active.id)}>Add members</button>
-        <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'rename', group: active })}>Rename Group</button>
-        <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'delete', group: active })}>Delete Group</button>
+      {active && <div className="contact-groups-actions">
+        <EmailGroupButton group={active} disabled={disabled} />
+        {!readOnly && <>
+          <button type="button" disabled={disabled} onClick={() => addMembers(active.id)}>Add members</button>
+          <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'rename', group: active })}>Rename Group</button>
+          <button type="button" disabled={disabled} onClick={() => setAction({ kind: 'delete', group: active })}>Delete Group</button>
+        </>}
       </div>}
       {action && <GroupDialog action={action} scope={scope} synced={synced} close={() => setAction(undefined)} deleted={() => {
         select('');
         allContacts.current?.focus();
       }} />}
     </div>
+  );
+}
+
+// groupEmails collects one address per member of a Contact Group: each
+// member's first usable email, without repeats.
+export async function groupEmails(groupID: string): Promise<string[]> {
+  const addresses = new Map<string, string>();
+  let cursor: string | undefined;
+  do {
+    const page = requireData(await apiClient.GET('/api/v1/contacts/search', {
+      params: { query: { group_id: groupID, has_email: true, limit: 200, cursor } },
+    }));
+    for (const hit of page.items ?? []) {
+      const email = hit.emails[0];
+      if (email && !addresses.has(email.toLowerCase())) addresses.set(email.toLowerCase(), email);
+    }
+    cursor = page.next_cursor ?? undefined;
+  } while (cursor);
+  return [...addresses.values()];
+}
+
+// EmailGroupButton opens the composer with every member in Bcc, so members
+// do not see each other's addresses.
+function EmailGroupButton({ group, disabled }: { group: Group; disabled: boolean }) {
+  const [state, setState] = useState<'idle' | 'loading' | 'empty' | 'error'>('idle');
+  async function emailGroup() {
+    setState('loading');
+    try {
+      const bcc = await groupEmails(group.id);
+      if (bcc.length === 0) {
+        setState('empty');
+        return;
+      }
+      openCompose({ bcc });
+      setState('idle');
+    } catch {
+      setState('error');
+    }
+  }
+  return (
+    <>
+      <button type="button" disabled={disabled || state === 'loading'} onClick={() => void emailGroup()}>Email group</button>
+      {state === 'empty' && <p role="status">No one in {group.name} has an email address.</p>}
+      {state === 'error' && <p role="alert">Could not load the members of {group.name}.</p>}
+    </>
   );
 }
 

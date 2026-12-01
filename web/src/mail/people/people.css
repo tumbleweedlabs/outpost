@@ -1,0 +1,40 @@
+@reference "../../styles.css";
+
+@layer components.mail {
+  /* A sender or recipient in the reader. It reads as text and opens a menu. */
+  .mail-person {
+    display: inline;
+    padding: 0;
+    border-radius: 0.25rem;
+    color: inherit;
+    text-align: start;
+    text-decoration: underline dotted;
+    text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+
+  .mail-person:hover,
+  .mail-person[data-popup-open] {
+    color: var(--text-primary);
+    text-decoration-style: solid;
+  }
+
+  .mail-person:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 1px;
+  }
+}
+
+@layer components.mail {
+  /* An email address in another pillar that opens the composer. */
+  .compose-link {
+    display: inline;
+    padding: 0;
+    color: var(--accent-text);
+    text-align: start;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+}
