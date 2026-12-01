@@ -237,3 +237,99 @@ func TestMailReplyRefusesOtherWorkspaceHTTP(t *testing.T) {
 		assertAccountStatus(t, resp, raw, http.StatusUnprocessableEntity, "validation_failed")
 	}
 }
+
+// TestMailReplyUndoSendKeepsHeadersAndQuoteHTTP verifies that undoing a sent
+// reply restores its source message, kind, quote and threading headers so
+// sending it again still threads with the original conversation.
+func TestMailReplyUndoSendKeepsHeadersAndQuoteHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	if _, err := f.box.Deliver("INBOX", []byte(replyOriginalRaw)); err != nil {
+		t.Fatal(err)
+	}
+	original := f.inboxBySubject(t)["Trip plans"]
+	if original.ID == "" {
+		t.Fatal("the original message did not sync")
+	}
+	f.setUndoDelay(t, 10)
+
+	seed := f.replySeed(t, original.ID, mail.ReplyKindReply)
+	d := f.createDraft(t, draftFromSeed(seed, "<p>First draft.</p>"))
+	o := f.send(t, d.ID, "", http.StatusAccepted, "")
+
+	restored := f.undo(t, o.ID, http.StatusOK, "")
+	if restored.ID != d.ID || restored.SourceMessageID != original.ID || restored.SourceKind != mail.ReplyKindReply || restored.QuoteHTML != seed.QuoteHTML {
+		t.Fatalf("restored reply draft = %+v, want source %s/%s and original quote", restored, original.ID, mail.ReplyKindReply)
+	}
+	f.stream.waitJob(t, "", mail.KindSendMessage, "cancelled")
+
+	// Edit the restored draft and send it for real; threading headers survive.
+	updatedBody := draftFromSeed(seed, "<p>Edited after undo.</p>")
+	resp, raw := doJSONReq(t, f.ti, http.MethodPut, mailDraftsPath+"/"+restored.ID, updatedBody,
+		f.aliceCookie, f.headers("If-Match", restored.ETag))
+	assertAccountStatus(t, resp, raw, http.StatusOK, "")
+	edited := decodeIsolation[mail.MailDraftResource](t, raw)
+
+	again := f.send(t, edited.ID, "", http.StatusAccepted, "")
+	f.sendNow(t, again.ID, http.StatusOK, "")
+	f.stream.waitJob(t, "", mail.KindSendMessage, "succeeded")
+
+	got := f.fake.SMTPMessages()
+	if len(got) != 1 {
+		t.Fatalf("SMTP received %d messages, want 1", len(got))
+	}
+	parsed, err := mail.ParseMIME(got[0].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.InReplyTo != "plans-2@example.test" || !slices.Equal(parsed.References, []string{"plans-1@example.test", "plans-2@example.test"}) {
+		t.Fatalf("after undo: In-Reply-To %q, References %v", parsed.InReplyTo, parsed.References)
+	}
+	if !strings.Contains(parsed.TextBody, "Edited after undo.") || !strings.Contains(parsed.TextBody, "> Shall we go Friday?") {
+		t.Fatalf("after undo: text = %q", parsed.TextBody)
+	}
+}
+
+// TestMailReplyStartsFromReceivingAccountHTTP verifies that with multiple Mail
+// Accounts, a reply starts from the account that received the message and
+// Reply All skips every own account address.
+func TestMailReplyStartsFromReceivingAccountHTTP(t *testing.T) {
+	t.Parallel()
+	f := newComposeFixture(t, nil)
+	workBox, err := f.fake.AddAccount("work@example.test", "work-pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workAcct := createMailAccountHTTP(t, f.isolationFixture, f.aliceCookie, map[string]any{
+		"name": "Secondary", "email": "work@example.test",
+		"imap_host": "imap.example.test", "imap_port": 993, "imap_security": "tls",
+		"imap_username": "work@example.test", "imap_password": "work-pw",
+		"smtp_host": "smtp.example.test", "smtp_port": 587, "smtp_security": "starttls",
+	})
+	rawMsg := "From: Client <client@example.test>\r\n" +
+		"To: Work <work@example.test>, Alice <alice@example.test>\r\n" +
+		"Cc: partner@example.test\r\n" +
+		"Subject: Contract\r\n" +
+		"Date: Mon, 30 Nov 2026 11:00:00 +0000\r\n" +
+		"Message-ID: <contract-1@example.test>\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" +
+		"Please review.\r\n"
+	if _, err := workBox.Deliver("INBOX", []byte(rawMsg)); err != nil {
+		t.Fatal(err)
+	}
+	triggerMailSyncAndWaitSSE(t, f.isolationFixture, f.stream, f.aliceCookie, workAcct.ID, "succeeded")
+	inbox := listMailFoldersHTTP(t, f.isolationFixture, f.aliceCookie, workAcct.ID)["INBOX"]
+	page := listMailMessagesHTTP(t, f.isolationFixture, f.aliceCookie, "folder_id="+inbox.ID)
+	if len(page.Items) != 1 {
+		t.Fatalf("work inbox = %+v, want 1 message", page.Items)
+	}
+	seed := f.replySeed(t, page.Items[0].ID, mail.ReplyKindReplyAll)
+	if seed.AccountID != workAcct.ID {
+		t.Fatalf("reply account = %s, want receiving account %s", seed.AccountID, workAcct.ID)
+	}
+	if !slices.Equal(addressList(seed.To), []string{"client@example.test"}) || !slices.Equal(addressList(seed.Cc), []string{"partner@example.test"}) {
+		t.Fatalf("reply-all to=%v cc=%v, want client and partner only", addressList(seed.To), addressList(seed.Cc))
+	}
+}
