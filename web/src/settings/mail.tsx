@@ -12,6 +12,14 @@ import { MailFolderRoles } from './mail-folder-roles';
 import { MailIdentities } from './mail-identities';
 import { MailLocalCopy } from './mail-local-copy';
 import { MailPOP3Retention } from './mail-pop3-retention';
+import {
+  MailOAuthReturn,
+  MailSignInMethod,
+  isOAuthProvider,
+  oauthCompany,
+  startMailOAuth,
+  useMailOAuthApplications,
+} from './mail-oauth';
 import { MailReconnect } from './mail-reconnect';
 import { MailRemoteImageSenders } from './mail-remote-images';
 import { UndoSendSetting } from '../mail/outbox/undo-send-setting';
@@ -41,7 +49,7 @@ const defaultProviderPresets: ProviderPreset[] = [
     recommended_auth: 'oauth',
     app_password_required: true,
     auth_guidance:
-      'Gmail works best with OAuth sign-in (coming soon). Until OAuth is enabled, turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.',
+      'Sign in with Google when your Admin has set it up. Otherwise turn on 2-Step Verification in your Google Account and create an App Password for Mail, using your full Gmail address as the username.',
     saves_sent_mail: true,
   },
   {
@@ -58,7 +66,7 @@ const defaultProviderPresets: ProviderPreset[] = [
     recommended_auth: 'oauth',
     app_password_required: false,
     auth_guidance:
-      'Microsoft 365 and Outlook.com require OAuth sign-in for IMAP and SMTP (coming soon). Server settings are pre-filled below.',
+      'Microsoft 365 and Outlook.com need Sign in with Microsoft for IMAP and SMTP, which your Admin sets up once for the Instance. Server settings are pre-filled below.',
     saves_sent_mail: true,
   },
   {
@@ -137,7 +145,7 @@ function providerSummary(preset: ProviderPreset): string {
   }
   switch (preset.recommended_auth) {
     case 'oauth':
-      return 'OAuth sign-in (coming soon)';
+      return `Sign in with ${oauthCompany(preset.id)}`;
     case 'app_password':
       return 'App password required';
     default:
@@ -257,6 +265,11 @@ export function MailSettings({ userID }: { userID: string }) {
       </div>
 
       <p role="status" className="mail-settings-status">{notice}</p>
+      <MailOAuthReturn
+        userID={userID}
+        onNotice={setNotice}
+        onCreated={(created) => setNotice(`Added ${created.name} (${created.email}).`)}
+      />
 
       <div className="mail-accounts-block" aria-labelledby="mail-connected-heading">
         <h3 id="mail-connected-heading">Connected accounts</h3>
@@ -630,6 +643,11 @@ function AddMailAccountForm({
   const [showSMTPPassword, setShowSMTPPassword] = useState(false);
   const [testResult, setTestResult] = useState('');
   const [testingNow, setTestingNow] = useState(false);
+  const [signInMethod, setSignInMethod] = useState<'oauth' | 'password'>('oauth');
+  const oauthApps = useMailOAuthApplications(userID);
+  const oauthApp = isOAuthProvider(provider) ? oauthApps.data?.find((app) => app.provider === provider) : undefined;
+  // Gmail and Microsoft 365 sign in on the provider's page when an Admin set it up.
+  const oauthMode = oauthApp !== undefined && signInMethod === 'oauth';
 
   const providerGuideID = useId();
   const colorID = useId();
@@ -656,6 +674,7 @@ function AddMailAccountForm({
     setSMTPPort(String(preset.smtp_port ?? 465));
     setSMTPPortTouched(false);
     setSavesSentMail(preset.saves_sent_mail);
+    setSignInMethod('oauth');
     retryKey.current = undefined;
     setTestResult('');
     action.clearError();
@@ -724,6 +743,35 @@ function AddMailAccountForm({
           setTestResult('');
           const trimmedIMAPHost = imapHost.trim();
           const parsedIMAPPort = Number(imapPort);
+          if (oauthMode && isOAuthProvider(provider)) {
+            const email = value(data, 'email').trim();
+            const pinned = usePinnedCert && imapSecurity !== 'local_bridge' ? pinnedCertPEM.trim() : '';
+            void action.run(() =>
+              startMailOAuth(
+                { provider, application_id: oauthApp.id, login_hint: email },
+                {
+                  name: value(data, 'name').trim(),
+                  email,
+                  color,
+                  provider,
+                  imap_host: trimmedIMAPHost,
+                  imap_port: parsedIMAPPort,
+                  imap_security: imapSecurity,
+                  imap_username: email,
+                  saves_sent_mail: savesSentMail,
+                  ...(pinned ? { tls_pinned_cert_pem: pinned } : {}),
+                  ...(smtpHost.trim()
+                    ? {
+                        smtp_host: smtpHost.trim(),
+                        smtp_port: Number(smtpPort) || Number(defaultSMTPPort(smtpSecurity)),
+                        smtp_security: smtpSecurity,
+                      }
+                    : {}),
+                },
+              ),
+            );
+            return;
+          }
           const imapUsername = value(data, 'imap_username').trim();
           const imapPassword = value(data, 'imap_password');
 
@@ -885,6 +933,20 @@ function AddMailAccountForm({
           </div>
         </div>
       </fieldset>
+
+      {isOAuthProvider(provider) && oauthApps.isSuccess && (
+        <MailSignInMethod
+          provider={provider}
+          available={oauthApp !== undefined}
+          method={signInMethod}
+          onChange={(next) => {
+            setSignInMethod(next);
+            setTestResult('');
+            action.clearError();
+          }}
+          disabled={action.pending}
+        />
+      )}
 
       <fieldset className="mail-fieldset" disabled={action.pending}>
         <legend>Account</legend>
@@ -1088,6 +1150,7 @@ function AddMailAccountForm({
           </details>
         </fieldset>
 
+        {!oauthMode && (<>
         <Field
           label={`${incoming} username`}
           name="imap_username"
@@ -1118,6 +1181,7 @@ function AddMailAccountForm({
             {showIMAPPassword ? 'Hide password' : 'Show password'}
           </button>
         </div>
+        </>)}
       </fieldset>
 
       <fieldset className="mail-fieldset" disabled={action.pending}>
@@ -1196,6 +1260,7 @@ function AddMailAccountForm({
           </details>
         </fieldset>
 
+        {!oauthMode && (<>
         <Field
           label="SMTP username (optional)"
           name="smtp_username"
@@ -1226,6 +1291,7 @@ function AddMailAccountForm({
             {showSMTPPassword ? 'Hide password' : 'Show password'}
           </button>
         </div>
+        </>)}
 
         <label className="check-field">
           <input
@@ -1239,7 +1305,11 @@ function AddMailAccountForm({
       </fieldset>
 
       <ActionError error={action.error} />
-      {action.pending && <p role="status">{testingNow ? 'Testing IMAP connection…' : 'Adding Mail Account…'}</p>}
+      {action.pending && (
+        <p role="status">
+          {testingNow ? 'Testing IMAP connection…' : oauthMode ? `Opening ${oauthCompany(provider)} sign-in…` : 'Adding Mail Account…'}
+        </p>
+      )}
       {testResult && (
         <p role="status" className="mail-test-success">
           <CheckCircle2 size={16} aria-hidden="true" />
@@ -1248,12 +1318,14 @@ function AddMailAccountForm({
       )}
 
       <div className="account-actions">
-        <button type="submit" className="secondary-button" value="test" formNoValidate disabled={action.pending}>
-          <Mail size={15} aria-hidden="true" />
-          <span>Test connection</span>
-        </button>
+        {!oauthMode && (
+          <button type="submit" className="secondary-button" value="test" formNoValidate disabled={action.pending}>
+            <Mail size={15} aria-hidden="true" />
+            <span>Test connection</span>
+          </button>
+        )}
         <button type="submit" className="primary-button" disabled={action.pending}>
-          Add account
+          {oauthMode ? `Continue to ${oauthCompany(provider)} sign-in` : 'Add account'}
         </button>
       </div>
     </form>

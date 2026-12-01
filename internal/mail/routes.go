@@ -95,7 +95,8 @@ type createMailAccountInput struct {
 		IMAPPort         int    `json:"imap_port" minimum:"1" maximum:"65535"`
 		IMAPSecurity     string `json:"imap_security" enum:"tls,starttls,local_bridge"`
 		IMAPUsername     string `json:"imap_username" minLength:"1" maxLength:"320"`
-		IMAPPassword     string `json:"imap_password" minLength:"1" maxLength:"1024" writeOnly:"true"`
+		IMAPPassword     string `json:"imap_password,omitempty" maxLength:"1024" writeOnly:"true" doc:"Required unless oauth_grant_id is set."`
+		OAuthGrantID     string `json:"oauth_grant_id,omitempty" maxLength:"64" doc:"A completed Sign in with Google or Microsoft (ogr_...). The account then signs in with OAuth and takes no password."`
 		SMTPHost         string `json:"smtp_host,omitempty" maxLength:"253"`
 		SMTPPort         int    `json:"smtp_port,omitempty" minimum:"0" maximum:"65535"`
 		SMTPSecurity     string `json:"smtp_security,omitempty" enum:"tls,starttls,local_bridge"`
@@ -266,6 +267,7 @@ func RegisterRoutes(deps RouteDeps) {
 				SMTPPassword:     in.Body.SMTPPassword,
 				SavesSentMail:    in.Body.SavesSentMail,
 				TLSPinnedCertPEM: in.Body.TLSPinnedCertPEM,
+				OAuthGrantID:     in.Body.OAuthGrantID,
 			},
 			http.MethodPost,
 			mailAccountsPath,
@@ -352,6 +354,7 @@ func RegisterRoutes(deps RouteDeps) {
 	registerSearchRemoteRoutes(deps)
 	registerReconnectRoutes(deps)
 	registerPOP3Routes(deps)
+	registerOAuthRoutes(deps)
 	registerIdentityRoutes(deps)
 }
 

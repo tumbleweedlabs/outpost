@@ -425,7 +425,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?);
 SELECT * FROM sync_oauth_grants WHERE state_hash = ?;
 
 -- name: GetSyncOAuthGrant :one
-SELECT * FROM sync_oauth_grants WHERE workspace_id = ? AND id = ?;
+SELECT * FROM sync_oauth_grants WHERE workspace_id = ? AND id = ? AND purpose = 'sync';
 
 -- name: CompleteSyncOAuthGrant :exec
 UPDATE sync_oauth_grants SET token_cipher = ?, state_hash = 'used:' || id WHERE workspace_id = ? AND id = ?;

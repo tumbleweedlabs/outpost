@@ -5,12 +5,25 @@ import (
 	"testing"
 )
 
-// Cross-Workspace isolation cases for renaming and deleting folders. The
-// target is Alice's Inbox, which Alice may neither rename nor delete, so her
-// own call answers 409 without reaching a mail server. Creating a folder takes
-// no ID in its path; TestMailFoldersManageHTTP covers another User's create.
+// Cross-Workspace isolation cases for creating, renaming and deleting
+// folders. The rename and delete target is Alice's Inbox, which Alice may
+// neither rename nor delete, so her own call answers 409 without reaching a
+// mail server. A create names Alice's account in its body; Alice's own call
+// gets as far as her mail server, which the fixture cannot reach (422).
 func init() {
 	registerIsolationCases(map[isolationOperation]idIsolationCase{
+		{http.MethodPost, mailFoldersManagePath}: {
+			target: func(t *testing.T, f isolationFixture) isolationTarget {
+				t.Helper()
+				accountID, folderID, _ := seedAliceMailMessageForIsolation(t, f)
+				return isolationTarget{
+					id:              accountID,
+					payload:         map[string]any{"account_id": accountID, "name": "Bob's folder"},
+					assertUnchanged: assertAliceFolderUnchanged(f, accountID, folderID),
+				}
+			},
+			allowed: http.StatusUnprocessableEntity,
+		},
 		{http.MethodPatch, mailFoldersManagePath + "/{id}"}: {
 			target: func(t *testing.T, f isolationFixture) isolationTarget {
 				t.Helper()

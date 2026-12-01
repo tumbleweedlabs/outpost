@@ -71,9 +71,15 @@ func (e *VersionConflictError) Unwrap() error { return ErrVersionConflict }
 type AccountCredentials struct {
 	IMAPPassword string `json:"imap_password,omitempty"`
 	SMTPPassword string `json:"smtp_password,omitempty"`
+	// OAuth is the provider token of an account that signs in with OAuth
+	// (auth_kind "oauth"); IMAP and SMTP then use it instead of a password.
+	OAuth *OAuthToken `json:"oauth,omitempty"`
 	// sealed is the stored cipher these were decrypted from. A refused
 	// sign-in pauses the account only while it still holds this cipher.
 	sealed string
+	// The saved account these belong to, which an OAuth token refresh
+	// writes back to. Empty for credentials not saved yet.
+	workspaceID, userID, accountID string
 }
 
 // EffectiveSMTPPassword returns SMTPPassword when set, falling back to IMAPPassword.
@@ -141,6 +147,9 @@ type CreateAccountParams struct {
 	SMTPPassword     string
 	SavesSentMail    *bool
 	TLSPinnedCertPEM string
+	// OAuthGrantID names a completed provider sign-in (Gmail or Microsoft
+	// 365). The account then signs in with its token and takes no password.
+	OAuthGrantID string
 }
 
 // UpdateAccountParams holds optional mutable fields for PATCH /api/v1/mail/accounts/{id}.
@@ -189,7 +198,12 @@ func (s *Service) AccountCredentials(ctx context.Context, workspaceID, userID, a
 	if row.CredentialCipher == "" || row.State == accountStatePaused {
 		return AccountCredentials{}, ErrMailAuthFailed
 	}
-	return s.openCredentials(ctx, userID, row.ID, row.CredentialCipher)
+	creds, err := s.openCredentials(ctx, userID, row.ID, row.CredentialCipher)
+	if err != nil {
+		return AccountCredentials{}, err
+	}
+	creds.workspaceID, creds.userID, creds.accountID = workspaceID, userID, row.ID
+	return creds, nil
 }
 
 // openCredentials decrypts a stored credential cipher.
@@ -227,6 +241,28 @@ func (s *Service) createAccountWithIdempotency(
 	normalized, pinnedSHA, err := normalizeCreateAccount(in)
 	if err != nil {
 		return MailAccountResource{}, err
+	}
+
+	// A provider sign-in is checked against the account's servers before
+	// anything is saved. A grant already used falls through, so a retry
+	// with the same Idempotency-Key gets the account it created.
+	var oauthToken *OAuthToken
+	if normalized.OAuthGrantID != "" {
+		token, _, err := s.claimOAuthGrant(ctx, s.store.Queries(), workspaceID, userID, normalized.OAuthGrantID, normalized.Provider)
+		switch {
+		case err == nil:
+			if err := s.checkOAuthSignIn(ctx, workspaceID, "", sqlcgen.MailAccount{
+				ImapHost: normalized.IMAPHost, ImapPort: int64(normalized.IMAPPort), ImapSecurity: normalized.IMAPSecurity,
+				ImapUsername: normalized.IMAPUsername, SmtpHost: normalized.SMTPHost, SmtpPort: int64(normalized.SMTPPort),
+				SmtpSecurity: normalized.SMTPSecurity, SmtpUsername: normalized.SMTPUsername, TlsPinnedCertPem: normalized.TLSPinnedCertPEM,
+			}, token); err != nil {
+				return MailAccountResource{}, err
+			}
+			oauthToken = &token
+		case errors.Is(err, ErrOAuthGrantExpired) && idemKey != "":
+		default:
+			return MailAccountResource{}, err
+		}
 	}
 
 	var requestHash string
@@ -299,10 +335,34 @@ func (s *Service) createAccountWithIdempotency(
 		if err != nil {
 			return err
 		}
-		cipher, err := s.SealAccountCredentials(ctx, userID, accountID, AccountCredentials{
+		creds := AccountCredentials{
 			IMAPPassword: normalized.IMAPPassword,
 			SMTPPassword: normalized.SMTPPassword,
-		})
+		}
+		authKind := authKindPassword
+		var oauthApp sql.NullString
+		if normalized.OAuthGrantID != "" {
+			if oauthToken == nil {
+				return ErrOAuthGrantExpired
+			}
+			// The grant is used up here, so one sign-in makes one account.
+			grant, err := q.GetMailOAuthGrant(ctx, sqlcgen.GetMailOAuthGrantParams{WorkspaceID: workspaceID, ID: normalized.OAuthGrantID})
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrOAuthGrantExpired
+			}
+			if err != nil {
+				return err
+			}
+			if n, err := q.DeleteMailOAuthGrant(ctx, sqlcgen.DeleteMailOAuthGrantParams{WorkspaceID: workspaceID, ID: grant.ID}); err != nil {
+				return err
+			} else if n == 0 {
+				return ErrOAuthGrantExpired
+			}
+			creds = AccountCredentials{OAuth: oauthToken}
+			authKind = authKindOAuth
+			oauthApp = sql.NullString{String: grant.ApplicationID, Valid: true}
+		}
+		cipher, err := s.SealAccountCredentials(ctx, userID, accountID, creds)
 		if err != nil {
 			return err
 		}
@@ -319,7 +379,7 @@ func (s *Service) createAccountWithIdempotency(
 			Color:               normalized.Color,
 			Provider:            normalized.Provider,
 			Protocol:            presetProtocol(normalized.Provider),
-			AuthKind:            authKindPassword,
+			AuthKind:            authKind,
 			ImapHost:            normalized.IMAPHost,
 			ImapPort:            int64(normalized.IMAPPort),
 			ImapSecurity:        normalized.IMAPSecurity,
@@ -343,6 +403,13 @@ func (s *Service) createAccountWithIdempotency(
 		}
 		if isLocalAccount(row.Protocol) {
 			if err := s.ensureLocalFoldersTx(ctx, q, workspaceID, row.ID); err != nil {
+				return err
+			}
+		}
+		if oauthApp.Valid {
+			if err := q.SetMailAccountOAuthApplication(ctx, sqlcgen.SetMailAccountOAuthApplicationParams{
+				OauthApplicationID: oauthApp, WorkspaceID: workspaceID, ID: accountID,
+			}); err != nil {
 				return err
 			}
 		}
@@ -728,10 +795,24 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, string
 	out.IMAPPort = imapPort
 
 	out.IMAPUsername = strings.TrimSpace(in.IMAPUsername)
+	out.OAuthGrantID = strings.TrimSpace(in.OAuthGrantID)
+	if out.OAuthGrantID != "" {
+		// A provider sign-in replaces the password; the username is the
+		// address the User signed in as.
+		if _, ok := oauthMailScopes[out.Provider]; !ok {
+			return out, "", fmt.Errorf("%w: only Gmail and Microsoft 365 accounts sign in with OAuth", ErrInvalidAccount)
+		}
+		if in.IMAPPassword != "" || in.SMTPPassword != "" {
+			return out, "", fmt.Errorf("%w: an account that signs in with %s takes no password", ErrInvalidAccount, preset.Name)
+		}
+		if out.IMAPUsername == "" {
+			out.IMAPUsername = out.Email
+		}
+	}
 	if out.IMAPUsername == "" || len(out.IMAPUsername) > 320 {
 		return out, "", fmt.Errorf("%w: enter the IMAP username", ErrInvalidAccount)
 	}
-	if in.IMAPPassword == "" || len(in.IMAPPassword) > 1024 {
+	if out.OAuthGrantID == "" && (in.IMAPPassword == "" || len(in.IMAPPassword) > 1024) {
 		return out, "", fmt.Errorf("%w: enter the IMAP password or app password", ErrInvalidAccount)
 	}
 
@@ -762,6 +843,11 @@ func normalizeCreateAccount(in CreateAccountParams) (CreateAccountParams, string
 		if len(in.SMTPPassword) > 1024 {
 			return out, "", fmt.Errorf("%w: SMTP password is too long", ErrInvalidAccount)
 		}
+	}
+
+	if out.OAuthGrantID != "" && (out.IMAPSecurity == SecurityLocalBridge || out.SMTPSecurity == SecurityLocalBridge) {
+		// An access token opens the whole mailbox, so it only travels over TLS.
+		return out, "", fmt.Errorf("%w: an account that signs in with %s needs TLS or STARTTLS, not Local bridge", ErrInvalidAccount, preset.Name)
 	}
 
 	var pinnedSHA string

@@ -69,6 +69,18 @@ type SMTPConnectConfig struct {
 	// sealed is the stored cipher Password came from, empty for credentials
 	// that are not saved yet.
 	sealed string
+	// oauth holds the credentials of an account that signs in with an OAuth
+	// token instead of Password. A token refresh updates them in place.
+	oauth *AccountCredentials
+}
+
+// sealedCipher is the stored cipher the sign-in used, which a pause after a
+// refused sign-in compares against. A token refresh may have replaced it.
+func (c SMTPConnectConfig) sealedCipher() string {
+	if c.oauth != nil {
+		return c.oauth.sealed
+	}
+	return c.sealed
 }
 
 // SMTPTestResult summarizes a successful SMTP connection test.
@@ -102,7 +114,7 @@ func (s *Service) SMTPConfigForAccount(ctx context.Context, workspaceID, userID,
 	if username == "" {
 		username = row.ImapUsername
 	}
-	return SMTPConnectConfig{
+	cfg := SMTPConnectConfig{
 		Host:          row.SmtpHost,
 		Port:          int(row.SmtpPort),
 		Security:      row.SmtpSecurity,
@@ -110,12 +122,16 @@ func (s *Service) SMTPConfigForAccount(ctx context.Context, workspaceID, userID,
 		Password:      creds.EffectiveSMTPPassword(),
 		PinnedCertPEM: row.TlsPinnedCertPem,
 		sealed:        creds.sealed,
-	}, nil
+	}
+	if creds.OAuth != nil {
+		cfg.oauth = &creds
+	}
+	return cfg, nil
 }
 
 // TestSMTPConnection connects to an SMTP server and signs in, without sending.
 func (s *Service) TestSMTPConnection(ctx context.Context, cfg SMTPConnectConfig) (SMTPTestResult, error) {
-	if strings.TrimSpace(cfg.Username) == "" || cfg.Password == "" {
+	if strings.TrimSpace(cfg.Username) == "" || (cfg.Password == "" && cfg.oauth == nil) {
 		return SMTPTestResult{}, fmt.Errorf("%w: enter the SMTP username and password", ErrInvalidAccount)
 	}
 	if strings.TrimSpace(cfg.PinnedCertPEM) != "" && cfg.Security != SecurityLocalBridge {
@@ -226,7 +242,7 @@ func (s *Service) withSMTP(ctx context.Context, cfg SMTPConnectConfig, fn func(*
 			return smtpSessionError(ctx, err, localBridge)
 		}
 	}
-	if err := smtpAuth(c, cfg); err != nil {
+	if err := s.smtpSignIn(ctx, c, cfg); err != nil {
 		return smtpSessionError(ctx, err, localBridge)
 	}
 	if err := fn(c); err != nil {
