@@ -1,13 +1,28 @@
 -- name: CreateMailDraft :one
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    in_reply_to, references_json, source_message_id, source_kind, quote_html,
+    body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
     version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
-    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(source_message_id), sqlc.arg(source_kind),
-    sqlc.arg(quote_html), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(body_text), sqlc.arg(snippet), sqlc.arg(in_reply_to), sqlc.arg(references_json),
+    sqlc.arg(source_message_id), sqlc.arg(source_kind), sqlc.arg(quote_html), 1, sqlc.arg(created_at), sqlc.arg(updated_at)
+)
+RETURNING *;
+
+-- name: CreateMailDraftFromRemote :one
+INSERT INTO mail_drafts (
+    id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
+    body_text, snippet, in_reply_to, references_json,
+    synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id,
+    version, created_at, updated_at
+) VALUES (
+    sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
+    sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
+    sqlc.arg(body_text), sqlc.arg(snippet), sqlc.arg(in_reply_to), sqlc.arg(references_json),
+    1, sqlc.arg(remote_account_id), sqlc.arg(remote_folder_name), sqlc.arg(remote_uidvalidity), sqlc.arg(remote_uid), sqlc.arg(remote_message_id),
+    1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
 
@@ -17,13 +32,17 @@ RETURNING *;
 -- version's ETag can't overwrite, discard or resend it.
 INSERT INTO mail_drafts (
     id, workspace_id, mail_account_id, to_json, cc_json, bcc_json, subject, body_html,
-    in_reply_to, references_json, source_message_id, source_kind, quote_html,
-    version, created_at, updated_at
+    body_text, snippet, in_reply_to, references_json, source_message_id, source_kind, quote_html,
+    synced_version, remote_account_id, remote_folder_name, remote_uidvalidity, remote_uid, remote_message_id,
+    pending_sync_message_id, version, created_at, updated_at
 ) VALUES (
     sqlc.arg(id), sqlc.arg(workspace_id), sqlc.arg(mail_account_id),
     sqlc.arg(to_json), sqlc.arg(cc_json), sqlc.arg(bcc_json), sqlc.arg(subject), sqlc.arg(body_html),
-    sqlc.arg(in_reply_to), sqlc.arg(references_json), sqlc.arg(source_message_id), sqlc.arg(source_kind),
-    sqlc.arg(quote_html), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
+    sqlc.arg(body_text), sqlc.arg(snippet), sqlc.arg(in_reply_to), sqlc.arg(references_json),
+    sqlc.arg(source_message_id), sqlc.arg(source_kind), sqlc.arg(quote_html),
+    sqlc.arg(synced_version), sqlc.arg(remote_account_id), sqlc.arg(remote_folder_name),
+    sqlc.arg(remote_uidvalidity), sqlc.arg(remote_uid), sqlc.arg(remote_message_id),
+    sqlc.arg(pending_sync_message_id), sqlc.arg(version), sqlc.arg(created_at), sqlc.arg(updated_at)
 )
 RETURNING *;
 
@@ -31,6 +50,16 @@ RETURNING *;
 SELECT *
 FROM mail_drafts
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- name: FindMailDraftByRemoteUID :one
+SELECT *
+FROM mail_drafts
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND remote_account_id = sqlc.arg(remote_account_id)
+  AND remote_folder_name = sqlc.arg(remote_folder_name)
+  AND remote_uidvalidity = sqlc.arg(remote_uidvalidity)
+  AND remote_uid = sqlc.arg(remote_uid)
+LIMIT 1;
 
 -- name: ListMailDrafts :many
 SELECT *
@@ -47,6 +76,8 @@ SET mail_account_id = sqlc.arg(mail_account_id),
     bcc_json = sqlc.arg(bcc_json),
     subject = sqlc.arg(subject),
     body_html = sqlc.arg(body_html),
+    body_text = sqlc.arg(body_text),
+    snippet = sqlc.arg(snippet),
     quote_html = sqlc.arg(quote_html),
     version = version + 1,
     updated_at = sqlc.arg(updated_at)
@@ -54,6 +85,43 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND id = sqlc.arg(id)
   AND version = sqlc.arg(version)
 RETURNING *;
+
+-- name: SetMailDraftPendingSync :execrows
+UPDATE mail_drafts
+SET pending_sync_version = sqlc.arg(pending_sync_version),
+    pending_sync_message_id = sqlc.arg(pending_sync_message_id)
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND id = sqlc.arg(id)
+  AND version = sqlc.arg(version);
+
+-- name: RecordMailDraftSynced :one
+UPDATE mail_drafts
+SET synced_version = sqlc.arg(synced_version),
+    remote_account_id = sqlc.arg(remote_account_id),
+    remote_folder_name = sqlc.arg(remote_folder_name),
+    remote_uidvalidity = sqlc.arg(remote_uidvalidity),
+    remote_uid = sqlc.arg(remote_uid),
+    remote_message_id = sqlc.arg(remote_message_id),
+    pending_sync_version = CASE
+        WHEN pending_sync_version = sqlc.arg(synced_version) OR pending_sync_message_id = sqlc.arg(remote_message_id) THEN 0
+        ELSE pending_sync_version END,
+    pending_sync_message_id = CASE
+        WHEN pending_sync_version = sqlc.arg(synced_version) OR pending_sync_message_id = sqlc.arg(remote_message_id) THEN ''
+        ELSE pending_sync_message_id END
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
+RETURNING *;
+
+-- name: ClearMailDraftRemote :exec
+UPDATE mail_drafts
+SET synced_version = sqlc.arg(synced_version),
+    remote_account_id = '',
+    remote_folder_name = '',
+    remote_uidvalidity = 0,
+    remote_uid = 0,
+    remote_message_id = '',
+    pending_sync_version = 0,
+    pending_sync_message_id = ''
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 
 -- name: DeleteMailDraft :execrows
 DELETE FROM mail_drafts
@@ -63,6 +131,8 @@ WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
 INSERT INTO mail_outbox (
     id, workspace_id, mail_account_id, draft_id, idempotency_key, message_id_header,
     subject, envelope_from, recipients_json, raw_message, draft_json,
+    remote_draft_account_id, remote_draft_folder, remote_draft_uidvalidity,
+    remote_draft_uid, remote_draft_message_id, remote_draft_pending_message_id,
     status, attempts, last_error, deliver_at, smtp_accepted_at, sent_copy_state,
     version, created_at, updated_at
 ) VALUES (
@@ -70,6 +140,8 @@ INSERT INTO mail_outbox (
     sqlc.arg(idempotency_key), sqlc.arg(message_id_header),
     sqlc.arg(subject), sqlc.arg(envelope_from), sqlc.arg(recipients_json),
     sqlc.arg(raw_message), sqlc.arg(draft_json),
+    sqlc.arg(remote_draft_account_id), sqlc.arg(remote_draft_folder), sqlc.arg(remote_draft_uidvalidity),
+    sqlc.arg(remote_draft_uid), sqlc.arg(remote_draft_message_id), sqlc.arg(remote_draft_pending_message_id),
     'queued', 0, '', sqlc.arg(deliver_at), '', 'pending',
     1, sqlc.arg(created_at), sqlc.arg(updated_at)
 )
@@ -183,3 +255,121 @@ DELETE FROM mail_outbox
 WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id)
   AND status IN ('queued', 'failed') AND smtp_accepted_at = ''
 RETURNING *;
+
+-- name: AttachRemoteDraftToUnsentOutbox :one
+UPDATE mail_outbox
+SET remote_draft_account_id = sqlc.arg(remote_draft_account_id),
+    remote_draft_folder = sqlc.arg(remote_draft_folder),
+    remote_draft_uidvalidity = sqlc.arg(remote_draft_uidvalidity),
+    remote_draft_uid = sqlc.arg(remote_draft_uid),
+    remote_draft_message_id = sqlc.arg(remote_draft_message_id),
+    remote_draft_pending_message_id = ''
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND draft_id = sqlc.arg(draft_id)
+  AND status IN ('queued', 'sending', 'failed')
+  AND smtp_accepted_at = ''
+RETURNING *;
+
+-- name: ClearOutboxRemoteDraft :exec
+UPDATE mail_outbox
+SET remote_draft_account_id = '',
+    remote_draft_folder = '',
+    remote_draft_uidvalidity = 0,
+    remote_draft_uid = 0,
+    remote_draft_message_id = '',
+    remote_draft_pending_message_id = ''
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- name: EnqueueMailDraftRemoteDelete :exec
+INSERT INTO mail_draft_remote_deletes (
+    workspace_id, mail_account_id, folder_name, uidvalidity, uid, message_id_header, created_at
+) VALUES (
+    sqlc.arg(workspace_id), sqlc.arg(mail_account_id), sqlc.arg(folder_name),
+    sqlc.arg(uidvalidity), sqlc.arg(uid), sqlc.arg(message_id_header), sqlc.arg(created_at)
+);
+
+-- name: ListMailDraftRemoteDeletesForAccount :many
+SELECT *
+FROM mail_draft_remote_deletes
+WHERE workspace_id = sqlc.arg(workspace_id) AND mail_account_id = sqlc.arg(mail_account_id)
+ORDER BY id ASC;
+
+-- name: DeleteMailDraftRemoteDelete :exec
+DELETE FROM mail_draft_remote_deletes
+WHERE workspace_id = sqlc.arg(workspace_id) AND id = sqlc.arg(id);
+
+-- name: DraftsFolderMessageOwned :one
+-- Reports whether an IMAP message in a Drafts folder is already owned by an
+-- Outpost draft, an unsent Outbox entry, or a pending remote-draft cleanup, so
+-- sync never imports Outpost's own appended copy as a second draft.
+SELECT EXISTS (
+    SELECT 1
+    FROM mail_folders f
+    WHERE f.workspace_id = sqlc.arg(workspace_id)
+      AND f.id = sqlc.arg(folder_id)
+      AND f.role = 'drafts'
+      AND (
+          EXISTS (
+              SELECT 1 FROM mail_drafts d
+              WHERE d.workspace_id = f.workspace_id
+                AND (
+                    (d.remote_account_id = f.mail_account_id
+                     AND d.remote_folder_name = f.imap_name
+                     AND d.remote_uid > 0
+                     AND d.remote_uidvalidity = sqlc.arg(uidvalidity)
+                     AND d.remote_uid = sqlc.arg(uid))
+                    OR (sqlc.arg(message_id_header) <> ''
+                        AND d.remote_account_id = f.mail_account_id
+                        AND d.remote_message_id = sqlc.arg(message_id_header)
+                        AND (d.remote_uid = 0 OR d.remote_uidvalidity <> sqlc.arg(uidvalidity)))
+                    OR (sqlc.arg(message_id_header) <> ''
+                        AND d.mail_account_id = f.mail_account_id
+                        AND d.pending_sync_message_id = sqlc.arg(message_id_header))
+                )
+          )
+          OR EXISTS (
+              SELECT 1 FROM mail_outbox o
+              WHERE o.workspace_id = f.workspace_id
+                AND o.status <> 'sent'
+                AND (
+                    (o.remote_draft_account_id = f.mail_account_id
+                     AND o.remote_draft_folder = f.imap_name
+                     AND o.remote_draft_uid > 0
+                     AND o.remote_draft_uidvalidity = sqlc.arg(uidvalidity)
+                     AND o.remote_draft_uid = sqlc.arg(uid))
+                    OR (sqlc.arg(message_id_header) <> ''
+                        AND o.remote_draft_account_id = f.mail_account_id
+                        AND o.remote_draft_message_id = sqlc.arg(message_id_header)
+                        AND (o.remote_draft_uid = 0 OR o.remote_draft_uidvalidity <> sqlc.arg(uidvalidity)))
+                    OR (sqlc.arg(message_id_header) <> ''
+                        AND o.mail_account_id = f.mail_account_id
+                        AND o.remote_draft_pending_message_id = sqlc.arg(message_id_header))
+                )
+          )
+          OR EXISTS (
+              SELECT 1 FROM mail_draft_remote_deletes rd
+              WHERE rd.workspace_id = f.workspace_id
+                AND rd.mail_account_id = f.mail_account_id
+                AND rd.folder_name = f.imap_name
+                AND (
+                    (rd.uid > 0 AND rd.uidvalidity = sqlc.arg(uidvalidity) AND rd.uid = sqlc.arg(uid))
+                    OR (sqlc.arg(message_id_header) <> '' AND rd.message_id_header = sqlc.arg(message_id_header))
+                )
+          )
+      )
+) AS owned;
+
+-- name: DeleteCachedDraftMessage :exec
+DELETE FROM mail_messages
+WHERE mail_messages.workspace_id = sqlc.arg(workspace_id)
+  AND mail_messages.mail_account_id = sqlc.arg(mail_account_id)
+  AND mail_messages.folder_id IN (
+      SELECT mf.id FROM mail_folders mf
+      WHERE mf.workspace_id = sqlc.arg(workspace_id)
+        AND mf.mail_account_id = sqlc.arg(mail_account_id)
+        AND mf.imap_name = sqlc.arg(folder_name)
+  )
+  AND (
+      (sqlc.arg(uid) > 0 AND mail_messages.uidvalidity = sqlc.arg(uidvalidity) AND mail_messages.uid = sqlc.arg(uid))
+      OR (sqlc.arg(message_id_header) <> '' AND mail_messages.message_id_header = sqlc.arg(message_id_header))
+  );

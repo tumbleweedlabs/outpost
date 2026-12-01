@@ -281,10 +281,6 @@ func (p *proxy) rewriteCommand(line string) (out, reply string, upgrade bool) {
 		if opts.DisableMove {
 			return "", tag + " BAD Unknown command\r\n", false
 		}
-	case "EXPUNGE":
-		if uid && opts.DisableUIDPlus {
-			return "", tag + " BAD Unknown command\r\n", false
-		}
 	case "STORE":
 		set, rest, _ := strings.Cut(args, " ")
 		m := unchangedSince.FindStringSubmatch(rest)
@@ -636,13 +632,11 @@ func (p *proxy) rewriteCaps(list string, condstore, qresync bool) string {
 		}
 	}
 	opts := p.server.opts
-	if opts.DisableMove || opts.DisableUIDPlus || opts.DisableUTF8Search {
-		// IMAP4rev2 includes MOVE and UIDPLUS, and searches UTF-8 without
-		// being asked.
+	if opts.DisableMove || opts.DisableUTF8Search {
+		// IMAP4rev2 includes MOVE and searches UTF-8 without being asked.
 		caps = slices.DeleteFunc(caps, func(c string) bool {
 			return strings.EqualFold(c, "IMAP4rev2") ||
 				(opts.DisableMove && strings.EqualFold(c, "MOVE")) ||
-				(opts.DisableUIDPlus && strings.EqualFold(c, "UIDPLUS")) ||
 				(opts.DisableUTF8Search && strings.EqualFold(c, "UTF8=ACCEPT"))
 		})
 	}
@@ -650,6 +644,12 @@ func (p *proxy) rewriteCaps(list string, condstore, qresync bool) string {
 		// IMAP4rev2 includes LIST-STATUS, so a server without it is IMAP4rev1.
 		caps = slices.DeleteFunc(caps, func(c string) bool {
 			return strings.EqualFold(c, "LIST-STATUS") || strings.EqualFold(c, "IMAP4rev2")
+		})
+	}
+	if opts.DisableUIDPlus {
+		// IMAP4rev2 includes UIDPLUS, so a server without it is IMAP4rev1.
+		caps = slices.DeleteFunc(caps, func(c string) bool {
+			return strings.EqualFold(c, "UIDPLUS") || strings.EqualFold(c, "IMAP4rev2")
 		})
 	}
 	if !opts.specialUse() {
