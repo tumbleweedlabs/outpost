@@ -1,0 +1,16 @@
+{
+  "input": {
+    "from": {"name": "Alice\r\nBcc: evil@example.test", "address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Hello\r\nBcc: evil@example.test\r\nX-Injected: yes",
+    "html": "<p>body</p>"
+  },
+  "want": {
+    "subject": "Hello  Bcc: evil@example.test  X-Injected: yes",
+    "from": ["Alice  Bcc: evil@example.test <alice@example.test>"],
+    "to": ["bob@example.test"],
+    "recipients": ["bob@example.test"],
+    "text": "body",
+    "raw_excludes": ["\r\nBcc:", "\r\nX-Injected:"]
+  }
+}
