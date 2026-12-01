@@ -1,0 +1,26 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Both",
+    "html": "<p>Photo:</p><img src=\"/api/v1/mail/drafts/drf_1/attachments/att_1\">",
+    "inline": [
+      {"source": "/api/v1/mail/drafts/drf_1/attachments/att_1", "filename": "photo.jpg", "content_type": "image/jpeg", "data": "JPEG"}
+    ],
+    "attachments": [
+      {"filename": "report.pdf", "content_type": "application/pdf", "data": "PDF"}
+    ]
+  },
+  "want": {
+    "subject": "Both",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "Photo:",
+    "structure": "multipart/mixed(multipart/alternative(text/plain,multipart/related(text/html,image/jpeg)),application/pdf)",
+    "attachments": [
+      {"filename": "photo.jpg", "content_type": "image/jpeg", "data": "JPEG", "inline": true},
+      {"filename": "report.pdf", "content_type": "application/pdf", "data": "PDF"}
+    ],
+    "html_contains": ["<img src=\"cid:"]
+  }
+}

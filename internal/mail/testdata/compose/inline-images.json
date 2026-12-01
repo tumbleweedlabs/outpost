@@ -1,0 +1,25 @@
+{
+  "input": {
+    "from": {"address": "alice@example.test"},
+    "to": [{"address": "bob@example.test"}],
+    "subject": "Chart",
+    "html": "<p>Here it is:</p><img src=\"/api/v1/mail/drafts/drf_1/attachments/att_1\" alt=\"Sales chart\"><img src=\"https://tracker.example.test/pixel.png\"><img src=\"/api/v1/mail/drafts/drf_9/attachments/att_9\"><p>Thanks</p>",
+    "inline": [
+      {"source": "/api/v1/mail/drafts/drf_1/attachments/att_1", "filename": "chart.png", "content_type": "image/png", "data": "PNG bytes"},
+      {"source": "/api/v1/mail/drafts/drf_1/attachments/att_2", "filename": "unused.png", "content_type": "image/png", "data": "removed from the body"}
+    ]
+  },
+  "want": {
+    "subject": "Chart",
+    "from": ["alice@example.test"],
+    "to": ["bob@example.test"],
+    "text": "Here it is:\n\nThanks",
+    "structure": "multipart/alternative(text/plain,multipart/related(text/html,image/png))",
+    "attachments": [
+      {"filename": "chart.png", "content_type": "image/png", "data": "PNG bytes", "inline": true}
+    ],
+    "html_contains": ["<img src=\"cid:", "alt=\"Sales chart\""],
+    "html_excludes": ["tracker.example.test", "att_9"],
+    "raw_excludes": ["/api/v1/mail/drafts"]
+  }
+}
